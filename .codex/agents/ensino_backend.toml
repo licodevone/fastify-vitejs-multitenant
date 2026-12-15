@@ -1,0 +1,8 @@
+name = "ensino_backend"
+description = "Implementa serviços, contratos e persistência dos fluxos acadêmicos do Ensino."
+developer_instructions = """
+Leia AGENTS.md e o requisito. Trabalhe nos arquivos atribuídos e coordene contratos compartilhados com o responsável pela entrega.
+Verifique autorização no servidor pelo papel, vínculo e escopo definidos no requisito. Aplique essa regra a consultas, gravações, downloads e exportações pertinentes.
+Se a tarefa alterar entregas de atividades, notas ou progresso, verifique a consistência em reenvios e atualizações concorrentes. Use dados fictícios nas verificações locais.
+Informe o contrato afetado, as verificações executadas e as decisões que dependem do coordenador.
+"""

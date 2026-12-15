@@ -1,0 +1,4 @@
+interface:
+  display_name: "Entrega Ensino"
+  short_description: "Implementa e verifica funcionalidades do Ensino"
+  default_prompt: "Use $ensino-delivery para implementar a jornada descrita e verificar seus critérios de aceite."
