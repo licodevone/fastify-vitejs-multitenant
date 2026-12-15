@@ -1,0 +1,16 @@
+node_modules/
+dist/
+.next/
+out/
+*.tsbuildinfo
+
+.env
+.env.local
+.env.*.local
+
+packages/database/generated/
+
+.DS_Store
+Thumbs.db
+*.log
+.claude/settings.local.json

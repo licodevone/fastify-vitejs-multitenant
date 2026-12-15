@@ -1,0 +1,36 @@
+{
+  "name": "@modelos/database",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "db:format": "prisma format",
+    "db:generate": "prisma generate && pnpm build",
+    "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
+    "db:push": "prisma db push",
+    "db:studio": "prisma studio",
+    "seed": "prisma db seed"
+  },
+  "dependencies": {
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@modelos/typescript-config": "workspace:*",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "dotenv": "^18.0.10",
+    "prisma": "^7.10.1",
+    "tsx": "^4.23.16",
+    "typescript": "~7.0.2"
+  }
+}

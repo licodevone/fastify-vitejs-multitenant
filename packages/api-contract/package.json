@@ -1,0 +1,20 @@
+{
+  "name": "@modelos/api-contract",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "generate": "node scripts/generate.mjs"
+  },
+  "devDependencies": {
+    "@modelos/typescript-config": "workspace:*",
+    "openapi-typescript": "^7.13.0",
+    "typescript": "~7.0.2"
+  }
+}

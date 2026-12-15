@@ -1,0 +1,181 @@
+// Prisma 7. Multitenant por organizacao (espinha E-C).
+//
+// datasource SEM url: a url vive no prisma.config.ts.
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../generated/prisma"
+  runtime                = "nodejs"
+  moduleFormat           = "esm"
+  generatedFileExtension = "ts"
+  importFileExtension    = "js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ===========================================================================
+// Better-Auth — core + plugin de organizacao
+//
+// Ao mudar a configuracao do Better Auth, rode `pnpm auth:generate` e
+// revise as alteracoes antes de criar uma migracao.
+// ===========================================================================
+
+model User {
+  id            String   @id @default(cuid())
+  name          String
+  email         String   @unique
+  emailVerified Boolean  @default(false)
+  image         String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  sessions    Session[]
+  accounts    Account[]
+  members     Member[]
+  invitations Invitation[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // A organizacao ativa da sessao. E DAQUI que getTenantId() tira o tenant —
+  // nunca de params, nunca de header, nunca do body.
+  activeOrganizationId String?
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model Organization {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  logo      String?
+  metadata  String?
+  createdAt DateTime @default(now())
+
+  members     Member[]
+  invitations Invitation[]
+  notes       Note[]
+
+  @@map("organization")
+}
+
+model Member {
+  id        String   @id @default(cuid())
+  // owner | admin | member
+  role      String   @default("member")
+  createdAt DateTime @default(now())
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // Um usuario e membro de uma org uma vez so.
+  @@unique([organizationId, userId])
+  @@index([organizationId])
+  @@index([userId])
+  @@map("member")
+}
+
+model Invitation {
+  id        String   @id @default(cuid())
+  email     String
+  role      String?
+  // pending | accepted | rejected | canceled
+  status    String   @default("pending")
+  expiresAt DateTime
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  inviterId String
+  inviter   User   @relation(fields: [inviterId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([organizationId])
+  @@index([email])
+  @@map("invitation")
+}
+
+// ===========================================================================
+// CANARIO
+//
+// `Note` nao e uma feature. Existe por dois motivos:
+//   1. ser o objeto do teste de isolamento (org A nao le nota da org B);
+//   2. ser o template que voce copia para a primeira entidade de verdade.
+//
+// Renomeie ou apague ao forkar. O que voce NAO pode mudar ao copiar:
+//   - `organizationId` presente
+//   - indice composto com o tenant PRIMEIRO
+//   - onDelete: Cascade a partir da organization
+// ===========================================================================
+
+model Note {
+  id        String   @id @default(cuid())
+  title     String
+  content   String   @default("")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Toda tabela de dominio carrega o tenant. Sem excecao.
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // Quem criou. Auditoria minima; nao substitui o tenant.
+  createdByUserId String
+
+  // Tenant PRIMEIRO no indice composto: todo where comeca por ele, entao e
+  // ele que precisa ser o prefixo para o indice ser usado.
+  @@index([organizationId, createdAt])
+  @@map("note")
+}

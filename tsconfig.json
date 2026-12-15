@@ -1,0 +1,22 @@
+{
+  "extends": "@modelos/typescript-config/node.json",
+  "compilerOptions": {
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": false,
+
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+
+    "sourceMap": true,
+    "declaration": false,
+    "noEmit": true
+  },
+  "include": [
+    "apps/api/**/*.ts",
+    "packages/database/prisma.config.ts",
+    "packages/database/prisma/**/*.ts",
+    "scripts/**/*.ts"
+  ],
+  "exclude": ["node_modules", "dist", "apps/web"]
+}

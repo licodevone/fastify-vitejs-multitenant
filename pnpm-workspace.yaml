@@ -1,0 +1,19 @@
+packages:
+  - 'packages/*'
+
+overrides:
+  # O Prisma 7 fixa uma versão afetada pelo GHSA-7589-6fvf-x4pw.
+  '@prisma/config@7>effect': 3.22.1
+
+autoInstallPeers: true
+strictPeerDependencies: false
+publicHoistPattern:
+  - '*types*'
+  - '*eslint*'
+
+allowBuilds:
+  '@prisma/client': true
+  '@prisma/engines': true
+  '@tailwindcss/oxide': true
+  esbuild: true
+  prisma: true
