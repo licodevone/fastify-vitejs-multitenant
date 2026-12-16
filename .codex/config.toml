@@ -1,0 +1,11 @@
+[agents]
+enabled = true
+max_concurrent_threads_per_session = 3
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+
+[mcp_servers.serena]
+command = 'C:\Users\lespi\AppData\Local\Microsoft\WinGet\Packages\astral-sh.uv_Microsoft.Winget.Source_8wekyb3d8bbwe\uvx.exe'
+args = ["--python", "3.13", "--from", "serena-agent==2.1.0", "serena", "start-mcp-server", "--context", "codex", "--project", 'D:\projects\my-projects\acmebr-project\ensino.acmebr', "--open-web-dashboard", "false"]
+startup_timeout_sec = 60

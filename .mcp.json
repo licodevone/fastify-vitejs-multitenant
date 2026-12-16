@@ -1,0 +1,37 @@
+{
+  "mcpServers": {
+    "openaiDeveloperDocs": {
+      "type": "http",
+      "url": "https://developers.openai.com/mcp"
+    },
+    "Prisma-Local": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "prisma", "mcp"]
+    },
+    "serena": {
+      "command": "cmd",
+      "args": ["/c", "uvx", "--from", "git+https://github.com/oraios/serena",
+               "serena", "start-mcp-server",
+               "--context", "ide-assistant", "--project", ".",
+               "--enable-web-dashboard", "false"]
+    },
+    "shadcn": {
+      "command": "cmd",
+      "args": ["/c", "npx", "shadcn@latest", "mcp"]
+    },
+    
+    "semgrep": {
+      "command": "cmd",
+      "args": ["/c", "uvx", "semgrep-mcp",
+               "--semgrep-path", "C:\\Users\\licod\\.local\\bin\\semgrep.exe"]
+    },
+    "playwright": {
+      "command": "cmd",
+      "args": ["/c", "npx", "@playwright/mcp@latest"]
+    },
+    "context7": {
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "@upstash/context7-mcp"]
+    }
+  }
+}
