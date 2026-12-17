@@ -14,24 +14,27 @@ PostgreSQL com Prisma e autenticação por organização com Better Auth.
 
 ## Desenvolvimento
 
-Requer Node.js 24, pnpm 12 e Docker com Compose.
+Requer Node.js 24, pnpm 12 e Docker com Compose em execução.
 
 ```sh
-pnpm install --frozen-lockfile
-cp .env.example .env # PowerShell: Copy-Item .env.example .env
-# Gere BETTER_AUTH_SECRET com openssl rand -base64 32 e preencha no .env.
-pnpm dev:db
-pnpm db:deploy
-pnpm db:generate
 pnpm dev
 ```
+
+`pnpm dev` instala as dependências, cria o `.env` local com um segredo de
+autenticação se o arquivo estiver ausente, aguarda o PostgreSQL, aplica as
+migrações pendentes, gera o cliente Prisma e executa o seed antes de iniciar
+a API e o frontend.
+
+Com o ambiente preparado, use `pnpm dev:service` para iniciar a API e o
+frontend em modo de desenvolvimento. Se um `.env` existente apontar para a
+porta 5455 e você usar o PostgreSQL deste Compose, ajuste a URL para a porta 5440.
 
 | Serviço | Endereço local |
 | --- | --- |
 | Frontend | http://localhost:3004 |
 | API | http://localhost:4953 |
 | Documentação da API e da autenticação | http://localhost:4953/docs |
-| PostgreSQL | localhost:5455 |
+| PostgreSQL | 127.0.0.1:5440 |
 
 O cadastro em `/sign-up` abre o onboarding para criar a primeira organização.
 O painel permite listar, criar e apagar notas conforme o papel do usuário.
