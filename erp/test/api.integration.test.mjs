@@ -1049,6 +1049,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'APOIO-01', summary: 'Documento rejeitado no ensaio',
   });
   assert.equal(reportedIssue.statusCode, 201, reportedIssue.payload);
+  const exceptionPath = `${wavePath}/exceptions`;
+  const issueIdForDecision = reportedIssue.json().issue.id;
+  const proposedStop = await post(rolloutPlanner, exceptionPath, {
+    decision: 'INTERRUPT', issueId: issueIdForDecision, evidenceReference: 'EVID-PAUSA-01', reason: 'Ocorrência grave no piloto',
+  });
+  assert.equal(proposedStop.statusCode, 201, proposedStop.payload);
+  const confirmedStop = await post(rolloutApprover, `${exceptionPath}/${proposedStop.json().exception.id}/review`, {
+    decision: 'confirm', reason: 'A gravidade da ocorrência justifica a interrupção',
+  });
+  assert.equal(confirmedStop.statusCode, 200, confirmedStop.payload);
+  const continuation = { decision: 'CONTINUE', issueId: issueIdForDecision, evidenceReference: 'EVID-RETOMADA-01', reason: 'Correção verificada' };
+  assert.equal((await post(rolloutPlanner, exceptionPath, continuation)).statusCode, 409);
   const supportActions = `${supportPath}/${reportedIssue.json().issue.id}/actions`;
   const startedIssue = await post(rolloutPlanner, `${supportActions}/start`, { reason: 'Triagem concluída' });
   assert.equal(startedIssue.statusCode, 200, startedIssue.payload);
@@ -1057,6 +1069,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closedIssue = await post(rolloutApprover, `${supportActions}/close`, { reason: 'Evidência conferida' });
   assert.equal(closedIssue.statusCode, 200, closedIssue.payload);
   assert.equal((await get(supportPath, rolloutPlanner)).issues[0].status, 'CLOSED');
+  const proposedContinuation = await post(rolloutPlanner, exceptionPath, continuation);
+  assert.equal(proposedContinuation.statusCode, 201, proposedContinuation.payload);
+  const confirmedContinuation = await post(rolloutApprover, `${exceptionPath}/${proposedContinuation.json().exception.id}/review`, {
+    decision: 'confirm', reason: 'Correção e encerramento verificados',
+  });
+  assert.equal(confirmedContinuation.statusCode, 200, confirmedContinuation.payload);
+  assert.equal((await get(exceptionPath, rolloutPlanner)).effectiveDecision.decision, 'CONTINUE');
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -1408,6 +1427,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     version: servicePolicy.json().policy.version, targetMinutes: 240, reason: 'Nova meta para chamados futuros',
   });
   assert.equal(revisedServicePolicy.statusCode, 201, revisedServicePolicy.payload);
+  const slaQueuePath = `${ticketsUrl}/sla-queue?bucket=DUE_SOON&soonMinutes=1440`;
+  const slaQueue = await get(slaQueuePath, crmAgent);
+  const queuedTicket = slaQueue.tickets.find(item => item.id === ticket.id);
+  assert.equal(queuedTicket.slaBucket, 'DUE_SOON');
+  assert.equal(queuedTicket.serviceLevel.dueAt, frozenDueAt);
+  assert.equal((await app.inject({ url: slaQueuePath, headers: { cookie: requester } })).statusCode, 403);
   const ticketPath = ticketsUrl + '/' + ticket.id;
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
@@ -1417,6 +1442,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ticket.status, 'CLOSED');
   assert.equal(ticket.serviceLevel.dueAt, frozenDueAt);
   assert.equal(ticket.serviceLevel.status, 'MET');
+  assert.ok(!(await get(slaQueuePath, crmAgent)).tickets.some(item => item.id === ticket.id));
   const detailedTicket = await get(ticketPath, crmManager);
   assert.equal(detailedTicket.ticket.salesOrderId, saleForLoad.id);
   assert.ok(detailedTicket.ticket.history.some(event => event.action === 'resolve'));
@@ -1667,4 +1693,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(issueRegistry, warehouse)).issues[0].status, 'APPROVED');
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
   assert.equal((await stock()).onHand, originBefore - 3);
+  const serialReturnsPath = `${serialPath}/${physicalSerial.json().serial.id}/returns`;
+  const serialReturnPayload = { issueId: physicalIssue.json().issue.id, evidenceReference: 'RET-SN-02', reason: 'Unidade devolvida e conferida' };
+  const requestedSerialReturn = await post(warehouse, serialReturnsPath, serialReturnPayload);
+  assert.equal(requestedSerialReturn.statusCode, 201, requestedSerialReturn.payload);
+  assert.equal((await stock()).onHand, originBefore - 3);
+  const serialReturnApproved = await post(controller, `${serialReturnsPath}/${requestedSerialReturn.json().return.id}/review`, {
+    decision: 'approve', reason: 'Recebimento comprovado e aprovado',
+  });
+  assert.equal(serialReturnApproved.statusCode, 200, serialReturnApproved.payload);
+  assert.equal((await get(serialReturnsPath, warehouse)).returns[0].status, 'APPROVED');
+  assert.equal((await stock()).onHand, originBefore - 2);
+  assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
 });

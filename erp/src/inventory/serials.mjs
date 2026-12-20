@@ -23,6 +23,15 @@ const issuesQuery = `SELECT request.id, request.serial_id AS "serialId", item.sk
   JOIN erp_stock_serial item ON (item.company_id, item.branch_id, item.id) = (request.company_id, request.branch_id, request.serial_id)
   LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
   WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3`;
+const returnsQuery = `SELECT request.id, request.serial_id AS "serialId", request.issue_id AS "issueId", item.sku, item.serial,
+    request.evidence_reference AS "evidenceReference", request.reason,
+    request.requested_by AS "requestedBy", request.requested_at AS "requestedAt",
+    COALESCE(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy",
+    review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
+  FROM erp_stock_serial_return request
+  JOIN erp_stock_serial item ON (item.company_id, item.branch_id, item.id) = (request.company_id, request.branch_id, request.serial_id)
+  LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id
+  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3`;
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -161,4 +170,60 @@ export async function reviewStockSerialIssue(client, actor, serialId, id, { deci
     (issue_id, company_id, branch_id, serial_id, requested_by, status, reason, reviewed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
   [id, ...params, serialId, issue.requestedBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', explanation, actor.id]);
   return getIssue(client, params, serialId, id);
+}
+
+export async function listStockSerialReturns(db, actor, serialId) {
+  const params = scope(actor);
+  await getSerial(db, params, serialId);
+  const { rows } = await db.query(`${returnsQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
+    [...params, serialId, pageSize + 1]);
+  return { returns: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+async function getReturn(db, params, serialId, id) {
+  const { rows: [record] } = await db.query(`${returnsQuery} AND request.id = $4`, [...params, serialId, id]);
+  if (!record) fail(404, 'Solicitação de retorno não encontrada para esta série.', 'STOCK_SERIAL_RETURN_NOT_FOUND');
+  return record;
+}
+
+export async function createStockSerialReturn(client, actor, serialId, { issueId, evidenceReference, reason } = {}) {
+  const params = scope(actor, ['warehouse']);
+  if (typeof issueId !== 'string' || !uuidPattern.test(issueId)) fail(400, 'Informe uma saída física válida.', 'INVALID_STOCK_SERIAL_RETURN_ISSUE');
+  const reference = requiredText(evidenceReference, 'a referência da conferência física', 160);
+  const explanation = requiredText(reason, 'a justificativa do retorno', 400);
+  await lockSerial(client, params, serialId);
+  const issue = await getIssue(client, params, serialId, issueId);
+  if (issue.status !== 'APPROVED') fail(409, 'A devolução exige uma saída física aprovada.', 'STOCK_SERIAL_RETURN_ISSUE_NOT_APPROVED');
+
+  const { rowCount } = await client.query(`SELECT request.id FROM erp_stock_serial_return request
+    LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id
+    WHERE request.issue_id = $1 AND (review.return_id IS NULL OR review.status = 'APPROVED') LIMIT 1`, [issueId]);
+  if (rowCount) fail(409, 'Já existe retorno pendente ou aprovado para esta saída.', 'STOCK_SERIAL_RETURN_EXISTS');
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_stock_serial_return
+    (id, company_id, branch_id, serial_id, issue_id, evidence_reference, reason, requested_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+  [id, ...params, serialId, issueId, reference, explanation, actor.id]);
+  return getReturn(client, params, serialId, id);
+}
+
+export async function reviewStockSerialReturn(client, actor, serialId, id, { decision, reason } = {}) {
+  const params = scope(actor, ['controller']);
+  if (typeof id !== 'string' || !uuidPattern.test(id) || !['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe a solicitação de retorno e a decisão.', 'INVALID_STOCK_SERIAL_RETURN_REVIEW');
+  }
+  const explanation = requiredText(reason, 'a justificativa da revisão', 400);
+  const serial = await lockSerial(client, params, serialId);
+  const record = await getReturn(client, params, serialId, id);
+  if (record.requestedBy === actor.id || serial.createdBy === actor.id) {
+    fail(403, 'O retorno exige revisão independente da solicitação e do cadastro.', 'STOCK_SERIAL_SEGREGATION_REQUIRED');
+  }
+  if (record.status !== 'PENDING') fail(409, 'O retorno já recebeu uma decisão.', 'STOCK_SERIAL_RETURN_ALREADY_REVIEWED');
+  const approved = decision === 'approve';
+  if (approved) {
+    await moveStock(client, actor, 'stock_serial_return', id, new Map([[serial.sku, { onHand: 1, reserved: 0 }]]));
+  }
+  await client.query(`INSERT INTO erp_stock_serial_return_review
+    (return_id, issue_id, requested_by, status, reason, reviewed_by) VALUES ($1,$2,$3,$4,$5,$6)`,
+  [id, record.issueId, record.requestedBy, approved ? 'APPROVED' : 'REJECTED', explanation, actor.id]);
+  return getReturn(client, params, serialId, id);
 }

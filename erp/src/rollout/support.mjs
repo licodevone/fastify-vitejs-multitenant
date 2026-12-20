@@ -46,7 +46,7 @@ function requiredText(value, field, max) {
 async function authorizedCutover(db, params) {
   const { rows: [wave] } = await db.query(`SELECT cutover.id AS "cutoverId" FROM erp_rollout_wave wave
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
-    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3`, params);
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3 FOR UPDATE OF wave`, params);
   if (!wave) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!wave.cutoverId) fail(409, 'Registre a autorização de corte antes de abrir ocorrências.', 'ROLLOUT_SUPPORT_CUTOVER_REQUIRED');
   return wave.cutoverId;

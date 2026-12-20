@@ -9,11 +9,12 @@ import { authorizeParallelCutover, createParallelObservation, getParallelRun, re
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
+import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { fail } from './errors.mjs';
-import { idempotentMutation } from './store.mjs';
+import { idempotentMutation, transaction } from './store.mjs';
 
 function privacyPayload(input, fields) {
   if (Object.keys(input).some(key => !fields.includes(key))) {
@@ -239,6 +240,27 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const issue = await mutate(request, actor, { module: 'rollout-support', id, issueId, payload },
       client => actOnRolloutSupportIssue(client, actor, id, issueId, payload));
     return { issue };
+  });
+  const rolloutExceptionPath = '/api/rollout/waves/:id/exceptions';
+  app.get(rolloutExceptionPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listRolloutExceptions(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.post(rolloutExceptionPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const exception = await mutate(request, actor, { module: 'rollout-exception', action: 'create', id, payload },
+      client => createRolloutException(client, actor, id, payload));
+    return reply.code(201).send({ exception });
+  });
+  app.post(`${rolloutExceptionPath}/:exceptionId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, exceptionId } = request.params;
+    const payload = bodyObject(request);
+    const exception = await mutate(request, actor, { module: 'rollout-exception', action: 'review', id, exceptionId, payload },
+      client => reviewRolloutException(client, actor, id, exceptionId, payload));
+    return { exception };
   });
   app.post('/api/rollout/waves', async (request, reply) => {
     const actor = requireActor(request);

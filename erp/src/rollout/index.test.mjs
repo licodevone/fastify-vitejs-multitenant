@@ -9,6 +9,7 @@ import { authorizeParallelCutover, createParallelObservation, getParallelRun, re
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
+import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -23,7 +24,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql',
-    './072-rollout-support.sql']) {
+    './072-rollout-support.sql', './092-rollout-exceptions.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -253,6 +254,48 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
       await assert.rejects(db.query('DELETE FROM erp_rollout_support_issue WHERE id = $1', [issue.id]), { code: 'P0001' });
       await assert.rejects(db.query('UPDATE erp_rollout_support_issue_event SET reason = $2 WHERE issue_id = $1', [issue.id, 'Direto']), { code: 'P0001' });
+    });
+    await parallelTest.test('confirma interrupção e exige encerramento das ocorrências graves para retomar', async () => {
+      const lowerRisk = await recordIssue({ reference: 'BAIXA', severity: 'LOW' });
+      const severe = await recordIssue({ reference: 'GRAVE', severity: 'HIGH' });
+      const propose = (decision, issueId = severe.id, actor = planner) => transaction(db, client =>
+        createRolloutException(client, actor, id, { decision, issueId, evidenceReference: 'REG-2027', reason: 'Operação acompanhada' }));
+      const review = (record, decision = 'confirm', actor = approver) => transaction(db, client =>
+        reviewRolloutException(client, actor, id, record.id, { decision, reason: 'Conferência independente' }));
+      async function close(issue) {
+        await issueAction(issue.id, 'start');
+        await issueAction(issue.id, 'resolve', { evidenceReference: 'CORRECAO' });
+        await issueAction(issue.id, 'close', {}, approver);
+      }
+
+      await assert.rejects(listRolloutExceptions(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(propose('INTERRUPT', severe.id, approver), { code: 'ROLLOUT_EXCEPTION_ACCESS_DENIED' });
+      await assert.rejects(propose('INTERRUPT', lowerRisk.id), { code: 'ROLLOUT_EXCEPTION_SEVERE_ISSUE_REQUIRED' });
+      await assert.rejects(propose('CONTINUE'), { code: 'ROLLOUT_EXCEPTION_INTERRUPT_REQUIRED' });
+      const race = await Promise.allSettled([propose('INTERRUPT'), propose('INTERRUPT')]);
+      const pending = race.find(result => result.status === 'fulfilled').value;
+      assert.equal(pending.status, 'PENDING');
+      assert.equal(race.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_EXCEPTION_REVIEW_PENDING');
+      await assert.rejects(review(pending, 'confirm', { ...approver, id: planner.id }), { code: 'ROLLOUT_EXCEPTION_SEGREGATION_REQUIRED' });
+      const reviews = await Promise.allSettled([review(pending), review(pending)]);
+      assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'CONFIRMED');
+      assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_EXCEPTION_ALREADY_REVIEWED');
+      await assert.rejects(propose('CONTINUE'), { code: 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES' });
+      await close(severe);
+      const firstContinuation = await propose('CONTINUE');
+      const discovered = await recordIssue({ reference: 'NOVA-CRITICA', severity: 'CRITICAL' });
+      await assert.rejects(review(firstContinuation), { code: 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES' });
+      assert.equal((await review(firstContinuation, 'return')).status, 'RETURNED');
+      assert.equal((await listRolloutExceptions(db, planner, id)).effectiveDecision?.id, pending.id);
+      await close(discovered);
+      const continuation = await propose('CONTINUE');
+      assert.equal((await review(continuation)).status, 'CONFIRMED');
+      const records = await listRolloutExceptions(db, approver, id);
+      assert.equal(records.effectiveDecision?.decision, 'CONTINUE');
+      assert.deepEqual(records.exceptions.map(record => [record.revision, record.status]), [[3, 'CONFIRMED'], [2, 'RETURNED'], [1, 'CONFIRMED']]);
+      assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
+      await assert.rejects(db.query('DELETE FROM erp_rollout_exception WHERE id = $1', [pending.id]), { code: 'P0001' });
+      await assert.rejects(db.query('DELETE FROM erp_rollout_exception_review WHERE exception_id = $1', [pending.id]), { code: 'P0001' });
     });
   });
 });

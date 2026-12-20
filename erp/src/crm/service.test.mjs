@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceTickets } from './service.mjs';
+import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -17,6 +17,9 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(listServiceTickets(noDatabase, agent, { status: 'INVALIDO' }), { code: 'CRM_SERVICE_INVALID_STATUS' });
   await assert.rejects(listEligibleServiceSales(noDatabase, agent, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(actOnServiceTicket(noDatabase, agent, randomUUID(), 'start', { version: 0 }), { code: 'CRM_SERVICE_INVALID_INPUT' });
+  await assert.rejects(listServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
+  await assert.rejects(listServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
+  await assert.rejects(listServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
 });
 
 test('atendimento exige cliente ativo, isola filial e registra uma decisão concorrente', { skip: !testUrl }, async t => {
@@ -122,7 +125,21 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
         statement_timestamp() - interval '1 hour', $3, 1, 10, statement_timestamp() - interval '50 minutes')`,
     [lateId, partnerId, first.id]);
     assert.equal((await getServiceTicket(db, manager, lateId)).serviceLevel.status, 'OVERDUE');
+    const activeQueue = await listServiceSlaQueue(db, agent, { soonMinutes: '15' });
+    assert.equal(activeQueue.dueSoonThrough - activeQueue.asOf, 15 * 60000);
+    assert.deepEqual(activeQueue.counts, { OVERDUE: 1, DUE_SOON: 1, ON_TRACK: 1, NO_SLA: 2, RESOLVED_LATE: 0 });
+    assert.deepEqual(activeQueue.tickets.slice(0, 3).map(row => [row.id, row.slaBucket]),
+      [[lateId, 'OVERDUE'], [firstTicket.id, 'DUE_SOON'], [secondTicket.id, 'ON_TRACK']]);
+    assert.equal(activeQueue.tickets[1].serviceLevel.dueAt, firstTicket.serviceLevel.dueAt);
     await change(lateId, agent, 'start', 1);
     assert.equal((await change(lateId, agent, 'resolve', 2)).serviceLevel.status, 'MISSED');
+    await change(lateId, manager, 'close', 3);
+    const closedLate = await listServiceSlaQueue(db, manager, { bucket: 'RESOLVED_LATE', soonMinutes: 15 });
+    assert.deepEqual(closedLate.counts, { ...activeQueue.counts, OVERDUE: 0, RESOLVED_LATE: 1 });
+    assert.deepEqual(closedLate.tickets.map(row => [row.id, row.status, row.slaBucket]), [[lateId, 'CLOSED', 'RESOLVED_LATE']]);
+    assert.deepEqual((await listServiceSlaQueue(db, { ...manager, branchId: 'other' })).tickets, []);
+    assert.deepEqual((await listServiceSlaQueue(db, { ...manager, companyId: 'external' })).tickets, []);
+    await change(lateId, manager, 'reopen', 4);
+    assert.equal((await listServiceSlaQueue(db, manager, { bucket: 'OVERDUE' })).tickets[0].id, lateId);
   });
 });

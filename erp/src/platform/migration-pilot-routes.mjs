@@ -3,12 +3,13 @@ import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources,
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
-import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceTickets } from '../crm/service.mjs';
+import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
-import { createStockSerialIssue, listStockSerialIssues, listStockSerials, registerStockSerial, retireStockSerial, reviewStockSerialIssue } from '../inventory/serials.mjs';
+import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+  registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
@@ -167,6 +168,24 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const issue = await mutate(request, actor, { module: 'stock-serial-issue', action: 'review', id, issueId, payload },
       client => reviewStockSerialIssue(client, actor, id, issueId, payload));
     return { issue };
+  });
+  const serialReturnPath = `${stockSerialPath}/:id/returns`;
+  app.get(serialReturnPath, async request => listStockSerialReturns(pool, requireActor(request), request.params.id));
+  app.post(serialReturnPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'stock-serial-return', action: 'create', id, payload },
+      client => createStockSerialReturn(client, actor, id, payload));
+    return reply.code(201).send({ return: record });
+  });
+  app.post(`${serialReturnPath}/:returnId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, returnId } = request.params;
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'stock-serial-return', action: 'review', id, returnId, payload },
+      client => reviewStockSerialReturn(client, actor, id, returnId, payload));
+    return { return: record };
   });
   app.post(stockTransferPath, async (request, reply) => {
     const actor = requireActor(request);
@@ -419,6 +438,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/service-tickets/eligible-sales', async request => listEligibleServiceSales(
     pool, requireActor(request), request.query.partnerId,
   ));
+  app.get('/api/crm/service-tickets/sla-queue', async request => listServiceSlaQueue(pool, requireActor(request), request.query));
   app.get('/api/crm/service-tickets/:id', async request => ({
     ticket: await getServiceTicket(pool, requireActor(request), request.params.id),
   }));

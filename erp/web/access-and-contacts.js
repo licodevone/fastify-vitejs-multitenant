@@ -184,7 +184,7 @@ export function renderQuotationsForSale({ quotations, truncated }, { element, bu
   return details;
 }
 
-export function renderServiceTickets(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate, purchaseNumber }) {
+export function renderServiceTickets(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber }) {
   const base = "/api/crm/service-tickets";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -198,7 +198,7 @@ export function renderServiceTickets(registry, { actor, api, element, button, ma
   const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
   const deadlineLabels = { ON_TRACK: "No prazo", OVERDUE: "Em atraso", MET: "Resolvido no prazo", MISSED: "Resolvido fora do prazo" };
   const actionLabels = { create: "Abertura", start: "Iniciar atendimento", resolve: "Registrar resolução", close: "Encerrar", reopen: "Reabrir" };
-  const rows = registry.tickets.map(ticket => {
+  function ticketRow(ticket) {
     const path = `${base}/${encodeURIComponent(ticket.id)}`;
     const detail = element("details");
     const history = element("div");
@@ -226,11 +226,44 @@ export function renderServiceTickets(registry, { actor, api, element, button, ma
     const level = ticket.serviceLevel;
     return [ticket.subject, ticket.partnerName, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status],
       level ? `${activityDate(level.dueAt)} · ${deadlineLabels[level.status]}` : "—", detail, actions];
-  });
-  section.append(header, rows.length ? makeTable(["Assunto", "Cliente", "Venda", "Situação", "Prazo de resolução", "Detalhes", "Ações"], rows)
+  }
+  const columns = ["Assunto", "Cliente", "Venda", "Situação", "Prazo de resolução", "Detalhes", "Ações"];
+  const rows = registry.tickets.map(ticketRow);
+  section.append(header, renderSlaQueue(), rows.length ? makeTable(columns, rows)
     : element("p", "Nenhum chamado nesta filial."));
   if (registry.truncated) section.append(element("p", "Exibindo os chamados mais recentes."));
   return section;
+
+  function renderSlaQueue() {
+    const queue = element("details", undefined, "accounting-section");
+    const filters = element("form", undefined, "filter");
+    const result = element("div");
+    const submit = element("button", "Consultar fila", "secondary");
+    submit.type = "submit";
+    result.setAttribute("aria-live", "polite");
+    const buckets = { OVERDUE: "Em atraso", DUE_SOON: "Próximos do vencimento", ON_TRACK: "No prazo", NO_SLA: "Sem meta", RESOLVED_LATE: "Resolvidos após o prazo" };
+    filters.append(field("bucket", "Faixa de prazo", { choices: [["ALL", "Todas"], ...Object.entries(buckets)] }),
+      field("soonMinutes", "Antecedência em minutos", { type: "number", min: 1, max: 10080, value: 1440 }), submit);
+    queue.append(element("summary", "Fila por prazo de atendimento"), filters, result);
+    async function load() {
+      if (submit.disabled) return;
+      submit.disabled = true;
+      result.textContent = "Consultando prazos de atendimento…";
+      try {
+        const { asOf, dueSoonThrough, counts, tickets, truncated } = await api(`${base}/sla-queue?${new URLSearchParams(new FormData(filters))}`);
+        result.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · próximos vencimentos até ${activityDate(dueSoonThrough)}`),
+          makeTable(Object.values(buckets), [Object.keys(buckets).map(key => counts[key])]),
+          tickets.length ? makeTable(["Faixa", ...columns], tickets.map(ticket => [buckets[ticket.slaBucket], ...ticketRow(ticket)]))
+            : element("p", "Nenhum chamado no recorte selecionado."));
+        if (truncated) result.append(element("p", "Exibindo os primeiros chamados do recorte ordenado por prazo."));
+        queue.dataset.loaded = "true";
+      } catch (error) { result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    }
+    filters.addEventListener("submit", event => { event.preventDefault(); void load(); });
+    queue.addEventListener("toggle", () => { if (queue.open && !queue.dataset.loaded) void load(); });
+    return queue;
+  }
 }
 
 export function renderServiceLevelPolicies({ policies, truncated }, { actor, element, button, makeTable, openOperationalForm, activityDate }) {

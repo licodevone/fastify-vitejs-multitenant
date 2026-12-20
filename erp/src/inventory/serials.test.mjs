@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createStockSerialIssue, listStockSerialIssues, listStockSerials, registerStockSerial, retireStockSerial, reviewStockSerialIssue } from './serials.mjs';
+import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+  registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from './serials.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -19,7 +20,7 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql',
-    './087-stock-serial-registry.sql', './089-stock-serial-issues.sql']) {
+    './087-stock-serial-registry.sql', './089-stock-serial-issues.sql', './091-stock-serial-returns.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Outra empresa');
@@ -67,7 +68,7 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
   assert.equal((await db.query('SELECT on_hand::text AS quantity FROM erp_stock_position')).rows[0].quantity, '7');
   assert.equal((await db.query('SELECT * FROM erp_stock_movement')).rowCount, 0);
 
-  await t.test('saída precisa de conferência e aprova uma única baixa física com saldo disponível', async () => {
+  await t.test('saída precisa de conferência e aprova uma única baixa física com saldo disponível', async issueTest => {
     const active = await register(warehouse, { serial: 'SN-002' });
     const request = actor => transaction(db, client => createStockSerialIssue(client, actor, active.id, evidence));
     const review = (actor, id, decision = 'approve') => transaction(db, client => reviewStockSerialIssue(client, actor, active.id, id,
@@ -102,5 +103,37 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     await assert.rejects(request(warehouse), { code: 'STOCK_SERIAL_ALREADY_RETIRED' });
     await assert.rejects(db.query('DELETE FROM erp_stock_serial_issue_review'), { code: 'P8701' });
     await assert.rejects(db.query('DELETE FROM erp_stock_serial_issue'), { code: 'P8701' });
+
+    await issueTest.test('retorno confere a saída original e repõe uma única unidade sem reabrir a série', async () => {
+      const returnRequest = (actor, issueId = issue.id) => transaction(db, client => createStockSerialReturn(client, actor, active.id,
+        { ...evidence, issueId }));
+      const returnReview = (actor, id, decision = 'approve') => transaction(db, client => reviewStockSerialReturn(client, actor, active.id, id,
+        { decision, reason: 'Conferência independente do retorno físico' }));
+      await assert.rejects(returnRequest(controller), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
+      await assert.rejects(returnRequest(target), { code: 'STOCK_SERIAL_NOT_FOUND' });
+      await assert.rejects(returnRequest(warehouse, first.id), { code: 'STOCK_SERIAL_RETURN_ISSUE_NOT_APPROVED' });
+      await assert.rejects(transaction(db, client => createStockSerialReturn(client, warehouse, record.id, { ...evidence, issueId: issue.id })),
+        { code: 'STOCK_SERIAL_ISSUE_NOT_FOUND' });
+      const firstReturn = await returnRequest(warehouse);
+      assert.equal((await returnReview(controller, firstReturn.id, 'reject')).status, 'REJECTED');
+      const results = await Promise.allSettled([returnRequest(warehouse), returnRequest(warehouse)]);
+      const physicalReturn = results.find(result => result.status === 'fulfilled').value;
+      assert.equal(results.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_RETURN_EXISTS');
+      assert.equal(physicalReturn.issueId, issue.id);
+      assert.equal(physicalReturn.status, 'PENDING');
+      assert.equal((await db.query('SELECT on_hand::text AS quantity FROM erp_stock_position')).rows[0].quantity, '6');
+      await assert.rejects(returnReview({ ...controller, id: warehouse.id }, physicalReturn.id), { code: 'STOCK_SERIAL_SEGREGATION_REQUIRED' });
+      const decisions = await Promise.allSettled([returnReview(controller, physicalReturn.id), returnReview(controller, physicalReturn.id)]);
+      assert.equal(decisions.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+      assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_RETURN_ALREADY_REVIEWED');
+      assert.equal((await db.query('SELECT on_hand::text AS quantity FROM erp_stock_position')).rows[0].quantity, '7');
+      assert.deepEqual((await db.query(`SELECT source_id AS id, on_hand_delta::text AS delta
+        FROM erp_stock_movement WHERE source_type = 'stock_serial_return'`)).rows, [{ id: physicalReturn.id, delta: '1' }]);
+      assert.equal((await listStockSerialReturns(db, controller, active.id)).returns.length, 2);
+      assert.equal((await listStockSerials(db, controller, { serial: 'SN-002' })).serials[0].status, 'RETIRED');
+      await assert.rejects(returnRequest(warehouse), { code: 'STOCK_SERIAL_RETURN_EXISTS' });
+      await assert.rejects(db.query('DELETE FROM erp_stock_serial_return_review'), { code: 'P8701' });
+      await assert.rejects(db.query('DELETE FROM erp_stock_serial_return'), { code: 'P8701' });
+    });
   });
 });

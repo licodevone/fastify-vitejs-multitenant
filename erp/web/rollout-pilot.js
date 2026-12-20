@@ -220,7 +220,8 @@ async function renderRolloutSupport(wavePath, { actor, api, element, button, mak
     { name: 'summary', label: 'Descrição da ocorrência', options: { multiline: true, maxLength: 400 } },
   ])));
   try {
-    const { issues, truncated } = await api(path);
+    const exceptionPath = `${wavePath}/exceptions`;
+    const [{ issues, truncated }, decisionData] = await Promise.all([api(path), api(exceptionPath)]);
     const rows = issues.map(issue => {
       const controls = element('div', undefined, 'filter');
       const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
@@ -241,7 +242,44 @@ async function renderRolloutSupport(wavePath, { actor, api, element, button, mak
     section.append(rows.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], rows)
       : element('p', 'Nenhuma ocorrência registrada.'));
     if (truncated) section.append(element('p', 'Exibindo as ocorrências mais recentes.'));
+    section.append(renderRolloutExceptions(exceptionPath, issues, decisionData, { actor, element, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
+  return section;
+}
+
+function renderRolloutExceptions(path, issues, { exceptions, effectiveDecision, truncated }, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+  const section = element('section', undefined, 'accounting-section');
+  const decisions = { INTERRUPT: 'Interromper', CONTINUE: 'Continuar' };
+  const statuses = { PENDING: 'Em revisão', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
+  section.append(element('h4', 'Decisões de interrupção e continuidade'));
+  if (effectiveDecision) section.append(element('p', `Decisão vigente · ${decisions[effectiveDecision.decision]} · ${effectiveDecision.issueReference}`));
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  if (actor.role === 'rollout_planner' && !exceptions.some(record => record.status === 'PENDING')) {
+    const severe = issues.filter(issue => ['HIGH', 'CRITICAL'].includes(issue.severity) && issue.status !== 'CLOSED');
+    const evidence = { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } };
+    if (effectiveDecision?.decision === 'INTERRUPT') {
+      if (severe.length) section.append(element('p', 'Encerre as ocorrências graves e críticas para propor a retomada.'));
+      else section.append(button('Propor continuidade', () => openOperationalForm('Propor continuidade', path, [evidence, reason],
+        'O registro exige que as ocorrências graves e críticas tenham sido encerradas.', { decision: 'CONTINUE', issueId: effectiveDecision.issueId },
+      )));
+    }
+    else if (severe.length) section.append(button('Propor interrupção', () => openOperationalForm('Propor interrupção', path, [
+      { name: 'issueId', label: 'Ocorrência grave ou crítica', options: { choices: severe.map(issue => [issue.id, `${issue.reference} · ${issue.summary}`]) } },
+      evidence, reason,
+    ], '', { decision: 'INTERRUPT' })));
+  }
+  const rows = exceptions.map(record => {
+    const controls = element('div', undefined, 'filter');
+    if (record.status === 'PENDING' && actor.role === 'rollout_approver' && record.createdBy !== actor.id) {
+      for (const [decision, label] of [['confirm', 'Confirmar decisão'], ['return', 'Devolver para revisão']]) controls.append(button(label,
+        () => openOperationalForm(label, `${path}/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
+    }
+    return [decisions[record.decision], record.issueReference, record.evidenceReference, activityDate(record.createdAt), statuses[record.status],
+      record.reason, record.reviewReason ?? '—', controls];
+  });
+  section.append(rows.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], rows)
+    : element('p', 'Nenhuma decisão registrada.'));
+  if (truncated) section.append(element('p', 'Exibindo as decisões mais recentes.'));
   return section;
 }
 

@@ -77,7 +77,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
         opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais",
-        stock_serial_issue: "Saída por número de série",
+        stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_order_close: "Encerramento da manutenção" };
       const rows = registry.movements.map(movement => [
@@ -713,16 +713,17 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
   function renderIssueHistory(row) {
     const serialPath = `${path}/${encodeURIComponent(row.id)}`;
     const issuePath = `${serialPath}/issues`;
+    const returnPath = `${serialPath}/returns`;
     const panel = element("details");
     const body = element("div");
     body.setAttribute("aria-live", "polite");
-    panel.append(element("summary", "Saída física e encerramento"), body);
+    panel.append(element("summary", "Saída, retorno e encerramento"), body);
     panel.addEventListener("toggle", async () => {
       if (!panel.open || panel.dataset.loaded || panel.dataset.loading) return;
       panel.dataset.loading = "true";
       body.textContent = "Consultando saídas…";
       try {
-        const { issues, truncated } = await api(issuePath);
+        const [{ issues, truncated }, returnRegistry] = await Promise.all([api(issuePath), api(returnPath)]);
         const status = { PENDING: "Em revisão", APPROVED: "Saída registrada", REJECTED: "Rejeitada" };
         body.replaceChildren();
         if (row.status === "REGISTERED" && !issues.some(issue => issue.status === "PENDING")) {
@@ -743,6 +744,26 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
         body.append(rows.length ? makeTable(["Data", "Evidência física", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma saída física solicitada."));
         if (truncated) body.append(element("p", "Exibindo as solicitações mais recentes."));
+        const issued = issues.find(issue => issue.status === "APPROVED");
+        if (issued || returnRegistry.returns.length) {
+          body.append(element("h4", "Retorno da unidade"));
+          if (actor.role === "warehouse" && issued && !returnRegistry.returns.some(record => record.status !== "REJECTED")) {
+            body.append(button("Solicitar retorno ao estoque", () => openOperationalForm("Solicitar retorno ao estoque", returnPath, [proof, reason],
+              `Confirme o recebimento físico de uma unidade da série ${row.serial}.`, { issueId: issued.id })));
+          }
+          const statuses = { PENDING: "Em revisão", APPROVED: "Retorno registrado", REJECTED: "Rejeitado" };
+          const returns = returnRegistry.returns.map(record => {
+            const actions = element("div", undefined, "filter");
+            if (actor.role === "controller" && record.status === "PENDING" && record.requestedBy !== actor.id) {
+              for (const [decision, label] of [["approve", "Aprovar retorno"], ["reject", "Rejeitar retorno"]]) actions.append(button(label,
+                () => openOperationalForm(label, `${returnPath}/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));
+            }
+            return [activityDate(record.requestedAt), record.evidenceReference, statuses[record.status], record.reviewReason ?? record.reason, actions];
+          });
+          body.append(returns.length ? makeTable(["Data", "Evidência física", "Situação", "Justificativa", "Ações"], returns)
+            : element("p", "Nenhum retorno solicitado para esta saída."));
+          if (returnRegistry.truncated) body.append(element("p", "Exibindo os retornos mais recentes."));
+        }
         panel.dataset.loaded = "true";
       } catch (error) { body.textContent = error.message; }
       finally { delete panel.dataset.loading; }

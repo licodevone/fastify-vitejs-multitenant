@@ -61,6 +61,49 @@ export async function listServiceTickets(db, actor, { status, partnerId } = {}) 
   return { tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+const slaBuckets = ['OVERDUE', 'DUE_SOON', 'ON_TRACK', 'NO_SLA', 'RESOLVED_LATE'];
+
+export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes = 1440 } = {}) {
+  authorize(actor);
+  if (bucket !== 'ALL' && !slaBuckets.includes(bucket)) {
+    fail(400, 'Informe uma faixa de prazo válida para a fila.', 'CRM_SERVICE_INVALID_SLA_BUCKET');
+  }
+  if (typeof soonMinutes === 'string' && /^[1-9]\d{0,4}$/.test(soonMinutes)) soonMinutes = Number(soonMinutes);
+  if (!Number.isInteger(soonMinutes) || soonMinutes < 1 || soonMinutes > 10080) {
+    fail(400, 'Informe um horizonte de 1 a 10.080 minutos.', 'CRM_SERVICE_INVALID_SLA_HORIZON');
+  }
+  const { rows: [queue] } = await db.query(`WITH checkpoint AS (
+      SELECT statement_timestamp() AS observed, statement_timestamp() + make_interval(mins => $3::integer) AS horizon
+    ), classified AS (
+      SELECT ticket.*, CASE
+        WHEN status IN ('RESOLVED', 'CLOSED') THEN CASE WHEN resolved_at > due_at THEN 'RESOLVED_LATE' END
+        WHEN due_at IS NULL THEN 'NO_SLA'
+        WHEN due_at < observed THEN 'OVERDUE'
+        WHEN due_at <= horizon THEN 'DUE_SOON'
+        ELSE 'ON_TRACK'
+      END AS bucket
+      FROM erp_crm_service_ticket ticket CROSS JOIN checkpoint
+      WHERE company_id = $1 AND branch_id = $2
+    ), counted AS (
+      SELECT bucket, count(*) AS total FROM classified WHERE bucket IS NOT NULL GROUP BY bucket
+    ), page AS (
+      SELECT ${fields}, bucket AS "slaBucket", row_number() OVER (
+        ORDER BY CASE bucket WHEN 'OVERDUE' THEN 1 WHEN 'DUE_SOON' THEN 2 WHEN 'ON_TRACK' THEN 3 WHEN 'NO_SLA' THEN 4 ELSE 5 END,
+          CASE WHEN bucket <> 'RESOLVED_LATE' THEN due_at END ASC NULLS LAST,
+          CASE WHEN bucket = 'RESOLVED_LATE' THEN resolved_at END DESC NULLS LAST, created_at, id
+      ) AS position
+      FROM classified WHERE bucket IS NOT NULL AND ($4 = 'ALL' OR bucket = $4)
+      ORDER BY position LIMIT $5
+    )
+    SELECT observed AS "asOf", horizon AS "dueSoonThrough",
+      (SELECT COALESCE(jsonb_object_agg(bucket, total), '{}'::jsonb) FROM counted) AS counts,
+      (SELECT COALESCE(jsonb_agg(to_jsonb(page) - 'position' ORDER BY position), '[]'::jsonb) FROM page) AS tickets
+    FROM checkpoint`, [...scope(actor), soonMinutes, bucket, pageSize + 1]);
+  return { asOf: queue.asOf, dueSoonThrough: queue.dueSoonThrough, soonMinutes,
+    counts: Object.fromEntries(slaBuckets.map(key => [key, queue.counts[key] ?? 0])),
+    tickets: queue.tickets.slice(0, pageSize), truncated: queue.tickets.length > pageSize };
+}
+
 export async function getServiceTicket(db, actor, id) {
   authorize(actor);
   const { rows: [ticket] } = await db.query(`SELECT ${fields},

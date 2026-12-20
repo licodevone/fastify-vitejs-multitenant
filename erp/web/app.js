@@ -1082,7 +1082,7 @@ function renderCrm(container) {
     : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
     }), renderServiceLevelPolicies(state.serviceLevels, {
       actor: state.actor, element, button, makeTable, openOperationalForm, activityDate,
     }), renderCommercialContacts(state.commercialContacts, {
