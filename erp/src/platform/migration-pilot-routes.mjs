@@ -7,6 +7,8 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { listStockSerials, registerStockSerial, retireStockSerial } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
@@ -114,6 +116,40 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const stockTransferPath = '/api/stock/transfers';
   app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
+  const custodyReleasePath = '/api/stock/transferred-lots/releases';
+  app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request)));
+  app.post(custodyReleasePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const release = await mutate(request, actor, { module: 'custody-release', action: 'create', payload },
+      client => createCustodyRelease(client, actor, payload));
+    return reply.code(201).send({ release });
+  });
+  app.post(`${custodyReleasePath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const release = await mutate(request, actor, { module: 'custody-release', action: 'review', id, payload },
+      client => reviewCustodyRelease(client, actor, id, payload));
+    return { release };
+  });
+  const stockSerialPath = '/api/stock/serials';
+  app.get(stockSerialPath, async request => listStockSerials(pool, requireActor(request), request.query));
+  app.post(stockSerialPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const serial = await mutate(request, actor, { module: 'stock-serial', action: 'register', payload },
+      client => registerStockSerial(client, actor, payload));
+    return reply.code(201).send({ serial });
+  });
+  app.post(`${stockSerialPath}/:id/retire`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const serial = await mutate(request, actor, { module: 'stock-serial', action: 'retire', id, payload },
+      client => retireStockSerial(client, actor, id, payload));
+    return { serial };
+  });
   app.post(stockTransferPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

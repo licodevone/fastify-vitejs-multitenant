@@ -1,4 +1,5 @@
 import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { createAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
@@ -105,6 +106,24 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request)) }));
   app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id) }));
   app.get('/api/assets/:id/schedule', async request => ({ schedule: await getAssetSchedule(pool, requireActor(request), request.params.id) }));
+  const assetAcquisitionPath = '/api/assets/:id/acquisition';
+  app.get(assetAcquisitionPath, async request => listAssetAcquisition(pool, requireActor(request), request.params.id));
+  app.post(assetAcquisitionPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const posting = await mutate(request, actor, { module: 'asset-acquisition', action: 'create', id, payload },
+      client => createAssetAcquisition(client, actor, id, payload));
+    return reply.code(201).send({ posting });
+  });
+  app.post(`${assetAcquisitionPath}/:postingId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, postingId } = request.params;
+    const payload = bodyObject(request);
+    const posting = await mutate(request, actor, { module: 'asset-acquisition', action: 'review', id, postingId, payload },
+      client => reviewAssetAcquisition(client, actor, id, postingId, payload));
+    return { posting };
+  });
   const depreciationPath = '/api/assets/:id/depreciation';
   app.get(depreciationPath, async request => listAssetDepreciation(pool, requireActor(request), request.params.id));
   app.post(depreciationPath, async (request, reply) => {

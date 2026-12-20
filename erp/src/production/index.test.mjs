@@ -6,6 +6,7 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
+import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
@@ -70,7 +71,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./075-production-lot-expiry.sql', import.meta.url), 'utf8'));
   await db.query('ALTER TABLE erp_sales_order ADD UNIQUE (company_id, branch_id, id)');
   await db.query(await readFile(new URL('../sales/083-dispatch-packing.sql', import.meta.url), 'utf8'));
-  for (const migration of ['073-stock-transfers.sql', '076-stock-transfer-receipts.sql', '082-transferred-lot-custody.sql']) {
+  for (const migration of ['073-stock-transfers.sql', '076-stock-transfer-receipts.sql', '082-transferred-lot-custody.sql', '085-transferred-lot-custody-release.sql']) {
     await db.query(await readFile(new URL(`../inventory/${migration}`, import.meta.url), 'utf8'));
   }
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
@@ -595,10 +596,64 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(received.status, 'RECEIVED');
     assert.deepEqual(received.receivedItems, [{ ...lot, quantity: 2 }]);
     assert.deepEqual((await listTransferredLotCustody(db, receiver)).lots,
-      [{ ...lot, originBranchId: origin.branchId, reportId: counted.reportId, quantity: '2', expiresOn: '2099-01-01' }]);
+      [{ ...lot, originBranchId: origin.branchId, reportId: counted.reportId, quantity: '2', expiresOn: '2099-01-01', qualityHeld: false }]);
     assert.deepEqual((await listTransferredLotCustody(db, origin)).lots, []);
     assert.equal((await listStock(db, receiver, { includeLotStock: true })).find(row => row.sku === lot.sku).lotTracked, 2);
     await assert.rejects(transaction(db, client => moveStock(client, receiver, 'fixture', randomUUID(),
       new Map([[lot.sku, { onHand: -1, reserved: 0 }]]))), { code: 'TRACKED_LOT_STOCK_CONFLICT' });
+    await assert.rejects(transaction(db, client => createCustodyRelease(client, receiver, {
+      reportId: counted.reportId, quantity: '1', evidenceReference: 'SEM-DISPENSA-FUTURA', reason,
+    })), { code: 'CUSTODY_RELEASE_RESTRICTED' });
+  });
+
+  await t.test('liberação de custódia não altera saldo físico e preserva cada comprovante de origem', async () => {
+    const origin = { ...planner, id: 'warehouse-origin', role: 'warehouse' };
+    const receiver = { ...origin, branchId: 'other', id: 'warehouse-destination' };
+    const controller = { ...origin, id: 'controller-origin', role: 'controller' };
+    const reviewer = { ...receiver, id: 'controller-destination', role: 'controller' };
+    const inspector = { ...origin, id: 'custody-inspector', role: 'quality_inspector' };
+    const quality = { ...origin, id: 'custody-quality', role: 'quality_manager' };
+    const lot = { sku: 'AA', lotCode: 'LOTE-CUSTODIA-REVISADA' };
+    const order = await open(2);
+    await act(manager, order.id, 'release');
+    await move('BB', 10);
+    await move('CC', 10);
+    await transaction(db, client => actOnProductionOrder(client, operator, order.id, 'complete', { ...lot, reason }));
+    const counted = await transaction(db, client => actOnProductionLotStock(client, controller, { ...lot, action: 'initialize', quantity: 2, reason }));
+    const transfer = await transaction(db, client => createStockTransfer(client, origin, {
+      destinationBranchId: receiver.branchId, reference: 'TRANSFERENCIA-REVISAO-CUSTODIA', reason, items: [{ ...lot, quantity: 2 }],
+    }));
+    await transaction(db, client => actOnStockTransfer(client, origin, transfer.id, { action: 'dispatch', reason }));
+    for (const receiptReference of ['CONFERENCIA-1', 'CONFERENCIA-2']) {
+      await transaction(db, client => actOnStockTransfer(client, receiver, transfer.id, {
+        action: 'receive', reason, receiptReference, items: [{ ...lot, quantity: 1 }],
+      }));
+    }
+    const requestInput = { reportId: counted.reportId, quantity: '2', evidenceReference: 'CONFERENCIA-SEM-VALIDADE', reason };
+    const create = actor => transaction(db, client => createCustodyRelease(client, actor, requestInput));
+    await assert.rejects(create(origin), { code: 'CUSTODY_LOT_NOT_FOUND' });
+    const requests = await Promise.allSettled([create(receiver), create(receiver)]);
+    assert.equal(requests.filter(record => record.status === 'fulfilled').length, 1);
+    assert.equal(requests.find(record => record.status === 'rejected').reason.code, 'CUSTODY_RELEASE_PENDING');
+    const record = requests.find(item => item.status === 'fulfilled').value;
+    assert.equal(record.status, 'PENDING');
+    const review = actor => transaction(db, client => reviewCustodyRelease(client, actor, record.id, { decision: 'approve', reason }));
+    await assert.rejects(review(controller), { code: 'CUSTODY_RELEASE_NOT_FOUND' });
+    await assert.rejects(review({ ...receiver, role: 'controller' }), { code: 'CUSTODY_RELEASE_SEGREGATION' });
+    const onHand = async () => (await listStock(db, receiver, { includeLotStock: true })).find(row => row.sku === lot.sku);
+    const before = await onHand();
+    const held = await transaction(db, client => actOnProductionLotQuality(client, inspector, { ...lot, action: 'hold', reason }));
+    assert.equal((await listTransferredLotCustody(db, receiver)).lots.find(row => row.reportId === counted.reportId).qualityHeld, true);
+    await assert.rejects(review(reviewer), { code: 'CUSTODY_RELEASE_RESTRICTED' });
+    await transaction(db, client => actOnProductionLotQuality(client, quality, { ...lot, action: 'release', holdId: held.lot.qualityHold.id, reason }));
+    const decisions = await Promise.allSettled([review(reviewer), review(reviewer)]);
+    assert.equal(decisions.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(item => item.status === 'rejected').reason.code, 'CUSTODY_RELEASE_ALREADY_REVIEWED');
+    assert.deepEqual(await onHand(), { ...before, lotTracked: before.lotTracked - 2 });
+    assert.ok(!(await listTransferredLotCustody(db, receiver)).lots.some(row => row.reportId === counted.reportId));
+    assert.equal((await listCustodyReleases(db, receiver)).releases[0].status, 'APPROVED');
+    const traces = await db.query('SELECT quantity::text FROM erp_transferred_lot_release_allocation WHERE release_id = $1', [record.id]);
+    assert.deepEqual(traces.rows, [{ quantity: '1' }, { quantity: '1' }]);
+    await assert.rejects(db.query('DELETE FROM erp_transferred_lot_release WHERE id = $1', [record.id]));
   });
 });

@@ -714,7 +714,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
   assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
   const localAccountingManager = await login('horizonte-sp-accounting_manager');
-  for (const [code, name, type] of [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET']]) {
+  const postingAccounts = [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET'],
+    ['1.46', 'Imobilizado', 'ASSET'], ['3.46', 'Capital integralizado', 'EQUITY']];
+  for (const [code, name, type] of postingAccounts) {
     const account = await post(localAccountingManager, accountsUrl, { code, name, type, postable: true, reason: 'Contas de depreciação do piloto' });
     assert.equal(account.statusCode, 201, account.payload);
   }
@@ -732,6 +734,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const depreciationLedger = await get(`/api/accounting/ledger?period=${depreciationMonth}`, controller);
   assert.equal(depreciationLedger.entries.find(row => row.module === 'depreciation').lines.find(line => line.account === '1.45').creditMinor, '3001');
   assert.equal((await get(`/api/accounting/reconciliation?period=${depreciationMonth}`, controller)).balanced, true);
+  const acquisitionPath = `${assetUrl}/acquisition`;
+  const requestedCapitalization = await post(assetManager, acquisitionPath, {
+    sourceType: 'CAPITAL_CONTRIBUTION', sourceReference: 'APORTE-PAT-019', debitAccount: '1.46', creditAccount: '3.46',
+    reason: 'Integralização documentada no piloto',
+  });
+  assert.equal(requestedCapitalization.statusCode, 201, requestedCapitalization.payload);
+  const approvedCapitalization = await post(localAccountingManager, `${acquisitionPath}/${requestedCapitalization.json().posting.id}/review`, {
+    decision: 'approve', reason: 'Documento de aporte conferido independentemente',
+  });
+  assert.equal(approvedCapitalization.statusCode, 200, approvedCapitalization.payload);
+  assert.equal(approvedCapitalization.json().posting.amountMinor, '10001');
+  const acquisitionMonth = approvedCapitalization.json().posting.acquisitionDate.slice(0, 7);
+  const acquisitionLedger = await get(`/api/accounting/ledger?period=${acquisitionMonth}`, controller);
+  assert.equal(acquisitionLedger.entries.find(row => row.module === 'asset_acquisition').lines.find(line => line.account === '1.46').debitMinor, '10001');
+  assert.equal((await get(`/api/accounting/reconciliation?period=${acquisitionMonth}`, controller)).balanced, true);
   const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
   const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
@@ -1541,8 +1558,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(trackedReceipt.statusCode, 200, trackedReceipt.payload);
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
-  assert.equal(custody.lots.find(row => row.lotCode === lotSelection.lotCode).quantity, '1');
+  const custodyLot = custody.lots.find(row => row.lotCode === lotSelection.lotCode);
+  assert.equal(custodyLot.quantity, '1');
   assert.equal((await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT').lotTracked, 1);
+  const custodyReleasePath = '/api/stock/transferred-lots/releases';
+  const custodyRequest = await post(receivingWarehouse, custodyReleasePath, {
+    reportId: custodyLot.reportId, quantity: '1', evidenceReference: 'CONF-GERAL-01', reason: 'Conferência para liberação física',
+  });
+  assert.equal(custodyRequest.statusCode, 201, custodyRequest.payload);
+  const custodyApproval = await post(remoteController, `${custodyReleasePath}/${custodyRequest.json().release.id}/review`, {
+    decision: 'approve', reason: 'Quantidade e ausência de validade conferidas',
+  });
+  assert.equal(custodyApproval.statusCode, 200, custodyApproval.payload);
+  assert.equal(custodyApproval.json().release.status, 'APPROVED');
+  assert.equal((await get('/api/stock/transferred-lots', receivingWarehouse)).lots.length, 0);
+  const releasedCustodyPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT');
+  assert.equal(releasedCustodyPosition.onHand, 1);
+  assert.equal(releasedCustodyPosition.lotTracked ?? 0, 0);
   const expiration = await post(controller, `${lotStockBase}/expiry`, {
     ...lotSelection, expiresOn: '2000-01-01', reason: 'Validade registrada conforme identificação física',
   });
@@ -1586,5 +1618,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
   const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
   assert.equal(addresses.assignments[0].revision, 1);
+  assert.equal((await stock()).onHand, originBefore - 2);
+  const serialPath = '/api/stock/serials';
+  const serialPayload = { sku: 'CAIXA', serial: 'SN-001', evidenceReference: 'CONTAGEM-SN-01', reason: 'Identificação conferida no armazém' };
+  const recognizedSerial = await post(warehouse, serialPath, serialPayload);
+  assert.equal(recognizedSerial.statusCode, 201, recognizedSerial.payload);
+  assert.equal(recognizedSerial.json().serial.status, 'REGISTERED');
+  assert.equal((await post(receivingWarehouse, serialPath, serialPayload)).statusCode, 409);
+  const serialRetirement = await post(controller, `${serialPath}/${recognizedSerial.json().serial.id}/retire`, {
+    evidenceReference: 'ENCERRA-SN-01', reason: 'Encerramento da identificação conferido',
+  });
+  assert.equal(serialRetirement.statusCode, 200, serialRetirement.payload);
+  assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-001`, warehouse)).serials[0].status, 'RETIRED');
   assert.equal((await stock()).onHand, originBefore - 2);
 });

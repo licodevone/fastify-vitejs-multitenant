@@ -48,6 +48,7 @@ test('conferência determinística do razão por filial detecta divergências e 
     await client.query(await readFile(new URL('../accounting/074-accounting-corrections.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/021-fixed-assets.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/084-asset-depreciation.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../assets/086-asset-acquisition.sql', import.meta.url), 'utf8'));
   });
 
   async function record(scope, currency, amount, occurredAt = '2026-05-01T01:00:00.000Z') {

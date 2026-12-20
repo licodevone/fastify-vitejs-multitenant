@@ -7,7 +7,7 @@ import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTr
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
-  renderStockLocations, renderStockTransfers } from './operations-worklists.js';
+  renderStockLocations, renderStockSerials, renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
@@ -488,6 +488,8 @@ function renderAlternate() {
     }), renderStockTransfers({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockLocations({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+    }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
     return;
@@ -1243,7 +1245,8 @@ function renderAccounting(container) {
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação" }[entry.module] ?? entry.module,
+      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação",
+        asset_acquisition: "Capitalização por aporte" }[entry.module] ?? entry.module,
         entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));

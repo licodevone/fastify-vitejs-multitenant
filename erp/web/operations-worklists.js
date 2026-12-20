@@ -435,6 +435,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
 
 export function renderStockTransfers({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = "/api/stock/transfers";
+  const releasePath = "/api/stock/transferred-lots/releases";
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -448,7 +449,9 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     details.dataset.loading = "true";
     output.textContent = "Consultando transferências…";
     try {
-      const [{ branches, transfers, truncated }, custody] = await Promise.all([api(path), api("/api/stock/transferred-lots")]);
+      const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
+        api(path), api("/api/stock/transferred-lots"), api(releasePath),
+      ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
         if (warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
@@ -471,11 +474,30 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
         : element("p", "Nenhuma transferência nesta filial."));
       if (truncated) output.append(element("p", "Exibindo as transferências mais recentes."));
       if (custody.lots.length) output.append(element("h4", "Lotes em custódia nesta filial"),
-        element("p", "As unidades em custódia ficam separadas do saldo disponível para vendas e outras baixas."),
-        makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade"], custody.lots.map(lot => [
-          lot.sku, lot.lotCode, lot.originBranchId, lot.quantity, lot.expiresOn ?? "—",
+        element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
+        makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], custody.lots.map(lot => [
+          lot.sku, lot.lotCode, lot.originBranchId, lot.quantity, lot.expiresOn ?? "—", lot.qualityHeld ? "Bloqueado" : "Sem bloqueio",
+          warehouse && !lot.expiresOn && !lot.qualityHeld && !releaseRegistry.releases.some(release => release.reportId === lot.reportId && release.status === "PENDING")
+            ? button("Solicitar liberação", () => openOperationalForm("Solicitar liberação para estoque genérico", releasePath, [
+              { name: "quantity", label: `Quantidade (até ${lot.quantity})`, options: { maxLength: 19, value: lot.quantity } },
+              { name: "evidenceReference", label: "Referência da conferência física", options: { maxLength: 160 } }, reason,
+            ], `Lote ${lot.lotCode} de ${lot.originBranchId}. A liberação exige revisão independente.`, { reportId: lot.reportId })) : "—",
         ])));
       if (custody.truncated) output.append(element("p", "Exibindo um recorte dos lotes em custódia."));
+      if (releaseRegistry.releases.length) {
+        const states = { PENDING: "Em revisão", APPROVED: "Liberada", REJECTED: "Rejeitada" };
+        output.append(element("h4", "Liberações de custódia"), makeTable(["SKU", "Lote", "Quantidade", "Conferência", "Data", "Situação", "Justificativa", "Ações"],
+          releaseRegistry.releases.map(release => {
+            const actions = element("div", undefined, "filter");
+            if (actor.role === "controller" && release.status === "PENDING" && release.createdBy !== actor.id) {
+              for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(label,
+                () => openOperationalForm(`${label} liberação`, `${releasePath}/${encodeURIComponent(release.id)}/review`, [reason], "", { decision })));
+            }
+            return [release.sku, release.lotCode, release.quantity, release.evidenceReference, activityDate(release.createdAt),
+              states[release.status] ?? release.status, release.reviewReason ?? release.reason, actions];
+          })));
+      }
+      if (releaseRegistry.truncated) output.append(element("p", "Exibindo as solicitações de liberação mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
@@ -649,6 +671,47 @@ export function renderStockLocations({ actor, api, element, field, button, makeT
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   });
+  return details;
+}
+
+export function renderStockSerials({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/stock/serials";
+  const details = element("details", undefined, "accounting-section");
+  const controls = element("div", undefined, "filter");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar números de série", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const proof = { name: "evidenceReference", label: "Referência da evidência física", options: { maxLength: 160 } };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  if (actor.role === "warehouse") controls.append(button("Registrar número de série", () => openOperationalForm("Registrar número de série", path, [
+    { name: "sku", label: "SKU", options: { maxLength: 80 } }, { name: "serial", label: "Número de série", options: { maxLength: 120 } }, proof, reason,
+  ], "O registro documenta a identificação física e sua evidência.")));
+  form.append(field("sku", "SKU", { optional: true, maxLength: 80 }), field("serial", "Número de série", { optional: true, maxLength: 120 }), submit);
+  details.append(element("summary", "Números de série conferidos"), controls, form, output);
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const params = new URLSearchParams();
+    for (const [name, value] of new FormData(form)) if (value.trim()) params.set(name, value.trim());
+    output.textContent = "Consultando números de série…";
+    try {
+      const { serials, truncated } = await api(params.size ? `${path}?${params}` : path);
+      const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", row.evidenceReference,
+        activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
+        actor.role === "controller" && row.status === "REGISTERED" && row.createdBy !== actor.id
+          ? button("Encerrar registro", () => openOperationalForm("Encerrar registro de série", `${path}/${encodeURIComponent(row.id)}/retire`, [proof, reason])) : "—",
+      ]);
+      output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
+        : element("p", "Nenhum número de série no recorte consultado."));
+      if (truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
   return details;
 }
 

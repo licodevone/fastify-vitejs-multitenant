@@ -143,12 +143,13 @@ async function dispatchLots(client, actor, id, items, reason) {
 
 export async function listTransferredLotCustody(db, actor) {
   const { rows } = await db.query(`SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
-      dispatch.report_id AS "reportId", sum(custody.quantity)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn"
-    FROM erp_transferred_lot_custody custody
+      dispatch.report_id AS "reportId", sum(custody.available)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn",
+      EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold quality WHERE quality.report_id = dispatch.report_id) AS "qualityHeld"
+    FROM erp_transferred_lot_custody_balance custody
     JOIN erp_transferred_lot_dispatch dispatch USING (transfer_id, sku, lot_code)
     JOIN erp_stock_transfer transfer ON transfer.id = custody.transfer_id
     LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = dispatch.report_id
-    WHERE custody.company_id = $1 AND custody.branch_id = $2
+    WHERE custody.company_id = $1 AND custody.branch_id = $2 AND custody.available > 0
     GROUP BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id, expiry.expires_on
     ORDER BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id LIMIT $3`,
   [...scope(actor, ['warehouse', 'controller']), pageSize + 1]);
