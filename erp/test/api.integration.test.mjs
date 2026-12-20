@@ -43,7 +43,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ['horizonte-sp-requester', 'horizonte-sp-approver', 'horizonte-sp-warehouse', 'horizonte-sp-accounts',
       'horizonte-sp-treasury', 'horizonte-sp-controller', 'horizonte-mg-requester', 'vertice-pr-requester'].map(login),
   );
-  const input = { supplier: 'Fornecedor Sintético', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
+  const input = { supplier: 'Fornecedor Sintético', deliveryDueDate: '2099-12-31', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const creationKey = randomUUID();
   const repeatedCreates = await Promise.all(Array.from({ length: 4 }, () =>
     expectPurchase(post(requester, '/api/purchases', input, creationKey), 201)));
@@ -72,6 +72,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     command(warehouse, 'receive', { receiptId, items: [{ sku: 'CAIXA', quantity: 20 }] })));
   assert.deepEqual(receiptAttempts.map(reply => reply.statusCode).sort(), [200, 409]);
   const receiptId = receiptAttempts.find(reply => reply.statusCode === 200).json().purchase.receipts[1].id;
+  const localDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const deliveryScope = new URLSearchParams({ from: localDay.format(new Date(Date.now() - 86400000)), to: localDay.format(new Date()) });
+  const supplierDeliveryPath = `/api/procurement/supplier-delivery?${deliveryScope}`;
+  await get(supplierDeliveryPath, requester, 403);
+  const { report: deliveryReport } = await get(supplierDeliveryPath, controller);
+  const completedDelivery = deliveryReport.orders.find(order => order.id === id);
+  assert.equal(completedDelivery.deliveryDueDate, input.deliveryDueDate);
+  assert.equal(completedDelivery.deliveryStatus, 'ON_TIME');
+  assert.deepEqual(completedDelivery.items[0], { sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '100' });
+  assert.ok(BigInt(completedDelivery.completeReceiptMinutes) >= BigInt(completedDelivery.firstReceiptMinutes));
 
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
@@ -583,6 +593,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedProjectCost.statusCode, 200, reviewedProjectCost.payload);
   assert.equal((await get(laborCostPath, controller)).costs[0].status, 'APPROVED');
+  const projectContractPath = `${projectUrl}/contract`;
+  const createdProjectContract = await post(projectManager, projectContractPath, {
+    reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
+  });
+  assert.equal(createdProjectContract.statusCode, 201, createdProjectContract.payload);
+  const projectMeasurementPath = `${projectContractPath}/measurements`;
+  const requestedMeasurement = await post(projectManager, projectMeasurementPath, {
+    milestoneId: milestone.json().milestone.id, reference: 'MED-PILOTO-01', measuredOn: '2026-12-20', amountMinor: '12500',
+    evidenceReference: 'ACEITE-PARCIAL-01', reason: 'Entrega parcial conferida',
+  });
+  assert.equal(requestedMeasurement.statusCode, 201, requestedMeasurement.payload);
+  const measuredDelivery = await post(controller, `${projectMeasurementPath}/${requestedMeasurement.json().measurement.id}/review`, {
+    decision: 'approve', reason: 'Marco e evidência verificados',
+  });
+  assert.equal(measuredDelivery.statusCode, 200, measuredDelivery.payload);
+  const projectContractRegistry = await get(projectContractPath, controller);
+  assert.equal(projectContractRegistry.contract.approvedMinor, '12500');
+  assert.equal(projectContractRegistry.contract.availableMinor, '7500');
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -1810,6 +1838,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]);
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
+  const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
+  const metricsHistory = await get(metricsHistoryPath, technicalActor);
+  assert.equal(metricsHistory.hours, 1);
+  assert.ok(Array.isArray(metricsHistory.buckets));
+  await get(metricsHistoryPath, requester, 403);
   await get('/api/purchases', technicalActor, 403);
   await get(operationalAlertsPath, requester, 403);
   const observedAlert = await post(technicalActor, operationalAlertsPath, {

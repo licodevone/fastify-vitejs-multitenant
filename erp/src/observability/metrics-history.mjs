@@ -1,0 +1,102 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const bucketMs = 5 * 60 * 1000;
+const flushMs = 15 * 1000;
+const cleanupMs = 60 * 60 * 1000;
+const cleanupLimit = 4096;
+const maxBufferedBuckets = 2048;
+const maxHours = 168;
+
+export function createOperationalMetricsHistory(pool, { now = Date.now } = {}) {
+  const source = randomUUID();
+  const samples = new Map();
+  let inFlight;
+  let nextCleanup = now();
+  let closed = false;
+
+  function observe(actor, path, status) {
+    if (closed || !actor?.companyId || !actor.branchId || !path?.startsWith('/api/') || path.startsWith('/api/ops/')
+      || path === '/api/session' || !Number.isInteger(status) || status < 200 || status >= 600) return;
+    const start = Math.floor(now() / bucketMs) * bucketMs;
+    const key = JSON.stringify([actor.companyId, actor.branchId, start]);
+    let sample = samples.get(key);
+    if (!sample) {
+      if (samples.size >= maxBufferedBuckets) return;
+      sample = { company: actor.companyId, branch: actor.branchId, start, requests: 0, clientErrors: 0, serverErrors: 0, persisted: 0 };
+      samples.set(key, sample);
+    }
+    sample.requests += 1;
+    if (status >= 500) sample.serverErrors += 1;
+    else if (status >= 400) sample.clientErrors += 1;
+  }
+
+  async function persist() {
+    const instant = now();
+    const closedBefore = Math.floor(instant / bucketMs) * bucketMs;
+    const expired = instant - maxHours * cleanupMs;
+    for (const [key, sample] of samples) {
+      if (sample.start < expired || sample.start < closedBefore && sample.requests === sample.persisted) samples.delete(key);
+    }
+    const observations = [...samples.values()].filter(sample => sample.requests !== sample.persisted)
+      .map(sample => ({ sample, payload: { company: sample.company, branch: sample.branch, start: new Date(sample.start).toISOString(),
+        requests: sample.requests, client_errors: sample.clientErrors, server_errors: sample.serverErrors } }));
+    if (observations.length) {
+      await pool.query(`INSERT INTO erp_operational_metric_sample
+        (company_id, branch_id, window_start, source_id, request_count, client_error_count, server_error_count)
+        SELECT company, branch, start, $2, requests, client_errors, server_errors
+        FROM jsonb_to_recordset($1) AS bucket(company text, branch text, start timestamptz, requests bigint, client_errors bigint, server_errors bigint)
+        ON CONFLICT (company_id, branch_id, window_start, source_id) DO UPDATE SET
+          request_count = excluded.request_count, client_error_count = excluded.client_error_count, server_error_count = excluded.server_error_count
+        WHERE excluded.request_count > erp_operational_metric_sample.request_count`, [JSON.stringify(observations.map(row => row.payload)), source]);
+      for (const { sample, payload } of observations) sample.persisted = payload.requests;
+    }
+    if (instant >= nextCleanup) {
+      nextCleanup = instant + cleanupMs;
+      const { rowCount } = await pool.query(`WITH expired AS (
+        SELECT ctid FROM erp_operational_metric_sample WHERE window_start < now() - interval '7 days'
+        ORDER BY window_start LIMIT $1 FOR UPDATE SKIP LOCKED
+      ) DELETE FROM erp_operational_metric_sample sample USING expired WHERE sample.ctid = expired.ctid`, [cleanupLimit]);
+      if (rowCount === cleanupLimit) nextCleanup = instant + flushMs;
+    }
+  }
+
+  function flush() {
+    if (!inFlight) inFlight = persist().catch(() => {
+      // Failed writes are retried without duplicating counters or impacting the observed requests.
+    }).finally(() => { inFlight = undefined; });
+    return inFlight;
+  }
+
+  const timer = setInterval(flush, flushMs);
+  timer.unref();
+  async function close() {
+    if (closed) return;
+    closed = true;
+    clearInterval(timer);
+    await inFlight;
+    await flush();
+  }
+  return { observe, close, flush };
+}
+
+export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}) {
+  if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
+    fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
+  }
+  if (typeof hours === 'string' && /^[1-9]\d{0,2}$/.test(hours)) hours = Number(hours);
+  if (!Number.isInteger(hours) || hours < 1 || hours > maxHours) {
+    fail(400, 'Informe entre 1 e 168 horas para consultar o histórico.', 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
+  }
+  const { rows: [report] } = await db.query(`WITH samples AS (
+    SELECT window_start, SUM(request_count)::text AS "requestCount", SUM(client_error_count)::text AS "clientErrorCount",
+      SUM(server_error_count)::text AS "serverErrorCount"
+    FROM erp_operational_metric_sample WHERE company_id = $1 AND branch_id = $2
+      AND window_start >= date_bin(interval '5 minutes', now() - ($3::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
+      AND window_start <= now()
+    GROUP BY window_start
+  ) SELECT now() AS "asOf", COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', "requestCount",
+    'clientErrorCount', "clientErrorCount", 'serverErrorCount', "serverErrorCount") ORDER BY window_start), '[]'::jsonb) AS buckets FROM samples`,
+  [actor.companyId, actor.branchId, hours]);
+  return { hours, ...report };
+}

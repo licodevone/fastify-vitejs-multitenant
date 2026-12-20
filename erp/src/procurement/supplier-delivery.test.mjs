@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { migrate } from '../platform/store.mjs';
+import { applyPurchaseAction } from './index.mjs';
+import { getSupplierDeliveryPerformance } from './supplier-delivery.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const actor = { id: 'controller', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
+const window = { from: '2025-12-31', to: '2026-01-03' };
+
+test('prazo de entrega é opcional e altera o pedido com preservação da revisão anterior', () => {
+  const requester = { ...actor, id: 'requester', role: 'requester' };
+  const items = [{ sku: 'CX', quantity: 3, unitPriceMinor: 100 }];
+  const order = { id: randomUUID(), supplier: 'Fornecedor', items };
+  assert.throws(() => applyPurchaseAction(null, 'create', { ...order, deliveryDueDate: '2026-02-30' }, requester), { statusCode: 400 });
+  const created = applyPurchaseAction(null, 'create', { ...order, deliveryDueDate: '2026-02-28' }, requester);
+  const retained = applyPurchaseAction(created, 'amend', { reason: 'Revisar itens', items }, requester);
+  assert.equal(retained.deliveryDueDate, '2026-02-28');
+  const cleared = applyPurchaseAction(retained, 'amend', { reason: 'Prazo a confirmar', items, deliveryDueDate: null }, requester);
+  assert.equal(cleared.deliveryDueDate, undefined);
+  assert.equal(cleared.timeline.at(-1).previous.deliveryDueDate, '2026-02-28');
+});
+
+test('relatório de entrega exige escopo e limita o intervalo antes de acessar o banco', async () => {
+  await assert.rejects(getSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { from: '2025-01-01', to: '2026-01-03' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
+  await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
+});
+
+test('coorte local por filial calcula tempos, atendimento por SKU e data pactuada a partir dos recebimentos ativos', { skip: !testUrl }, async t => {
+  const schema = `erp_supplier_delivery_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin.end();
+  });
+  await migrate(db);
+
+  const supplierId = randomUUID();
+  const item = (sku, quantity) => ({ sku, quantity });
+  const receipt = (occurredAt, items, status = 'RECORDED') => ({ occurredAt, items, status });
+  async function insert(overrides = {}, companyId = actor.companyId, branchId = actor.branchId) {
+    const id = randomUUID();
+    const snapshot = { id, supplier: 'Fornecedor cadastrado', supplierPartner: { id: supplierId }, status: 'RECEIVED',
+      timeline: [{ action: 'approve', occurredAt: '2026-01-01T02:00:00.000Z' }],
+      items: [item('A', 3), item('B', 1)],
+      receipts: [receipt('2026-01-01T02:30:00.000Z', [item('B', 1)], 'REVERSED'),
+        receipt('2026-01-01T03:00:00.000Z', [item('A', 3)]), receipt('2026-01-02T03:00:00.000Z', [item('B', 1)])],
+      deliveryDueDate: '2026-01-01', ...overrides };
+    await db.query('INSERT INTO erp_purchase (id,company_id,branch_id,snapshot) VALUES ($1,$2,$3,$4)', [id, companyId, branchId, snapshot]);
+    return id;
+  }
+  const late = await insert();
+  const onTime = await insert({ deliveryDueDate: '2026-01-02' });
+  const incomplete = await insert({ status: 'PARTIALLY_RECEIVED', receipts: [receipt('2026-01-01T03:00:00.000Z', [item('A', 2)])] });
+  const undated = await insert({ deliveryDueDate: null, status: 'APPROVED', receipts: [], supplierPartner: undefined, supplier: 'Fornecedor avulso' });
+  await insert({ status: 'CANCELLED' });
+  await insert({ timeline: [{ action: 'approve', occurredAt: '2025-12-31T02:30:00.000Z' }] });
+  await insert({}, 'horizonte', 'horizonte-mg');
+  await insert({}, 'vertice', 'vertice-pr');
+  const result = await getSupplierDeliveryPerformance(db, actor, window);
+  assert.equal(result.timeZone, 'America/Sao_Paulo');
+  assert.equal(result.orders.length, 4);
+  const orders = new Map(result.orders.map(order => [order.id, order]));
+  assert.deepEqual(orders.get(late), { id: late, supplierId, supplierName: 'Fornecedor cadastrado', approvedOn: '2025-12-31',
+    deliveryDueDate: '2026-01-01', firstReceiptMinutes: '60', completeReceiptMinutes: '1500', deliveryStatus: 'LATE',
+    items: [{ sku: 'A', orderedQuantity: '3', receivedQuantity: '3' }, { sku: 'B', orderedQuantity: '1', receivedQuantity: '1' }] });
+  assert.equal(orders.get(onTime).deliveryStatus, 'ON_TIME');
+  assert.equal(orders.get(incomplete).deliveryStatus, 'OVERDUE');
+  assert.equal(orders.get(incomplete).completeReceiptMinutes, null);
+  assert.equal(orders.get(incomplete).items[1].receivedQuantity, '0');
+  assert.equal(orders.get(undated).deliveryStatus, 'NO_TARGET');
+  assert.equal(orders.get(undated).firstReceiptMinutes, null);
+  assert.equal((await getSupplierDeliveryPerformance(db, actor, { ...window, supplierId })).orders.length, 3);
+});

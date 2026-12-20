@@ -1,0 +1,129 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const pageSize = 100;
+const measurementColumns = `id, contract_id AS "contractId", project_id AS "projectId", milestone_id AS "milestoneId",
+  reference, to_char(measured_on, 'YYYY-MM-DD') AS "measuredOn", amount_minor::text AS "amountMinor",
+  evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
+  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const contractQuery = `SELECT contract.id, contract.project_id AS "projectId", contract.currency, contract.reference,
+    contract.agreed_minor::text AS "agreedMinor", balance.pending::text AS "pendingMinor",
+    balance.approved::text AS "approvedMinor", (contract.agreed_minor - balance.pending - balance.approved)::text AS "availableMinor",
+    contract.reason, contract.created_by AS "createdBy", contract.created_at AS "createdAt"
+  FROM erp_project_contract contract
+  CROSS JOIN LATERAL (SELECT
+    COALESCE(sum(amount_minor) FILTER (WHERE status = 'PENDING'), 0) AS pending,
+    COALESCE(sum(amount_minor) FILTER (WHERE status = 'APPROVED'), 0) AS approved
+    FROM erp_project_measurement WHERE contract_id = contract.id
+  ) balance
+  WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = $3`;
+
+function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso aos contratos do projeto.', 'PROJECT_CONTRACT_ACCESS_DENIED');
+  }
+  if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return [actor.companyId, actor.branchId, projectId];
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_PROJECT_CONTRACT_INPUT');
+  }
+  return value.trim();
+}
+
+function positiveMinor(value) {
+  const exact = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof exact !== 'string' || !/^[1-9]\d{0,15}$/.test(exact) || BigInt(exact) > BigInt(Number.MAX_SAFE_INTEGER)) {
+    fail(400, 'Informe um valor positivo em unidades monetárias mínimas exatas.', 'INVALID_PROJECT_CONTRACT_AMOUNT');
+  }
+  return exact;
+}
+
+async function findProject(db, keys) {
+  const { rows: [project] } = await db.query(`SELECT currency, to_char(due_date, 'YYYY-MM-DD') AS "dueDate"
+    FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, keys);
+  if (!project) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return project;
+}
+
+async function getContract(db, keys) {
+  const { rows: [contract] } = await db.query(contractQuery, keys);
+  return contract ?? null;
+}
+
+export async function listProjectContracts(db, actor, projectId) {
+  const keys = scope(actor, projectId);
+  await findProject(db, keys);
+  const contract = await getContract(db, keys);
+  if (!contract) return { contract, measurements: [], truncated: false };
+  const { rows } = await db.query(`SELECT ${measurementColumns} FROM erp_project_measurement
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND contract_id = $4
+    ORDER BY created_at DESC, id DESC LIMIT $5`, [...keys, contract.id, pageSize + 1]);
+  return { contract, measurements: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createProjectContract(client, actor, projectId, { reference, agreedMinor, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  const document = requiredText(reference, 'a referência do contrato', 120);
+  const agreed = positiveMinor(agreedMinor);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  const { currency } = await findProject(client, keys);
+  const { rowCount } = await client.query(`INSERT INTO erp_project_contract
+    (id, company_id, branch_id, project_id, currency, reference, agreed_minor, reason, created_by)
+    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+  [...keys, randomUUID(), currency, document, agreed, justification, actor.id]);
+  if (!rowCount) fail(409, 'Já existe contrato para este projeto ou com a referência informada.', 'PROJECT_CONTRACT_CONFLICT');
+  return getContract(client, keys);
+}
+
+export async function createProjectMeasurement(client, actor, projectId, { milestoneId, reference, measuredOn, amountMinor, evidenceReference, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  if (typeof milestoneId !== 'string' || !uuid.test(milestoneId) || !isBusinessDate(measuredOn)) {
+    fail(400, 'Informe um marco e uma data válida para a medição.', 'INVALID_PROJECT_MEASUREMENT_INPUT');
+  }
+  const document = requiredText(reference, 'a referência da medição', 120);
+  const amount = positiveMinor(amountMinor);
+  const evidence = requiredText(evidenceReference, 'a referência da evidência', 160);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  const { dueDate } = await findProject(client, keys);
+  if (measuredOn > dueDate) fail(422, 'A data de medição deve respeitar o prazo do projeto.', 'PROJECT_MEASUREMENT_AFTER_DUE_DATE');
+  const { rowCount: eligibleMilestone } = await client.query(`SELECT id FROM erp_project_milestone
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4`, [...keys, milestoneId]);
+  if (!eligibleMilestone) fail(404, 'Marco não encontrado neste projeto.', 'PROJECT_MILESTONE_NOT_FOUND');
+  const { rowCount: locked } = await client.query(`SELECT id FROM erp_project_contract
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 FOR UPDATE`, keys);
+  if (!locked) fail(409, 'Registre o contrato antes de incluir uma medição.', 'PROJECT_CONTRACT_REQUIRED');
+
+  // Read the cumulative balance after obtaining the lock and a new READ COMMITTED snapshot.
+  const contract = await getContract(client, keys);
+  if (BigInt(amount) > BigInt(contract.availableMinor)) {
+    fail(409, 'A medição excede o saldo do contrato considerando as medições já registradas.', 'PROJECT_MEASUREMENT_EXCEEDS_CONTRACT');
+  }
+  const { rows: [measurement] } = await client.query(`INSERT INTO erp_project_measurement
+    (id, company_id, branch_id, project_id, contract_id, milestone_id, reference, measured_on, amount_minor, evidence_reference, reason, created_by)
+    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING RETURNING ${measurementColumns}`,
+  [...keys, randomUUID(), contract.id, milestoneId, document, measuredOn, amount, evidence, justification, actor.id]);
+  if (!measurement) fail(409, 'Já existe medição com essa referência no contrato.', 'PROJECT_MEASUREMENT_CONFLICT');
+  return measurement;
+}
+
+export async function reviewProjectMeasurement(client, actor, projectId, measurementId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof measurementId !== 'string' || !uuid.test(measurementId)) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição da medição.', 'INVALID_PROJECT_MEASUREMENT_DECISION');
+  const justification = requiredText(reason, 'a justificativa da revisão', 400);
+  const { rows: [record] } = await client.query(`SELECT ${measurementColumns} FROM erp_project_measurement
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4 FOR UPDATE`, [...keys, measurementId]);
+  if (!record) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  if (record.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem registrou a medição.', 'PROJECT_MEASUREMENT_SEGREGATION');
+  if (record.status !== 'PENDING') fail(409, 'A medição já foi revisada.', 'PROJECT_MEASUREMENT_ALREADY_REVIEWED');
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_project_measurement
+    SET status = $5, reviewed_by = $6, reviewed_at = clock_timestamp(), review_reason = $7
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4 RETURNING ${measurementColumns}`,
+  [...keys, measurementId, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification]);
+  return reviewed;
+}

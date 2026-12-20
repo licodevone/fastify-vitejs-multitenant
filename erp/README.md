@@ -121,8 +121,11 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/analytics/operations/history` apresenta séries mensais por filial de produção, qualidade, solicitações de manutenção e movimentos de caixa por moeda. O mês atual aparece como parcial.
 - `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
+- `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
+- `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
+- `/api/ops/metrics/history` consulta até sete dias de contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx.
 - `/api/catalog/imports/batches` mostra contagens, linhas de origem e versões registradas nos novos lotes de importação. A controladoria registra a decisão de conferência com evidência.
 - `/api/stock/opening-batches/:id/reconciliations` compara a origem de um lote de estoque aplicado com seus movimentos de abertura. A decisão independente fica vinculada à evidência por SKU.
 - `/api/maintenance/orders/:id/part-reversals` registra retorno parcial ou integral de peças consumidas. A aprovação repõe estoque na mesma filial, com limite no consumo original e preservação do histórico.

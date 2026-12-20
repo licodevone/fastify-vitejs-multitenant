@@ -1,4 +1,4 @@
-import { readDueDate } from '../platform/business-date.mjs';
+import { isBusinessDate, readDueDate } from '../platform/business-date.mjs';
 
 const actionRoles = new Map([
   ['create', 'requester'], ['amend', 'requester'], ['submit', 'requester'],
@@ -128,6 +128,7 @@ function createPurchase(payload, actor) {
   const currency = payload.currency ?? 'BRL';
   requireThat(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'Moeda deve conter três letras maiúsculas.');
   const items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
+  const deliveryDueDate = readDeliveryDate(payload.deliveryDueDate);
   return {
     id: label(payload.id, 'Identificador do pedido'),
     companyId: label(actor.companyId, 'Empresa'),
@@ -135,12 +136,19 @@ function createPurchase(payload, actor) {
     supplier: label(payload.supplier, 'Fornecedor', 160),
     ...(payload.supplierPartner ? { supplierPartner: payload.supplierPartner } : {}),
     ...(payload.budget ? { budget: payload.budget } : {}),
+    ...(deliveryDueDate ? { deliveryDueDate } : {}),
     requesterId: actor.id,
     currency, items,
     status: 'DRAFT', revision: 1,
     totalMinor: sum(items.map((item) => item.totalMinor)),
     receipts: [], invoices: [], payments: [], journal: [], timeline: [],
   };
+}
+
+function readDeliveryDate(value) {
+  if (value == null) return null;
+  requireThat(isBusinessDate(value), 'Informe a data prevista de entrega no formato AAAA-MM-DD.');
+  return value;
 }
 
 function requireApproved(purchase) {
@@ -328,6 +336,7 @@ function transition(purchase, action, payload, actor, occurredAt) {
         supplier: purchase.supplier,
         ...(purchase.supplierPartner ? { supplierPartner: purchase.supplierPartner } : {}),
         ...(purchase.budget ? { budget: purchase.budget } : {}),
+        ...(purchase.deliveryDueDate ? { deliveryDueDate: purchase.deliveryDueDate } : {}),
         items: purchase.items,
         totalMinor: purchase.totalMinor,
         status: purchase.status,
@@ -336,6 +345,11 @@ function transition(purchase, action, payload, actor, occurredAt) {
       purchase.supplier = payload.supplier === undefined ? purchase.supplier : label(payload.supplier, 'Fornecedor', 160);
       if (payload.supplierPartner) purchase.supplierPartner = payload.supplierPartner;
       if (payload.budget) purchase.budget = payload.budget;
+      if (payload.deliveryDueDate !== undefined) {
+        const deliveryDueDate = readDeliveryDate(payload.deliveryDueDate);
+        if (deliveryDueDate) purchase.deliveryDueDate = deliveryDueDate;
+        else delete purchase.deliveryDueDate;
+      }
       purchase.items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
       purchase.totalMinor = sum(purchase.items.map((item) => item.totalMinor));
       purchase.revision = previous.revision + 1;

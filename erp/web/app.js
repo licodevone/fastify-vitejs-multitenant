@@ -73,6 +73,7 @@ const views = {
   manutencao: ["Manutenção", "Acompanhe ativos, ordens de serviço e indisponibilidade."],
   projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
   "alertas-operacionais": ["Alertas operacionais", "Registre, reconheça e encerre alertas da filial."],
+  "entregas-fornecedores": ["Entregas de fornecedores", "Confira prazos e recebimentos dos pedidos aprovados."],
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
   "revisao-acessos": ["Revisão de acessos", "Confira perfis da filial e registre pareceres."],
   "portal-cliente": ["Portal do cliente", "Consulte os pedidos e chamados do perfil de demonstração."],
@@ -165,6 +166,7 @@ function applySession(session) {
   select("nav-operacoes-internacionais").hidden = !canReadAccounting();
   select("nav-indicadores").hidden = !canReadAccounting();
   select("nav-alertas-operacionais").hidden = !canReadOperationalAlerts();
+  select("nav-entregas-fornecedores").hidden = !canReadSupplierDelivery();
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
   select("nav-riscos").hidden = !canReadRisks();
@@ -206,7 +208,7 @@ async function loadView() {
     escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
     "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal,
     "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal, "operacoes-internacionais": canReadAccounting,
-    "alertas-operacionais": canReadOperationalAlerts };
+    "alertas-operacionais": canReadOperationalAlerts, "entregas-fornecedores": canReadSupplierDelivery };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha"
     : hasDedicatedAccessReview() ? "revisao-acessos" : canReadCustomerPortal() ? "portal-cliente"
@@ -437,6 +439,7 @@ function renderAlternate() {
   });
   if (state.view === "indicadores") return renderAnalytics(container);
   if (state.view === "alertas-operacionais") return renderOperationalAlerts(container);
+  if (state.view === "entregas-fornecedores") return renderSupplierDelivery(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
@@ -530,6 +533,7 @@ function canReadQuality() { return ["quality_inspector", "quality_manager", "qua
 function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
 function canReadProjects() { return ["project_manager", "project_member", "controller"].includes(state.actor?.role); }
 function canReadOperationalAlerts() { return ["operations", "controller"].includes(state.actor?.role); }
+function canReadSupplierDelivery() { return ["controller", "accounting_manager", "approver"].includes(state.actor?.role); }
 function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
 function hasDedicatedAccessReview() { return ["access_review_requester", "access_review_reviewer"].includes(state.actor?.role); }
 function canReadAccessReviews() { return hasDedicatedAccessReview() || state.actor?.role === "risk_reviewer"; }
@@ -996,10 +1000,67 @@ function renderProjects(container) {
       return [entry.workDate, milestone?.name ?? "—", entry.description, entry.minutes, labels[entry.status] ?? entry.status, entry.reviewReason || "—", actions];
     });
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
-    if (["project_manager", "controller"].includes(state.actor.role)) section.append(renderProjectStaffing(project), renderProjectLaborCosts(project));
+    if (["project_manager", "controller"].includes(state.actor.role)) section.append(
+      renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectContract(project),
+    );
     container.append(section);
   }
   if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
+}
+
+function renderProjectContract(project) {
+  const path = `/api/projects/${encodeURIComponent(project.id)}/contract`;
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Contrato e medições internas"), output);
+  const actor = state.actor;
+  const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando o contrato do projeto…";
+    try {
+      const { contract, measurements, truncated } = await api(path);
+      if (!contract) {
+        output.replaceChildren(element("p", "Nenhum contrato interno registrado neste projeto."));
+        if (actor.role === "project_manager") output.append(button("Registrar contrato", () => openOperationalForm("Registrar contrato interno", path, [
+          { name: "reference", label: "Referência do acordo", options: { maxLength: 120 } },
+          { name: "agreedMinor", label: `Valor acordado em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
+        ])));
+      } else {
+        const amount = value => accountingMoney(value, contract.currency);
+        output.replaceChildren(element("h4", contract.reference), makeTable(["Acordado", "Em revisão", "Aprovado", "Saldo para medir"], [[
+          ...[contract.agreedMinor, contract.pendingMinor, contract.approvedMinor, contract.availableMinor].map(amount),
+        ]]));
+        if (actor.role === "project_manager" && BigInt(contract.availableMinor) > 0n && project.milestones.length) output.append(button("Registrar medição",
+          () => openOperationalForm("Registrar medição de entrega", `${path}/measurements`, [
+            { name: "milestoneId", label: "Marco", options: { choices: project.milestones.map(row => [row.id, row.name]) } },
+            { name: "reference", label: "Referência da medição", options: { maxLength: 120 } },
+            { name: "measuredOn", label: "Data da medição", options: { type: "date", max: project.dueDate } },
+            { name: "amountMinor", label: `Valor medido em unidades mínimas (${contract.currency})`, options: { maxLength: 19 } },
+            { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } }, reason,
+          ], "A medição reserva saldo do contrato para revisão da controladoria.")));
+        const rows = measurements.map(record => {
+          const controls = element("div", undefined, "filter");
+          if (actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
+            for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
+              () => openOperationalForm(`${label} medição`, `${path}/measurements/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));
+          }
+          const milestone = project.milestones.find(row => row.id === record.milestoneId);
+          return [record.reference, milestone?.name ?? "—", record.measuredOn, amount(record.amountMinor), record.evidenceReference,
+            status[record.status], record.reviewReason ?? record.reason, controls];
+        });
+        output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
+          : element("p", "Nenhuma medição registrada."));
+        if (truncated) output.append(element("p", "Exibindo as medições mais recentes."));
+      }
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 function renderProjectLaborCosts(project) {
@@ -1310,6 +1371,40 @@ function renderAnalytics(container) {
   if (state.actor.role === "controller") container.append(renderMasterImportBatches());
 }
 
+function renderSupplierDelivery(container) {
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar entregas", "secondary");
+  submit.type = "submit";
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", dateStyle: "short" }).format(new Date());
+  const output = element("section", undefined, "accounting-section");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("from", "Aprovação a partir de", { type: "date", value: `${today.slice(0, 7)}-01` }),
+    field("to", "Aprovação até", { type: "date", value: today }), submit);
+  container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output);
+  const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
+  const elapsed = minutes => minutes == null ? "—" : `${minutes} min`;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando entregas…";
+    try {
+      const { report } = await api(`/api/procurement/supplier-delivery?${new URLSearchParams(new FormData(form))}`);
+      const rows = report.orders.map(order => {
+        const items = element("details");
+        items.append(element("summary", "Ver quantidades"), makeTable(["SKU", "Pedido", "Recebido"],
+          order.items.map(item => [item.sku, item.orderedQuantity, item.receivedQuantity])));
+        return [purchaseNumber(order), order.supplierName, order.approvedOn, order.deliveryDueDate ?? "—", status[order.deliveryStatus],
+          elapsed(order.firstReceiptMinutes), elapsed(order.completeReceiptMinutes), items];
+      });
+      output.replaceChildren(element("p", `Datas de aprovação no fuso ${report.timeZone}. Os tempos partem da aprovação do pedido.`),
+        rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
+          "Até completar o recebimento", "Itens"], rows) : element("p", "Nenhum pedido aprovado neste recorte."));
+      if (report.truncated) output.append(element("p", "Exibindo um recorte dos pedidos. Reduza o período para consultar outros registros."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+}
+
 function renderOperationalAlerts(container) {
   const path = "/api/ops/alerts";
   const actor = state.actor;
@@ -1362,6 +1457,32 @@ function renderOperationalAlerts(container) {
   });
   container.replaceChildren(header, filter, result);
   display(state.operationalAlerts);
+  container.append(renderOperationalMetricsHistory());
+}
+
+function renderOperationalMetricsHistory() {
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar métricas", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 168, value: 24 }), submit);
+  section.append(element("h3", "Histórico de respostas HTTP da filial"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando métricas…";
+    try {
+      const { asOf, buckets } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
+      output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de cinco minutos.`),
+        buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
+          activityDate(row.windowStart), row.requestCount, row.clientErrorCount, row.serverErrorCount,
+        ])) : element("p", "Nenhuma métrica gravada neste período."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return section;
 }
 
 function renderAnalyticsHistory() {
@@ -1982,6 +2103,7 @@ function renderDetail(focus = false) {
 
   const body = element("div", undefined, "detail-body");
   const records = element("section");
+  if (purchase.deliveryDueDate) records.append(element("p", `Entrega prevista para ${purchase.deliveryDueDate}.`));
   records.append(element("h3", "Itens do pedido"), makeTable(["Item", "Pedido", "Recebido", "Valor unitário"], purchase.items.map((item) => [
     item.description ?? item.sku ?? item.id, item.quantity, item.receivedQuantity, money(item.unitPriceMinor),
   ])));
@@ -2277,11 +2399,12 @@ function recordField(name, label, records, display = ({ id }) => id) {
 
 function commandFields(action, purchase) {
   const reason = () => field("reason", "Justificativa", { maxLength: 400 });
+  const delivery = () => field("deliveryDueDate", "Data prevista de entrega", { type: "date", value: purchase?.deliveryDueDate ?? "", optional: true });
   switch (action) {
     case "create":
-      return [field("supplier", "Fornecedor", { maxLength: 120 }), purchaseBudgetField(), lineEditor(action, purchase)];
+      return [field("supplier", "Fornecedor", { maxLength: 120 }), delivery(), purchaseBudgetField(), lineEditor(action, purchase)];
     case "amend":
-      return [field("supplier", "Fornecedor", { maxLength: 120, value: supplierName(purchase) }), purchaseBudgetField(purchase), lineEditor(action, purchase), reason()];
+      return [field("supplier", "Fornecedor", { maxLength: 120, value: supplierName(purchase) }), delivery(), purchaseBudgetField(purchase), lineEditor(action, purchase), reason()];
     case "receive":
       return [field("receiptId", "Identificador do recebimento", { maxLength: 120 }), lineEditor(action, purchase)];
     case "invoice":
@@ -2337,6 +2460,8 @@ function commandPayload(action, form) {
     const value = values.get(name)?.trim();
     if (value) payload[name] = value;
   }
+  if (values.get("deliveryDueDate")) payload.deliveryDueDate = values.get("deliveryDueDate");
+  else if (action === "amend" && values.has("deliveryDueDate")) payload.deliveryDueDate = null;
   if (values.get("target")) Object.assign(payload, JSON.parse(values.get("target")));
   if (values.get("budget")) payload.budget = JSON.parse(values.get("budget"));
   if (values.get("amount")?.trim()) payload.amountMinor = asMinor(values.get("amount"));

@@ -28,6 +28,9 @@ import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
+import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './observability/metrics-history.mjs';
+import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
+import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -113,6 +116,7 @@ export function buildApp({ pool, logger = false }) {
   const localization = new LocalizationRegistry({ rules: syntheticRules });
   const metrics = createMetrics();
   const operationalErrorDetector = createOperationalErrorDetector(pool);
+  const operationalMetricsHistory = createOperationalMetricsHistory(pool);
 
   function readSession(request) {
     const token = /(?:^|;\s*)erp_demo=([0-9a-f-]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -165,8 +169,11 @@ export function buildApp({ pool, logger = false }) {
 
   app.addHook('onResponse', async (request, reply) => {
     metrics.observe(request.method, request.routeOptions.url, reply.statusCode, reply.elapsedTime);
-    await operationalErrorDetector.observe(readSession(request).actor, request.routeOptions.url, reply.statusCode);
+    const { actor } = readSession(request);
+    operationalMetricsHistory.observe(actor, request.routeOptions.url, reply.statusCode);
+    await operationalErrorDetector.observe(actor, request.routeOptions.url, reply.statusCode);
   });
+  app.addHook('onClose', async () => operationalMetricsHistory.close());
 
   app.setErrorHandler((error, request, reply) => {
     const status = Number.isInteger(error.statusCode) && error.statusCode >= 400 ? error.statusCode : 500;
@@ -196,6 +203,7 @@ export function buildApp({ pool, logger = false }) {
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), { status: request.query.status }));
+  app.get('/api/ops/metrics/history', async request => listOperationalMetricsHistory(pool, alertActor(request), { hours: request.query.hours }));
   app.post(alertPath, async (request, reply) => {
     const actor = requireActor(request, { operations: true });
     const payload = bodyObject(request);
@@ -233,7 +241,36 @@ export function buildApp({ pool, logger = false }) {
 
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
   app.get('/api/analytics/operations/history', async request => ({ history: await getHistoricalAnalytics(pool, requireActor(request), request.query) }));
+  app.get('/api/procurement/supplier-delivery', async request => ({
+    report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
+  }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  const contractPath = '/api/projects/:id/contract';
+  app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));
+  app.post(contractPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const contract = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-contract', id, payload },
+      client => createProjectContract(client, actor, id, payload));
+    return reply.code(201).send({ contract });
+  });
+  app.post(`${contractPath}/measurements`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const measurement = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-measurement', action: 'create', id, payload },
+      client => createProjectMeasurement(client, actor, id, payload));
+    return reply.code(201).send({ measurement });
+  });
+  app.post(`${contractPath}/measurements/:measurementId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, measurementId } = request.params;
+    const payload = bodyObject(request);
+    const measurement = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-measurement', action: 'review', id, measurementId, payload },
+      client => reviewProjectMeasurement(client, actor, id, measurementId, payload));
+    return { measurement };
+  });
   const laborCostPath = '/api/projects/:id/labor-costs';
   app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id));
   app.post(laborCostPath, async (request, reply) => {

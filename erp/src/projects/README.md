@@ -13,3 +13,8 @@ A alocação planeja a disponibilidade. Faturamento, contratos de serviço, conc
 O gestor informa a competência e o custo por hora na moeda do projeto, em unidades monetárias mínimas. A solicitação congela os identificadores e a soma dos minutos dos apontamentos aprovados na competência. A apuração usa a data de trabalho e soma até 10.000 apontamentos. Valores e quantidades são devolvidos como inteiros em formato decimal. O valor final resulta da multiplicação da tarifa pelos minutos dividida por 60, com arredondamento único de metade para cima.
 
 A controladoria aprova ou rejeita a solicitação com justificativa e identidade distinta. Uma rejeição permite nova apuração, e o histórico preserva as fontes e decisões anteriores. Apontamentos aprovados após a abertura ficam fora daquele recorte. O valor serve ao acompanhamento interno do projeto.
+## Contrato interno e medição de entregas
+
+Cada projeto admite um contrato interno com referência, valor acordado e moeda herdada do projeto. A gestão registra medições com referência própria, marco do mesmo projeto, data até o prazo do projeto, valor exato em unidades monetárias mínimas e evidência da entrega. A controladoria aprova ou rejeita cada medição com justificativa e identidade distinta.
+
+Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição libera o valor e preserva a referência já utilizada. Solicitações concorrentes são serializadas por contrato. A consulta mostra valores acordado, em revisão, aprovado e disponível e os registros de medição. O fluxo registra o aceite interno da entrega. Faturamento e contabilização são etapas futuras.
