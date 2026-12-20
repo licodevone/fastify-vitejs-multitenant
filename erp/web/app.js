@@ -1,3 +1,5 @@
+import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
+
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
   view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null, bills: [] };
@@ -18,6 +20,8 @@ const roleLabels = {
   production_operator: "Produção", quality_inspector: "Inspeção", quality_manager: "Gestão da qualidade",
   quality_operator: "Tratamento de qualidade", maintenance_planner: "Planejamento de manutenção", maintenance_technician: "Manutenção técnica",
   project_manager: "Gestão de projetos", project_member: "Equipe de projeto", crm_agent: "Atendimento comercial", crm_manager: "Gestão de relacionamento",
+  hr_manager: "Gestão de pessoas", hr_reader: "Consulta de RH", transport_dispatcher: "Despacho", transport_receiver: "Entrega",
+  risk_owner: "Responsável de risco", risk_reviewer: "Revisão de riscos",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -45,6 +49,9 @@ const views = {
   projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
   indicadores: ["Indicadores", "Consulte a situação operacional da filial."],
+  rh: ["RH", "Organize equipes, posições e histórico de atribuições."],
+  transporte: ["Transporte", "Acompanhe despachos, ocorrências e entregas."],
+  riscos: ["Riscos", "Registre avaliações, medidas e pareceres operacionais."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -110,6 +117,9 @@ function applySession(session) {
   select("nav-projetos").hidden = !canReadProjects();
   select("nav-crm").hidden = !canReadCrm();
   select("nav-indicadores").hidden = !canReadAccounting();
+  select("nav-rh").hidden = !canReadHr();
+  select("nav-transporte").hidden = !canReadTransport();
+  select("nav-riscos").hidden = !canReadRisks();
   updateCreate();
 }
 
@@ -124,7 +134,7 @@ async function loadView() {
   const hash = location.hash.slice(1);
   const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog,
     manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance,
-    projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting };
+    projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -185,6 +195,22 @@ async function loadView() {
     const { analytics } = await api("/api/analytics/operations");
     if (version !== state.selectionVersion) return;
     state.analytics = analytics;
+  } else if (view === "rh") {
+    const registry = await api("/api/hr/registry");
+    if (version !== state.selectionVersion) return;
+    state.hr = registry;
+  } else if (view === "transporte") {
+    const dispatcher = state.actor.role === "transport_dispatcher";
+    const [{ records }, { shipments }, { carriers }] = await Promise.all([api("/api/transport/records"),
+      dispatcher ? api("/api/transport/eligible-shipments") : { shipments: [] },
+      dispatcher ? api("/api/transport/carriers") : { carriers: [] },
+    ]);
+    if (version !== state.selectionVersion) return;
+    state.transport = { records, shipments, carriers };
+  } else if (view === "riscos") {
+    const risks = await api("/api/governance/risks");
+    if (version !== state.selectionVersion) return;
+    state.governance = risks;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -229,6 +255,12 @@ function renderAlternate() {
   if (state.view === "projetos") return renderProjects(container);
   if (state.view === "crm") return renderCrm(container);
   if (state.view === "indicadores") return renderAnalytics(container);
+  if (["rh", "transporte", "riscos"].includes(state.view)) {
+    const options = { actor: state.actor, personas: state.personas, api, element, button, makeTable, openOperationalForm, activityDate };
+    if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
+    if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
+    return renderGovernance(container, { ...options, data: state.governance });
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -262,6 +294,9 @@ function canReadQuality() { return ["quality_inspector", "quality_manager", "qua
 function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
 function canReadProjects() { return ["project_manager", "project_member", "controller"].includes(state.actor?.role); }
 function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
+function canReadHr() { return ["hr_manager", "hr_reader"].includes(state.actor?.role); }
+function canReadTransport() { return ["transport_dispatcher", "transport_receiver"].includes(state.actor?.role); }
+function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
@@ -325,8 +360,8 @@ function renderMaterialsPlanning() {
   return section;
 }
 
-function openOperationalForm(title, path, fields, note = "") {
-  state.command = { operationalForm: true, path, fields };
+function openOperationalForm(title, path, fields, note = "", initial = {}) {
+  state.command = { operationalForm: true, path, fields, initial };
   select("command-title").textContent = title;
   select("command-error").textContent = "";
   const inputs = fields.map(({ name, label, options, customer }) => customer ? customerPicker(name) : field(name, label, options));
@@ -1807,10 +1842,11 @@ async function submitCommand(event) {
     }
     if (command.operationalForm) {
       const form = new FormData(select("command-form"));
-      const payload = {};
+      const payload = { ...command.initial };
       for (const field of command.fields) {
         const value = form.get(field.name);
         if (field.options?.optional && !value) continue;
+        if (field.unpack) { Object.assign(payload, JSON.parse(value)); continue; }
         payload[field.name] = field.minor ? asMinor(value) : field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
       }
       await api(command.path, payload, stableKey(command, payload));

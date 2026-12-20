@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
+  const schema = `erp_hr_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './016-hr-registry.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'), ('other','main','Matriz','BR-SP');`);
+  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'hr_manager' };
+  const reader = { ...manager, id: 'reader', role: 'hr_reader' };
+  const external = { ...manager, companyId: 'other' };
+  const remote = { ...manager, branchId: 'other' };
+  const team = (actor, name) => transaction(db, client => createHrTeam(client, actor, { name }));
+  const position = (actor, teamId, title, supervisorPositionId) => transaction(db, client =>
+    createHrPosition(client, actor, { teamId, title, ...(supervisorPositionId ? { supervisorPositionId } : {}) }));
+  const create = (actor, payload) => transaction(db, client => createHrCollaborator(client, actor, payload));
+  const change = (actor, personId, action, payload) => transaction(db, client =>
+    changeHrAssignment(client, actor, personId, action, payload));
+
+  await assert.rejects(team(reader, 'Operação'), { code: 'HR_ACCESS_DENIED' });
+  await assert.rejects(listHrRegistry(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
+  const operations = await team(manager, 'Operação');
+  await assert.rejects(team(manager, 'operação'), { code: 'HR_TEAM_DUPLICATE' });
+  const remoteTeam = await team(remote, 'Operação');
+  const lead = await position(manager, operations.id, 'Líder');
+  await assert.rejects(position(remote, remoteTeam.id, 'Auxiliar', lead.id), { code: 'HR_ORGANIZATION_NOT_FOUND' });
+  const assistant = await position(manager, operations.id, 'Auxiliar', lead.id);
+  const otherPosition = await position(manager, operations.id, 'Analista', lead.id);
+  const payload = { code: 'OP-1', name: 'Colaboradora Teste', positionId: assistant.id, startsOn: '2000-01-01' };
+  await assert.rejects(create(manager, { ...payload, privateData: 'campo fora do escopo' }), { code: 'HR_UNSUPPORTED_FIELDS' });
+  await assert.rejects(create(remote, payload), { code: 'HR_POSITION_NOT_FOUND' });
+  const person = await create(manager, payload);
+  await assert.rejects(create(manager, payload), { code: 'HR_COLLABORATOR_DUPLICATE' });
+  assert.equal(person.assignments[0].status, 'ACTIVE');
+  assert.deepEqual((await listHrRegistry(db, external)).collaborators, []);
+  assert.deepEqual((await listHrRegistry(db, remote)).collaborators, []);
+  const transfer = { positionId: otherPosition.id, effectiveOn: '2000-03-01', reason: 'Mudança de equipe' };
+  await assert.rejects(change(reader, person.id, 'transfer', transfer), { code: 'HR_ACCESS_DENIED' });
+  await assert.rejects(change(manager, person.id, 'transfer', { ...transfer, effectiveOn: '2000-01-01' }),
+    { code: 'HR_ASSIGNMENT_DATE_ORDER' });
+  const attempts = await Promise.allSettled([1, 2].map(() => change(manager, person.id, 'transfer', transfer)));
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+  const moved = attempts.find(result => result.status === 'fulfilled').value;
+  assert.deepEqual(moved.assignments.map(record => record.status), ['ACTIVE', 'ENDED']);
+  assert.equal(moved.assignments[1].endsOn, moved.assignments[0].startsOn);
+  assert.equal(moved.assignments[1].endReason, transfer.reason);
+  const ended = await change(manager, person.id, 'end', { effectiveOn: '2000-07-01', reason: 'Fim da lotação' });
+  assert.equal(ended.assignments[0].status, 'ENDED');
+  await assert.rejects(change(manager, person.id, 'end', { effectiveOn: '2000-07-02', reason: 'Repetida' }), { code: 'HR_ASSIGNMENT_CLOSED' });
+  const scheduled = await create(manager, { ...payload, code: 'OP-2', startsOn: '2999-01-01' });
+  assert.equal(scheduled.assignments[0].status, 'SCHEDULED');
+  const registry = await listHrRegistry(db, reader);
+  assert.equal(registry.positions.find(row => row.id === assistant.id).supervisorPositionId, lead.id);
+  assert.deepEqual(registry.collaborators.find(row => row.id === person.id), ended);
+});

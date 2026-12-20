@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const codeFormat = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
+
+function authorize(actor, write = false) {
+  if (actor?.role !== 'hr_manager' && (write || actor?.role !== 'hr_reader')) {
+    fail(403, 'Perfil sem acesso a esta operação de RH.', 'HR_ACCESS_DENIED');
+  }
+}
+
+function allowFields(payload, allowed) {
+  if (Object.keys(payload).some(key => !allowed.includes(key))) {
+    fail(400, 'Use somente os campos previstos para esta operação de RH.', 'HR_UNSUPPORTED_FIELDS');
+  }
+}
+
+function label(value, max, field) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_HR_FIELD');
+  }
+  return value.trim().normalize('NFC');
+}
+
+function id(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro de RH não encontrado.', 'HR_RECORD_NOT_FOUND');
+  return value;
+}
+
+function requiredDate(value) {
+  if (!isBusinessDate(value)) fail(400, 'Informe uma data válida no formato AAAA-MM-DD.', 'INVALID_HR_DATE');
+  return value;
+}
+
+function iso(value) { return value === null ? null : new Date(value).toISOString(); }
+
+function today() {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function teamRow(row) {
+  return { id: row.id, name: row.name, createdBy: row.created_by, createdAt: iso(row.created_at) };
+}
+
+function positionRow(row) {
+  return {
+    id: row.id, teamId: row.team_id, title: row.title, supervisorPositionId: row.supervisor_position_id,
+    createdBy: row.created_by, createdAt: iso(row.created_at),
+  };
+}
+
+function assignmentRow(row, asOf) {
+  const status = row.starts_text > asOf ? 'SCHEDULED' : row.ends_text && row.ends_text <= asOf ? 'ENDED' : 'ACTIVE';
+  return {
+    id: row.id, positionId: row.position_id, startsOn: row.starts_text, endsOn: row.ends_text, status,
+    createdBy: row.created_by, createdAt: iso(row.created_at), endedBy: row.ended_by, endedAt: iso(row.ended_at), endReason: row.end_reason,
+  };
+}
+
+function collaboratorRow(row, assignments, asOf) {
+  return {
+    id: row.id, code: row.code, name: row.name, createdBy: row.created_by, createdAt: iso(row.created_at),
+    assignments: assignments.map(assignment => assignmentRow(assignment, asOf)),
+  };
+}
+
+const dates = `to_char(starts_on, 'YYYY-MM-DD') AS starts_text, to_char(ends_on, 'YYYY-MM-DD') AS ends_text`;
+const lists = `SELECT
+  ARRAY(SELECT to_jsonb(team) FROM erp_hr_team team WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(name), id) AS teams,
+  ARRAY(SELECT to_jsonb(position) FROM erp_hr_position position WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(title), id) AS positions,
+  ARRAY(SELECT to_jsonb(collaborator) || jsonb_build_object('assignments', ARRAY(
+    SELECT to_jsonb(entry) FROM (
+      SELECT *, ${dates} FROM erp_hr_assignment assignment
+      WHERE assignment.company_id = collaborator.company_id AND assignment.branch_id = collaborator.branch_id
+         AND assignment.collaborator_id = collaborator.id ORDER BY starts_on DESC, id DESC
+    ) entry))
+    FROM erp_hr_collaborator collaborator WHERE company_id = $1 AND branch_id = $2 ORDER BY code, id LIMIT 100
+  ) AS collaborators`;
+
+export async function listHrRegistry(db, actor) {
+  authorize(actor);
+  const asOf = today();
+  const { rows: [result] } = await db.query(lists, [actor.companyId, actor.branchId]);
+  return { asOf, teams: result.teams.map(teamRow), positions: result.positions.map(positionRow),
+    collaborators: result.collaborators.map(row => collaboratorRow(row, row.assignments, asOf)) };
+}
+
+export async function createHrTeam(client, actor, payload) {
+  authorize(actor, true);
+  allowFields(payload, ['name']);
+  const { rows: [team] } = await client.query(
+    `INSERT INTO erp_hr_team (id, company_id, branch_id, name, created_by)
+     VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, label(payload.name, 120, 'o nome da equipe'), actor.id],
+  );
+  if (!team) fail(409, 'Já existe uma equipe com esse nome na filial.', 'HR_TEAM_DUPLICATE');
+  return teamRow(team);
+}
+
+export async function createHrPosition(client, actor, payload) {
+  authorize(actor, true);
+  allowFields(payload, ['teamId', 'title', 'supervisorPositionId']);
+  const { teamId, title, supervisorPositionId } = payload;
+  const { rows: [position] } = await client.query(
+    `INSERT INTO erp_hr_position (id, company_id, branch_id, team_id, title, supervisor_position_id, created_by)
+     SELECT $1, team.company_id, team.branch_id, team.id, $5, supervisor.id, $7
+     FROM erp_hr_team team
+     LEFT JOIN erp_hr_position supervisor
+       ON supervisor.company_id = team.company_id AND supervisor.branch_id = team.branch_id AND supervisor.id = $6
+     WHERE team.company_id = $2 AND team.branch_id = $3 AND team.id = $4 AND ($6::uuid IS NULL OR supervisor.id IS NOT NULL)
+     RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, id(teamId), label(title, 120, 'o título'),
+      supervisorPositionId === undefined ? null : id(supervisorPositionId), actor.id],
+  );
+  if (!position) fail(404, 'Equipe ou posição de supervisão não encontrada na filial.', 'HR_ORGANIZATION_NOT_FOUND');
+  return positionRow(position);
+}
+
+async function ensurePosition(client, actor, positionId) {
+  id(positionId);
+  const result = await client.query(
+    'SELECT id FROM erp_hr_position WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+    [actor.companyId, actor.branchId, positionId],
+  );
+  if (!result.rowCount) fail(404, 'Posição não encontrada na filial.', 'HR_POSITION_NOT_FOUND');
+}
+
+async function appendAssignment(client, actor, personId, positionId, start) {
+  const { rows: [assignment] } = await client.query(
+    `INSERT INTO erp_hr_assignment (id, company_id, branch_id, collaborator_id, position_id, starts_on, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *, ${dates}`,
+    [randomUUID(), actor.companyId, actor.branchId, personId, positionId, start, actor.id],
+  );
+  return assignment;
+}
+
+export async function createHrCollaborator(client, actor, payload) {
+  authorize(actor, true);
+  allowFields(payload, ['code', 'name', 'positionId', 'startsOn']);
+  const { code, name, positionId, startsOn } = payload;
+  if (typeof code !== 'string' || !codeFormat.test(code)) fail(400, 'Informe um código interno válido.', 'INVALID_HR_CODE');
+  const start = requiredDate(startsOn);
+  await ensurePosition(client, actor, positionId);
+  const { rows: [collaborator] } = await client.query(
+    `INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, code, label(name, 160, 'o nome profissional'), actor.id],
+  );
+  if (!collaborator) fail(409, 'O código interno já existe na filial.', 'HR_COLLABORATOR_DUPLICATE');
+  const assignment = await appendAssignment(client, actor, collaborator.id, positionId, start);
+  return collaboratorRow(collaborator, [assignment], today());
+}
+
+export async function changeHrAssignment(client, actor, collaboratorId, action, payload) {
+  authorize(actor, true);
+  if (!['transfer', 'end'].includes(action)) fail(400, 'Ação de lotação inválida.', 'INVALID_HR_ACTION');
+  allowFields(payload, action === 'transfer' ? ['positionId', 'effectiveOn', 'reason'] : ['effectiveOn', 'reason']);
+  const changeDate = requiredDate(payload.effectiveOn);
+  const reason = label(payload.reason, 200, 'o motivo profissional');
+  const scope = [actor.companyId, actor.branchId, id(collaboratorId)];
+  const { rows: [person] } = await client.query(
+    'SELECT * FROM erp_hr_collaborator WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+  );
+  if (!person) fail(404, 'Colaborador não encontrado na filial.', 'HR_COLLABORATOR_NOT_FOUND');
+  const { rows: [current] } = await client.query(
+    `SELECT *, ${dates} FROM erp_hr_assignment
+     WHERE company_id = $1 AND branch_id = $2 AND collaborator_id = $3 AND ends_on IS NULL`, scope,
+  );
+  if (!current) fail(409, 'O colaborador não tem lotação em aberto.', 'HR_ASSIGNMENT_CLOSED');
+  if (changeDate <= current.starts_text) fail(409, 'A mudança precisa ocorrer após o início da lotação anterior.', 'HR_ASSIGNMENT_DATE_ORDER');
+  if (action === 'transfer') {
+    await ensurePosition(client, actor, payload.positionId);
+    if (payload.positionId === current.position_id) fail(409, 'Selecione uma posição diferente.', 'HR_ASSIGNMENT_SAME_POSITION');
+  }
+  await client.query(
+    `UPDATE erp_hr_assignment SET ends_on = $4, ended_by = $5, ended_at = clock_timestamp(), end_reason = $6
+     WHERE company_id = $1 AND branch_id = $2 AND collaborator_id = $3 AND ends_on IS NULL`, [...scope, changeDate, actor.id, reason],
+  );
+  if (action === 'transfer') await appendAssignment(client, actor, person.id, payload.positionId, changeDate);
+  const { rows } = await client.query(
+    `SELECT *, ${dates} FROM erp_hr_assignment WHERE company_id = $1 AND branch_id = $2 AND collaborator_id = $3
+     ORDER BY starts_on DESC, id DESC`, scope,
+  );
+  return collaboratorRow(person, rows, today());
+}

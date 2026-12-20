@@ -1,0 +1,141 @@
+export function renderHr(container, { data, actor, element, button, makeTable, openOperationalForm }) {
+  const base = "/api/hr";
+  const { teams, positions, collaborators } = data;
+  const manager = actor.role === "hr_manager";
+  const heading = element("div", undefined, "panel-head");
+  heading.append(element("h2", "Equipes e posições"));
+  const controls = element("div", undefined, "filter");
+  const teamChoices = teams.map(team => [team.id, team.name]);
+  const positionChoices = positions.map(position => [position.id, `${position.title} · ${teams.find(team => team.id === position.teamId)?.name ?? ""}`]);
+  if (manager) {
+    controls.append(button("Cadastrar equipe", () => openOperationalForm("Cadastrar equipe", `${base}/teams`, [{ name: "name", label: "Nome da equipe" }])));
+    if (teams.length) controls.append(button("Cadastrar posição", () => openOperationalForm("Cadastrar posição", `${base}/positions`, [
+      { name: "teamId", label: "Equipe", options: { choices: teamChoices } }, { name: "title", label: "Título da posição" },
+      { name: "supervisorPositionId", label: "Posição superior", options: { choices: [["", "Sem posição superior"], ...positionChoices], optional: true } },
+    ])));
+    if (positions.length) controls.append(button("Cadastrar colaborador", () => openOperationalForm("Cadastrar colaborador", `${base}/collaborators`, [
+      { name: "code", label: "Código interno" }, { name: "name", label: "Nome profissional" },
+      { name: "positionId", label: "Posição inicial", options: { choices: positionChoices } },
+      { name: "startsOn", label: "Início da atribuição", options: { type: "date" } },
+    ])));
+  }
+  heading.append(controls);
+  container.replaceChildren(heading);
+  if (teams.length) container.append(makeTable(["Equipe", "Posições"], teams.map(team => [team.name, positions.filter(position => position.teamId === team.id)
+    .map(position => position.title).join(" · ") || "—"])));
+  else container.append(element("p", "Nenhuma equipe cadastrada nesta filial.", "empty"));
+  const section = element("section", undefined, "accounting-section");
+  section.append(element("h2", "Colaboradores e atribuições"));
+  const rows = collaborators.map(collaborator => {
+    const active = collaborator.assignments.find(assignment => assignment.endsOn == null);
+    const actions = element("div", undefined, "filter");
+    if (manager && active) {
+      for (const [action, title] of [["transfer", "Transferir posição"], ["end", "Encerrar atribuição"]]) {
+        const choices = positionChoices.filter(([id]) => id !== active.positionId);
+        if (action === "transfer" && !choices.length) continue;
+        const fields = [{ name: "effectiveOn", label: "Data efetiva", options: { type: "date" } }, { name: "reason", label: "Motivo profissional" }];
+        if (action === "transfer") fields.unshift({ name: "positionId", label: "Nova posição", options: { choices } });
+        actions.append(button(title, () => openOperationalForm(title, `${base}/collaborators/${encodeURIComponent(collaborator.id)}/actions/${action}`, fields)));
+      }
+    }
+    const detail = element("details");
+    detail.append(element("summary", "Atribuições"), makeTable(["Posição", "Desde", "Até", "Motivo"], collaborator.assignments.map(item => [
+      positions.find(position => position.id === item.positionId)?.title ?? "—", item.startsOn, item.endsOn ?? "Em aberto", item.endReason ?? "—",
+    ])));
+    return [collaborator.code, collaborator.name, positions.find(position => position.id === active?.positionId)?.title ?? "—", detail, actions];
+  });
+  section.append(rows.length ? makeTable(["Código", "Nome profissional", "Atribuição sem encerramento", "Histórico", "Ações"], rows)
+    : element("p", "Nenhum colaborador nesta filial.", "empty"));
+  container.append(section);
+}
+
+export function renderTransport(container, { data, actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const base = "/api/transport/records";
+  const heading = element("div", undefined, "panel-head");
+  heading.append(element("h2", "Transporte da filial"));
+  if (actor.role === "transport_dispatcher" && data.shipments.length && data.carriers.length) {
+    heading.append(button("Registrar transporte", () => openOperationalForm("Registrar transporte", base, [
+      { name: "shipment", unpack: true, label: "Expedição da filial", options: { choices: data.shipments.map(shipment => [
+        JSON.stringify({ saleId: shipment.saleId, shipmentId: shipment.shipmentId }), `${shipment.shipmentId} · pedido ${shipment.saleId.slice(0, 8)}`,
+      ]) } },
+      { name: "carrierId", label: "Transportadora cadastrada", options: { choices: data.carriers.map(carrier => [carrier.id, carrier.name]) } },
+    ])));
+  }
+  const states = { READY: "Aguardando despacho", DISPATCHED: "Em trânsito", DELIVERED: "Entregue" };
+  const labels = { dispatch: "Despachar", deliver: "Registrar entrega", occurrence: "Registrar ocorrência" };
+  const occurrences = { DELAY: "Atraso", DAMAGE: "Avaria", DELIVERY_ATTEMPT: "Tentativa de entrega", OTHER: "Outra ocorrência" };
+  const rows = data.records.map(record => {
+    const path = `${base}/${encodeURIComponent(record.id)}`;
+    const tools = element("div", undefined, "filter");
+    tools.append(historyControl(element, api, path, "record", value => makeTable(["Evento", "Data", "Registro"], value.history.map(event => [
+      labels[event.action] ?? "Registro inicial", activityDate(event.occurredAt), [occurrences[event.occurrenceType], event.reason].filter(Boolean).join(" · ") || "—",
+    ]))));
+    const allowed = actor.role === "transport_dispatcher" && record.status === "READY" ? ["dispatch"] :
+      actor.role === "transport_receiver" && record.status === "DISPATCHED" ? ["occurrence", "deliver"] : [];
+    for (const action of allowed) {
+      const fields = [{ name: "reason", label: "Registro da operação", options: { maxLength: 400 } }];
+      if (action === "occurrence") fields.unshift({ name: "occurrenceType", label: "Ocorrência", options: { choices: Object.entries(occurrences) } });
+      tools.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields)));
+    }
+    return [record.shipmentId, record.carrierName, states[record.status], activityDate(record.shippedAt), tools];
+  });
+  container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Ações"], rows)
+    : element("p", "Nenhum transporte registrado nesta filial.", "empty"));
+  if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
+}
+
+function historyControl(element, api, path, key, render) {
+  const details = element("details");
+  details.append(element("summary", "Histórico"));
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded) return;
+    const message = element("p", "Carregando…");
+    details.replaceChildren(details.firstChild, message);
+    try {
+      const result = await api(path);
+      message.replaceWith(render(result[key]));
+      details.dataset.loaded = "true";
+    } catch (error) { message.textContent = error.message; }
+  });
+  return details;
+}
+
+export function renderGovernance(container, { data, actor, personas, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const base = "/api/governance/risks";
+  const heading = element("div", undefined, "panel-head");
+  heading.append(element("h2", "Riscos operacionais da filial"));
+  const reviewers = personas.filter(person => person.role === "risk_reviewer" && person.branchId === actor.branchId && person.companyId === actor.companyId);
+  if (actor.role === "risk_owner" && reviewers.length) heading.append(button("Registrar risco", () => openOperationalForm("Registrar risco", base, [
+    { name: "title", label: "Título" }, { name: "description", label: "Descrição" },
+    { name: "likelihood", label: "Probabilidade (1 a 5)", options: { type: "number", min: 1, max: 5 } },
+    { name: "impact", label: "Impacto (1 a 5)", options: { type: "number", min: 1, max: 5 } },
+    { name: "reviewerId", label: "Responsável pela revisão", options: { choices: reviewers.map(person => [person.id, person.name]) } },
+  ])));
+  const statuses = { OPEN: "Aberto", MITIGATING: "Em mitigação", CLOSED: "Encerrado" };
+  const labels = { create: "Registro", mitigate: "Registrar mitigação", review: "Revisar", close: "Encerrar", reopen: "Reabrir" };
+  const decision = { approve: "Aprovada", changes_requested: "Revisão solicitada" };
+  const rows = data.risks.map(risk => {
+    const path = `${base}/${encodeURIComponent(risk.id)}`;
+    const actions = element("div", undefined, "filter");
+    actions.append(historyControl(element, api, path, "risk", value => makeTable(["Evento", "Quando", "Responsável"],
+      value.history.map(event => [labels[event.action] ?? event.action, activityDate(event.occurredAt),
+        personas.find(person => person.id === event.actorId)?.name ?? event.actorId]))));
+    const keys = [];
+    if (actor.role === "risk_owner" && actor.id === risk.ownerId && risk.status !== "CLOSED") keys.push("mitigate");
+    if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId) {
+      if (risk.status === "MITIGATING") {
+        keys.push("review");
+        if (risk.reviewDecision === "approve") keys.push("close");
+      } else if (risk.status === "CLOSED") keys.push("reopen");
+    }
+    for (const action of keys) {
+      const fields = action === "mitigate" ? [{ name: "mitigation", label: "Medida de mitigação" }] : [{ name: "note", label: "Parecer" }];
+      if (action === "review") fields.unshift({ name: "decision", label: "Decisão", options: { choices: Object.entries(decision) } });
+      actions.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields, "", { version: risk.version })));
+    }
+    return [risk.title, risk.description, `${risk.likelihood} × ${risk.impact} = ${risk.score}`, statuses[risk.status],
+      risk.mitigation || "—", decision[risk.reviewDecision] ?? "—", actions];
+  });
+  container.replaceChildren(heading, rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Mitigação", "Parecer", "Ações"], rows)
+    : element("p", "Nenhum risco registrado nesta filial.", "empty"));
+}

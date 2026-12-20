@@ -55,4 +55,6 @@ jobs:
         env:
           ERP_TEST_DATABASE_URL: postgresql://erp_ci:erp_ci@127.0.0.1:${{ job.services.postgres.ports[5432] }}/erp_ci
       - name: Verificar sintaxe da interface
-        run: node --check web/app.js
+        run: |
+          node --check web/app.js
+          node --check web/enterprise.js

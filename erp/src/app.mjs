@@ -20,6 +20,7 @@ import { actOnProductionOrder, createProductionOrder, listProductionOrders } fro
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
+import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -34,6 +35,7 @@ const personaById = new Map(personas.map(persona => [persona.id, persona]));
 const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/enterprise.js': ['enterprise.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -513,5 +515,6 @@ export function buildApp({ pool, logger = false }) {
     }
   });
 
+  registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

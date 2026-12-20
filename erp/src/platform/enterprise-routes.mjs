@@ -1,0 +1,68 @@
+import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
+import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
+import { idempotentMutation } from './store.mjs';
+
+export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
+  function mutate(request, actor, intent, execute) {
+    return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
+  }
+
+  app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request)));
+  for (const [segment, field, create] of [
+    ['teams', 'team', createHrTeam], ['positions', 'position', createHrPosition], ['collaborators', 'collaborator', createHrCollaborator],
+  ]) {
+    app.post(`/api/hr/${segment}`, async (request, reply) => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const record = await mutate(request, actor, { module: 'hr', segment, payload }, client => create(client, actor, payload));
+      return reply.code(201).send({ [field]: record });
+    });
+  }
+  app.post('/api/hr/collaborators/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const collaborator = await mutate(request, actor, { module: 'hr', id, action, payload },
+      client => changeHrAssignment(client, actor, id, action, payload));
+    return { collaborator };
+  });
+
+  app.get('/api/transport/eligible-shipments', async request => ({ shipments: await listEligibleShipments(pool, requireActor(request)) }));
+  app.get('/api/transport/carriers', async request => ({
+    carriers: await listTransportCarriers(pool, requireActor(request), { search: request.query.search }),
+  }));
+  app.get('/api/transport/records', async request => ({ records: await listTransportRecords(pool, requireActor(request)) }));
+  app.get('/api/transport/records/:id', async request => ({ record: await getTransportRecord(pool, requireActor(request), request.params.id) }));
+  app.post('/api/transport/records', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'transport', action: 'create', payload },
+      client => createTransportRecord(client, actor, payload));
+    return reply.code(201).send({ record });
+  });
+  app.post('/api/transport/records/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'transport', id, action, payload },
+      client => actOnTransportRecord(client, actor, id, action, payload));
+    return { record };
+  });
+
+  app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
+  app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
+  app.post('/api/governance/risks', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const risk = await mutate(request, actor, { module: 'risks', action: 'create', payload }, client => createRisk(client, actor, payload));
+    return reply.code(201).send({ risk });
+  });
+  app.post('/api/governance/risks/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const risk = await mutate(request, actor, { module: 'risks', id, action, payload }, client => applyRiskAction(client, actor, id, action, payload));
+    return { risk };
+  });
+}

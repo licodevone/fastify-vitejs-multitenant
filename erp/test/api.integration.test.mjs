@@ -438,4 +438,63 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(analytics.json().analytics.quality.byResult.FAIL, 1);
   assert.equal(analytics.json().analytics.maintenance.activeDowntimes, 0);
   assert.equal((await app.inject({ url: analyticsUrl, headers: { cookie: crmAgent } })).statusCode, 403);
+
+  const [hrManager, hrReader, dispatcher, deliveryReceiver, riskOwner, riskReviewer] = await Promise.all(
+    ['hr_manager', 'hr_reader', 'transport_dispatcher', 'transport_receiver', 'risk_owner', 'risk_reviewer']
+      .map(role => login(`horizonte-sp-${role}`)),
+  );
+  const hr = '/api/hr';
+  assert.equal((await post(hrReader, `${hr}/teams`, { name: 'Operações' })).statusCode, 403);
+  const createdTeam = await post(hrManager, `${hr}/teams`, { name: 'Operações' });
+  assert.equal(createdTeam.statusCode, 201, createdTeam.payload);
+  const teamId = createdTeam.json().team.id;
+  const supervisor = await post(hrManager, `${hr}/positions`, { teamId, title: 'Coordenação' });
+  assert.equal(supervisor.statusCode, 201, supervisor.payload);
+  const supervised = await post(hrManager, `${hr}/positions`, { teamId, title: 'Operação', supervisorPositionId: supervisor.json().position.id });
+  assert.equal(supervised.statusCode, 201, supervised.payload);
+  const hire = await post(hrManager, `${hr}/collaborators`, {
+    code: 'PILOTO-01', name: 'Pessoa de Teste', positionId: supervised.json().position.id, startsOn: '2026-12-01',
+  });
+  assert.equal(hire.statusCode, 201, hire.payload);
+  const transfer = await post(hrManager, `${hr}/collaborators/${hire.json().collaborator.id}/actions/transfer`, {
+    positionId: supervisor.json().position.id, effectiveOn: '2026-12-19', reason: 'Mudança de atribuição no piloto',
+  });
+  assert.equal(transfer.statusCode, 200, transfer.payload);
+  const registry = await app.inject({ url: `${hr}/registry`, headers: { cookie: hrReader } });
+  assert.equal(registry.json().collaborators[0].assignments.length, 2);
+  assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
+
+  const transport = '/api/transport';
+  const carriers = await app.inject({ url: `${transport}/carriers?search=Fornecedor`, headers: { cookie: dispatcher } });
+  assert.ok(carriers.json().carriers.some(row => row.id === partner.id));
+  const eligibleShipments = await app.inject({ url: `${transport}/eligible-shipments`, headers: { cookie: dispatcher } });
+  assert.ok(eligibleShipments.json().shipments.some(row => row.saleId === refunded.id && row.shipmentId === 'EXP-1'));
+  const shipmentPayload = { saleId: refunded.id, shipmentId: 'EXP-1', carrierId: partner.id };
+  const createdTransport = await post(dispatcher, `${transport}/records`, shipmentPayload);
+  assert.equal(createdTransport.statusCode, 201, createdTransport.payload);
+  assert.equal((await post(dispatcher, `${transport}/records`, shipmentPayload)).statusCode, 409);
+  const transportRecord = `${transport}/records/${createdTransport.json().record.id}`;
+  const dispatched = await post(dispatcher, `${transportRecord}/actions/dispatch`, { reason: 'Coleta confirmada no piloto' });
+  assert.equal(dispatched.statusCode, 200, dispatched.payload);
+  const occurrence = await post(deliveryReceiver, `${transportRecord}/actions/occurrence`, { occurrenceType: 'DELAY', reason: 'Atraso de teste' });
+  assert.equal(occurrence.statusCode, 200, occurrence.payload);
+  const delivered = await post(deliveryReceiver, `${transportRecord}/actions/deliver`, { reason: 'Entrega confirmada no piloto' });
+  assert.equal(delivered.statusCode, 200, delivered.payload);
+  assert.equal(delivered.json().record.status, 'DELIVERED');
+
+  const risks = '/api/governance/risks';
+  const registeredRisk = await post(riskOwner, risks, { title: 'Atraso de entrega', description: 'Risco operacional de teste',
+    likelihood: 3, impact: 4, reviewerId: 'horizonte-sp-risk_reviewer' });
+  assert.equal(registeredRisk.statusCode, 201, registeredRisk.payload);
+  assert.equal(registeredRisk.json().risk.score, 12);
+  const riskPath = `${risks}/${registeredRisk.json().risk.id}`;
+  const mitigated = await post(riskOwner, `${riskPath}/actions/mitigate`, { version: 1, mitigation: 'Revisar prazo de coleta' });
+  assert.equal(mitigated.statusCode, 200, mitigated.payload);
+  const earlyClose = await post(riskReviewer, `${riskPath}/actions/close`, { version: 2, note: 'Ainda sem revisão' });
+  assert.equal(earlyClose.statusCode, 409);
+  const reviewedRisk = await post(riskReviewer, `${riskPath}/actions/review`, { version: 2, decision: 'approve', note: 'Medida revisada internamente' });
+  assert.equal(reviewedRisk.statusCode, 200, reviewedRisk.payload);
+  const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
+  assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
+  assert.equal(closedRisk.json().risk.status, 'CLOSED');
 });
