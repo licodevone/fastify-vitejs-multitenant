@@ -9,6 +9,7 @@ import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesO
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
+import { listInventoryAdjustmentReview } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
@@ -32,6 +33,7 @@ import { createIntegrationAlertMonitor } from './observability/integration-alert
 import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
+import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
@@ -58,6 +60,9 @@ const assets = {
   '/operations-worklists.js': ['operations-worklists.js', 'text/javascript; charset=utf-8'],
   '/demand-backtest.js': ['demand-backtest.js', 'text/javascript; charset=utf-8'],
   '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
+  '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
+  '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
+  '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
@@ -298,6 +303,24 @@ export function buildApp({ pool, logger = false }) {
       client => reviewProjectBilling(client, actor, id, billingId, payload));
     return { draft };
   });
+  const indirectCostPath = '/api/projects/:id/indirect-costs';
+  app.get(indirectCostPath, async request => listProjectIndirectCosts(pool, requireActor(request), request.params.id, request.query));
+  app.post(indirectCostPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const cost = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-indirect-cost', action: 'create', id, payload },
+      client => createProjectIndirectCost(client, actor, id, payload));
+    return reply.code(201).send({ cost });
+  });
+  app.post(`${indirectCostPath}/:costId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, costId } = request.params;
+    const payload = bodyObject(request);
+    const cost = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-indirect-cost', action: 'review', id, costId, payload },
+      client => reviewProjectIndirectCost(client, actor, id, costId, payload));
+    return { cost };
+  });
   const laborCostPath = '/api/projects/:id/labor-costs';
   app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id));
   app.post(laborCostPath, async (request, reply) => {
@@ -430,6 +453,7 @@ export function buildApp({ pool, logger = false }) {
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request), { includeLotStock: true }) }));
 
   app.get('/api/inventory/counts', async request => ({ counts: await listInventoryCounts(pool, requireActor(request)) }));
+  app.get('/api/stock/inventory-adjustments', async request => listInventoryAdjustmentReview(pool, requireActor(request), request.query));
   app.post('/api/inventory/counts', async (request, reply) => {
     const actor = requireActor(request);
     const { sku } = bodyObject(request);

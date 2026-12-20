@@ -5,7 +5,7 @@ import { createAccessReview, decideAccessReview, listAccessGrants, listAccessRev
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
-import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalations } from '../crm/service-escalations.mjs';
+import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalationQueue, listServiceEscalations } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
@@ -475,6 +475,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     pool, requireActor(request), request.query.partnerId,
   ));
   app.get('/api/crm/service-tickets/sla-queue', async request => listServiceSlaQueue(pool, requireActor(request), request.query));
+  app.get('/api/crm/service-tickets/escalation-queue', async request => listServiceEscalationQueue(pool, requireActor(request), request.query));
   const escalationPath = '/api/crm/service-tickets/:id/escalations';
   app.get(escalationPath, async request => {
     const actor = requireActor(request);

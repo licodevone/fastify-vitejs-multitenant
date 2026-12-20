@@ -1,0 +1,70 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const roles = new Set(['controller', 'accounting_manager']);
+
+export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, limit = 50 } = {}) {
+  if (!roles.has(actor?.role)) fail(403, 'Perfil sem acesso à conferência de ajustes.', 'INVENTORY_ADJUSTMENT_ACCESS_DENIED');
+  const code = typeof sku === 'string' ? sku.trim() : '';
+  const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
+    || (sku !== undefined && (!code || code.length > 120 || code.includes('\0')))
+    || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    fail(400, 'Informe datas válidas em ordem, um SKU válido e um limite de 1 a 100.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
+  }
+  const { rows: [report] } = await db.query(`WITH scope AS (
+      SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+               ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+                                                  THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
+      FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+      WHERE branch.company_id = $1 AND branch.id = $2
+    ), latest AS (
+      SELECT zone, coalesce($4::date, (statement_timestamp() AT TIME ZONE zone)::date) AS last_day FROM scope
+    ), bounds AS (
+      SELECT zone, coalesce($3::date, greatest(date '0001-01-01', last_day - 29)) AS first_day, last_day FROM latest
+    ), page AS (
+      SELECT count_row.id AS "countId", count_row.sku, count_row.decided_at AS "approvedAt",
+             to_char(count_row.decided_at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "approvedOn",
+             count_row.decided_by AS "approvedBy", count_row.reason, count_row.expected_on_hand::text AS "expectedQuantity",
+             count_row.counted_quantity::text AS "countedQuantity", count_row.counted_quantity - count_row.expected_on_hand AS delta
+      FROM erp_inventory_count count_row CROSS JOIN bounds
+      WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status = 'APPROVED'
+        AND count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
+        AND count_row.decided_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
+        AND ($5::text IS NULL OR count_row.sku = $5)
+      ORDER BY count_row.decided_at DESC, count_row.id DESC LIMIT $6
+    ), details AS (
+      SELECT page."countId", page.sku, page."approvedAt", page."approvedOn", page."approvedBy", page.reason,
+             page."expectedQuantity", page."countedQuantity", page.delta::text AS "expectedDelta",
+             totals.quantity::text AS "movementCount", evidence.movements,
+             CASE WHEN totals.quantity = 0 AND page.delta = 0 THEN 'ZERO_DIFFERENCE'
+                  WHEN totals.quantity = 0 THEN 'MISSING_MOVEMENT'
+                  WHEN totals.quantity = 1 AND page.delta <> 0 AND totals.matches THEN 'TRACE_CONFIRMED'
+                  ELSE 'DIVERGENT' END AS status,
+             CASE WHEN page.delta = 0 AND NOT totals.has_quantity THEN 'NOT_REQUIRED'
+                  ELSE 'PENDING_COST_BASIS' END AS "valuationStatus"
+      FROM page
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS quantity,
+               bool_and(mov.sku = page.sku AND mov.on_hand_delta = page.delta AND mov.reserved_delta = 0) AS matches,
+               coalesce(bool_or(mov.on_hand_delta <> 0), false) AS has_quantity
+        FROM erp_stock_movement mov
+        WHERE mov.company_id = $1 AND mov.branch_id = $2 AND mov.source_type = 'inventory_count' AND mov.source_id = page."countId"
+      ) totals
+      CROSS JOIN LATERAL (
+        SELECT coalesce(jsonb_agg(to_jsonb(movement) ORDER BY movement.id::bigint), '[]') AS movements
+        FROM (SELECT mov.id::text, mov.sku, mov.occurred_at AS "occurredAt",
+                     mov.on_hand_delta::text AS "onHandDelta", mov.reserved_delta::text AS "reservedDelta"
+              FROM erp_stock_movement mov
+              WHERE mov.company_id = $1 AND mov.branch_id = $2 AND mov.source_type = 'inventory_count' AND mov.source_id = page."countId"
+              ORDER BY mov.id LIMIT 10) movement
+      ) evidence
+    )
+    SELECT zone AS "timeZone", to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to",
+           coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
+    FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1]);
+  if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
+  if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
+  const { adjustments, ...period } = report;
+  return { ...period, adjustments: adjustments.slice(0, pageSize), truncated: adjustments.length > pageSize };
+}

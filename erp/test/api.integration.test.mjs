@@ -39,7 +39,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
 
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
-  for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js']) {
+  for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
+    'project-indirect-costs.js', 'service-escalation-queue.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -343,6 +344,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(adjusted.statusCode, 200, adjusted.payload);
   assert.equal(adjusted.json().count.status, 'APPROVED');
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
+  const adjustmentReviewPath = '/api/stock/inventory-adjustments?sku=CAIXA';
+  await get(adjustmentReviewPath, warehouse, 403);
+  assert.ok(!(await get(adjustmentReviewPath, accountingManager)).adjustments.some(row => row.countId === count.id));
+  const inventoryTrace = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
+  assert.ok(inventoryTrace, 'A controladoria deve localizar o ajuste aprovado da própria filial');
+  assert.equal(inventoryTrace.status, 'TRACE_CONFIRMED');
+  assert.equal(inventoryTrace.valuationStatus, 'PENDING_COST_BASIS');
+  assert.equal(String(inventoryTrace.expectedDelta), '-2');
+  assert.equal(inventoryTrace.movements.length, 1);
   const reconciliation = await app.inject({ url: `/api/accounting/reconciliation?period=${date}`, headers: { cookie: controller } });
   assert.equal(reconciliation.statusCode, 200, reconciliation.payload);
   assert.equal(reconciliation.json().balanced, true, reconciliation.payload);
@@ -626,6 +636,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedProjectCost.statusCode, 200, reviewedProjectCost.payload);
   assert.equal((await get(laborCostPath, controller)).costs[0].status, 'APPROVED');
+  const indirectCostPath = `${projectUrl}/indirect-costs`;
+  const indirectCost = await post(projectManager, indirectCostPath, { period: '2026-12', currency: 'BRL', amountMinor: '9007199254740993',
+    evidenceReference: 'DOC-INDIRETO-01', reason: 'Rateio documentado da infraestrutura' });
+  assert.equal(indirectCost.statusCode, 201, indirectCost.payload);
+  assert.equal(indirectCost.json().cost.status, 'PENDING');
+  assert.deepEqual((await get(indirectCostPath, controller)).approvedTotals, []);
+  const approvedIndirectCost = await post(controller, `${indirectCostPath}/${indirectCost.json().cost.id}/review`, {
+    decision: 'approve', reason: 'Composição e documento conferidos',
+  });
+  assert.equal(approvedIndirectCost.statusCode, 200, approvedIndirectCost.payload);
+  assert.deepEqual((await get(`${indirectCostPath}?period=2026-12`, controller)).approvedTotals,
+    [{ currency: 'BRL', amountMinor: '9007199254740993' }]);
   const projectContractPath = `${projectUrl}/contract`;
   const createdProjectContract = await post(projectManager, projectContractPath, {
     reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
@@ -850,6 +872,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
   assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
   const localAccountingManager = await login('horizonte-sp-accounting_manager');
+  assert.ok((await get(adjustmentReviewPath, localAccountingManager)).adjustments.some(row => row.countId === count.id));
   const postingAccounts = [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET'],
     ['1.46', 'Imobilizado', 'ASSET'], ['3.46', 'Capital integralizado', 'EQUITY'], ['6.46', 'Perdas em baixas', 'EXPENSE']];
   for (const [code, name, type] of postingAccounts) {
@@ -1618,6 +1641,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(escalationRegistry.escalations, []);
   const escalationBeforeDeadline = await post(crmAgent, escalationPath, { reason: 'Verificação de elegibilidade', evidenceReference: 'ATENDIMENTO-01' });
   assert.equal(escalationBeforeDeadline.statusCode, 409, escalationBeforeDeadline.payload);
+  const escalationQueuePath = `${ticketsUrl}/escalation-queue`;
+  await get(escalationQueuePath, requester, 403);
+  await get(`${escalationQueuePath}?status=INVALID`, crmManager, 400);
+  const escalationQueue = await get(`${escalationQueuePath}?ownership=MINE`, crmAgent);
+  assert.equal(escalationQueue.status, 'PENDING');
+  assert.equal(escalationQueue.ownership, 'MINE');
+  assert.deepEqual(escalationQueue.escalations, []);
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
     assert.equal(decision.statusCode, 200, decision.payload);

@@ -4,12 +4,15 @@ import { fail } from '../platform/errors.mjs';
 const roles = ['crm_agent', 'crm_manager'];
 const identifierPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const limit = 100;
-const records = `SELECT escalation.id, escalation.ticket_id AS "ticketId", escalation.cycle_version AS "cycleVersion",
+const queueStatuses = new Set(['PENDING', 'ACKNOWLEDGED', 'ALL']);
+const queueScopes = new Set(['BRANCH', 'MINE']);
+const recordFields = `escalation.id, escalation.ticket_id AS "ticketId", escalation.cycle_version AS "cycleVersion",
     escalation.ticket_version AS "ticketVersion", to_json(escalation.due_at) AS "dueAt", escalation.reason,
     escalation.evidence_reference AS "evidenceReference", escalation.created_by AS "createdBy", escalation.created_at AS "createdAt",
     CASE WHEN ack.escalation_id IS NULL THEN 'PENDING' ELSE 'ACKNOWLEDGED' END AS status,
-    ack.acknowledged_by AS "acknowledgedBy", ack.acknowledged_at AS "acknowledgedAt", ack.note
-  FROM erp_crm_service_escalation escalation LEFT JOIN erp_crm_service_escalation_ack ack ON ack.escalation_id = escalation.id
+    ack.acknowledged_by AS "acknowledgedBy", ack.acknowledged_at AS "acknowledgedAt", ack.note`;
+const recordTables = `erp_crm_service_escalation escalation LEFT JOIN erp_crm_service_escalation_ack ack ON ack.escalation_id = escalation.id`;
+const records = `SELECT ${recordFields} FROM ${recordTables}
   WHERE escalation.company_id = $1 AND escalation.branch_id = $2 AND escalation.ticket_id = $3`;
 
 function identifier(value) {
@@ -19,11 +22,15 @@ function identifier(value) {
   return value;
 }
 
-function scope(actor, ticketId, role) {
+function branchScope(actor, role) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !(role ? actor.role === role : roles.includes(actor.role))) {
     fail(403, 'Perfil sem acesso ao escalonamento de atendimento.', 'CRM_ESCALATION_ACCESS_DENIED');
   }
-  return [actor.companyId, actor.branchId, identifier(ticketId)];
+  return [actor.companyId, actor.branchId];
+}
+
+function scope(actor, ticketId, role) {
+  return [...branchScope(actor, role), identifier(ticketId)];
 }
 
 function requiredText(value, label, max) {
@@ -59,6 +66,23 @@ export async function listServiceEscalations(db, actor, ticketId) {
   const { rows } = await db.query(`${records} ORDER BY escalation.cycle_version DESC LIMIT $4`, [...params, limit + 1]);
   const eligible = actor.role === 'crm_agent' && ticket.overdue && rows[0]?.cycleVersion !== currentCycle;
   return { escalations: rows.slice(0, limit), truncated: rows.length > limit, eligible };
+}
+
+export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH' } = {}) {
+  const params = branchScope(actor);
+  if (!queueStatuses.has(status) || !queueScopes.has(ownership)) {
+    fail(400, 'Informe filtros válidos de ciência e responsabilidade.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
+  }
+  const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus"
+    FROM ${recordTables}
+    JOIN erp_crm_service_ticket ticket ON ticket.company_id = escalation.company_id
+      AND ticket.branch_id = escalation.branch_id AND ticket.id = escalation.ticket_id
+    WHERE escalation.company_id = $1 AND escalation.branch_id = $2
+      AND ($3 = 'ALL' OR (ack.escalation_id IS NULL) = ($3 = 'PENDING'))
+      AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)
+    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $6`,
+  [...params, status, ownership, actor.id, limit + 1]);
+  return { status, ownership, escalations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
 export async function createServiceEscalation(client, actor, ticketId, { reason, evidenceReference } = {}) {

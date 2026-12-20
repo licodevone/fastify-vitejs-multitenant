@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createProject } from './index.mjs';
+import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './indirect-costs.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('custo indireto preserva evidência, segregação e somas exatas por moeda e competência', { skip: !url }, async t => {
+  const schema = `erp_indirect_cost_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './113-project-indirect-costs.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
+  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+  const reviewer = { ...manager, id: 'reviewer', role: 'controller' };
+  const project = await transaction(db, client => createProject(client, manager,
+    { name: 'Projeto', budgetMinor: 100, currency: 'BRL', dueDate: '2027-12-31' }));
+  const period = '2027-04';
+  const largeAmount = '90071992547409999999999999';
+  const input = { period, currency: 'brl', amountMinor: largeAmount, evidenceReference: 'DOC-001:1', reason: 'Uso de instalações' };
+  const submit = (overrides = {}, actor = manager) => transaction(db, client => createProjectIndirectCost(client, actor, project.id, { ...input, ...overrides }));
+  const review = (cost, decision, actor = reviewer) => transaction(db, client => reviewProjectIndirectCost(client, actor, project.id, cost.id,
+    { decision, reason: 'Evidência conferida pela controladoria' }));
+  await assert.rejects(submit({}, reviewer), { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
+  await assert.rejects(submit({ amountMinor: 9007199254740992 }), { code: 'PROJECT_INDIRECT_COST_INVALID_AMOUNT' });
+  await assert.rejects(submit({ period: '2027-13' }), { code: 'PROJECT_INDIRECT_COST_INVALID_PERIOD' });
+  await assert.rejects(listProjectIndirectCosts(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+
+  const attempts = await Promise.allSettled([submit(), submit({ evidenceReference: 'doc-001:1', period: '2027-05' })]);
+  const initial = attempts.find(attempt => attempt.status === 'fulfilled').value;
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_CONFLICT');
+  assert.deepEqual((await listProjectIndirectCosts(db, manager, project.id)).approvedTotals, []);
+  await assert.rejects(review(initial, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_INDIRECT_COST_SEGREGATION' });
+  assert.equal((await review(initial, 'reject')).status, 'REJECTED');
+  const replacement = await submit();
+  const reviews = await Promise.allSettled([review(replacement, 'approve'), review(replacement, 'approve')]);
+  assert.equal(reviews.find(attempt => attempt.status === 'fulfilled').value.amountMinor, largeAmount);
+  assert.equal(reviews.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_ALREADY_REVIEWED');
+
+  const pending = await submit({ evidenceReference: 'DOC-001:2', amountMinor: 2 });
+  await review(await submit({ evidenceReference: 'DOC-001:3', amountMinor: largeAmount }), 'approve');
+  await review(await submit({ evidenceReference: 'DOC-002', currency: 'EUR', amountMinor: 35 }), 'approve');
+  await review(await submit({ evidenceReference: 'DOC-003', period: '2027-06', amountMinor: 1 }), 'approve');
+  const filtered = await listProjectIndirectCosts(db, reviewer, project.id, { period });
+  const total = BigInt(largeAmount) * 2n;
+  assert.deepEqual(filtered.approvedTotals, [{ currency: 'BRL', amountMinor: total.toString() }, { currency: 'EUR', amountMinor: '35' }]);
+  assert.ok(filtered.costs.some(row => row.id === pending.id && row.status === 'PENDING'));
+  assert.deepEqual((await listProjectIndirectCosts(db, reviewer, project.id)).approvedTotals,
+    [{ currency: 'BRL', amountMinor: (total + 1n).toString() }, { currency: 'EUR', amountMinor: '35' }]);
+
+  await assert.rejects(db.query('UPDATE erp_project_indirect_cost SET amount_minor = 1 WHERE id = $1', [pending.id]), { code: '55000' });
+  await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost WHERE id = $1', [initial.id]), { code: '55000' });
+});

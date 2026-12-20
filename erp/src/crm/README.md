@@ -47,6 +47,8 @@ O agente pode registrar um escalonamento com evidência e justificativa quando u
 
 A gerência registra ciência com parecer, inclusive após o encerramento do chamado, por identidade distinta de quem escalonou. O histórico imutável do escalonamento fica separado do histórico de mudanças de estado do chamado. O registro é consultado internamente pela filial.
 
+`GET /api/crm/service-tickets/escalation-queue` lista até 100 escalonamentos da filial para agentes e gerentes. A consulta inicia com ciência pendente, ordenada pelo prazo original, e aceita `status=PENDING|ACKNOWLEDGED|ALL`. `ownership=MINE` filtra pela autoria do escalonamento ou da ciência da identidade autenticada. `ownership=BRANCH` é o padrão. O chamado encerrado permanece na fila enquanto o escalonamento aguarda ciência. A gerência pode registrar ciência pela mesma ação do histórico individual. A fila inclui a referência de evidência e sinaliza resultados truncados.
+
 ### Portal de acompanhamento
 
 O portal usa a identidade sintética dedicada de cada filial. A gerência comercial vincula a identidade a um cliente ativo do cadastro da empresa e pode remover o vínculo. A versão esperada e a justificativa são registradas em uma trilha de alterações imutável. O portal resolve a concessão no servidor a cada consulta, inclusive em sessões já abertas.

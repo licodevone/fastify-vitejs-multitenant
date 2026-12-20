@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
-import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalations } from './service-escalations.mjs';
+import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalationQueue, listServiceEscalations } from './service-escalations.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
 const manager = { ...agent, id: 'crm-manager', role: 'crm_manager' };
@@ -21,6 +21,9 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(listServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
+  await assert.rejects(listServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
+  await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
+  await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { ownership: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
 });
 
 test('atendimento exige cliente ativo, isola filial e registra uma decisão concorrente', { skip: !testUrl }, async t => {
@@ -151,6 +154,14 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     await change(lateId, agent, 'start', 1);
     assert.equal((await change(lateId, agent, 'resolve', 2)).serviceLevel.status, 'MISSED');
     await change(lateId, manager, 'close', 3);
+    const pendingEscalations = await listServiceEscalationQueue(db, manager);
+    assert.deepEqual(pendingEscalations.escalations.map(row => [row.id, row.subject, row.ticketStatus, row.dueAt, row.evidenceReference]),
+      [[firstEscalation.id, 'Chamado antigo', 'CLOSED', firstEscalation.dueAt, escalationInput.evidenceReference]]);
+    assert.equal(pendingEscalations.truncated, false);
+    assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, branchId: 'other' })).escalations, []);
+    assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, companyId: 'external' })).escalations, []);
+    assert.deepEqual((await listServiceEscalationQueue(db, manager, { ownership: 'MINE' })).escalations, []);
+    assert.equal((await listServiceEscalationQueue(db, agent, { ownership: 'MINE' })).escalations[0].id, firstEscalation.id);
     const closedLate = await listServiceSlaQueue(db, manager, { bucket: 'RESOLVED_LATE', soonMinutes: 15 });
     assert.deepEqual(closedLate.counts, { ...activeQueue.counts, OVERDUE: 0, RESOLVED_LATE: 1 });
     assert.deepEqual(closedLate.tickets.map(row => [row.id, row.status, row.slaBucket]), [[lateId, 'CLOSED', 'RESOLVED_LATE']]);
@@ -164,6 +175,10 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const acknowledgments = await Promise.allSettled([acknowledge(), acknowledge()]);
     assert.equal(acknowledgments.find(result => result.status === 'fulfilled').value.status, 'ACKNOWLEDGED');
     assert.equal(acknowledgments.find(result => result.status === 'rejected').reason.code, 'CRM_ESCALATION_ALREADY_ACKNOWLEDGED');
+    assert.deepEqual((await listServiceEscalationQueue(db, manager)).escalations, []);
+    const reviewedEscalations = await listServiceEscalationQueue(db, manager, { ownership: 'MINE', status: 'ACKNOWLEDGED' });
+    assert.deepEqual(reviewedEscalations.escalations.map(row => [row.id, row.acknowledgedBy, row.note]),
+      [[firstEscalation.id, manager.id, 'Ciência registrada depois do encerramento']]);
     await assert.rejects(db.query('DELETE FROM erp_crm_service_escalation_ack WHERE escalation_id = $1', [firstEscalation.id]), { code: 'P0001' });
     await assert.rejects(db.query('UPDATE erp_crm_service_escalation SET reason = $2 WHERE id = $1', [firstEscalation.id, 'Alterada']), { code: 'P0001' });
     await change(lateId, manager, 'reopen', 4);
@@ -171,6 +186,9 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const secondEscalation = await escalate(lateId);
     assert.equal(secondEscalation.cycleVersion, 5);
     assert.equal(secondEscalation.dueAt, firstEscalation.dueAt);
+    const allEscalations = await listServiceEscalationQueue(db, manager, { status: 'ALL' });
+    assert.deepEqual(allEscalations.escalations.map(row => [row.id, row.status]),
+      [[secondEscalation.id, 'PENDING'], [firstEscalation.id, 'ACKNOWLEDGED']]);
     assert.deepEqual((await listServiceEscalations(db, agent, lateId)).escalations.map(record => [record.cycleVersion, record.status]),
       [[5, 'PENDING'], [1, 'ACKNOWLEDGED']]);
     assert.equal((await getServiceTicket(db, manager, lateId)).version, 5);

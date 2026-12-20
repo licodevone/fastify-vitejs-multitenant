@@ -1,0 +1,92 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const pageSize = 100;
+const columns = `id, project_id AS "projectId", to_char(period, 'YYYY-MM') AS period, currency,
+  amount_minor::text AS "amountMinor", evidence_reference AS "evidenceReference", reason, status,
+  created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
+  reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const projectScope = 'company_id = $1 AND branch_id = $2 AND project_id = $3';
+
+function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso aos custos indiretos do projeto.', 'PROJECT_INDIRECT_COST_ACCESS_DENIED');
+  }
+  if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return [actor.companyId, actor.branchId, projectId];
+}
+
+function periodStart(value) {
+  if (typeof value !== 'string' || !month.test(value)) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_INDIRECT_COST_INVALID_PERIOD');
+  }
+  return `${value}-01`;
+}
+
+function requiredText(value, label, limit) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > limit || normalized.includes('\0')) {
+    fail(400, `Informe ${label} com até ${limit} caracteres.`, 'PROJECT_INDIRECT_COST_INVALID_INPUT');
+  }
+  return normalized;
+}
+
+async function requireProject(db, keys) {
+  const { rowCount } = await db.query('SELECT 1 FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
+  if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+}
+
+export async function listProjectIndirectCosts(db, actor, projectId, { period } = {}) {
+  const keys = scope(actor, projectId);
+  const date = period === undefined ? null : periodStart(period);
+  await requireProject(db, keys);
+  const { rows: [result] } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_project_indirect_cost WHERE ${projectScope} AND ($4::date IS NULL OR period = $4)
+    ), page AS (
+      SELECT ${columns} FROM scoped ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $5
+    ), totals AS (
+      SELECT currency, sum(amount_minor)::text AS "amountMinor" FROM scoped WHERE status = 'APPROVED' GROUP BY currency
+    )
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY period DESC, "createdAt" DESC, id DESC) FROM page), '[]') AS costs,
+      coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM totals), '[]') AS "approvedTotals"`,
+  [...keys, date, pageSize + 1]);
+  return { costs: result.costs.slice(0, pageSize), approvedTotals: result.approvedTotals, truncated: result.costs.length > pageSize };
+}
+
+export async function createProjectIndirectCost(client, actor, projectId, { period, currency, amountMinor, evidenceReference, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  const date = periodStart(period);
+  const code = typeof currency === 'string' ? currency.trim() : '';
+  if (!/^[A-Za-z]{3}$/.test(code)) fail(400, 'Informe a moeda com três letras.', 'PROJECT_INDIRECT_COST_INVALID_CURRENCY');
+  const amount = Number.isSafeInteger(amountMinor) ? String(amountMinor) : amountMinor;
+  if (typeof amount !== 'string' || !/^[1-9]\d{0,25}$/.test(amount)) {
+    fail(400, 'Informe um valor inteiro e positivo em unidades monetárias mínimas.', 'PROJECT_INDIRECT_COST_INVALID_AMOUNT');
+  }
+  const evidence = requiredText(evidenceReference, 'a referência da evidência', 120);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  await requireProject(client, keys);
+  const { rows: [cost] } = await client.query(`INSERT INTO erp_project_indirect_cost
+    (id, company_id, branch_id, project_id, period, currency, amount_minor, evidence_reference, reason, created_by)
+    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING ${columns}`,
+  [...keys, randomUUID(), date, code.toUpperCase(), amount, evidence, justification, actor.id]);
+  if (!cost) fail(409, 'A evidência já tem um custo pendente ou aprovado neste projeto.', 'PROJECT_INDIRECT_COST_CONFLICT');
+  return cost;
+}
+
+export async function reviewProjectIndirectCost(client, actor, projectId, costId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof costId !== 'string' || !uuid.test(costId)) fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'PROJECT_INDIRECT_COST_INVALID_DECISION');
+  const justification = requiredText(reason, 'a justificativa da revisão', 400);
+  const { rows: [cost] } = await client.query(`SELECT ${columns} FROM erp_project_indirect_cost
+    WHERE ${projectScope} AND id = $4 FOR UPDATE`, [...keys, costId]);
+  if (!cost) fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
+  if (cost.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem registrou o custo.', 'PROJECT_INDIRECT_COST_SEGREGATION');
+  if (cost.status !== 'PENDING') fail(409, 'O custo indireto já recebeu uma decisão.', 'PROJECT_INDIRECT_COST_ALREADY_REVIEWED');
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_project_indirect_cost SET status = $5, reviewed_by = $6,
+    reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $7 WHERE ${projectScope} AND id = $4 RETURNING ${columns}`,
+  [...keys, costId, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification]);
+  return reviewed;
+}

@@ -5,6 +5,9 @@ import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './complianc
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
+import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
+import { renderProjectIndirectCosts } from './project-indirect-costs.js';
+import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
@@ -507,6 +510,7 @@ function renderAlternate() {
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
+    if (state.actor.role === "controller") container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
@@ -1014,7 +1018,9 @@ function renderProjects(container) {
     });
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
     if (["project_manager", "controller"].includes(state.actor.role)) section.append(
-      renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectContract(project),
+      renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectIndirectCosts(project, {
+        actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
+      }), renderProjectContract(project),
     );
     container.append(section);
   }
@@ -1313,6 +1319,8 @@ function renderCrm(container) {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
+    }), renderServiceEscalationQueue({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderServiceLevelPolicies(state.serviceLevels, {
       actor: state.actor, element, button, makeTable, openOperationalForm, activityDate,
     }), renderCommercialContacts(state.commercialContacts, {
@@ -1642,6 +1650,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
+  container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,
   }));

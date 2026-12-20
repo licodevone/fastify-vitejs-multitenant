@@ -1,0 +1,48 @@
+export function renderServiceEscalationQueue({ actor, api, element, button, field, makeTable, openOperationalForm, activityDate }) {
+  const base = '/api/crm/service-tickets';
+  const panel = element('details', undefined, 'accounting-section');
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar escalonamentos', 'secondary');
+  submit.type = 'submit';
+  filters.append(field('status', 'Ciência', { choices: [['PENDING', 'Pendente'], ['ACKNOWLEDGED', 'Registrada'], ['ALL', 'Todas']] }),
+    field('ownership', 'Responsabilidade', { choices: [['BRANCH', 'Toda a filial'], ['MINE', 'Registrei ou dei ciência']] }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const ticketLabels = { OPEN: 'Aberto', IN_PROGRESS: 'Em atendimento', RESOLVED: 'Resolvido', CLOSED: 'Encerrado' };
+  let loaded = false;
+
+  async function load() {
+    submit.disabled = true;
+    output.textContent = 'Consultando escalonamentos…';
+    try {
+      const params = new URLSearchParams(new FormData(filters));
+      const { escalations, truncated } = await api(`${base}/escalation-queue?${params}`);
+      const rows = escalations.map(row => {
+        const details = element('details');
+        details.append(element('summary', row.evidenceReference), element('p', row.reason));
+        const acknowledgment = row.status === 'ACKNOWLEDGED' ? element('details') : 'Aguardando ciência';
+        if (row.status === 'ACKNOWLEDGED') {
+          acknowledgment.append(element('summary', `${row.acknowledgedBy} · ${activityDate(row.acknowledgedAt)}`), element('p', row.note));
+        }
+        const action = actor.role === 'crm_manager' && row.status === 'PENDING' && row.createdBy !== actor.id
+          ? button('Registrar ciência', () => openOperationalForm('Registrar ciência do escalonamento',
+            `${base}/${encodeURIComponent(row.ticketId)}/escalations/${encodeURIComponent(row.id)}/acknowledge`,
+            [{ name: 'note', label: 'Parecer', options: { maxLength: 400 } }])) : '—';
+        return [row.subject, ticketLabels[row.ticketStatus], row.cycleVersion, activityDate(row.dueAt),
+          `${row.createdBy} · ${activityDate(row.createdAt)}`, details, acknowledgment, action];
+      });
+      output.replaceChildren(rows.length ? makeTable(['Chamado', 'Situação', 'Ciclo', 'Prazo original', 'Escalonado por', 'Evidência', 'Ciência', 'Ação'], rows)
+        : element('p', 'Nenhum escalonamento para os filtros selecionados.'));
+      if (truncated) output.append(element('p', `Exibindo os primeiros ${rows.length} registros na ordem de atendimento.`));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+
+  filters.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !loaded && !submit.disabled) void load();
+  });
+  panel.append(element('summary', 'Fila interna de escalonamentos'), filters, output);
+  return panel;
+}

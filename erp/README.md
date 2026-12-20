@@ -42,6 +42,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/quality/production-lots` registra bloqueios de saída de lotes contados e suas liberações independentes. A liberação de lote vinculado a uma inspeção reprovada exige tratamento resolvido.
 - `/api/stock/opening-batches` para conferir, registrar e aprovar saldos iniciais quantitativos por SKU. A aplicação exige uma posição sem movimentos e registra toda a carga em uma transação.
 - `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
+- `/api/stock/inventory-adjustments` confere o ajuste esperado com os movimentos da contagem aprovada e sinaliza as diferenças sem base de custo.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
@@ -119,11 +120,13 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/rollout/waves/:id/exceptions` registra decisões internas de interrupção e retomada com evidência e revisão independente. A retomada exige o encerramento de todas as ocorrências graves da onda.
 - `/api/crm/service-tickets/sla-queue` reúne chamados vencidos, próximos do vencimento, dentro do prazo, sem meta e resolvidos com atraso. O prazo vem da meta fixada na abertura de cada chamado.
 - `/api/crm/service-tickets/:id/escalations` registra um escalonamento interno por ciclo de chamado vencido, com evidência, prazo original e ciência independente da gerência.
+- `/api/crm/service-tickets/escalation-queue` reúne escalonamentos por situação da ciência e identificação do responsável. A fila mantém as pendências de chamados encerrados.
 - `/api/planning/resource-calendar` registra revisões diárias de horários e dias fechados por recurso. As datas configuradas limitam reservas e sugestões, e uma revisão que conflita com reservas ativas é bloqueada.
 - `/api/planning/resource-calendar/weekly` registra regras por dia da semana e vigência. Configurações de data específica prevalecem, e a agenda recusa revisões incompatíveis com reservas ativas.
 - `/api/analytics/operations/history` apresenta séries mensais por filial de produção, qualidade, solicitações de manutenção e movimentos de caixa por moeda. O mês atual aparece como parcial.
 - `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
+- `/api/projects/:id/indirect-costs` registra custos indiretos documentados por competência e moeda. A aprovação independente libera o valor para os totais internos do projeto.
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
 - `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.
 - `/api/quality/purchase-quarantine` retém quantidades fisicamente separadas de recebimentos ativos de compras. A retenção protege o saldo genérico e a liberação exige outro responsável.
