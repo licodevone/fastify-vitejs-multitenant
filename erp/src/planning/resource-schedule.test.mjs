@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep,
-  suggestProductionSlot } from './resource-schedule.mjs';
+  simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
@@ -18,6 +18,7 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(suggestProductionSlot(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
+  await assert.rejects(simulateProductionSchedule(db, planner, { requests: [] }), { statusCode: 400 });
 });
 
 test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { skip: !url }, async t => {
@@ -115,6 +116,34 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     const { resourceId, startsOn, startsAt, minutes } = preview.suggestion;
     const accepted = await book({ orderId: stored.orderId, stepSequence: 2, resourceId, startsOn, startsAt, minutes });
     assert.equal(accepted.startsAt, preview.suggestion.startsAtUtc);
+  });
+  await t.test('simula etapas em sequência de prioridade com bloqueios virtuais de recurso e ordem', async () => {
+    const batchFirst = await order('main');
+    const batchSecond = await order('main');
+    const input = { resourceIds: [otherMachine.id, machine.id], from: '2026-12-21', to: '2026-12-21',
+      dayStartsAt: '09:00', dayEndsAt: '09:30', requests: [
+        { orderId: batchFirst, stepSequence: 1, minutes: 30 }, { orderId: batchSecond, stepSequence: 1, minutes: 30 },
+        { orderId: batchFirst, stepSequence: 2, minutes: 30 },
+      ] };
+    const batch = await transaction(db, client => simulateProductionSchedule(client, planner, input), { consistentSnapshot: true });
+    assert.equal(batch.timeZone, 'America/Sao_Paulo');
+    assert.equal(batch.scheduledCount, 2);
+    assert.equal(batch.unscheduledCount, 1);
+    assert.deepEqual(batch.results.map(item => [item.orderId, item.suggestion?.resourceId, item.suggestion?.startsAt]), [
+      [batchFirst, machine.id, '09:00'], [batchSecond, otherMachine.id, '09:00'], [batchFirst, undefined, undefined],
+    ]);
+    const sameOrder = await simulateProductionSchedule(db, planner, { ...input, dayEndsAt: '10:00', requests: [input.requests[0], input.requests[2]] });
+    assert.deepEqual(sameOrder.results.map(item => item.suggestion.startsAt), ['09:00', '09:30']);
+    await assert.rejects(simulateProductionSchedule(db, planner, { ...input, requests: [input.requests[0], input.requests[0]] }), {
+      code: 'INVALID_PRODUCTION_SIMULATION',
+    });
+    await assert.rejects(simulateProductionSchedule(db, planner, { ...input, requests: [{ ...input.requests[0], orderId: remote }] }), {
+      statusCode: 404,
+    });
+    await assert.rejects(simulateProductionSchedule(db, planner, { ...input, requests: [{ ...input.requests[0], orderId: stored.orderId }] }), {
+      code: 'PRODUCTION_SLOT_CONFLICT',
+    });
+    assert.equal((await listProductionSchedule(db, planner, { from: input.from, to: input.to })).slots.length, 0);
   });
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
 });

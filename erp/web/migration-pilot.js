@@ -200,3 +200,62 @@ function renderFiscalLoadPacket(registry, { api, element, field, button, makeTab
   });
   return section;
 }
+
+export function renderCrossBorderPreflight(container, registry, { api, element, field, makeTable, accountingMoney, statusText, purchaseNumber }) {
+  const heading = element('h2', 'Conferência Brasil–Portugal');
+  if (!registry.sources.length) {
+    container.replaceChildren(heading, element('p', 'Nenhuma compra ou venda vinculada a um parceiro ativo do outro país.'));
+    return;
+  }
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Conferir operação', 'secondary');
+  submit.type = 'submit';
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  const kinds = { purchase: 'Compra', sales: 'Venda' };
+  const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  form.append(field('source', 'Documento', { choices: registry.sources.map(source => [
+    JSON.stringify({ sourceId: source.sourceId, sourceKind: source.sourceKind }),
+    `${kinds[source.sourceKind]} ${purchaseNumber({ id: source.sourceId })} · ${source.partnerName} · ${source.currency}`,
+  ]) }), field('businessDate', 'Data de referência', { type: 'date', value: today }), submit);
+  const labels = {
+    MISSING_PARTNER_LINK: 'O documento precisa de um parceiro cadastrado.',
+    PARTNER_UNAVAILABLE: 'O parceiro informado está indisponível.',
+    UNSUPPORTED_CORRIDOR: 'A origem e o destino estão fora do recorte Brasil–Portugal.',
+    INVALID_PARTNER_TAX_ID_STRUCTURE: 'A estrutura do identificador fiscal do parceiro precisa de correção.',
+    PARTNER_VERSION_CHANGED: 'O cadastro do parceiro mudou após o vínculo com o documento.',
+    SOURCE_UNAVAILABLE: 'A situação do documento impede a conferência.',
+    UNSUPPORTED_CURRENCY: 'A moeda do documento está fora do recorte da conferência.',
+    INVALID_SOURCE_TOTAL: 'O valor registrado precisa de conferência.',
+    MISSING_SOURCE_DATE: 'A data de criação do documento está ausente.',
+    DATE_BEFORE_SOURCE: 'A data de referência é anterior à criação do documento.',
+  };
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    submit.disabled = true;
+    result.textContent = 'Conferindo os dados da operação…';
+    try {
+      const { preflight } = await api('/api/localization/cross-border/preflight', {
+        ...JSON.parse(fields.get('source')), businessDate: fields.get('businessDate'),
+      });
+      const { source, endpoints } = preflight;
+      const amount = source.totalMinor != null && /^[A-Z]{3}$/.test(source.currency ?? '')
+        ? accountingMoney(source.totalMinor, source.currency) : '—';
+      result.replaceChildren(element('p', preflight.ready ? 'Dados consistentes para conferência interna.' : 'Há pendências nos dados da operação.'),
+        makeTable(['Documento', 'Situação', 'Valor', 'Parceiro'], [[
+          `${kinds[source.kind]} ${purchaseNumber(source)}`, statusText(source.status), amount, preflight.partner?.name ?? '—',
+        ]]), makeTable(['Ponta da operação', 'País', 'Jurisdição', 'Fuso horário'], [
+          ['Origem', endpoints.origin], ['Destino', endpoints.destination],
+        ].map(([label, endpoint]) => [label, endpoint?.country ?? '—', endpoint?.jurisdiction ?? '—', endpoint?.timeZone ?? '—'])));
+      if (preflight.issues.length) {
+        const list = element('ul');
+        list.append(...preflight.issues.map(issue => element('li', labels[issue.code] ?? issue.code)));
+        result.append(list);
+      }
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  container.replaceChildren(heading, element('p', 'A consulta confronta os dados cadastrados nas duas pontas da operação. A verificação fiscal e aduaneira segue seu próprio processo.'), form, result);
+  if (registry.truncated) container.append(element('p', 'Exibindo os documentos mais recentes.'));
+}

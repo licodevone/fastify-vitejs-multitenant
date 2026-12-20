@@ -3,8 +3,8 @@ import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
-import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionSchedule,
+import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionLots, renderProductionSchedule,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
@@ -72,6 +72,7 @@ const views = {
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
   "revisao-acessos": ["Revisão de acessos", "Confira perfis da filial e registre pareceres."],
   "portal-cliente": ["Portal do cliente", "Consulte os pedidos e chamados do perfil de demonstração."],
+  "operacoes-internacionais": ["Operações internacionais", "Confira os dados de origem e destino entre Brasil e Portugal."],
   indicadores: ["Indicadores", "Consulte a situação operacional da filial."],
   rh: ["RH", "Organize equipes, posições e histórico de atribuições."],
   transporte: ["Transporte", "Acompanhe despachos, ocorrências e entregas."],
@@ -157,6 +158,7 @@ function applySession(session) {
   select("nav-crm").hidden = !canReadCrm();
   select("nav-revisao-acessos").hidden = !canReadAccessReviews();
   select("nav-portal-cliente").hidden = !canReadCustomerPortal();
+  select("nav-operacoes-internacionais").hidden = !canReadAccounting();
   select("nav-indicadores").hidden = !canReadAccounting();
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
@@ -198,7 +200,7 @@ async function loadView() {
     "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
     escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
     "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal,
-    "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal };
+    "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal, "operacoes-internacionais": canReadAccounting };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha"
     : hasDedicatedAccessReview() ? "revisao-acessos" : canReadCustomerPortal() ? "portal-cliente" : null;
@@ -295,6 +297,10 @@ async function loadView() {
     const data = await api("/api/customer-portal");
     if (version !== state.selectionVersion) return;
     state.customerPortal = data;
+  } else if (view === "operacoes-internacionais") {
+    const data = await api("/api/localization/cross-border/sources");
+    if (version !== state.selectionVersion) return;
+    state.crossBorderSources = data;
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -411,6 +417,9 @@ function renderAlternate() {
   if (state.view === "crm") return renderCrm(container);
   if (state.view === "portal-cliente") return renderCustomerPortal(container, state.customerPortal, {
     element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText,
+  });
+  if (state.view === "operacoes-internacionais") return renderCrossBorderPreflight(container, state.crossBorderSources, {
+    api, element, field, makeTable, accountingMoney, statusText, purchaseNumber,
   });
   if (state.view === "revisao-acessos") return renderAccessReviews(container, {
     actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
@@ -775,20 +784,21 @@ function renderProductionOrders() {
       const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
       if (["report", "loss"].includes(key)) fields.unshift({ name: "reference", label: "Referência do apontamento" },
         { name: "quantity", label: key === "loss" ? "Quantidade perdida" : "Quantidade fabricada", options: { type: "number", min: 1, max: order.remainingQuantity } });
+      if (["report", "complete"].includes(key)) fields.unshift({ name: "lotCode", label: "Código do lote (opcional)", options: { optional: true } });
       openOperationalForm(actions[key], `${base}/${encodeURIComponent(order.id)}/actions/${key}`, fields,
         key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes como fabricadas e consome os insumos correspondentes.`
           : key === "loss" ? "O registro consome os insumos correspondentes e reduz o saldo a apontar." : "");
     }));
     if (order.reports?.length) {
       const reports = element("details");
-      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Data", "Justificativa", "Estorno"],
+      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Lote", "Data", "Justificativa", "Estorno"],
         order.reports.map(report => {
           let reversal = report.reversal ? `${activityDate(report.reversal.reversedAt)} · ${report.reversal.reason}` : "—";
           if (!report.reversal && report.kind === "LOSS" && state.actor.role === "manufacturing_manager" && ["RELEASED", "COMPLETED"].includes(order.status)) {
             reversal = button("Estornar perda", () => openOperationalForm("Estornar perda de produção", `${base}/${encodeURIComponent(order.id)}/actions/reverse-loss`,
               [{ name: "reason", label: "Justificativa" }], "O estorno devolve os insumos e reabre o saldo da ordem quando permitido.", { reportId: report.id }));
           }
-          return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity,
+          return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, report.lotCode ?? "—",
             activityDate(report.reportedAt), report.reason, reversal];
         })));
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
@@ -802,6 +812,7 @@ function renderProductionOrders() {
   });
   section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], rows)
     : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
+  section.append(renderProductionLots({ api, element, field, makeTable, activityDate }));
   return section;
 }
 

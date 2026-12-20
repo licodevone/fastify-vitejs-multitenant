@@ -6,10 +6,12 @@ Quando existe roteiro ativo, suas etapas e durações ficam congeladas na ordem.
 
 `POST /api/production/orders/:id/actions/report` registra unidades boas. A ação `loss` consome os insumos proporcionais e registra unidades perdidas. Ambas recebem `quantity`, `reference` e `reason` e compartilham a unicidade da referência na ordem. A ação `complete` recebe `reason` e registra o saldo restante como unidades boas.
 
+As ações `report` e `complete` aceitam `lotCode` opcional de até 80 caracteres ASCII alfanuméricos, com ponto, hífen, sublinhado ou barra após o primeiro caractere. O código fica gravado em maiúsculas e identifica um único apontamento positivo por empresa, filial e SKU. `GET /api/production/lots?sku=AA&lotCode=LOTE-001` encontra a ordem, as revisões, a quantidade e os movimentos de consumo dos insumos correspondentes. Apontamentos antigos e perdas podem ser consultados pelo histórico da ordem.
+
 A ordem é concluída quando unidades boas e perdidas somam o total planejado. A inspeção avalia somente as unidades boas de uma ordem concluída. O histórico distingue `OUTPUT` e `LOSS` e apresenta quantidade, autoria, justificativa e referência. Os movimentos usam o identificador do apontamento. A primeira ação `complete` conserva o identificador da ordem como identificador do apontamento.
 
 O gerente pode usar `reverse-loss` com `reportId` e `reason` para estornar uma perda da própria filial uma única vez. A ordem fica liberada para novos apontamentos se ainda não houver inspeção. O estorno restaura os insumos do movimento original com um movimento compensatório próprio e preserva o apontamento, os produtos acabados e a autoria da decisão.
 
 O gerente pode cancelar a ordem quando não houver unidades boas ou perdas por estornar. A revisão da estrutura precisa estar ativa na liberação e no primeiro apontamento. Depois do início, a ordem usa a revisão congelada, inclusive após a ativação de outra revisão. A disponibilidade dos insumos e a atividade dos cadastros são verificadas a cada apontamento. A liberação da ordem não reserva material.
 
-A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes agendamento de capacidade, lotes, séries, estorno de unidades boas, custo e contabilização da produção.
+A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes o saldo individual por lote e sua rastreabilidade a jusante, números de série, estorno de unidades boas, custo e contabilização da produção.

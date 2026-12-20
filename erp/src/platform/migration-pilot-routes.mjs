@@ -7,6 +7,7 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
@@ -15,7 +16,7 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep, suggestProductionSlot } from '../planning/resource-schedule.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep, simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
@@ -23,7 +24,7 @@ import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } fr
 import { actOnFreightContract, createFreightContract, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
-import { idempotentMutation } from './store.mjs';
+import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales }) {
   function mutate(request, actor, intent, execute) {
@@ -31,6 +32,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   }
 
   app.get('/api/customer-portal', async request => getCustomerPortal(pool, requireActor(request, { customerPortal: true })));
+  app.get('/api/localization/cross-border/sources', async request => listCrossBorderSources(pool, requireActor(request)));
+  app.post('/api/localization/cross-border/preflight', async request => ({
+    preflight: await buildCrossBorderPreflight(pool, requireActor(request), bodyObject(request)),
+  }));
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {
     const actor = requireActor(request);
@@ -46,6 +51,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.post('/api/planning/schedule/suggestion', async request => ({
     preview: await suggestProductionSlot(pool, requireActor(request), bodyObject(request)),
   }));
+  app.post('/api/planning/schedule/simulation', async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const simulation = await transaction(pool, client => simulateProductionSchedule(client, actor, payload), { consistentSnapshot: true });
+    return { simulation };
+  });
 
   app.post('/api/planning/capacity', async request => {
     const actor = requireActor(request);

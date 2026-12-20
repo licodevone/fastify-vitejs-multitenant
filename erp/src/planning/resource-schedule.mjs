@@ -178,6 +178,10 @@ const firstAvailableSlot = `
       AND (order_id = $9 OR resource_id = ANY($10::uuid[]))
       AND starts_at < (($3::date + 1)::timestamp AT TIME ZONE $1)
       AND ends_at > ($2::date::timestamp AT TIME ZONE $1)
+    UNION ALL
+    SELECT resource_id, order_id, starts_at, ends_at
+    FROM jsonb_to_recordset($11::jsonb)
+      AS tentative(resource_id uuid, order_id uuid, starts_at timestamptz, ends_at timestamptz)
   )
   SELECT resource.id AS "resourceId", resource.code AS "resourceCode", resource.name AS "resourceName",
          to_char(candidate.local_start, 'YYYY-MM-DD') AS "startsOn",
@@ -202,6 +206,10 @@ const firstAvailableSlot = `
 
 export async function suggestProductionSlot(db, actor, input = {}) {
   const scope = authorize(actor);
+  return findProductionSlot(db, scope, input, []);
+}
+
+async function findProductionSlot(db, scope, input, tentative) {
   inputFields(input, ['orderId', 'stepSequence', 'resourceIds', 'from', 'to', 'dayStartsAt', 'dayEndsAt', 'minutes']);
   const { orderId, stepSequence, resourceIds, from, to, dayStartsAt, dayEndsAt, minutes } = input;
   identifier(orderId, 'Ordem não encontrada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
@@ -234,8 +242,41 @@ export async function suggestProductionSlot(db, actor, input = {}) {
   if (resources.rowCount !== resourceIds.length) fail(404, 'Um dos recursos não foi encontrado nesta filial.', 'PRODUCTION_RESOURCE_NOT_FOUND');
   const zone = await timeZone(db, scope);
   const { rows: [slot] } = await db.query(firstAvailableSlot,
-    [zone, from, to, dayStartsAt, dayEndsAt, minutes, ...scope, orderId, resourceIds]);
+    [zone, from, to, dayStartsAt, dayEndsAt, minutes, ...scope, orderId, resourceIds, JSON.stringify(tentative)]);
   return { timeZone: zone, orderId, stepSequence, suggestion: slot ? {
     ...slot, startsAtUtc: slot.startsAtUtc.toISOString(), endsAtUtc: slot.endsAtUtc.toISOString(), minutes,
   } : null };
+}
+
+export async function simulateProductionSchedule(db, actor, input = {}) {
+  const scope = authorize(actor);
+  inputFields(input, ['resourceIds', 'from', 'to', 'dayStartsAt', 'dayEndsAt', 'requests']);
+  const { requests, ...window } = input;
+  if (!Array.isArray(requests) || requests.length < 1 || requests.length > 12) {
+    fail(400, 'Informe de 1 a 12 etapas para simular.', 'INVALID_PRODUCTION_SIMULATION');
+  }
+  const steps = new Set();
+  for (const request of requests) {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+      fail(400, 'Informe a ordem, etapa e duração de cada item.', 'INVALID_PRODUCTION_SIMULATION');
+    }
+    inputFields(request, ['orderId', 'stepSequence', 'minutes']);
+    const orderId = identifier(request.orderId, 'Ordem não encontrada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
+    const key = `${orderId.toLowerCase()}:${request.stepSequence}`;
+    if (steps.has(key)) fail(400, 'Informe cada etapa da ordem apenas uma vez.', 'INVALID_PRODUCTION_SIMULATION');
+    steps.add(key);
+  }
+  const tentative = [];
+  const results = [];
+  let zone;
+  for (const request of requests) {
+    const preview = await findProductionSlot(db, scope, { ...window, ...request }, tentative);
+    zone = preview.timeZone;
+    const { orderId, stepSequence, suggestion } = preview;
+    results.push({ orderId, stepSequence, minutes: request.minutes, suggestion });
+    if (suggestion) tentative.push({
+      order_id: orderId, resource_id: suggestion.resourceId, starts_at: suggestion.startsAtUtc, ends_at: suggestion.endsAtUtc,
+    });
+  }
+  return { timeZone: zone, results, scheduledCount: tentative.length, unscheduledCount: requests.length - tentative.length };
 }

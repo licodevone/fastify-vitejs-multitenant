@@ -7,7 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
-import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './index.mjs';
+import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -58,10 +58,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./048-production-loss-reversal.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('../manufacturing/050-manufacturing-routings.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./052-route-execution.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./061-production-output-lots.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
   assert.equal(legacyOrder.reports[0].kind, 'OUTPUT');
+  assert.equal(legacyOrder.reports[0].lotCode, null);
   assert.equal(legacyOrder.lostQuantity, 0);
   assert.equal(legacyOrder.routing, null);
   assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
@@ -269,5 +271,35 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(older.entries[0].id, first.id);
     assert.equal(older.nextCursor, null);
     assert.deepEqual(await getRouteExecution(db, planner, legacyId), { routingRevision: null, steps: [], entries: [], nextCursor: null });
+  });
+
+  await t.test('lotes individuais identificam a produção efetiva e os insumos consumidos', async () => {
+    const order = await open(2);
+    const competingOrder = await open(1);
+    await act(manager, order.id, 'release');
+    await act(manager, competingOrder.id, 'release');
+    await move('BB', 9);
+    await move('CC', 9);
+    const lotInput = { reason, reference: 'AP-LOTE', quantity: 1, lotCode: ' lote-42/a ' };
+    const report = (id, action, input) => transaction(db, client => actOnProductionOrder(client, operator, id, action, input));
+    await assert.rejects(report(order.id, 'loss', lotInput), { code: 'INVALID_PRODUCTION_LOT_ACTION' });
+    await assert.rejects(report(order.id, 'report', { ...lotInput, lotCode: 'inválido' }), { code: 'INVALID_PRODUCTION_LOT_CODE' });
+    const partial = await report(order.id, 'report', lotInput);
+    assert.equal(partial.reports[0].lotCode, 'LOTE-42/A');
+    const beforeDuplicate = await listStock(db, planner);
+    await assert.rejects(report(competingOrder.id, 'complete', { reason, lotCode: 'lote-42/A' }), { code: 'DUPLICATE_PRODUCTION_LOT' });
+    assert.deepEqual(await listStock(db, planner), beforeDuplicate);
+    const complete = await report(order.id, 'complete', { reason, lotCode: 'LOTE-42/B' });
+    assert.equal(complete.reports[0].lotCode, 'LOTE-42/B');
+    const lot = await findProductionLot(db, planner, { sku: 'AA', lotCode: 'lote-42/a' });
+    assert.equal(lot.orderId, order.id);
+    assert.equal(lot.reportId, partial.reports[0].id);
+    assert.equal(lot.quantity, 1);
+    assert.equal(lot.routingRevision, order.routing.revision);
+    assert.deepEqual(lot.components, [{ sku: 'BB', quantity: 3 }, { sku: 'CC', quantity: 3 }]);
+    assert.deepEqual((await findProductionLot(db, planner, { sku: 'AA', lotCode: 'LOTE-42/B' })).components, lot.components);
+    await assert.rejects(findProductionLot(db, other, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_LOT_NOT_FOUND' });
+    await assert.rejects(findProductionLot(db, { ...planner, role: 'sales' }, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_ACCESS_DENIED' });
+    await assert.rejects(db.query('UPDATE erp_production_report SET lot_code = $1 WHERE id = $2', ['OUTRO', lot.reportId]));
   });
 });

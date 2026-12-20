@@ -398,6 +398,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const canceledSlot = await post(planner, agenda + '/' + scheduledSlot.json().slot.id + '/cancel', { reason: 'Replanejar a bancada' });
   assert.equal(canceledSlot.statusCode, 200, canceledSlot.payload);
   assert.equal(canceledSlot.json().slot.status, 'CANCELLED');
+  const batchAgenda = await post(planner, agenda + '/simulation', {
+    resourceIds: [slotPayload.resourceId], from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00',
+    requests: [1, 2].map(stepSequence => ({ orderId: production.id, stepSequence, minutes: 30 })),
+  });
+  assert.equal(batchAgenda.statusCode, 200, batchAgenda.payload);
+  assert.equal(batchAgenda.json().simulation.scheduledCount, 2);
+  assert.deepEqual(batchAgenda.json().simulation.results.map(entry => entry.suggestion.startsAt), ['09:00', '09:30']);
   const executionUrl = `${productionUrl}/${production.id}/route-execution`;
   const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
   const loggedExecution = await post(operator, executionUrl, executionInput);
@@ -414,10 +421,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capacityResult.json().simulation.total.unscheduledMinutes, 1);
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
-  const partialReport = await post(operator, `${productionAction}/report`, { reference: 'TURNO-01', quantity: 1, reason: 'Primeiro apontamento do lote' });
+  const partialReport = await post(operator, `${productionAction}/report`, {
+    reference: 'TURNO-01', quantity: 1, reason: 'Primeiro apontamento do lote', lotCode: 'lote-kit-01',
+  });
   assert.equal(partialReport.statusCode, 200, partialReport.payload);
   assert.equal(partialReport.json().order.status, 'RELEASED');
   assert.equal(partialReport.json().order.producedQuantity, 1);
+  const lotResponse = await app.inject({ url: '/api/production/lots?sku=KIT&lotCode=LOTE-KIT-01', headers: { cookie: planner } });
+  assert.equal(lotResponse.statusCode, 200, lotResponse.payload);
+  assert.equal(lotResponse.json().lot.orderId, production.id);
+  assert.deepEqual(lotResponse.json().lot.components, [{ sku: 'CAIXA', quantity: 1 }]);
   const partialInspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.ok(!partialInspectable.json().orders.some(order => order.id === production.id));
   const completionKey = randomUUID();
@@ -1243,4 +1256,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const completePacket = (await get(packetUrl, transportFiscalReviewer)).packet;
   assert.equal(completePacket.ready, true);
   assert.deepEqual(completePacket.shipments.map(row => row.transportId), transportIds);
+
+  const corridorBase = '/api/localization/cross-border';
+  const corridorSources = await get(corridorBase + '/sources', controller);
+  assert.ok(corridorSources.sources.some(source => source.sourceId === saleForLoad.id && source.partnerCountry === 'PT'));
+  const corridorDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+  const corridorInput = { sourceKind: 'sales', sourceId: saleForLoad.id, businessDate: corridorDate };
+  const crossBorder = await post(controller, corridorBase + '/preflight', corridorInput);
+  assert.equal(crossBorder.statusCode, 200, crossBorder.payload);
+  assert.equal(crossBorder.json().preflight.ready, true);
+  assert.equal(crossBorder.json().preflight.endpoints.origin.country, 'BR');
+  assert.equal(crossBorder.json().preflight.endpoints.destination.country, 'PT');
+  assert.equal((await post(requester, corridorBase + '/preflight', corridorInput)).statusCode, 403);
 });

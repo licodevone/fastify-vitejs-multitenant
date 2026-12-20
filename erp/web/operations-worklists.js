@@ -346,6 +346,31 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
   return details;
 }
 
+export function renderProductionLots({ api, element, field, makeTable, activityDate }) {
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar lote", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    result.textContent = "Consultando lote…";
+    const query = new URLSearchParams(new FormData(form));
+    try {
+      const { lot } = await api(`/api/production/lots?${query}`);
+      result.replaceChildren(makeTable(["Produto", "Lote", "Ordem", "Quantidade", "Produzido em", "Estrutura", "Roteiro"], [[
+        lot.sku, lot.lotCode, lot.orderId.slice(0, 8).toUpperCase(), lot.quantity, activityDate(lot.reportedAt), lot.billRevision, lot.routingRevision ?? "—",
+      ]]), element("h4", "Insumos do apontamento"), makeTable(["SKU", "Quantidade"], lot.components.map(line => [line.sku, line.quantity])));
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", "Rastrear lote de fabricação"), form, result);
+  return details;
+}
+
 export function renderManufacturingCapacity(orders, { api, element, button, field, makeTable }) {
   const section = element("section", undefined, "accounting-section");
   section.append(element("h3", "Simulação de capacidade"));
@@ -455,9 +480,71 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   section.append(header, form, output);
   if (active.length && resources.length) section.append(renderScheduleSuggestion(active, resourceChoices, today, {
     actor, api, element, button, field, openOperationalForm,
+  }), renderScheduleSimulation(active, resourceChoices, today, {
+    api, element, field, makeTable,
   }));
   if (registry.truncated) section.append(element("p", "A lista de recursos apresenta um recorte do cadastro."));
   return section;
+}
+
+function renderScheduleSimulation(orders, resourceChoices, today, { api, element, field, makeTable }) {
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "accounting-section");
+  const output = element("div");
+  const priority = element("p");
+  const submit = element("button", "Simular sequência", "secondary");
+  submit.type = "submit";
+  output.setAttribute("aria-live", "polite");
+  priority.setAttribute("aria-live", "polite");
+  const steps = orders.flatMap(order => order.routing.steps.map(step => ({
+    orderId: order.id, stepSequence: step.sequence, minutes: step.durationMinutes,
+    label: `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${step.description}`,
+  }))).filter(step => step.minutes <= 1440);
+  const selections = new Map(steps.map((step, index) => [String(index), step]));
+  const queue = new Set();
+  if (!steps.length) {
+    details.append(element("summary", "Simular agenda de várias ordens"), element("p", "Nenhuma etapa com duração de até um dia."));
+    return details;
+  }
+  const requests = field("requests", "Etapas em ordem de seleção", { checklist: [...selections].map(([index, step]) => [
+    index, `${step.label} · ${step.minutes} min`,
+  ]) });
+  requests.addEventListener("change", event => {
+    if (event.target.checked) queue.add(event.target.value);
+    else queue.delete(event.target.value);
+    priority.textContent = [...queue].map((index, position) => `${position + 1}. ${selections.get(index).label}`).join(" / ");
+  });
+  form.append(requests, priority, field("resourceIds", "Recursos candidatos", { checklist: resourceChoices }),
+    field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
+    field("dayStartsAt", "Início da janela diária", { type: "time", value: "08:00" }),
+    field("dayEndsAt", "Fim da janela diária", { type: "time", value: "18:00" }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const resourceIds = fields.getAll("resourceIds");
+    if (!queue.size || queue.size > 12 || !resourceIds.length || resourceIds.length > 12) {
+      output.textContent = "Selecione de 1 a 12 etapas e de 1 a 12 recursos.";
+      return;
+    }
+    submit.disabled = true;
+    output.textContent = "Calculando sequência…";
+    try {
+      const ranked = [...queue].map(index => selections.get(index));
+      const { simulation } = await api("/api/planning/schedule/simulation", {
+        resourceIds, from: fields.get("from"), to: fields.get("to"), dayStartsAt: fields.get("dayStartsAt"), dayEndsAt: fields.get("dayEndsAt"),
+        requests: ranked.map(({ orderId, stepSequence, minutes }) => ({ orderId, stepSequence, minutes })),
+      });
+      output.replaceChildren(element("p", `${simulation.scheduledCount} sugestões e ${simulation.unscheduledCount} etapas sem encaixe · ${simulation.timeZone}.`),
+        makeTable(["Prioridade", "Etapa", "Minutos", "Sugestão"], simulation.results.map((entry, index) => {
+          const slot = entry.suggestion;
+          return [index + 1, ranked[index].label, entry.minutes, slot ? `${slot.resourceCode} · ${slot.startsOn} às ${slot.startsAt}` : "Sem horário nesta janela"];
+        })));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", "Simular agenda de várias ordens"),
+    element("p", "A simulação usa a duração do roteiro. A prioridade segue a ordem de seleção e nenhuma etapa é agendada automaticamente."), form, output);
+  return details;
 }
 
 function renderScheduleSuggestion(orders, resourceChoices, today, { actor, api, element, button, field, openOperationalForm }) {

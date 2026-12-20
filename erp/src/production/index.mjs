@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
 const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const validLot = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i;
 const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_operator', 'warehouse', 'controller'];
 const actions = new Map([
@@ -19,7 +20,7 @@ const withDetails = `SELECT order_row.*,
   ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
     FROM erp_production_order_component part
     WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components,
-  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind,
+  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind, 'lotCode', report.lot_code,
     'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason,
     'reversal', CASE WHEN reversal.id IS NOT NULL THEN jsonb_build_object('id', reversal.id,
       'reversedBy', reversal.reversed_by, 'reversedAt', reversal.reversed_at, 'reason', reversal.reason) END)
@@ -69,6 +70,33 @@ export async function listProductionOrders(db, actor) {
   return rows.map(expose);
 }
 
+function normalizeLotCode(value) {
+  if (typeof value !== 'string' || !validLot.test(value.trim())) {
+    fail(400, 'Informe um código de lote alfanumérico de até 80 caracteres.', 'INVALID_PRODUCTION_LOT_CODE');
+  }
+  return value.trim().toUpperCase();
+}
+
+export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
+  authorize(actor, readers);
+  if (typeof sku !== 'string' || !validSku.test(sku)) fail(400, 'Informe o SKU do produto.', 'INVALID_PRODUCTION_LOT_SKU');
+  const { rows: [lot] } = await db.query(
+    `SELECT report.lot_code AS "lotCode", report.lot_sku AS sku, report.order_id AS "orderId",
+       report.id AS "reportId", report.quantity, report.reference, report.reported_at AS "reportedAt", report.reported_by AS "reportedBy",
+       order_row.bill_revision AS "billRevision", (order_row.routing_snapshot->>'revision')::integer AS "routingRevision",
+       ARRAY(SELECT jsonb_build_object('sku', movement.sku, 'quantity', -movement.on_hand_delta)
+         FROM erp_stock_movement movement
+         WHERE movement.company_id = report.company_id AND movement.branch_id = report.lot_branch_id
+           AND movement.source_type IN ('production_order', 'production_report') AND movement.source_id = report.id
+           AND movement.on_hand_delta < 0 ORDER BY movement.sku COLLATE "C") AS components
+     FROM erp_production_report report JOIN erp_production_order order_row ON order_row.id = report.order_id
+     WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_sku = $3 AND report.lot_code = $4`,
+    [actor.companyId, actor.branchId, sku, normalizeLotCode(lotCode)],
+  );
+  if (!lot) fail(404, 'Lote de produção não encontrado nesta filial.', 'PRODUCTION_LOT_NOT_FOUND');
+  return { ...lot, quantity: Number(lot.quantity) };
+}
+
 export async function createProductionOrder(client, actor, { sku, quantity }) {
   authorize(actor, ['manufacturing_planner']);
   if (typeof sku !== 'string' || !validSku.test(sku) || !Number.isSafeInteger(quantity) || quantity < 1) {
@@ -103,7 +131,7 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
   return expose({ ...order, components, reports: [] });
 }
 
-async function postProduction(client, actor, order, { action, reason, quantity, reference }) {
+async function postProduction(client, actor, order, { action, reason, quantity, reference, lotCode }) {
   const remaining = Number(order.quantity) - processedQuantity(order);
   const processed = action === 'complete' ? remaining : quantity;
   if (processed > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
@@ -115,12 +143,18 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
     if (!priorCompletion.rowCount) id = order.id;
   }
   const { rows: [report] } = await client.query(
-    `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason, kind)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason, kind, lot_code, lot_branch_id, lot_sku)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      ON CONFLICT (company_id, order_id, lower(reference)) WHERE reference IS NOT NULL DO NOTHING
-     RETURNING id, reference, quantity, kind, reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
-    [id, actor.companyId, order.id, reference, processed, actor.id, reason, lost ? 'LOSS' : 'OUTPUT'],
-  );
+     RETURNING id, reference, quantity, kind, lot_code AS "lotCode", reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
+    [id, actor.companyId, order.id, reference, processed, actor.id, reason, lost ? 'LOSS' : 'OUTPUT', lotCode,
+      lotCode ? order.branch_id : null, lotCode ? order.sku : null],
+  ).catch(error => {
+    if (error.code === '23505' && error.constraint === 'erp_production_report_lot_code') {
+      fail(409, 'O lote já identifica um apontamento deste produto na filial.', 'DUPLICATE_PRODUCTION_LOT');
+    }
+    throw error;
+  });
   if (!report) fail(409, 'A referência já foi usada nesta ordem.', 'DUPLICATE_PRODUCTION_REPORT');
   const changes = new Map(order.components.map(part => {
     const consumed = BigInt(part.quantity) * BigInt(processed) / BigInt(order.quantity);
@@ -192,7 +226,7 @@ async function reverseLoss(client, actor, order, reportId, reason) {
   return expose(updated);
 }
 
-export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId }) {
+export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId, lotCode }) {
   const transition = actions.get(action);
   if (!transition) fail(400, 'Ação de produção inválida.', 'INVALID_PRODUCTION_ACTION');
   authorize(actor, [transition.role]);
@@ -201,6 +235,9 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
     fail(400, 'Informe uma justificativa de até 400 caracteres.', 'INVALID_PRODUCTION_REASON');
   }
   const requiresReference = action === 'report' || action === 'loss';
+  const acceptsLot = action === 'report' || action === 'complete';
+  if (!acceptsLot && lotCode !== undefined) fail(400, 'Informe lote somente em apontamentos de fabricação.', 'INVALID_PRODUCTION_LOT_ACTION');
+  const outputLot = lotCode === undefined ? null : normalizeLotCode(lotCode);
   const reversing = action === 'reverse-loss';
   if (reversing && (typeof reportId !== 'string' || !validId.test(reportId))) {
     fail(400, 'Informe o identificador do apontamento de perda.', 'INVALID_PRODUCTION_REPORT_ID');
@@ -239,7 +276,7 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   }
 
   if (producing) return postProduction(client, actor, order, { action, quantity, reason: reason.trim(),
-    reference: requiresReference ? reference.trim() : null });
+    reference: requiresReference ? reference.trim() : null, lotCode: outputLot });
   const { rows: [updated] } = await client.query(
     `UPDATE erp_production_order SET status = $4, ${transition.prefix}_by = $5, ${transition.prefix}_at = clock_timestamp(),
        ${transition.reason} = $6 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,

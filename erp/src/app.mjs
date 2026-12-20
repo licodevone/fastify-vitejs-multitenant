@@ -17,7 +17,7 @@ import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers,
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { resolveMaterialPolicies } from './planning/policies.mjs';
-import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './production/index.mjs';
+import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -394,6 +394,9 @@ export function buildApp({ pool, logger = false }) {
   });
 
   app.get('/api/production/orders', async request => ({ orders: await listProductionOrders(pool, requireActor(request)) }));
+  app.get('/api/production/lots', async request => ({
+    lot: await findProductionLot(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
+  }));
   app.post('/api/production/orders', async (request, reply) => {
     const actor = requireActor(request);
     const { sku, quantity } = bodyObject(request);
@@ -404,9 +407,10 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/production/orders/:id/actions/:action', async request => {
     const actor = requireActor(request);
     const { id, action } = request.params;
-    const { reason, reference, quantity, reportId } = bodyObject(request);
+    const { reason, reference, quantity, reportId, lotCode } = bodyObject(request);
     const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity }
       : action === 'reverse-loss' ? { reason, reportId } : { reason };
+    if (lotCode !== undefined) payload.lotCode = lotCode;
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },
       client => actOnProductionOrder(client, actor, id, action, payload));
     return { order };
