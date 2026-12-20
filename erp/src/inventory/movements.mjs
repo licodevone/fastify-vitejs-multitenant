@@ -1,0 +1,55 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const movementId = /^[1-9][0-9]{0,18}$/;
+
+const history = `
+WITH zone AS (
+  SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+              ELSE COALESCE(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+                                                  THEN 'America/Sao_Paulo' ELSE 'UTC' END)
+         END AS time_zone
+  FROM erp_branch branch
+  LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+  WHERE branch.company_id = $1 AND branch.id = $2
+), balances AS (
+  SELECT id, occurred_at, source_type, source_id, on_hand_delta, reserved_delta,
+         sum(on_hand_delta) OVER movement_order AS on_hand_after,
+         sum(reserved_delta) OVER movement_order AS reserved_after
+  FROM erp_stock_movement
+  WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND ($6::bigint IS NULL OR id < $6)
+  WINDOW movement_order AS (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+), page AS (
+  SELECT id AS sort_id, id::text AS id, occurred_at AS "occurredAt", source_type AS "sourceType", source_id AS "sourceId",
+         on_hand_delta::text AS "onHandDelta", reserved_delta::text AS "reservedDelta", on_hand_after::text AS "onHandAfter",
+         reserved_after::text AS "reservedAfter", (on_hand_after - reserved_after)::text AS "availableAfter"
+  FROM balances CROSS JOIN zone
+  WHERE occurred_at >= ($4::date::timestamp AT TIME ZONE time_zone)
+    AND occurred_at < (($5::date + 1)::timestamp AT TIME ZONE time_zone)
+  ORDER BY sort_id DESC LIMIT $7
+)
+SELECT time_zone AS "timeZone",
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS movements
+FROM zone
+`;
+
+export async function listStockMovements(db, actor, { sku, from, to, cursor, limit = 50 } = {}) {
+  if (!['warehouse', 'controller'].includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso ao histórico de estoque.', 'STOCK_HISTORY_ACCESS_DENIED');
+  }
+  const code = typeof sku === 'string' ? sku.trim() : '';
+  const pageSize = typeof limit === 'number' || (typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit)) ? Number(limit) : NaN;
+  if (!skuPattern.test(code) || !isBusinessDate(from) || !isBusinessDate(to) || from > to
+    || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+    fail(400, 'Informe um SKU, datas válidas em ordem e um limite de 1 a 100.', 'INVALID_STOCK_HISTORY_FILTERS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !movementId.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
+    fail(400, 'Cursor do histórico de estoque inválido.', 'INVALID_STOCK_HISTORY_CURSOR');
+  }
+  const { rows: [snapshot] } = await db.query(history, [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1]);
+  if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
+  const movements = snapshot.movements.slice(0, pageSize);
+  return { sku: code, from, to, timeZone: snapshot.timeZone, movements,
+    nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };
+}

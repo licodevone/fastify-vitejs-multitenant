@@ -919,6 +919,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(orderConversion.productionOrderId, convertedOrder.id);
   assert.equal((await post(planner, conversionUrl, conversionInput)).statusCode, 409);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
+  const approvedPurchases = await get(proposalsUrl + '/purchases', requester);
+  const purchaseSuggestion = approvedPurchases.proposals.find(row => row.id === proposal.id).lines.find(line => line.sku === 'CAIXA');
+  assert.ok(purchaseSuggestion);
+  const supplierOptions = await get('/api/catalog/suppliers?search=Fornecedor', requester);
+  assert.ok(supplierOptions.suppliers.some(supplier => supplier.id === partner.id));
+  const purchaseConversionUrl = proposalsUrl + '/' + proposal.id + '/purchases';
+  const purchaseConversion = { lineNumber: purchaseSuggestion.lineNumber, supplierId: partner.id,
+    unitPriceMinor: 1200, reason: 'Abrir requisição da necessidade aprovada' };
+  const purchaseConversionKey = randomUUID();
+  const convertedPurchase = await post(requester, purchaseConversionUrl, purchaseConversion, purchaseConversionKey);
+  assert.equal(convertedPurchase.statusCode, 201, convertedPurchase.payload);
+  const draftPurchase = convertedPurchase.json().purchase;
+  assert.equal(draftPurchase.status, 'DRAFT');
+  assert.equal(draftPurchase.items[0].quantity, purchaseSuggestion.quantity);
+  assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion, purchaseConversionKey)).json().purchase.id, draftPurchase.id);
+  assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion)).statusCode, 409);
+  assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
 
   const plansUrl = '/api/maintenance/plans';
   const createdPlan = await post(maintenancePlanner, plansUrl, {
@@ -991,4 +1008,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closedLossOrder.statusCode, 200, closedLossOrder.payload);
   const { orders: inspectableLossOrders } = await get('/api/quality/inspectable-orders', inspector);
   assert.equal(inspectableLossOrders.find(order => order.id === closedLossOrder.json().order.id).producedQuantity, 2);
+  const reportId = lost.json().order.reports.find(report => report.reference === 'PERDA-01').id;
+  const reverseLossInput = { reportId, reason: 'Perda registrada por engano' };
+  const reversedLoss = await post(productionManager, lossActions + '/reverse-loss', reverseLossInput);
+  assert.equal(reversedLoss.statusCode, 200, reversedLoss.payload);
+  assert.equal(reversedLoss.json().order.status, 'RELEASED');
+  assert.equal(reversedLoss.json().order.lostQuantity, 0);
+  assert.equal(reversedLoss.json().order.producedQuantity, 2);
+  assert.equal((await post(productionManager, lossActions + '/reverse-loss', reverseLossInput)).statusCode, 409);
+  const stockHistory = '/api/stock/movements?sku=CAIXA&from=' + date + '-01&to=9999-12-31&limit=1';
+  const movementPage = await get(stockHistory, warehouse);
+  assert.equal(movementPage.movements[0].sourceType, 'production_loss_reversal');
+  assert.equal(movementPage.movements[0].onHandDelta, '1');
+  const olderMovementPage = await get(stockHistory + '&cursor=' + movementPage.nextCursor, warehouse);
+  assert.ok(BigInt(olderMovementPage.movements[0].id) < BigInt(movementPage.movements[0].id));
+  await get(stockHistory, requester, 403);
 });

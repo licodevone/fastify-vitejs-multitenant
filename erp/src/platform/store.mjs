@@ -46,6 +46,8 @@ export async function migrate(pool) {
     '../production/039-production-reports.sql', '../crm/040-crm-contacts.sql', '../access-review/041-access-review.sql',
     '../maintenance/042-maintenance-parts.sql', '../quality/043-quality-specifications.sql',
     '../production/044-production-loss.sql', '../maintenance/045-maintenance-asset-links.sql', '../planning/046-replenishment-conversions.sql',
+    '../planning/047-replenishment-purchase-conversions.sql', '../production/048-production-loss-reversal.sql',
+    '../inventory/049-stock-movement-index.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -129,8 +131,69 @@ async function reserveReference(client, purchase, action, payload) {
   if (!reserved.rowCount) fail(409, 'Esta referência já foi utilizada nesta empresa.', 'DUPLICATE_REFERENCE');
 }
 
+async function mutateWithClient(client, { actor, id, action, payload, key }) {
+  let previous = null;
+  if (id) {
+    const current = await client.query(
+      `SELECT snapshot FROM erp_purchase
+       WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
+      [actor.companyId, actor.branchId, id],
+    );
+    if (!current.rowCount) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+    previous = current.rows[0].snapshot;
+  }
+
+  const input = { ...payload, ...(id ? {} : { id: randomUUID() }) };
+  delete input.supplierPartner;
+  delete input.budget;
+  delete input.bankStatement;
+  if (['create', 'amend'].includes(action) && actor.role === 'requester') {
+    if (payload.budget !== undefined) {
+      const { budget } = payload;
+      if (!budget || typeof budget.costCenterId !== 'string' || typeof budget.period !== 'string') {
+        fail(400, 'Informe o centro de custo e o período do orçamento.', 'INVALID_PURCHASE_BUDGET');
+      }
+      input.budget = { costCenterId: budget.costCenterId, period: budget.period };
+    }
+    if (payload.supplierId !== undefined) {
+      input.supplierPartner = await findActiveSupplier(client, actor, payload.supplierId);
+      input.supplier = input.supplierPartner.name;
+    } else if (previous?.supplierPartner && typeof input.supplier === 'string' && input.supplier.trim() !== previous.supplier) {
+      fail(400, 'Selecione o cadastro do novo fornecedor para alterar uma compra vinculada.', 'SUPPLIER_LINK_REQUIRED');
+    }
+  }
+  if (action === 'reconcile' && payload.statementEntryId !== undefined) {
+    const entry = await matchBankStatementEntry(client, actor, { statementEntryId: payload.statementEntryId, purchase: previous, paymentId: payload.paymentId });
+    input.reference = `extrato:${entry.id}`;
+    input.amountMinor = entry.amountMinor;
+    input.bankStatement = { id: entry.id, accountCode: entry.accountCode, reference: entry.reference };
+  }
+  const purchase = await applyPurchaseAction(previous, action, input, actor);
+  await applyPurchaseBudget(client, actor, { previous, purchase, action });
+  await validatePostingAccounts(client, actor, purchase.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
+  await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,
+    previousEntries: previous?.journal, entries: purchase.journal });
+  if (action === 'receive' || action === 'reverse') {
+    await moveStock(client, actor, 'purchase', purchase.id, purchaseStockChanges(previous, purchase));
+  }
+  if (previous) {
+    await client.query('UPDATE erp_purchase SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1',
+      [purchase.id, purchase]);
+  } else {
+    await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+      [purchase.id, actor.companyId, actor.branchId, purchase]);
+  }
+  await reserveReference(client, purchase, action, input);
+  await client.query(
+    'INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key) VALUES ($1, $2, $3, $4)',
+    [purchase.id, actor.id, action, key],
+  );
+  return purchase;
+}
+
 export function createPurchaseStore(pool) {
   return {
+    mutateWithClient,
     async list(actor) {
       const { rows } = await pool.query(
         `SELECT snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
@@ -150,65 +213,8 @@ export function createPurchaseStore(pool) {
     },
 
     async mutate({ actor, id, action, payload, key }) {
-      return idempotentMutation(pool, actor, key, { id, action, payload }, async client => {
-        let previous = null;
-        if (id) {
-          const current = await client.query(
-            `SELECT snapshot FROM erp_purchase
-             WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
-            [actor.companyId, actor.branchId, id],
-          );
-          if (!current.rowCount) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
-          previous = current.rows[0].snapshot;
-        }
-
-        const input = { ...payload, ...(id ? {} : { id: randomUUID() }) };
-        delete input.supplierPartner;
-        delete input.budget;
-        delete input.bankStatement;
-        if (['create', 'amend'].includes(action) && actor.role === 'requester') {
-          if (payload.budget !== undefined) {
-            const { budget } = payload;
-            if (!budget || typeof budget.costCenterId !== 'string' || typeof budget.period !== 'string') {
-              fail(400, 'Informe o centro de custo e o período do orçamento.', 'INVALID_PURCHASE_BUDGET');
-            }
-            input.budget = { costCenterId: budget.costCenterId, period: budget.period };
-          }
-          if (payload.supplierId !== undefined) {
-            input.supplierPartner = await findActiveSupplier(client, actor, payload.supplierId);
-            input.supplier = input.supplierPartner.name;
-          } else if (previous?.supplierPartner && typeof input.supplier === 'string' && input.supplier.trim() !== previous.supplier) {
-            fail(400, 'Selecione o cadastro do novo fornecedor para alterar uma compra vinculada.', 'SUPPLIER_LINK_REQUIRED');
-          }
-        }
-        if (action === 'reconcile' && payload.statementEntryId !== undefined) {
-          const entry = await matchBankStatementEntry(client, actor, { statementEntryId: payload.statementEntryId, purchase: previous, paymentId: payload.paymentId });
-          input.reference = `extrato:${entry.id}`;
-          input.amountMinor = entry.amountMinor;
-          input.bankStatement = { id: entry.id, accountCode: entry.accountCode, reference: entry.reference };
-        }
-        const purchase = await applyPurchaseAction(previous, action, input, actor);
-        await applyPurchaseBudget(client, actor, { previous, purchase, action });
-        await validatePostingAccounts(client, actor, purchase.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
-        await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,
-          previousEntries: previous?.journal, entries: purchase.journal });
-        if (action === 'receive' || action === 'reverse') {
-          await moveStock(client, actor, 'purchase', purchase.id, purchaseStockChanges(previous, purchase));
-        }
-        if (previous) {
-          await client.query('UPDATE erp_purchase SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1',
-            [purchase.id, purchase]);
-        } else {
-          await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
-            [purchase.id, actor.companyId, actor.branchId, purchase]);
-        }
-        await reserveReference(client, purchase, action, input);
-        await client.query(
-          'INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key) VALUES ($1, $2, $3, $4)',
-          [purchase.id, actor.id, action, key],
-        );
-        return purchase;
-      });
+      return idempotentMutation(pool, actor, key, { id, action, payload },
+        client => mutateWithClient(client, { actor, id, action, payload, key }));
     },
   };
 }

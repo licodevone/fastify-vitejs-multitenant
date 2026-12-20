@@ -27,6 +27,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
+- `/api/stock/movements?sku=SKU&from=AAAA-MM-DD&to=AAAA-MM-DD` lista movimentos por SKU e filial, com datas locais, deltas e saldos após cada lançamento. A consulta aceita `cursor` para buscar movimentos anteriores.
 - `/api/stock/opening-batches` para conferir, registrar e aprovar saldos iniciais quantitativos por SKU. A aplicação exige uma posição sem movimentos e registra toda a carga em uma transação.
 - `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
@@ -42,6 +43,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
 - A ação `report` recebe `quantity`, `reference` e `reason` para apontar produção parcial. A ação `complete` registra as unidades restantes. Após o primeiro apontamento, a ordem precisa ser concluída pelo fluxo de produção.
 - A ação `loss` registra unidades perdidas com quantidade, referência e justificativa. A perda consome insumos proporcionais e reduz o saldo da ordem. A inspeção de ordem concluída usa a quantidade efetivamente fabricada.
+- A ação `reverse-loss` exige o identificador do apontamento e justificativa da gerência de produção. O estorno devolve os insumos da perda e, se a ordem estiver concluída e ainda não tiver inspeção, reabre o saldo.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/quality/specifications` registra revisões de critérios por SKU e filial. O inspetor propõe amostra mínima e limite de unidades defeituosas, a gerência ativa a revisão e a inspeção preserva os critérios aplicados.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
@@ -78,6 +80,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - Na consulta de políticas, use `prefix` para buscar SKUs ou `sku` para ver seu histórico, com paginação por `cursor`. `/api/planning/policies/compare` recebe `sku`, `from` e `to` para comparar as revisões vigentes em duas datas.
 - `/api/planning/proposals` registra as sugestões recalculadas a partir do cenário e as envia para decisão independente em `/api/planning/proposals/:id/review`. A decisão fica associada à versão registrada do cenário e não gera compras ou ordens automaticamente.
 - `/api/planning/proposals/:id/production-orders` converte uma sugestão aprovada de fabricação em rascunho. O planejador informa o número da linha e a justificativa. A ordem adota a estrutura de produto ativa na conversão e segue o fluxo usual de liberação.
+- `/api/planning/proposals/purchases` mostra as sugestões de compra aprovadas para o solicitante da filial. Em `/api/planning/proposals/:id/purchases`, o solicitante escolhe a linha, informa fornecedor cadastrado, preço unitário e justificativa e cria uma única requisição em rascunho.
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 - `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.

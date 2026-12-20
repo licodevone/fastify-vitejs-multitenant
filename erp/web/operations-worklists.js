@@ -33,6 +33,76 @@ export function renderReplenishmentProposals({ proposals, truncated }, { actor, 
   return section;
 }
 
+export function renderReplenishmentPurchaseProposals(container, { proposals, truncated }, { element, button, makeTable, openOperationalForm, purchaseNumber }) {
+  const details = element("details");
+  details.append(element("summary", "Sugestões de compra aprovadas"));
+  const rows = proposals.flatMap(proposal => proposal.lines.map(line => {
+    const conversion = proposal.purchaseConversions.find(item => item.lineNumber === line.lineNumber);
+    const control = conversion ? `Compra ${purchaseNumber({ id: conversion.purchaseId })}` :
+      button("Criar rascunho", () => openOperationalForm(`Criar rascunho para ${line.sku}`,
+        `/api/planning/proposals/${encodeURIComponent(proposal.id)}/purchases`, [
+          { name: "supplierId", supplier: true },
+          { name: "unitPriceMinor", label: "Preço unitário (R$)", minor: true, options: { inputMode: "decimal" } },
+          { name: "reason", label: "Justificativa" },
+        ], "A compra segue o fluxo usual de aprovação.", { lineNumber: line.lineNumber }));
+    return [proposal.reference, line.sku, line.quantity, line.dueDate, line.releaseDate, control];
+  }));
+  details.append(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Compra"], rows)
+    : element("p", "Nenhuma sugestão de compra aprovada nesta filial."));
+  if (truncated) details.append(element("p", "Exibindo as propostas aprovadas mais recentes."));
+  container.replaceChildren(details);
+}
+
+export function renderStockMovements({ api, element, field, button, makeTable, activityDate }) {
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const submit = element("button", "Consultar movimentos", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU"), field("from", "Data inicial", { type: "date", value: `${today.slice(0, 7)}-01` }),
+    field("to", "Data final", { type: "date", value: today }), submit);
+  const output = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  let filters;
+  let cursor;
+  const more = button("Carregar mais movimentos", () => load(true));
+  more.hidden = true;
+  async function load(append) {
+    submit.disabled = more.disabled = true;
+    try {
+      const params = new URLSearchParams(filters);
+      if (append) params.set("cursor", cursor);
+      const registry = await api(`/api/stock/movements?${params}`);
+      const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
+        production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", opening_stock: "Saldo inicial", inventory_count: "Contagem",
+        maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
+        maintenance_order_close: "Encerramento da manutenção" };
+      const rows = registry.movements.map(movement => [
+        activityDate(movement.occurredAt), sourceLabels[movement.sourceType] ?? movement.sourceType, movement.sourceId,
+        movement.onHandDelta, movement.reservedDelta, movement.onHandAfter, movement.reservedAfter, movement.availableAfter,
+      ]);
+      const table = rows.length ? makeTable(["Data", "Origem", "Referência", "Variação física", "Variação reservada", "Saldo físico", "Reservado", "Disponível"], rows)
+        : element("p", "Nenhum movimento para o SKU e o período selecionados.");
+      if (append) output.append(table);
+      else output.replaceChildren(table);
+      status.textContent = `Filtro de datas no fuso ${registry.timeZone}.`;
+      cursor = registry.nextCursor;
+      more.hidden = !cursor;
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = more.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    filters = new URLSearchParams(new FormData(form));
+    filters.set("sku", filters.get("sku").trim());
+    more.hidden = true;
+    void load(false);
+  });
+  section.append(element("h3", "Histórico de movimentos"), form, status, output, more);
+  return section;
+}
+
 export function renderMaintenanceAssetLinks(registry, operationalAssets, eligible, { actor, element, button, makeTable, openOperationalForm }) {
   const path = "/api/maintenance/asset-links";
   const section = element("section", undefined, "accounting-section");

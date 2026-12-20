@@ -13,7 +13,7 @@ import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnp
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './maintenance/index.mjs';
-import { createPartner, createProduct, listActiveCustomers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
+import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { resolveMaterialPolicies } from './planning/policies.mjs';
@@ -199,6 +199,9 @@ export function buildApp({ pool, logger = false }) {
 
   app.get('/api/catalog/customers', async request => ({
     customers: await listActiveCustomers(pool, requireActor(request), request.query.search, request.query.country),
+  }));
+  app.get('/api/catalog/suppliers', async request => ({
+    suppliers: await listActiveSuppliers(pool, requireActor(request), request.query.search),
   }));
 
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
@@ -400,8 +403,9 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/production/orders/:id/actions/:action', async request => {
     const actor = requireActor(request);
     const { id, action } = request.params;
-    const { reason, reference, quantity } = bodyObject(request);
-    const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity } : { reason };
+    const { reason, reference, quantity, reportId } = bodyObject(request);
+    const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity }
+      : action === 'reverse-loss' ? { reason, reportId } : { reason };
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },
       client => actOnProductionOrder(client, actor, id, action, payload));
     return { order };
@@ -541,7 +545,7 @@ export function buildApp({ pool, logger = false }) {
 
   registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
-  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan });
+  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases });
   registerReviewRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

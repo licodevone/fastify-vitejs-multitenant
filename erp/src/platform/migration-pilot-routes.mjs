@@ -2,17 +2,18 @@ import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatche
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
+import { listStockMovements } from '../inventory/movements.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
-import { convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
-export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan }) {
+export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases }) {
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
@@ -57,6 +58,21 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request)));
+  app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request)));
+  app.post('/api/planning/proposals/:id/purchases', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const key = idempotencyKey(request);
+    const result = await idempotentMutation(pool, actor, key, { module: 'replenishment-proposal', action: 'create-purchase', id, payload },
+      client => convertPurchaseSuggestion(client, actor, id, payload, (transactionClient, purchaser, draft) =>
+        purchases.mutateWithClient(transactionClient, { actor: purchaser, action: 'create', payload: draft, key })));
+    return reply.code(201).send(result);
+  });
+  app.get('/api/stock/movements', async request => {
+    const { sku, from, to, cursor, limit } = request.query;
+    return listStockMovements(pool, requireActor(request), { sku, from, to, cursor, limit });
+  });
   app.post('/api/planning/proposals', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

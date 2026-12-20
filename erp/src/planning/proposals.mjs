@@ -7,6 +7,8 @@ const columns = `id, reference, reason, status, scenario, plan, created_by AS "c
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const conversionColumns = `line_number AS "lineNumber", production_order_id AS "productionOrderId",
   created_by AS "createdBy", created_at AS "createdAt", reason`;
+const purchaseConversionColumns = `line_number AS "lineNumber", purchase_id AS "purchaseId",
+  created_by AS "createdBy", created_at AS "createdAt", reason`;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const datedFields = ['sku', 'dueDate', 'quantity', 'reference'];
 const policyFields = ['sku', 'safetyStock', 'leadTimeDays'];
@@ -137,4 +139,65 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
     [...scope, order.id, actor.id, reason],
   );
   return { conversion, order };
+}
+
+export async function listReplenishmentPurchaseProposals(db, actor) {
+  authorize(actor, ['requester']);
+  const { rows } = await db.query(
+    `SELECT proposal.id, proposal.reference,
+       ARRAY(SELECT jsonb_build_object('lineNumber', line.number, 'sku', line.item->'sku', 'quantity', line.item->'quantity',
+         'dueDate', line.item->'dueDate', 'releaseDate', line.item->'releaseDate')
+         FROM jsonb_array_elements(proposal.plan->'suggestions') WITH ORDINALITY AS line(item, number)
+         WHERE line.item->>'action' = 'PURCHASE' ORDER BY line.number) AS lines,
+       ARRAY(SELECT jsonb_build_object('lineNumber', conversion.line_number, 'purchaseId', conversion.purchase_id,
+         'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
+         FROM erp_replenishment_purchase_conversion conversion
+         WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
+           AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number) AS "purchaseConversions"
+     FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+       AND (plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
+       ORDER BY reviewed_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId],
+  );
+  return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function convertPurchaseSuggestion(client, actor, id, payload, createDraft) {
+  authorize(actor, ['requester']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  const { lineNumber, supplierId, unitPriceMinor, currency = 'BRL' } = payload;
+  if (!Number.isInteger(lineNumber) || lineNumber < 1 || lineNumber > 2_147_483_647 ||
+      typeof supplierId !== 'string' || !uuid.test(supplierId) || !Number.isSafeInteger(unitPriceMinor) || unitPriceMinor <= 0 ||
+      typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) ||
+      Object.keys(payload).some(key => !['lineNumber', 'supplierId', 'unitPriceMinor', 'currency', 'reason'].includes(key))) {
+    invalid('Informe a linha aprovada, o fornecedor cadastrado e o preço unitário em unidades monetárias mínimas.');
+  }
+  const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
+  const scope = [actor.companyId, actor.branchId, id, lineNumber];
+  const { rows: [proposal] } = await client.query(
+    `SELECT status, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  if (proposal.status !== 'APPROVED') fail(409, 'A compra exige uma proposta aprovada.', 'REPLENISHMENT_NOT_APPROVED');
+  if (!proposal.suggestion || proposal.suggestion.action !== 'PURCHASE') {
+    fail(422, 'Selecione uma linha aprovada com sugestão de compra.', 'REPLENISHMENT_NOT_PURCHASE');
+  }
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM erp_replenishment_purchase_conversion
+     WHERE company_id = $1 AND branch_id = $2 AND proposal_id = $3 AND line_number = $4`, scope,
+  );
+  if (rowCount) fail(409, 'Esta linha já tem uma requisição de compra vinculada.', 'REPLENISHMENT_ALREADY_CONVERTED');
+  const { sku, quantity } = proposal.suggestion;
+  const product = await client.query(
+    'SELECT 1 FROM erp_product WHERE company_id = $1 AND sku = $2 AND active FOR SHARE', [actor.companyId, sku],
+  );
+  if (!product.rowCount) fail(409, 'O produto da sugestão deve estar ativo no cadastro.', 'REPLENISHMENT_PRODUCT_UNAVAILABLE');
+  const purchase = await createDraft(client, actor, { supplierId, currency, items: [{ sku, quantity, unitPriceMinor }] });
+  const { rows: [conversion] } = await client.query(
+    `INSERT INTO erp_replenishment_purchase_conversion
+       (company_id, branch_id, proposal_id, line_number, purchase_id, created_by, reason)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${purchaseConversionColumns}`,
+    [...scope, purchase.id, actor.id, reason],
+  );
+  return { conversion, purchase };
 }

@@ -168,3 +168,13 @@ export async function listActiveCustomers(db, actor, search = '', country = null
   );
   return rows;
 }
+
+export async function listActiveSuppliers(db, actor, search = '') {
+  if (actor.role !== 'requester') fail(403, 'Perfil sem acesso à seleção de fornecedores.', 'SUPPLIER_ACCESS_DENIED');
+  if (typeof search !== 'string' || search.length > 160) fail(400, 'Informe uma busca de até 160 caracteres.', 'INVALID_SUPPLIER_SEARCH');
+  const { rows } = await db.query(
+    `SELECT id, name FROM erp_partner WHERE company_id = $1 AND active AND kind IN ('supplier', 'both')
+     AND ($2 = '' OR position(lower($2) IN lower(name)) > 0) ORDER BY name, id LIMIT 100`, [actor.companyId, search.trim()],
+  );
+  return rows;
+}

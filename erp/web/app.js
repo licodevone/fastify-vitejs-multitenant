@@ -4,7 +4,8 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentProposals } from './operations-worklists.js';
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
+  renderReplenishmentProposals, renderStockMovements } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
@@ -208,12 +209,26 @@ async function loadView() {
   }
   updateCreate();
   const purchases = view === "compras";
+  const proposalPanel = select("purchase-proposals");
+  proposalPanel.hidden = !purchases || state.actor.role !== "requester";
   select("purchase-list").hidden = !purchases;
   select("summary").hidden = !purchases;
   select("alternate-view").hidden = purchases;
   if (purchases) {
     renderDetail();
-    await reloadPurchases();
+    const loadProposals = async () => {
+      if (proposalPanel.hidden) return;
+      proposalPanel.replaceChildren(element("p", "Consultando sugestões de compra…"));
+      try {
+        const registry = await api("/api/planning/proposals/purchases");
+        if (version === state.selectionVersion) renderReplenishmentPurchaseProposals(proposalPanel, registry, {
+          element, button, makeTable, openOperationalForm, purchaseNumber,
+        });
+      } catch (error) {
+        if (version === state.selectionVersion) proposalPanel.textContent = error.message;
+      }
+    };
+    await Promise.all([reloadPurchases(), loadProposals()]);
     return;
   }
   select("detail").hidden = true;
@@ -425,7 +440,9 @@ function renderAlternate() {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
     else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Disponível"], state.stock.map((position) =>
       [position.sku, position.onHand, position.reserved, position.onHand - position.reserved])));
-    if (canReadInventoryCounts()) container.append(renderInventoryCounts());
+    if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderStockMovements({
+      api, element, field, button, makeTable, activityDate,
+    }));
     return;
   }
   if (!state.sales.length) container.append(element("p", "Nenhum pedido de venda nesta filial.", "empty"));
@@ -644,7 +661,10 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   state.command = { operationalForm: true, path, fields, initial };
   select("command-title").textContent = title;
   select("command-error").textContent = "";
-  const inputs = fields.map(({ name, label, options, customer, country }) => customer ? customerPicker(name, false, country) : field(name, label, options));
+  const inputs = fields.map(({ name, label, options, customer, supplier, country }) => {
+    if (supplier) return partnerPicker(name, false, null, "supplier");
+    return customer ? partnerPicker(name, false, country) : field(name, label, options);
+  });
   if (note) inputs.unshift(element("p", note));
   select("command-fields").replaceChildren(...inputs);
   select("command-dialog").showModal();
@@ -690,8 +710,16 @@ function renderProductionOrders() {
     }));
     if (order.reports?.length) {
       const reports = element("details");
-      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Data", "Justificativa"],
-        order.reports.map(report => [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, activityDate(report.reportedAt), report.reason])));
+      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Data", "Justificativa", "Estorno"],
+        order.reports.map(report => {
+          let reversal = report.reversal ? `${activityDate(report.reversal.reversedAt)} · ${report.reversal.reason}` : "—";
+          if (!report.reversal && report.kind === "LOSS" && state.actor.role === "manufacturing_manager" && ["RELEASED", "COMPLETED"].includes(order.status)) {
+            reversal = button("Estornar perda", () => openOperationalForm("Estornar perda de produção", `${base}/${encodeURIComponent(order.id)}/actions/reverse-loss`,
+              [{ name: "reason", label: "Justificativa" }], "O estorno devolve os insumos e reabre o saldo da ordem quando permitido.", { reportId: report.id }));
+          }
+          return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity,
+            activityDate(report.reportedAt), report.reason, reversal];
+        })));
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
     }
@@ -860,11 +888,14 @@ function renderProjects(container) {
   if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
 }
 
-function customerPicker(name, optional = false, country) {
+function partnerPicker(name, optional = false, country, kind = "customer") {
   const group = element("div", undefined, "accounting-section");
-  const search = field("customerSearch", "Buscar cliente pelo nome", { optional: true });
+  const supplier = kind === "supplier";
+  const partner = supplier ? "fornecedor" : "cliente";
+  const search = field("partnerSearch", `Buscar ${partner} pelo nome`, { optional: true });
   const input = search.querySelector("input");
-  const picker = field(name, "Cliente cadastrado", { choices: [["", "Selecione um cliente"]], optional });
+  const placeholder = `Selecione um ${partner}`;
+  const picker = field(name, supplier ? "Fornecedor cadastrado" : "Cliente cadastrado", { choices: [["", placeholder]], optional });
   const control = picker.querySelector("select");
   const message = element("p");
   message.setAttribute("aria-live", "polite");
@@ -873,8 +904,9 @@ function customerPicker(name, optional = false, country) {
     try {
       const params = new URLSearchParams({ search: input.value });
       if (country) params.set("country", country);
-      const { customers } = await api(`/api/catalog/customers?${params}`);
-      const choices = [["", "Selecione um cliente"], ...customers.map(customer => [customer.id, customer.name])];
+      const resource = supplier ? "suppliers" : "customers";
+      const partners = (await api(`/api/catalog/${resource}?${params}`))[resource];
+      const choices = [["", placeholder], ...partners.map(item => [item.id, item.name])];
       const selected = control.value;
       control.replaceChildren(...choices.map(([value, label]) => {
         const option = element("option", label);
@@ -882,7 +914,7 @@ function customerPicker(name, optional = false, country) {
         return option;
       }));
       control.value = choices.some(([value]) => value === selected) ? selected : "";
-      message.textContent = !customers.length ? "Nenhum cliente encontrado." : customers.length === 100 ? "Refine a busca para ver outros clientes." : "";
+      message.textContent = !partners.length ? `Nenhum ${partner} encontrado.` : partners.length === 100 ? "Refine a busca para ver outros resultados." : "";
     } catch (error) { message.textContent = error.message; }
     finally { refresh.disabled = false; }
   });
@@ -1982,7 +2014,7 @@ function saleActions(order) {
 function saleFields(action, order) {
   const reference = (name, label) => field(name, label, { maxLength: 120 });
   const reason = () => field("reason", "Justificativa", { maxLength: 400 });
-  if (action === "create") return [customerPicker("customerId", true),
+  if (action === "create") return [partnerPicker("customerId", true),
     field("customer", "Nome do cliente para pedido avulso", { maxLength: 160, optional: true }), lineEditor(action, null)];
   if (action === "confirm") return [element("p", `Confirme o pedido ${purchaseNumber(order)}.`)];
   if (action === "cancel") return [element("p", "O cancelamento libera as reservas restantes."), reason()];

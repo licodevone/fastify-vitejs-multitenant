@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { listStockMovements } from './movements.mjs';
+
+const actor = { companyId: 'erp-test', branchId: 'warehouse', role: 'warehouse' };
+const filter = { sku: 'ABC-01', from: '2026-12-20', to: '2026-12-20' };
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+
+test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta', async () => {
+  const db = { query: () => assert.fail('consulta ao banco antes da validação') };
+  await assert.rejects(listStockMovements(db, { ...actor, role: 'sales' }, filter), { code: 'STOCK_HISTORY_ACCESS_DENIED' });
+  for (const invalid of [{ sku: 'SKU inválido' }, { from: '2026-02-30' }, { to: '2026-12-19' }, { limit: '101' }]) {
+    await assert.rejects(listStockMovements(db, actor, { ...filter, ...invalid }), { code: 'INVALID_STOCK_HISTORY_FILTERS' });
+  }
+  await assert.rejects(listStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
+    { code: 'INVALID_STOCK_HISTORY_CURSOR' });
+});
+
+test('histórico por SKU preserva escopo, virada local, saldos históricos e paginação com IDs exatos', { skip: !testUrl }, async t => {
+  const schema = `erp_movement_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './049-stock-movement-index.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('erp-test', 'Empresa'), ('external', 'Outra empresa');
+    INSERT INTO erp_branch VALUES ('erp-test', 'warehouse', 'Filial', 'BR-SP'), ('erp-test', 'other', 'Outra filial', 'BR-SP'),
+      ('external', 'warehouse', 'Outra empresa', 'PT');
+    INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES
+      ('erp-test', 'warehouse', 'ABC-01'), ('erp-test', 'warehouse', 'ABC-02'), ('erp-test', 'other', 'ABC-01'), ('external', 'warehouse', 'ABC-01');`);
+  async function movement(id, sourceType, occurredAt, onHandDelta, reservedDelta, scope = actor, sku = filter.sku) {
+    await db.query(
+      `INSERT INTO erp_stock_movement (id, company_id, branch_id, sku, source_type, source_id, occurred_at, on_hand_delta, reserved_delta)
+       OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [id, scope.companyId, scope.branchId, sku, sourceType, randomUUID(), occurredAt, onHandDelta, reservedDelta],
+    );
+  }
+  await movement('9007199254740994', 'opening_stock', '2026-12-20T02:59:59Z', 10, 0);
+  await movement('9007199254740995', 'purchase', '2026-12-20T03:00:00Z', 2, 0);
+  await movement('9007199254740996', 'maintenance_part_reserve', '2026-12-20T03:00:00Z', 0, 4);
+  await movement('9007199254740997', 'maintenance_part_consume', '2026-12-21T02:59:59Z', -1, -1);
+  await movement('9007199254740998', 'production', '2026-12-21T03:00:00Z', 7, 0);
+  await movement('9007199254740999', 'purchase', '2026-12-20T16:00:00Z', 99, 0, { ...actor, branchId: 'other' });
+  await movement('9007199254741000', 'sales', '2026-12-20T16:00:00Z', 88, 0, { ...actor, companyId: 'external' });
+  await movement('9007199254741001', 'production', '2026-12-20T16:00:00Z', 11, 0, actor, 'ABC-02');
+
+  const page = await listStockMovements(db, actor, { ...filter, limit: '2' });
+  assert.equal(page.timeZone, 'America/Sao_Paulo');
+  assert.equal(page.nextCursor, '9007199254740996');
+  assert.deepEqual(page.movements.map(({ id, sourceType, onHandDelta, reservedDelta, onHandAfter, reservedAfter, availableAfter }) =>
+    [id, sourceType, onHandDelta, reservedDelta, onHandAfter, reservedAfter, availableAfter]), [
+    ['9007199254740997', 'maintenance_part_consume', '-1', '-1', '11', '3', '8'],
+    ['9007199254740996', 'maintenance_part_reserve', '0', '4', '12', '4', '8'],
+  ]);
+  const nextPage = await listStockMovements(db, { ...actor, role: 'controller' }, { ...filter, limit: 2, cursor: page.nextCursor });
+  assert.equal(nextPage.nextCursor, null);
+  assert.equal(nextPage.movements.length, 1);
+  assert.equal(nextPage.movements[0].sourceType, 'purchase');
+  assert.equal(nextPage.movements[0].availableAfter, '12');
+  const external = await listStockMovements(db, { ...actor, companyId: 'external' }, filter);
+  assert.equal(external.timeZone, 'Europe/Lisbon');
+  assert.deepEqual(external.movements.map(row => row.onHandAfter), ['88']);
+});

@@ -5,3 +5,9 @@ O estoquista abre uma contagem para um SKU com posição existente na filial e i
 A aprovação exige a mesma posição e o mesmo último movimento observados na abertura. Uma sequência de movimentações que termine no mesmo saldo também exige nova contagem. Uma contagem obsoleta ou cujo saldo ficaria abaixo da reserva pode ser rejeitada para liberar outra contagem.
 
 O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quantitativo, sem avaliação monetária ou lançamento no razão. Lotes, endereços, unidades fracionárias, custeio da diferença e contabilização dos ajustes de inventário ficam pendentes.
+
+## Histórico de estoque
+
+`GET /api/stock/movements?sku=ABC-01&from=2026-12-01&to=2026-12-31` consulta os movimentos de um SKU na filial do perfil. Estoque e controle podem consultar. As datas são inclusivas e usam o fuso do estabelecimento, conforme a localização e a configuração contábil. O filtro usa a data em que o movimento foi registrado no estoque. Na carga de compras legadas, essa data é a do registro da migração.
+
+Cada linha preserva a origem, a referência interna, a variação física e a variação da reserva. Os saldos após o movimento são calculados na ordem crescente dos identificadores, incluindo os registros anteriores ao recorte. Quantidades e identificadores são devolvidos como texto decimal para manter a precisão. A tela pode consultar até 100 linhas por página em ordem decrescente. Use `nextCursor` como `cursor` para continuar com os mesmos filtros.

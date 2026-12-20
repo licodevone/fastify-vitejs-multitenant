@@ -10,6 +10,7 @@ const actions = new Map([
   ['complete', { role: 'production_operator', prefix: 'completed', reason: 'completion_reason', status: 'COMPLETED' }],
   ['report', { role: 'production_operator' }],
   ['loss', { role: 'production_operator' }],
+  ['reverse-loss', { role: 'manufacturing_manager' }],
   ['cancel', { role: 'manufacturing_manager', prefix: 'cancelled', reason: 'cancellation_reason', status: 'CANCELLED' }],
 ]);
 const withDetails = `SELECT order_row.*,
@@ -17,8 +18,11 @@ const withDetails = `SELECT order_row.*,
     FROM erp_production_order_component part
     WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components,
   ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind,
-    'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason)
+    'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason,
+    'reversal', CASE WHEN reversal.id IS NOT NULL THEN jsonb_build_object('id', reversal.id,
+      'reversedBy', reversal.reversed_by, 'reversedAt', reversal.reversed_at, 'reason', reversal.reason) END)
     FROM erp_production_report report
+    LEFT JOIN erp_production_loss_reversal reversal ON reversal.report_id = report.id
     WHERE report.company_id = order_row.company_id AND report.order_id = order_row.id
     ORDER BY report.reported_at DESC, report.id DESC LIMIT 51) AS reports
   FROM erp_production_order order_row`;
@@ -106,13 +110,17 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
   if (processed > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
   const lost = action === 'loss' ? processed : 0;
   const output = processed - lost;
-  const reportId = action === 'complete' ? order.id : randomUUID();
+  let id = randomUUID();
+  if (action === 'complete') {
+    const priorCompletion = await client.query('SELECT 1 FROM erp_production_report WHERE id = $1', [order.id]);
+    if (!priorCompletion.rowCount) id = order.id;
+  }
   const { rows: [report] } = await client.query(
     `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason, kind)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (company_id, order_id, lower(reference)) WHERE reference IS NOT NULL DO NOTHING
      RETURNING id, reference, quantity, kind, reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
-    [reportId, actor.companyId, order.id, reference, processed, actor.id, reason, lost ? 'LOSS' : 'OUTPUT'],
+    [id, actor.companyId, order.id, reference, processed, actor.id, reason, lost ? 'LOSS' : 'OUTPUT'],
   );
   if (!report) fail(409, 'A referência já foi usada nesta ordem.', 'DUPLICATE_PRODUCTION_REPORT');
   const changes = new Map(order.components.map(part => {
@@ -131,11 +139,61 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
       finished ? actor.id : null, finished ? report.reportedAt : null, finished ? reason : null],
   );
   return expose({ ...updated, components: order.components, reports: [
-    { ...report, quantity: Number(report.quantity) }, ...order.reports,
+    { ...report, quantity: Number(report.quantity), reversal: null }, ...order.reports,
   ] });
 }
 
-export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference }) {
+async function reverseLoss(client, actor, order, reportId, reason) {
+  const scope = [actor.companyId, actor.branchId, order.id];
+  const { rows: [report] } = await client.query(
+    `SELECT report.quantity, report.kind, report.reported_by, reversal.id AS reversal_id
+     FROM erp_production_report report
+     LEFT JOIN erp_production_loss_reversal reversal ON reversal.report_id = report.id
+     WHERE report.company_id = $1 AND report.order_id = $2 AND report.id = $3`,
+    [scope[0], scope[2], reportId],
+  );
+  if (!report) fail(404, 'Apontamento não encontrado nesta ordem.', 'PRODUCTION_REPORT_NOT_FOUND');
+  if (report.kind !== 'LOSS') fail(409, 'Somente apontamentos de perda podem ser estornados.', 'PRODUCTION_REPORT_NOT_LOSS');
+  if (report.reported_by === actor.id) fail(403, 'O estorno exige um responsável diferente de quem apontou a perda.', 'PRODUCTION_SEGREGATION');
+  if (report.reversal_id) fail(409, 'A perda já foi estornada.', 'PRODUCTION_LOSS_ALREADY_REVERSED');
+  const inspection = await client.query(
+    'SELECT 1 FROM erp_quality_inspection WHERE company_id = $1 AND branch_id = $2 AND production_order_id = $3',
+    scope,
+  );
+  if (inspection.rowCount) fail(409, 'Uma ordem inspecionada não pode ser reaberta por este fluxo.', 'PRODUCTION_LOSS_ORDER_INSPECTED');
+
+  const original = await client.query(
+    `SELECT sku, on_hand_delta, reserved_delta FROM erp_stock_movement
+     WHERE company_id = $1 AND branch_id = $2 AND source_type = 'production_loss' AND source_id = $3`,
+    [actor.companyId, actor.branchId, reportId],
+  );
+  const changes = new Map(original.rows.map(row => [row.sku, {
+    onHand: -Number(row.on_hand_delta), reserved: 0,
+  }]));
+  const validMovements = original.rowCount === order.components.length && order.components.every(({ sku, quantity }) =>
+    BigInt(quantity) * BigInt(report.quantity) / BigInt(order.quantity) === BigInt(changes.get(sku)?.onHand ?? 0));
+  if (!validMovements || original.rows.some(row => row.on_hand_delta >= 0 || row.reserved_delta !== '0')) {
+    fail(409, 'Os movimentos originais da perda não coincidem com os componentes registrados.', 'PRODUCTION_LOSS_MOVEMENT_MISMATCH');
+  }
+  const reversalId = randomUUID();
+  await client.query(
+    'INSERT INTO erp_production_loss_reversal (id, report_id, reversed_by, reason) VALUES ($1, $2, $3, $4)',
+    [reversalId, reportId, actor.id, reason],
+  );
+  await moveStock(client, actor, 'production_loss_reversal', reversalId, changes);
+  await client.query(
+    `UPDATE erp_production_order SET lost_quantity = lost_quantity - $4, status = 'RELEASED',
+       completed_by = NULL, completed_at = NULL, completion_reason = NULL
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [...scope, report.quantity],
+  );
+  const { rows: [updated] } = await client.query(
+    `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3`, scope,
+  );
+  return expose(updated);
+}
+
+export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId }) {
   const transition = actions.get(action);
   if (!transition) fail(400, 'Ação de produção inválida.', 'INVALID_PRODUCTION_ACTION');
   authorize(actor, [transition.role]);
@@ -144,6 +202,10 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
     fail(400, 'Informe uma justificativa de até 400 caracteres.', 'INVALID_PRODUCTION_REASON');
   }
   const requiresReference = action === 'report' || action === 'loss';
+  const reversing = action === 'reverse-loss';
+  if (reversing && (typeof reportId !== 'string' || !validId.test(reportId))) {
+    fail(400, 'Informe o identificador do apontamento de perda.', 'INVALID_PRODUCTION_REPORT_ID');
+  }
   if (requiresReference && (!Number.isSafeInteger(quantity) || quantity < 1 || typeof reference !== 'string'
       || !reference.trim() || reference.trim().length > 100 || reference.includes('\0'))) {
     fail(400, 'Informe uma quantidade inteira positiva e uma referência de até 100 caracteres.', 'INVALID_PRODUCTION_REPORT');
@@ -155,8 +217,10 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
     `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 FOR UPDATE`, scope,
   );
   if (!order) fail(404, 'Ordem não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
-  const allowed = action === 'cancel' ? ['DRAFT', 'RELEASED'] : [action === 'release' ? 'DRAFT' : 'RELEASED'];
+  const allowed = action === 'cancel' ? ['DRAFT', 'RELEASED']
+    : reversing ? ['RELEASED', 'COMPLETED'] : [action === 'release' ? 'DRAFT' : 'RELEASED'];
   if (!allowed.includes(order.status)) fail(409, 'A ordem não está no estado exigido para a ação.', 'PRODUCTION_INVALID_STATE');
+  if (reversing) return reverseLoss(client, actor, order, reportId, reason.trim());
   if ((action === 'release' && order.created_by === actor.id)
       || (producing && [order.created_by, order.released_by].includes(actor.id))) {
     fail(403, 'Use a identidade de um responsável diferente das fases anteriores.', 'PRODUCTION_SEGREGATION');
@@ -165,7 +229,7 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   if (action === 'cancel' && started) fail(409, 'Uma ordem com apontamento registrado não pode ser cancelada.', 'PRODUCTION_ALREADY_STARTED');
 
   if (action !== 'cancel') {
-    if (!started) {
+    if (!started && !order.reports.length) {
       const active = await client.query(
         `SELECT id FROM erp_bill_of_materials WHERE company_id = $1 AND id = $2 AND status = 'ACTIVE'`,
         [actor.companyId, order.bill_id],

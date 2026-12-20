@@ -52,6 +52,8 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   );
   await db.query(await readFile(new URL('./039-production-reports.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./044-production-loss.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('../quality/012-quality.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./048-production-loss-reversal.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -151,5 +153,54 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(finished.status, 'COMPLETED');
     assert.equal(finished.remainingQuantity, 0);
     assert.equal(finished.producedQuantity + finished.lostQuantity, 3);
+  });
+
+  await t.test('estorno restaura somente os insumos da perda, reabre a ordem e protege inspeções', async () => {
+    await move('BB', 12);
+    await move('CC', 12);
+    const order = await open(2);
+    await act(manager, order.id, 'release');
+    const loss = await transaction(db, client =>
+      actOnProductionOrder(client, operator, order.id, 'loss', { reason, reference: 'PERDA-ESTORNO', quantity: 1 }));
+    const lossId = loss.reports[0].id;
+    const completed = await act(operator, order.id, 'complete');
+    const outputId = completed.reports.find(report => report.kind === 'OUTPUT').id;
+    const reverse = (actor, reportId = lossId) => transaction(db, client =>
+      actOnProductionOrder(client, actor, order.id, 'reverse-loss', { reason, reportId }));
+    await assert.rejects(reverse(operator), { code: 'PRODUCTION_ACCESS_DENIED' });
+    await assert.rejects(reverse({ ...manager, id: operator.id }), { code: 'PRODUCTION_SEGREGATION' });
+    await assert.rejects(reverse({ ...manager, branchId: 'other' }), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(reverse(manager, outputId), { code: 'PRODUCTION_REPORT_NOT_LOSS' });
+    const before = await listStock(db, planner);
+    const outcomes = await Promise.allSettled([reverse(manager), reverse(manager)]);
+    assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(outcomes.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_LOSS_ALREADY_REVERSED');
+    const reopened = outcomes.find(result => result.status === 'fulfilled').value;
+    assert.equal(reopened.status, 'RELEASED');
+    assert.equal(reopened.completedAt, null);
+    assert.equal(reopened.lostQuantity, 0);
+    assert.equal(reopened.producedQuantity, 1);
+    assert.equal(reopened.remainingQuantity, 1);
+    const reversal = reopened.reports.find(report => report.id === lossId).reversal;
+    assert.equal(reversal.reversedBy, manager.id);
+    assert.deepEqual(await listStock(db, planner), before.map(position =>
+      position.sku === 'AA' ? position : { ...position, onHand: position.onHand + 3 }));
+    await assert.rejects(db.query('DELETE FROM erp_production_loss_reversal WHERE id = $1', [reversal.id]));
+    const finished = await act(operator, order.id, 'complete');
+    assert.equal(finished.producedQuantity, 2);
+    assert.equal(finished.reports.filter(report => report.kind === 'OUTPUT').length, 2);
+
+    const inspectedOrder = await open(2);
+    await act(manager, inspectedOrder.id, 'release');
+    const inspectedLoss = await transaction(db, client =>
+      actOnProductionOrder(client, operator, inspectedOrder.id, 'loss', { reason, reference: 'PERDA-INSPECAO', quantity: 1 }));
+    await act(operator, inspectedOrder.id, 'complete');
+    await db.query(
+      `INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
+                                           inspected_quantity, defective_quantity, inspector_id)
+       VALUES ($1, 'co', 'main', $2, 'AA', 1, 1, 0, 'inspector')`, [randomUUID(), inspectedOrder.id],
+    );
+    await assert.rejects(transaction(db, client => actOnProductionOrder(client, manager, inspectedOrder.id, 'reverse-loss',
+      { reason, reportId: inspectedLoss.reports[0].id })), { code: 'PRODUCTION_LOSS_ORDER_INSPECTED' });
   });
 });
