@@ -248,7 +248,8 @@ function reconcile(purchase, payload, actor, occurredAt) {
     requireThat(positive(payload.amountMinor, 'Valor do extrato') === payment.amountMinor, 'O extrato diverge do pagamento.', 409);
   }
   payment.status = 'RECONCILED';
-  payment.reconciliation = { reference, amountMinor: payment.amountMinor, actorId: actor.id, occurredAt };
+  payment.reconciliation = { reference, amountMinor: payment.amountMinor, actorId: actor.id, occurredAt,
+    ...(payload.bankStatement ? { bankStatement: payload.bankStatement } : {}) };
   return { targetId: payment.id };
 }
 

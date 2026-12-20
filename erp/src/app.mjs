@@ -22,6 +22,7 @@ import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listIn
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
+import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -38,6 +39,7 @@ const assets = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/enterprise.js': ['enterprise.js', 'text/javascript; charset=utf-8'],
   '/finance-pilot.js': ['finance-pilot.js', 'text/javascript; charset=utf-8'],
+  '/review-pilot.js': ['review-pilot.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -520,5 +522,6 @@ export function buildApp({ pool, logger = false }) {
 
   registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
+  registerReviewRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

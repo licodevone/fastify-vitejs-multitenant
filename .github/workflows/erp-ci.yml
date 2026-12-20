@@ -59,3 +59,4 @@ jobs:
           node --check web/app.js
           node --check web/enterprise.js
           node --check web/finance-pilot.js
+          node --check web/review-pilot.js

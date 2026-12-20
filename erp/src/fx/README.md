@@ -1,0 +1,7 @@
+# Cotações de câmbio do piloto
+
+A empresa registra cotações por par direcionado, data civil e fonte declarada. Uma taxa de `5.005` no par `USD` → `BRL` representa 5,005 unidades de BRL para uma unidade de USD. O registrador cadastra a taxa em formato decimal textual. Outro usuário, com perfil de revisão, aprova ou rejeita a versão e registra a justificativa. Uma nova versão pendente ou rejeitada preserva a última aprovação utilizável.
+
+A conversão usa uma taxa aprovada da mesma empresa, no par, na data e na fonte informados. Informe o valor de origem como número inteiro textual em unidades monetárias mínimas e as escalas das moedas de origem e destino. Por exemplo, `amountMinor: "100"` com ambas as escalas iguais a 2 representa uma unidade da moeda de origem. Para o exemplo acima, o resultado é `"501"` unidades mínimas da moeda de destino, com arredondamento ao inteiro mais próximo e empates afastados de zero.
+
+O resultado inclui o identificador, a versão, a taxa e os dados de revisão. Para reproduzir uma simulação histórica após nova revisão, informe também o `quoteId` da versão aprovada anterior. A operação é somente leitura e usa aritmética inteira para preservar precisão. O fluxo não substitui a data, não inverte a direção automaticamente e não gera lançamentos. A origem da taxa é declarada pelo registrador. Fontes oficiais, regras contábeis locais e uso em operações reais exigem verificação e integração próprias.

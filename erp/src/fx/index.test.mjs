@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from './index.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
+const checker = { id: 'check', companyId: 'a', role: 'fx_checker' };
+const quoteInput = { baseCurrency: 'USD', quoteCurrency: 'BRL', rateDate: '2026-04-01', source: 'Taxa de ensaio', rate: '5.005' };
+const conversion = { ...quoteInput, amountMinor: '100', baseScale: 2, quoteScale: 2 };
+
+test('exige dezena decimal textual, data real, escala explícita e papéis próprios', async () => {
+  await assert.rejects(listFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
+  await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
+  for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
+    await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
+  }
+  await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rateDate: '2026-02-30' }), { code: 'INVALID_FX_DATE' });
+  await assert.rejects(convertFx(null, maker, { ...conversion, baseScale: undefined }), { code: 'INVALID_FX_SCALE' });
+  await assert.rejects(convertFx(null, maker, { ...conversion, amountMinor: Number.MAX_SAFE_INTEGER }), { code: 'INVALID_FX_AMOUNT' });
+});
+
+test('versiona, aprova e converte com precisão, vigência e segregação por empresa', { skip: !testUrl }, async t => {
+  const schema = `erp_fx_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await transaction(db, async client => {
+    await client.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
+    await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
+    await client.query(await readFile(new URL('./023-fx-quotes.sql', import.meta.url), 'utf8'));
+  });
+
+  const create = (actor, input) => transaction(db, client => createFxQuote(client, actor, input));
+  const review = (actor, id, decision) => transaction(db,
+    client => reviewFxQuote(client, actor, id, { decision, reason: 'Registro de ensaio' }));
+
+  const created = await Promise.allSettled([create(maker, quoteInput), create(maker, quoteInput)]);
+  assert.equal(created.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(created.find(result => result.status === 'rejected').reason.code, 'FX_PENDING_QUOTE_EXISTS');
+  const quote = created.find(result => result.status === 'fulfilled').value;
+  assert.equal(quote.version, 1);
+  assert.equal(quote.status, 'PENDING');
+  await assert.rejects(convertFx(db, maker, conversion), { code: 'FX_APPROVED_QUOTE_NOT_FOUND' });
+  await assert.rejects(review({ ...checker, id: maker.id }, quote.id, 'approve'), { code: 'FX_SEGREGATION_REQUIRED' });
+  await assert.rejects(review({ ...checker, companyId: 'b' }, quote.id, 'approve'), { code: 'FX_QUOTE_NOT_FOUND' });
+  await review(checker, quote.id, 'approve');
+  await assert.rejects(review(checker, quote.id, 'reject'), { code: 'FX_ALREADY_REVIEWED' });
+
+  const half = await convertFx(db, maker, conversion);
+  assert.deepEqual([half.outputMinor, half.rounding, half.quote.id, half.quote.rate], ['501', 'HALF_AWAY_FROM_ZERO', quote.id, '5.005']);
+  assert.equal((await convertFx(db, maker, { ...conversion, amountMinor: '-100' })).outputMinor, '-501');
+  await assert.rejects(convertFx(db, { ...maker, companyId: 'b' }, conversion), { code: 'FX_APPROVED_QUOTE_NOT_FOUND' });
+  await assert.rejects(convertFx(db, maker, { ...conversion, baseCurrency: 'BRL', quoteCurrency: 'USD' }), { code: 'FX_APPROVED_QUOTE_NOT_FOUND' });
+  await assert.rejects(convertFx(db, maker, { ...conversion, rateDate: '2026-04-02' }), { code: 'FX_APPROVED_QUOTE_NOT_FOUND' });
+  await assert.rejects(convertFx(db, maker, { ...conversion, source: 'Outra fonte' }), { code: 'FX_APPROVED_QUOTE_NOT_FOUND' });
+
+  const next = await create(maker, { ...quoteInput, rate: '4.8000' });
+  assert.equal(next.version, 2);
+  assert.equal(next.rate, '4.8');
+  const usingApproved = await convertFx(db, maker, conversion);
+  assert.equal(usingApproved.quote.version, 1);
+  await review(checker, next.id, 'reject');
+  const third = await create(maker, { ...quoteInput, rate: '0.000000000001' });
+  await review(checker, third.id, 'approve');
+  const precise = await convertFx(db, maker, { ...conversion, amountMinor: '90071992547409939999999999', baseScale: 0, quoteScale: 6 });
+  assert.equal(precise.outputMinor, '90071992547409940000');
+  assert.equal(precise.quote.version, 3);
+  assert.equal((await convertFx(db, maker, { ...conversion, quoteId: quote.id })).quote.version, 1);
+  assert.equal((await listFxQuotes(db, { ...maker, companyId: 'b' })).quotes.length, 0);
+  assert.equal((await listFxQuotes(db, { ...maker, role: 'controller' }, { source: quoteInput.source })).quotes.length, 3);
+  await assert.rejects(db.query("UPDATE erp_fx_quote SET rate = '4.20' WHERE id = $1", [quote.id]), /append-only/);
+});

@@ -1,5 +1,6 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
 import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
+import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -25,6 +26,8 @@ const roleLabels = {
   risk_owner: "Responsável de risco", risk_reviewer: "Revisão de riscos",
   budget_manager: "Gestão orçamentária", budget_approver: "Aprovação de orçamento", asset_registrar: "Cadastro patrimonial",
   asset_manager: "Gestão patrimonial", group_controller: "Controladoria do grupo",
+  fx_maker: "Cadastro de câmbio", fx_checker: "Revisão de câmbio", regulatory_analyst: "Análise regulatória",
+  regulatory_reviewer: "Revisão regulatória", regulatory_release: "Registro de ativação",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -58,6 +61,9 @@ const views = {
   orcamentos: ["Orçamentos", "Acompanhe limites, reservas e compromissos por centro de custo."],
   patrimonio: ["Patrimônio", "Cadastre ativos e consulte a projeção de depreciação."],
   grupo: ["Grupo", "Consulte o balancete das empresas autorizadas no grupo."],
+  extratos: ["Extratos", "Importe lançamentos e concilie saídas com pagamentos da filial."],
+  cambio: ["Câmbio", "Registre, revise e consulte cotações por data e fonte."],
+  regulatorio: ["Regulatório", "Acompanhe mudanças, evidências e decisões de revisão."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -129,6 +135,9 @@ function applySession(session) {
   select("nav-orcamentos").hidden = !canReadBudgets();
   select("nav-patrimonio").hidden = !canReadFixedAssets();
   select("nav-grupo").hidden = !canReadGroup();
+  select("nav-extratos").hidden = !canReadBank();
+  select("nav-cambio").hidden = !canReadFx();
+  select("nav-regulatorio").hidden = !canReadRegulatory();
   for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup();
   updateCreate();
 }
@@ -145,7 +154,8 @@ async function loadView() {
   const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog,
     manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance,
     projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks,
-    orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup };
+    orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup,
+    extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = canReadGroup() ? "grupo" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -227,6 +237,16 @@ async function loadView() {
     const data = await api(endpoints[view]);
     if (version !== state.selectionVersion) return;
     state.financialView = data;
+  } else if (view === "extratos") {
+    const [{ entries }, { purchases }] = await Promise.all([api("/api/bank/statements"),
+      state.actor.role === "controller" ? api("/api/purchases") : { purchases: [] },
+    ]);
+    if (version !== state.selectionVersion) return;
+    state.reviewData = { entries, purchases };
+  } else if (["cambio", "regulatorio"].includes(view)) {
+    const data = await api(view === "cambio" ? "/api/fx/quotes" : "/api/regulatory/changes");
+    if (version !== state.selectionVersion) return;
+    state.reviewData = data;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -284,6 +304,13 @@ function renderAlternate() {
     if (state.view === "patrimonio") return renderFixedAssets(container, options);
     return renderConsolidation(container, options);
   }
+  if (["extratos", "cambio", "regulatorio"].includes(state.view)) {
+    const options = { actor: state.actor, data: state.reviewData, api, element, field, button, makeTable, activityDate,
+      openOperationalForm, accountingMoney, openBankMatch };
+    if (state.view === "extratos") return renderBank(container, options);
+    if (state.view === "cambio") return renderFx(container, options);
+    return renderRegulatory(container, options);
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -323,6 +350,9 @@ function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].i
 function canReadBudgets() { return ["budget_manager", "budget_approver", "controller", "requester"].includes(state.actor?.role); }
 function canReadFixedAssets() { return ["asset_registrar", "asset_manager"].includes(state.actor?.role); }
 function canReadGroup() { return state.actor?.role === "group_controller"; }
+function canReadBank() { return ["treasury", "controller"].includes(state.actor?.role); }
+function canReadFx() { return ["fx_maker", "fx_checker", "controller", "accounting_manager", "treasury"].includes(state.actor?.role); }
+function canReadRegulatory() { return ["regulatory_analyst", "regulatory_reviewer", "regulatory_release"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
@@ -394,6 +424,10 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   if (note) inputs.unshift(element("p", note));
   select("command-fields").replaceChildren(...inputs);
   select("command-dialog").showModal();
+}
+
+function openBankMatch(title, statementEntryId, choices) {
+  openOperationalForm(title, null, [{ name: "selectedPurchase", label: "Pagamento disponível", unpack: true, options: { choices } }], "", { statementEntryId });
 }
 
 function renderProductionOrders() {
@@ -1891,9 +1925,19 @@ async function submitCommand(event) {
         const value = form.get(field.name);
         if (field.options?.optional && !value) continue;
         if (field.unpack) { Object.assign(payload, JSON.parse(value)); continue; }
+        if (field.jsonFile) {
+          if (!value?.size || value.size > 48 * 1024) throw new Error("Selecione um arquivo JSON de até 48 KiB.");
+          let parsed;
+          try { parsed = JSON.parse(await value.text()); } catch { throw new Error("O arquivo não contém JSON válido."); }
+          if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("O extrato deve ser um objeto JSON.");
+          Object.assign(payload, parsed);
+          continue;
+        }
         payload[field.name] = field.minor ? asMinor(value) : field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
       }
-      await api(command.path, payload, stableKey(command, payload));
+      const { purchaseId, ...input } = payload;
+      const path = command.path ?? `/api/purchases/${encodeURIComponent(purchaseId)}/actions/reconcile`;
+      await api(path, command.path ? payload : input, stableKey(command, payload));
       select("command-dialog").close();
       await loadView();
       feedback("Operação registrada.");

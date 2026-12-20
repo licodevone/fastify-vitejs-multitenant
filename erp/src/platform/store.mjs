@@ -5,6 +5,7 @@ import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { findActiveSupplier } from '../master-data/index.mjs';
 import { applyPurchaseBudget } from '../budget/index.mjs';
+import { matchBankStatementEntry } from '../bank/index.mjs';
 import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
 import { moveStock, purchaseStockChanges } from './stock.mjs';
@@ -35,6 +36,7 @@ export async function migrate(pool) {
     '../projects/014-projects.sql', '../crm/015-crm.sql',
     '../hr/016-hr-registry.sql', '../transport/017-transport.sql', '../governance/018-governance.sql',
     '../consolidation/019-consolidation-groups.sql', '../budget/020-purchase-budgets.sql', '../assets/021-fixed-assets.sql',
+    '../bank/022-bank-statement.sql', '../fx/023-fx-quotes.sql', '../regulatory/024-regulatory-changes.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -146,6 +148,7 @@ export function createPurchaseStore(pool) {
         const input = { ...payload, ...(id ? {} : { id: randomUUID() }) };
         delete input.supplierPartner;
         delete input.budget;
+        delete input.bankStatement;
         if (['create', 'amend'].includes(action) && actor.role === 'requester') {
           if (payload.budget !== undefined) {
             const { budget } = payload;
@@ -160,6 +163,12 @@ export function createPurchaseStore(pool) {
           } else if (previous?.supplierPartner && typeof input.supplier === 'string' && input.supplier.trim() !== previous.supplier) {
             fail(400, 'Selecione o cadastro do novo fornecedor para alterar uma compra vinculada.', 'SUPPLIER_LINK_REQUIRED');
           }
+        }
+        if (action === 'reconcile' && payload.statementEntryId !== undefined) {
+          const entry = await matchBankStatementEntry(client, actor, { statementEntryId: payload.statementEntryId, purchase: previous, paymentId: payload.paymentId });
+          input.reference = `extrato:${entry.id}`;
+          input.amountMinor = entry.amountMinor;
+          input.bankStatement = { id: entry.id, accountCode: entry.accountCode, reference: entry.reference };
         }
         const purchase = await applyPurchaseAction(previous, action, input, actor);
         await applyPurchaseBudget(client, actor, { previous, purchase, action });
@@ -176,7 +185,7 @@ export function createPurchaseStore(pool) {
           await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
             [purchase.id, actor.companyId, actor.branchId, purchase]);
         }
-        await reserveReference(client, purchase, action, payload);
+        await reserveReference(client, purchase, action, input);
         await client.query(
           'INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key) VALUES ($1, $2, $3, $4)',
           [purchase.id, actor.id, action, key],

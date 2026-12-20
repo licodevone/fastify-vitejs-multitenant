@@ -1,0 +1,137 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function authorize(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de extrato.', 'BANK_STATEMENT_ACCESS_DENIED');
+}
+
+function code(value) {
+  if (typeof value !== 'string' || !accountCodePattern.test(value)) {
+    fail(400, 'Informe um código interno de conta válido.', 'INVALID_BANK_ACCOUNT_CODE');
+  }
+  return value;
+}
+
+function label(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || /[\u0000-\u001f\u007f]/.test(value.trim())) {
+    fail(400, `Informe ${field} em uma linha, com até ${max} caracteres.`, 'INVALID_BANK_STATEMENT_FIELD');
+  }
+  return value.trim().normalize('NFC');
+}
+
+function validateEntry(raw, index) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw)
+    .some(key => !['reference', 'postedOn', 'currency', 'direction', 'amountMinor'].includes(key))) {
+    fail(400, `Campos inválidos na linha ${index + 1} do extrato.`, 'INVALID_BANK_STATEMENT_ENTRY');
+  }
+  const { postedOn, currency, direction, amountMinor } = raw;
+  if (!isBusinessDate(postedOn) || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
+      || !['DEBIT', 'CREDIT'].includes(direction) || !Number.isSafeInteger(amountMinor) || amountMinor < 1) {
+    fail(400, `Data, moeda, direção ou valor inválido na linha ${index + 1} do extrato.`, 'INVALID_BANK_STATEMENT_ENTRY');
+  }
+  return { reference: label(raw.reference, 'a referência', 120), postedOn, currency, direction, amountMinor };
+}
+
+function expose(row) {
+  return {
+    id: row.id, accountCode: row.account_code, accountLabel: row.account_label, reference: row.reference,
+    postedOn: row.posted_text, currency: row.currency, direction: row.direction, amountMinor: Number(row.amount_minor),
+    importedBy: row.imported_by, importedAt: row.imported_at, matchedPurchaseId: row.matched_purchase_id,
+    matchedPaymentId: row.matched_payment_id, matchedBy: row.matched_by, matchedAt: row.matched_at,
+  };
+}
+
+const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS posted_text, account.code AS account_code,
+    account.label AS account_label FROM erp_bank_statement_entry entry
+    JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
+      AND account.id = entry.account_id`;
+
+export async function listBankStatementEntries(db, actor, { accountCode } = {}) {
+  authorize(actor, ['treasury', 'controller']);
+  if (accountCode !== undefined) code(accountCode);
+  const { rows } = await db.query(
+    `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
+     ORDER BY entry.posted_on DESC, entry.id DESC LIMIT 100`, [actor.companyId, actor.branchId, accountCode ?? null],
+  );
+  return rows.map(expose);
+}
+
+export async function importBankStatement(client, actor, payload) {
+  authorize(actor, ['treasury']);
+  if (Object.keys(payload).some(key => !['accountCode', 'accountLabel', 'entries'].includes(key))) {
+    fail(400, 'Use apenas código, rótulo e linhas do extrato.', 'INVALID_BANK_STATEMENT_IMPORT');
+  }
+  const { accountCode, accountLabel, entries } = payload;
+  if (!Array.isArray(entries) || entries.length < 1 || entries.length > 100) {
+    fail(400, 'Informe de 1 a 100 linhas do extrato.', 'INVALID_BANK_STATEMENT_IMPORT');
+  }
+  const input = entries.map(validateEntry);
+  const scope = [actor.companyId, actor.branchId, code(accountCode)];
+  const name = label(accountLabel, 'o rótulo da conta', 120);
+  await client.query(
+    `INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
+     VALUES ($4, $1, $2, $3, $5, $6) ON CONFLICT (company_id, branch_id, code) DO NOTHING`,
+    [...scope, randomUUID(), name, actor.id],
+  );
+  const { rows: [account] } = await client.query(
+    'SELECT id, label FROM erp_bank_statement_account WHERE company_id = $1 AND branch_id = $2 AND code = $3 FOR UPDATE', scope,
+  );
+  if (account.label !== name) fail(409, 'O código da conta já está cadastrado com outro rótulo.', 'BANK_STATEMENT_ACCOUNT_CONFLICT');
+
+  const result = { accountCode, inserted: 0, repeated: 0, entries: [] };
+  for (const row of input) {
+    const entryScope = [actor.companyId, actor.branchId, account.id, row.reference];
+    const inserted = await client.query(
+      `INSERT INTO erp_bank_statement_entry (id, company_id, branch_id, account_id, reference, posted_on, currency, direction,
+        amount_minor, imported_by) VALUES ($5, $1, $2, $3, $4, $6, $7, $8, $9, $10)
+       ON CONFLICT (company_id, branch_id, account_id, reference) DO NOTHING
+       RETURNING *, to_char(posted_on, 'YYYY-MM-DD') AS posted_text`,
+      [...entryScope, randomUUID(), row.postedOn, row.currency, row.direction, row.amountMinor, actor.id],
+    );
+    if (inserted.rowCount) {
+      result.inserted += 1;
+      result.entries.push(expose({ ...inserted.rows[0], account_code: accountCode, account_label: name }));
+      continue;
+    }
+    const { rows: [existing] } = await client.query(
+      `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.account_id = $3 AND entry.reference = $4`, entryScope,
+    );
+    const previous = expose(existing);
+    if (previous.postedOn !== row.postedOn || previous.currency !== row.currency || previous.direction !== row.direction
+        || previous.amountMinor !== row.amountMinor) {
+      fail(409, 'Uma referência do extrato já existe com dados divergentes. O lote completo foi recusado.', 'BANK_STATEMENT_ENTRY_CONFLICT');
+    }
+    result.repeated += 1;
+    result.entries.push(previous);
+  }
+  return result;
+}
+
+export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {
+  authorize(actor, ['controller']);
+  if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || !purchase
+      || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
+    fail(404, 'Lançamento ou pedido não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const scope = [actor.companyId, actor.branchId, statementEntryId];
+  const payment = purchase.payments.find(record => record.id === paymentId);
+  if (payment?.status !== 'RECORDED') fail(409, 'O pagamento precisa estar pendente de conciliação.', 'BANK_STATEMENT_PAYMENT_UNAVAILABLE');
+  const { rows: [row] } = await client.query(
+    `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3 FOR UPDATE OF entry`, scope,
+  );
+  if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  if (row.matched_purchase_id) fail(409, 'Lançamento já vinculado a um pagamento.', 'BANK_STATEMENT_ALREADY_MATCHED');
+  if (row.direction !== 'DEBIT' || row.currency !== purchase.currency || Number(row.amount_minor) !== payment.amountMinor) {
+    fail(409, 'O lançamento precisa ser um débito com a moeda e o valor exatos do pagamento.', 'BANK_STATEMENT_PAYMENT_MISMATCH');
+  }
+  const { rows: [matched] } = await client.query(
+    `UPDATE erp_bank_statement_entry SET matched_purchase_id = $4, matched_payment_id = $5, matched_by = $6,
+       matched_at = clock_timestamp() WHERE company_id = $1 AND branch_id = $2 AND id = $3
+     RETURNING *, to_char(posted_on, 'YYYY-MM-DD') AS posted_text`, [...scope, purchase.id, payment.id, actor.id],
+  );
+  return expose({ ...matched, account_code: row.account_code, account_label: row.account_label });
+}

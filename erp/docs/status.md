@@ -8,12 +8,14 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | --- | --- | --- |
 | A01–A04 | Parcial | Piloto corporativo sintético com matriz em SP, filial em MG e segunda empresa no PR. Projeto independente, decisões e catálogo presentes. Identificar empresa usuária, aplicar matriz de capacidades por setor e fechar escopo e volumes com o negócio. |
 | A05 | Piloto | Mesa de compras com filas, filtros, detalhes e linha do tempo. Estender a validação de acessibilidade e a experiência aos demais módulos. |
-| B01–B06 | Parcial | Unidades piloto, isolamento, alçada, valores em centavos e auditoria. Cadastros de parceiros e produtos por empresa com revisão, histórico e vínculo de fornecedor a compras. Calendário contábil por empresa. Faltam hierarquia completa, SSO, delegação, câmbio e contratos de eventos externos. |
+| B01–B06 | Parcial | Unidades piloto, isolamento, alçada, valores exatos, cadastros e calendário contábil por empresa. Cotações cambiais versionadas por par, data e fonte, com revisão segregada e conversão rastreável. Faltam hierarquia completa, SSO, delegação, câmbio no razão e contratos de eventos externos. |
 | B07–B08 | Parcial | Contrato de localização, vigência, adoção, histórico, simulação e duas localizações sintéticas. Faltam catálogo persistente de regras, fluxo de aprovação e ativação controlada em produção. |
 | C01–C08 | Piloto | Compra ao pagamento testada por API com recebimentos de 80 e 20, nota bloqueada, liberação, pagamento, conciliação, estorno, reenvio concorrente e isolamento. Lançamentos chegam ao razão e recebimento que exige contabilização é bloqueado no período fechado. Faltam dados reais, autorizações bancárias, efeitos externos e plano de contas configurável. |
 | D01–D02 | Parcial | [Matriz brasileira e fontes](localizacao.md), validação estrutural de CNPJ e vínculo do fornecedor cadastrado à compra. Faltam inscrições específicas, situação cadastral perante a autoridade e cobertura por operação. |
 | D03–D04 | Parcial | Simuladores sintéticos e pré-entrada de XML NF-e de homologação vinculada à compra. Conferência contra itens e CNPJ mestre quando presente, deduplicação e auditoria por empresa. Faltam validação oficial, guarda fiscal de XML autorizado, credenciamento, cálculo e contabilização fiscal. |
-| D05–D11 | Aberto | Emissão e demais documentos, escrituração, obrigações de folha, integrações bancárias e controles de privacidade aplicáveis à empresa piloto. |
+| D05–D09 | Aberto | Emissão e demais documentos eletrônicos, escrituração e obrigações de folha. |
+| D10 | Parcial | Importação de extrato normalizado e conciliação de débito com pagamento de compra na mesma filial, verificando a moeda e o valor. Faltam conectores bancários, CNAB, Pix, boleto, retornos e estornos confirmados pelo provedor. |
+| D11 | Aberto | Controles de privacidade aplicáveis à empresa piloto. |
 | E01–E02 | Parcial | API e mesa de vendas com estoque compartilhado, expedição, faturamento interno, recebimento, devolução, reembolso, cancelamento sem expedição e liberação de reservas. Faltam faturamento fiscal, custeio de saída, cobrança e conciliação bancária. |
 | E03 | Parcial | Projeção pela carteira atual por filial, moeda e vencimento, com valores bloqueados discriminados. Faltam posições bancárias, transferências, adiantamentos, despesas e orçamento de liquidez. |
 | E04 | Parcial | Razão, balancete, reconciliação e bloqueio do fechamento em caso de divergência. Plano de contas versionado por empresa e validação de contas nos lançamentos de compras e vendas. Faltam saldos de abertura, regras de contabilização configuráveis e demonstrações. |
@@ -37,7 +39,9 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | H04 | Parcial | Backup e restauração em PostgreSQL isolado, com conferência de compras, auditoria, idempotência, estoque e razão. Faltam metas verificadas com volume real e recuperação a ponto no tempo. [Ensaio de recuperação](recuperacao.md) |
 | H05 | Parcial | Identificador de requisição, saúde do banco com HTTP 503 em caso de indisponibilidade e métricas por rota para perfil técnico. Faltam persistência de métricas, alertas e integração com a operação. |
 | H06 | Parcial | Testes pela API com PostgreSQL e workflow de CI dedicado. Aceite de usuários, autoridades, bancos e evidência do piloto corporativo real pendentes. |
-| H07–H10 | Aberto | Transição e operação paralela, implantação por ondas e manutenção regulatória. Guia para nova capacidade já consta no catálogo. |
+| H07–H08 | Aberto | Transição, operação paralela e implantação por ondas. |
+| H09 | Parcial | Registro de mudança com fonte, vigência, impacto, evidências e etapas segregadas de preparação, simulação, revisão e registro de ativação. Faltam acompanhamento automatizado, homologação oficial e atualização efetiva das regras versionadas. |
+| H10 | Modelo | Guia para novas capacidades incluído no catálogo. Cada uso exige critérios e evidência próprios. |
 
 ## Próximas frentes independentes
 

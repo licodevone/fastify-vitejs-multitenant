@@ -1,0 +1,160 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_release']);
+const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const columns = "c.*, to_char(c.effective_date, 'YYYY-MM-DD') AS effective_iso";
+const transitions = new Map([
+  ['revise', { role: 'regulatory_analyst', from: 'DRAFT', to: 'DRAFT' }],
+  ['prepare', { role: 'regulatory_analyst', from: 'DRAFT', to: 'PREPARED', evidence: true }],
+  ['simulate', { role: 'regulatory_analyst', from: 'PREPARED', to: 'SIMULATED', evidence: true }],
+  ['submit', { role: 'regulatory_analyst', from: 'SIMULATED', to: 'IN_REVIEW' }],
+  ['request_changes', { role: 'regulatory_reviewer', from: 'IN_REVIEW', to: 'DRAFT', independentOf: analystActions }],
+  ['approve', { role: 'regulatory_reviewer', from: 'IN_REVIEW', to: 'APPROVED', independentOf: analystActions }],
+  ['record_activation', { role: 'regulatory_release', from: 'APPROVED', to: 'ACTIVATION_RECORDED', evidence: true,
+    independentOf: [...analystActions, 'request_changes', 'approve'] }],
+]);
+
+function authorize(actor, role) {
+  if (!roles.has(actor?.role) || (role && actor.role !== role) || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'O perfil não tem acesso a esta operação regulatória.', 'REGULATORY_ACCESS_DENIED');
+  }
+}
+
+function identifier(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe uma mudança regulatória válida.', 'INVALID_REGULATORY_IDENTIFIER');
+  return id;
+}
+
+function text(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_REGULATORY_INPUT');
+  }
+  return value.trim();
+}
+
+function normalizeSourceUrl(value) {
+  const input = text(value, 'o endereço da fonte', 2000);
+  const authority = /^https:\/\/([^/?#]+)/i.exec(input)?.[1];
+  if (!authority || authority.includes('@') || /[\\\s\u0000-\u001f\u007f]/.test(input)) {
+    fail(400, 'Informe uma URL HTTPS explícita, sem credenciais ou espaços.', 'INVALID_REGULATORY_SOURCE');
+  }
+  let parsed;
+  try { parsed = new URL(input); } catch {
+    fail(400, 'O endereço HTTPS da fonte é inválido.', 'INVALID_REGULATORY_SOURCE');
+  }
+  if (parsed.protocol !== 'https:' || !parsed.hostname || parsed.username || parsed.password || parsed.href.length > 2000) {
+    fail(400, 'Informe uma URL HTTPS válida e sem credenciais.', 'INVALID_REGULATORY_SOURCE');
+  }
+  return parsed.href;
+}
+
+function fields(payload) {
+  const jurisdiction = text(payload.jurisdiction, 'a jurisdição', 40).toUpperCase();
+  if (!/^[A-Z]{2}(?:-[A-Z0-9]{1,12})*$/.test(jurisdiction)) {
+    fail(400, 'Informe a jurisdição como país ou subdivisão, por exemplo BR ou BR-SP.', 'INVALID_REGULATORY_JURISDICTION');
+  }
+  if (!isBusinessDate(payload.effectiveDate)) fail(400, 'Informe a vigência no formato AAAA-MM-DD.', 'INVALID_REGULATORY_DATE');
+  return {
+    title: text(payload.title, 'o título', 160), jurisdiction, effectiveDate: payload.effectiveDate,
+    sourceUrl: normalizeSourceUrl(payload.sourceUrl), impact: text(payload.impact, 'a avaliação de impacto', 2000),
+  };
+}
+
+function details(row) {
+  return { title: row.title, jurisdiction: row.jurisdiction, effectiveDate: row.effective_iso, sourceUrl: row.source_url, impact: row.impact };
+}
+
+function serialize(row) {
+  return {
+    id: row.id, companyId: row.company_id, branchId: row.branch_id, ...details(row), status: row.status,
+    createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+async function event(client, id, actor, action, previous, next, reason = null, evidenceReference = null, revision = null) {
+  await client.query(
+    `INSERT INTO erp_regulatory_change_event (change_id, actor_id, action, previous_status, next_status, reason, evidence_reference, details)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [id, actor.id, action, previous, next, reason, evidenceReference, revision],
+  );
+}
+
+export async function listRegulatoryChanges(db, actor) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+  );
+  return rows.map(serialize);
+}
+
+export async function getRegulatoryChange(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT ${columns}, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+      'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
+      'evidenceReference', e.evidence_reference, 'details', e.details, 'occurredAt', e.occurred_at) ORDER BY e.id)
+      FROM erp_regulatory_change_event e WHERE e.change_id = c.id), '[]'::jsonb) AS history
+     FROM erp_regulatory_change c WHERE c.company_id = $1 AND c.branch_id = $2 AND c.id = $3`,
+    [actor.companyId, actor.branchId, identifier(id)],
+  );
+  if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
+  return { ...serialize(row), history: row.history };
+}
+
+export async function createRegulatoryChange(client, actor, payload) {
+  authorize(actor, 'regulatory_analyst');
+  const entry = fields(payload);
+  const id = randomUUID();
+  await client.query(
+    `INSERT INTO erp_regulatory_change (id, company_id, branch_id, title, jurisdiction, effective_date,
+      source_url, impact, status, created_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'DRAFT', $9)`,
+    [id, actor.companyId, actor.branchId, entry.title, entry.jurisdiction, entry.effectiveDate, entry.sourceUrl, entry.impact, actor.id],
+  );
+  await event(client, id, actor, 'create', null, 'DRAFT');
+  return getRegulatoryChange(client, actor, id);
+}
+
+export async function actOnRegulatoryChange(client, actor, id, action, payload) {
+  const transition = transitions.get(action);
+  if (!transition) fail(400, 'Ação regulatória inválida.', 'INVALID_REGULATORY_ACTION');
+  authorize(actor, transition.role);
+  const reason = text(payload.reason, 'a justificativa', 400);
+  const evidence = transition.evidence ? text(payload.evidenceReference, 'a referência da evidência', 400) : null;
+  if (!transition.evidence && payload.evidenceReference !== undefined) {
+    fail(400, 'Esta ação não recebe uma referência de evidência.', 'INVALID_REGULATORY_INPUT');
+  }
+  const { rows: [row] } = await client.query(
+    `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
+    [actor.companyId, actor.branchId, identifier(id)],
+  );
+  if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
+  if (row.status !== transition.from) fail(409, 'A mudança não está na etapa exigida para a ação.', 'REGULATORY_STATE_CONFLICT');
+  if (transition.independentOf) {
+    const { rowCount } = await client.query(
+      'SELECT 1 FROM erp_regulatory_change_event WHERE change_id = $1 AND actor_id = $2 AND action = ANY($3::text[]) LIMIT 1',
+      [id, actor.id, transition.independentOf],
+    );
+    if (rowCount) fail(403, 'A etapa exige uma identidade independente das etapas anteriores.', 'REGULATORY_SEGREGATION_REQUIRED');
+  }
+  let revision = null;
+  if (action === 'revise') {
+    const before = details(row);
+    const after = fields({ ...before, ...payload });
+    if (Object.keys(before).every(key => before[key] === after[key])) fail(400, 'Altere ao menos um campo da mudança.', 'INVALID_REGULATORY_INPUT');
+    revision = { before, after };
+    await client.query(
+      `UPDATE erp_regulatory_change SET title = $2, jurisdiction = $3, effective_date = $4, source_url = $5,
+        impact = $6, updated_at = clock_timestamp() WHERE id = $1`, [id, after.title, after.jurisdiction, after.effectiveDate, after.sourceUrl, after.impact],
+    );
+  } else {
+    await client.query(
+      'UPDATE erp_regulatory_change SET status = $2, updated_at = clock_timestamp() WHERE id = $1', [id, transition.to],
+    );
+  }
+  await event(client, id, actor, action, row.status, transition.to, reason, evidence, revision);
+  return getRegulatoryChange(client, actor, id);
+}

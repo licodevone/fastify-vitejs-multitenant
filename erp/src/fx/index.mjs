@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const makerRole = 'fx_maker';
+const checkerRole = 'fx_checker';
+const readers = new Set([makerRole, checkerRole, 'controller', 'accounting_manager', 'treasury']);
+const currencyPattern = /^[A-Z]{3}$/;
+const datePattern = /^(?!0000)\d{4}-\d{2}-\d{2}$/;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const ratePattern = /^(0|[1-9]\d{0,11})(?:\.\d{1,12})?$/;
+const moneyPattern = /^(?:0|-?[1-9]\d{0,29})$/;
+const pageSize = 100;
+
+const fields = `id, base_currency AS "baseCurrency", quote_currency AS "quoteCurrency",
+  to_char(rate_date, 'YYYY-MM-DD') AS "rateDate", source, trim_scale(rate)::text AS rate, version, status,
+  created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt",
+  review_reason AS "reviewReason"`;
+
+function readPermission(actor) {
+  if (!readers.has(actor.role)) fail(403, 'Perfil sem acesso às cotações.', 'FX_ACCESS_DENIED');
+}
+
+function validateCurrency(currency) {
+  if (typeof currency !== 'string' || !currencyPattern.test(currency)) {
+    fail(400, 'Informe o código da moeda com três letras maiúsculas.', 'INVALID_FX_CURRENCY');
+  }
+  return currency;
+}
+
+function validateDate(date) {
+  if (typeof date !== 'string' || !datePattern.test(date)
+    || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) {
+    fail(400, 'Informe uma data de cotação válida no formato AAAA-MM-DD.', 'INVALID_FX_DATE');
+  }
+  return date;
+}
+
+function label(value, field, max) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max || /[\u0000-\u001F\u007F]/.test(normalized)) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_FX_INPUT');
+  }
+  return normalized;
+}
+
+function series(actor, input) {
+  const baseCurrency = validateCurrency(input.baseCurrency);
+  const quoteCurrency = validateCurrency(input.quoteCurrency);
+  if (baseCurrency === quoteCurrency) fail(400, 'As moedas de origem e destino devem ser distintas.', 'INVALID_FX_PAIR');
+  return [actor.companyId, baseCurrency, quoteCurrency, validateDate(input.rateDate), label(input.source, 'a fonte', 120)];
+}
+
+function rateDecimal(value) {
+  if (typeof value !== 'string' || !ratePattern.test(value)) {
+    fail(400, 'Informe uma taxa decimal positiva em texto, com até 12 dígitos inteiros e 12 casas decimais.', 'INVALID_FX_RATE');
+  }
+  const [whole, fraction = ''] = value.split('.');
+  const coefficient = BigInt(whole + fraction);
+  if (coefficient === 0n) fail(400, 'A taxa deve ser maior que zero.', 'INVALID_FX_RATE');
+  return { coefficient, scale: fraction.length };
+}
+
+function inputMoney(value) {
+  if (typeof value !== 'string' || !moneyPattern.test(value)) {
+    fail(400, 'Informe o valor em unidades mínimas como inteiro textual de até 30 dígitos.', 'INVALID_FX_AMOUNT');
+  }
+  return BigInt(value);
+}
+
+function scale(value) {
+  if (!Number.isInteger(value) || value < 0 || value > 6) {
+    fail(400, 'Informe a escala monetária explicitamente, entre zero e seis.', 'INVALID_FX_SCALE');
+  }
+  return value;
+}
+
+export async function createFxQuote(client, actor, input) {
+  if (actor.role !== makerRole) fail(403, 'Somente o registrador pode criar cotações.', 'FX_ACCESS_DENIED');
+  const values = series(actor, input);
+  rateDecimal(input.rate);
+  await client.query(
+    `INSERT INTO erp_fx_series (company_id, base_currency, quote_currency, rate_date, source)
+     VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, values,
+  );
+  await client.query(
+    `SELECT company_id FROM erp_fx_series WHERE company_id = $1 AND base_currency = $2
+     AND quote_currency = $3 AND rate_date = $4 AND source = $5 FOR UPDATE`, values,
+  );
+  const { rows: [previous] } = await client.query(
+    `SELECT version, status FROM erp_fx_quote WHERE company_id = $1 AND base_currency = $2
+     AND quote_currency = $3 AND rate_date = $4 AND source = $5 ORDER BY version DESC LIMIT 1`, values,
+  );
+  if (previous?.status === 'PENDING') fail(409, 'Já existe uma versão aguardando revisão.', 'FX_PENDING_QUOTE_EXISTS');
+  const { rows: [quote] } = await client.query(
+    `INSERT INTO erp_fx_quote (company_id, base_currency, quote_currency, rate_date, source, id, rate, version, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${fields}`,
+    [...values, randomUUID(), input.rate, (previous?.version ?? 0) + 1, actor.id],
+  );
+  return quote;
+}
+
+export async function reviewFxQuote(client, actor, id, input) {
+  if (actor.role !== checkerRole) fail(403, 'Somente o revisor pode decidir uma cotação.', 'FX_ACCESS_DENIED');
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  if (!['approve', 'reject'].includes(input.decision)) fail(400, 'Informe uma decisão válida.', 'INVALID_FX_DECISION');
+  const reason = label(input.reason, 'a justificativa', 400);
+  const { rows: [previous] } = await client.query(
+    'SELECT status, created_by FROM erp_fx_quote WHERE company_id = $1 AND id = $2 FOR UPDATE',
+    [actor.companyId, id],
+  );
+  if (!previous) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  if (previous.created_by === actor.id) fail(403, 'O registrador não pode revisar a própria cotação.', 'FX_SEGREGATION_REQUIRED');
+  if (previous.status !== 'PENDING') fail(409, 'A cotação já foi revisada.', 'FX_ALREADY_REVIEWED');
+  const { rows: [quote] } = await client.query(
+    `UPDATE erp_fx_quote SET status = $3, reviewed_by = $4, reviewed_at = GREATEST(clock_timestamp(), created_at),
+       review_reason = $5 WHERE company_id = $1 AND id = $2 RETURNING ${fields}`,
+    [actor.companyId, id, input.decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, reason],
+  );
+  return quote;
+}
+
+export async function listFxQuotes(db, actor, {
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
+} = {}) {
+  readPermission(actor);
+  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  const { rows } = await db.query(
+    `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
+     AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
+     AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
+     ORDER BY id LIMIT $7`,
+    [actor.companyId, baseCurrency === null ? null : validateCurrency(baseCurrency),
+      quoteCurrency === null ? null : validateCurrency(quoteCurrency), rateDate === null ? null : validateDate(rateDate),
+      source === null ? null : label(source, 'a fonte', 120), cursor, pageSize + 1],
+  );
+  return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+}
+
+export async function convertFx(db, actor, input) {
+  readPermission(actor);
+  const selected = series(actor, input);
+  const amount = inputMoney(input.amountMinor);
+  const baseScale = scale(input.baseScale);
+  const quoteScale = scale(input.quoteScale);
+  const quoteId = input.quoteId ?? null;
+  if (quoteId !== null && (typeof quoteId !== 'string' || !uuid.test(quoteId))) {
+    fail(400, 'Informe um identificador de cotação válido.', 'INVALID_FX_QUOTE_ID');
+  }
+  const { rows: [quote] } = await db.query(
+    `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND base_currency = $2
+     AND quote_currency = $3 AND rate_date = $4 AND source = $5 AND status = 'APPROVED'
+     AND ($6::uuid IS NULL OR id = $6) ORDER BY version DESC LIMIT 1`,
+    [...selected, quoteId],
+  );
+  if (!quote) fail(404, 'Cotação aprovada indisponível para esse par, data e fonte.', 'FX_APPROVED_QUOTE_NOT_FOUND');
+  const rate = rateDecimal(quote.rate);
+  const sign = amount < 0n ? -1n : 1n;
+  const numerator = (amount * sign) * rate.coefficient * 10n ** BigInt(quoteScale);
+  const divisor = 10n ** BigInt(baseScale + rate.scale);
+  const rounded = numerator / divisor + (2n * (numerator % divisor) >= divisor ? 1n : 0n);
+  return { inputMinor: input.amountMinor, outputMinor: (rounded * sign).toString(),
+    baseCurrency: quote.baseCurrency, quoteCurrency: quote.quoteCurrency, baseScale, quoteScale,
+    rounding: 'HALF_AWAY_FROM_ZERO', quote };
+}

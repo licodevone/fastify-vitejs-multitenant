@@ -547,4 +547,56 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reportGroup.statusCode, 200, reportGroup.payload);
   assert.deepEqual(reportGroup.json().report.entities.map(row => row.companyId).sort(), ['horizonte', 'vertice']);
   assert.ok(reportGroup.json().report.totals.some(row => row.currency === 'BRL'));
+
+  await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
+  const bankUrl = '/api/bank/statements';
+  const submittedStatement = { accountCode: 'TES-01', accountLabel: 'Conta de teste', entries: [
+    { reference: 'LIMITE-INCORRETO', currency: 'BRL', amountMinor: 2001, direction: 'DEBIT', postedOn: '2026-12-20' },
+    { reference: 'RETORNO-P-EXTRATO', currency: 'BRL', amountMinor: 2000, direction: 'DEBIT', postedOn: '2026-12-20' },
+  ] };
+  const bankImport = await post(treasury, bankUrl, submittedStatement);
+  assert.equal(bankImport.statusCode, 201, bankImport.payload);
+  const bankEntries = bankImport.json().imported.entries;
+  const wrongEntry = bankEntries.find(row => row.amountMinor === 2001);
+  const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
+  const unmatched = await linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: wrongEntry.id });
+  assert.equal(unmatched.statusCode, 409, unmatched.payload);
+  const bankMatched = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
+  const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
+  assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
+  assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const scopedExtract = await app.inject({ url: bankUrl, headers: { cookie: controller } });
+  assert.equal(scopedExtract.json().entries.find(entry => entry.id === correctEntry.id).matchedPurchaseId, linkedPurchase.id);
+  assert.equal(scopedExtract.json().entries.find(entry => entry.id === wrongEntry.id).matchedPurchaseId, null);
+
+  const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
+    ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
+  );
+  const quoteKey = { baseCurrency: 'USD', quoteCurrency: 'BRL', rateDate: '2026-12-20', source: 'Fonte sintética' };
+  const newQuote = await post(fxMaker, '/api/fx/quotes', { ...quoteKey, rate: '5.125' });
+  assert.equal(newQuote.statusCode, 201, newQuote.payload);
+  const quote = newQuote.json().quote;
+  const quoteReview = await post(fxChecker, `/api/fx/quotes/${quote.id}/review`, { decision: 'approve', reason: 'Taxa declarada revisada no piloto' });
+  assert.equal(quoteReview.statusCode, 200, quoteReview.payload);
+  const converted = await post(controller, '/api/fx/conversions', { ...quoteKey, quoteId: quote.id, amountMinor: '-100', baseScale: 2, quoteScale: 2 });
+  assert.equal(converted.statusCode, 200, converted.payload);
+  assert.equal(converted.json().conversion.outputMinor, '-513');
+  assert.equal(converted.json().conversion.quote.id, quote.id);
+
+  const regulatoryUrl = '/api/regulatory/changes';
+  const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
+    effectiveDate: '2027-01-01', sourceUrl: 'https://example.com/synthetic', impact: 'Alteração de campos no cenário de teste' });
+  assert.equal(submittedChange.statusCode, 201, submittedChange.payload);
+  const changePath = `${regulatoryUrl}/${submittedChange.json().change.id}`;
+  for (const [actor, action, fields] of [
+    [regulatoryAnalyst, 'prepare', { evidenceReference: 'PREP-01' }], [regulatoryAnalyst, 'simulate', { evidenceReference: 'SIM-01' }],
+    [regulatoryAnalyst, 'submit', {}], [regulatoryReviewer, 'approve', {}],
+    [regulatoryRelease, 'record_activation', { evidenceReference: 'REG-01' }],
+  ]) {
+    const advanced = await post(actor, `${changePath}/actions/${action}`, { ...fields, reason: 'Decisão do piloto' });
+    assert.equal(advanced.statusCode, 200, advanced.payload);
+  }
+  const historyChange = await app.inject({ url: changePath, headers: { cookie: regulatoryRelease } });
+  assert.equal(historyChange.json().change.status, 'ACTIVATION_RECORDED');
+  assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 });
