@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
+import { createControlCheck, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const owner = { id: 'owner', companyId: 'a', branchId: 'sp', role: 'risk_owner' };
@@ -36,7 +37,8 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
-    for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './018-governance.sql']) {
+    for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      './018-governance.sql', './090-control-effectiveness.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -85,4 +87,41 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   assert.equal(audited.history[0].before.status, 'CLOSED');
   assert.equal(audited.history[0].after.status, 'MITIGATING');
   await assert.rejects(db.query('DELETE FROM erp_risk_event'), /append-only/);
+
+  await t.test('controles preservam resultados mensais, evidências e decisões de revisão independentes', async () => {
+    const checkInput = { controlCode: 'prazo-01', period: '2026-11', sampleCount: 4, passedCount: 3,
+      method: 'Conferência de quatro confirmações registradas.', evidenceReference: 'EVID-001' };
+    const record = (actor, input) => transaction(db, client => createControlCheck(client, actor, risk.id, input));
+    const review = (actor, id, decision) => transaction(db, client => reviewControlCheck(client, actor, risk.id, id,
+      { decision, note: 'Amostra e documento revisados.' }));
+    await assert.rejects(record({ ...owner, id: 'other' }, checkInput), { code: 'CONTROL_CHECK_ASSIGNMENT_REQUIRED' });
+    await assert.rejects(record(owner, { ...checkInput, passedCount: 5 }), { code: 'CONTROL_CHECK_INVALID_RESULT' });
+    const submission = await Promise.allSettled([record(owner, checkInput), record(owner, checkInput)]);
+    assert.equal(submission.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(submission.find(result => result.status === 'rejected').reason.code, 'CONTROL_CHECK_PENDING');
+    const check = submission.find(result => result.status === 'fulfilled').value;
+    assert.equal(check.revision, 1);
+    assert.equal(check.controlCode, 'PRAZO-01');
+    assert.equal(check.outcome, 'INEFFECTIVE');
+    await assert.rejects(review({ ...reviewer, id: 'other' }, check.id, 'approve'), { code: 'CONTROL_CHECK_ASSIGNMENT_REQUIRED' });
+    await assert.rejects(review({ ...owner, role: 'risk_reviewer' }, check.id, 'approve'), { code: 'CONTROL_CHECK_ASSIGNMENT_REQUIRED' });
+    await assert.rejects(listControlChecks(db, outsider, risk.id), { code: 'RISK_NOT_FOUND' });
+    await assert.rejects(listControlChecks(db, { ...reviewer, companyId: 'b' }, risk.id), { code: 'RISK_NOT_FOUND' });
+    const decisions = await Promise.allSettled([review(reviewer, check.id, 'changes_requested'), review(reviewer, check.id, 'changes_requested')]);
+    assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'CONTROL_CHECK_ALREADY_REVIEWED');
+    const revised = await record(owner, { ...checkInput, passedCount: 4, evidenceReference: 'EVID-002' });
+    assert.equal(revised.revision, 2);
+    assert.equal((await review(reviewer, revised.id, 'approve')).status, 'APPROVED');
+    const otherMonth = await record(owner, { ...checkInput, period: '2026-12' });
+    assert.equal(otherMonth.revision, 1);
+    const { checks, truncated } = await listControlChecks(db, { ...owner, role: 'controller' }, risk.id, { period: '2026-11' });
+    assert.equal(truncated, false);
+    assert.deepEqual(checks.map(row => [row.revision, row.outcome, row.status, row.evidenceReference]), [
+      [2, 'EFFECTIVE', 'APPROVED', 'EVID-002'], [1, 'INEFFECTIVE', 'CHANGES_REQUESTED', 'EVID-001'],
+    ]);
+    await assert.rejects(db.query('DELETE FROM erp_control_check_review'), /append-only/);
+    await assert.rejects(db.query("UPDATE erp_control_check SET method = 'Substituição'"), /append-only/);
+    assert.equal((await getRisk(db, owner, risk.id)).version, audited.version);
+  });
 });

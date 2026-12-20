@@ -89,9 +89,11 @@ export function renderFixedAssets(container, { data, actor, api, element, button
           ])));
       } catch (error) { if (selection === current) detail.textContent = error.message; }
     }));
-    if (asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of ["depreciation", "acquisition"]) {
+    const postingKinds = asset.status === "DISPOSED" ? ["depreciation", "acquisition", "disposal"] : ["depreciation", "acquisition"];
+    if (asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) for (const kind of postingKinds) {
       const acquisition = kind === "acquisition";
-      const label = acquisition ? "Capitalização por aporte" : "Depreciação contábil";
+      const disposal = kind === "disposal";
+      const label = { depreciation: "Depreciação contábil", acquisition: "Capitalização por aporte", disposal: "Baixa contábil" }[kind];
       controls.append(button(label, async () => {
         const current = ++selection;
         const postingPath = `${path}/${kind}`;
@@ -100,9 +102,13 @@ export function renderFixedAssets(container, { data, actor, api, element, button
           const { postings, truncated } = await api(postingPath);
           if (selection !== current) return;
           detail.replaceChildren(element("h3", `${label} · ${asset.assetTag}`));
-          if (actor.role === "asset_manager" && (!acquisition || (asset.status === "ACTIVE" && !postings.some(row => row.status !== "REJECTED")))) {
-            const title = acquisition ? "Solicitar capitalização por aporte" : "Solicitar depreciação do mês";
-            const fields = acquisition ? [
+          const alreadyRequested = postings.some(row => row.status !== "REJECTED");
+          const canRequest = kind === "depreciation" || (!alreadyRequested && (disposal || asset.status === "ACTIVE"));
+          if (actor.role === "asset_manager" && canRequest) {
+            const title = disposal ? "Solicitar baixa contábil" : acquisition ? "Solicitar capitalização por aporte" : "Solicitar depreciação do mês";
+            const fields = disposal ? [
+              { name: "lossAccount", label: "Conta de perda, se houver valor residual a baixar", options: { optional: true } },
+            ] : acquisition ? [
               { name: "sourceReference", label: "Referência do documento de aporte", options: { maxLength: 120 } },
               { name: "debitAccount", label: "Código da conta do ativo" }, { name: "creditAccount", label: "Código da conta de patrimônio líquido" },
             ] : [
@@ -111,22 +117,28 @@ export function renderFixedAssets(container, { data, actor, api, element, button
               { name: "creditAccount", label: "Código da conta de depreciação acumulada" },
             ];
             detail.append(button(title, () => openOperationalForm(title, postingPath, [...fields, reason],
-              acquisition ? `Use o documento do aporte ocorrido em ${asset.acquisitionDate}.` : "A revisão usa o valor da projeção na competência indicada.",
+              disposal ? "Use para baixa sem receita de alienação. O cálculo considera a capitalização e a depreciação contabilizada." :
+                acquisition ? `Use o documento do aporte ocorrido em ${asset.acquisitionDate}.` : "A revisão usa o valor da projeção na competência indicada.",
               acquisition ? { sourceType: "CAPITAL_CONTRIBUTION" } : {})));
           }
           const rows = postings.map(posting => {
             const actions = element("div", undefined, "filter");
             if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
-                `${command} ${acquisition ? "capitalização" : "depreciação"}`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
+                `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
               )));
             }
-            const source = acquisition ? [posting.acquisitionDate, posting.sourceReference] : [posting.period];
-            return [...source, accountingMoney(posting.amountMinor, posting.currency), posting.debitAccount, posting.creditAccount,
+            const amount = value => accountingMoney(value, posting.currency);
+            const figures = disposal ? [posting.disposalDate, amount(posting.acquisitionMinor), amount(posting.accumulatedMinor), amount(posting.carryingMinor),
+              posting.assetAccount, posting.accumulatedAccount ?? "—", posting.lossAccount ?? "—"] : [
+              ...(acquisition ? [posting.acquisitionDate, posting.sourceReference] : [posting.period]), amount(posting.amountMinor), posting.debitAccount, posting.creditAccount,
+            ];
+            return [...figures,
               postingStates[posting.status], posting.reviewReason ?? posting.reason, posting.postedEntryId ?? "—", actions];
           });
-          const columns = acquisition ? ["Data de aquisição", "Documento de aporte"] : ["Competência"];
-          detail.append(rows.length ? makeTable([...columns, "Valor", "Débito", "Crédito", "Situação", "Justificativa", "Lançamento", "Ações"], rows)
+          const columns = disposal ? ["Data da baixa", "Custo", "Depreciação acumulada", "Valor contábil", "Conta do ativo", "Conta de depreciação", "Conta de perda"]
+            : [...(acquisition ? ["Data de aquisição", "Documento de aporte"] : ["Competência"]), "Valor", "Débito", "Crédito"];
+          detail.append(rows.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], rows)
             : element("p", "Nenhuma solicitação de contabilização deste ativo."));
           if (truncated) detail.append(element("p", "Exibindo as solicitações mais recentes."));
         } catch (error) { if (selection === current) detail.textContent = error.message; }

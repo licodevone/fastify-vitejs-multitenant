@@ -1,3 +1,4 @@
+import { createControlCheck, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -52,6 +53,24 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
+  const controlPath = '/api/governance/risks/:id/control-checks';
+  app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, { period: request.query.period }));
+  app.post(controlPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const check = await mutate(request, actor, { module: 'control-effectiveness', action: 'create', id, payload },
+      client => createControlCheck(client, actor, id, payload));
+    return reply.code(201).send({ check });
+  });
+  app.post(`${controlPath}/:checkId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, checkId } = request.params;
+    const payload = bodyObject(request);
+    const check = await mutate(request, actor, { module: 'control-effectiveness', action: 'review', id, checkId, payload },
+      client => reviewControlCheck(client, actor, id, checkId, payload));
+    return { check };
+  });
   app.post('/api/governance/risks', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

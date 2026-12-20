@@ -658,6 +658,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reviewedRisk = await post(riskReviewer, `${riskPath}/actions/review`, { version: 2, decision: 'approve', note: 'Medida revisada internamente' });
   assert.equal(reviewedRisk.statusCode, 200, reviewedRisk.payload);
   const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
+  const controlChecksPath = `${riskPath}/control-checks`;
+  const checkDraft = await post(riskOwner, controlChecksPath, {
+    controlCode: 'COLETA', period: '2026-12', sampleCount: 5, passedCount: 4,
+    method: 'Conferência de coletas da amostra', evidenceReference: 'AMOSTRA-COLETA-12',
+  });
+  assert.equal(checkDraft.statusCode, 201, checkDraft.payload);
+  const checkReview = await post(riskReviewer, `${controlChecksPath}/${checkDraft.json().check.id}/review`, {
+    decision: 'approve', note: 'Conferidos os resultados e a exceção registrada',
+  });
+  assert.equal(checkReview.statusCode, 200, checkReview.payload);
+  assert.equal(checkReview.json().check.outcome, 'INEFFECTIVE');
+  assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
   assert.equal(closedRisk.json().risk.status, 'CLOSED');
 
@@ -715,7 +727,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
   const localAccountingManager = await login('horizonte-sp-accounting_manager');
   const postingAccounts = [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET'],
-    ['1.46', 'Imobilizado', 'ASSET'], ['3.46', 'Capital integralizado', 'EQUITY']];
+    ['1.46', 'Imobilizado', 'ASSET'], ['3.46', 'Capital integralizado', 'EQUITY'], ['6.46', 'Perdas em baixas', 'EXPENSE']];
   for (const [code, name, type] of postingAccounts) {
     const account = await post(localAccountingManager, accountsUrl, { code, name, type, postable: true, reason: 'Contas de depreciação do piloto' });
     assert.equal(account.statusCode, 201, account.payload);
@@ -751,6 +763,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`/api/accounting/reconciliation?period=${acquisitionMonth}`, controller)).balanced, true);
   const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
+  const disposalPath = `${assetUrl}/disposal`;
+  const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
+  assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
+  assert.equal(disposalDraft.json().posting.carryingMinor, '7000');
+  const approvedDisposal = await post(localAccountingManager, `${disposalPath}/${disposalDraft.json().posting.id}/review`, {
+    decision: 'approve', reason: 'Custo, depreciação acumulada e perda conferidos',
+  });
+  assert.equal(approvedDisposal.statusCode, 200, approvedDisposal.payload);
+  const disposalLedger = await get('/api/accounting/ledger?period=2026-11', controller);
+  assert.equal(disposalLedger.entries.find(row => row.module === 'asset_disposal').lines.find(line => line.account === '1.46').creditMinor, '10001');
+  assert.equal((await get('/api/accounting/reconciliation?period=2026-11', controller)).balanced, true);
   const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
   assert.equal(discontinued.json().schedule.periods.length, 1);
   const disposedLink = await app.inject({ url: linksUrl + '?assetCode=MONT-01', headers: { cookie: technician } });
@@ -1631,4 +1654,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(serialRetirement.statusCode, 200, serialRetirement.payload);
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-001`, warehouse)).serials[0].status, 'RETIRED');
   assert.equal((await stock()).onHand, originBefore - 2);
+  const physicalSerial = await post(warehouse, serialPath, { ...serialPayload, serial: 'SN-002' });
+  assert.equal(physicalSerial.statusCode, 201, physicalSerial.payload);
+  const issueRegistry = `${serialPath}/${physicalSerial.json().serial.id}/issues`;
+  const physicalIssue = await post(warehouse, issueRegistry, { evidenceReference: 'SAIDA-SN-02', reason: 'Unidade separada por série' });
+  assert.equal(physicalIssue.statusCode, 201, physicalIssue.payload);
+  assert.equal((await stock()).onHand, originBefore - 2);
+  const issueReviewed = await post(controller, `${issueRegistry}/${physicalIssue.json().issue.id}/review`, {
+    decision: 'approve', reason: 'Identificação e saída verificadas pelo revisor',
+  });
+  assert.equal(issueReviewed.statusCode, 200, issueReviewed.payload);
+  assert.equal((await get(issueRegistry, warehouse)).issues[0].status, 'APPROVED');
+  assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
+  assert.equal((await stock()).onHand, originBefore - 3);
 });

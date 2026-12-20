@@ -12,10 +12,16 @@ O calendário mostra a projeção interna. A contabilização da depreciação s
 
 A gestão patrimonial pode encaminhar para revisão a depreciação positiva calculada pelo cronograma linear de um ativo para uma competência. A solicitação preserva o valor, as contas analíticas de despesa e de ativo e a justificativa. Um gestor contábil distinto avalia o registro. A aprovação revalida contas e cronograma, exige competência aberta e contabiliza as partidas no último dia do mês, no fuso contábil da empresa. Apenas um lançamento ativo é permitido por ativo e competência. A rejeição libera outra solicitação.
 
-O razão é conciliado contra a solicitação aprovada. Uma baixa retroativa que exclua depreciação já contabilizada é bloqueada. O processo registra despesa e depreciação acumulada. A baixa contábil segue pendente.
+O razão é conciliado contra a solicitação aprovada. Uma baixa retroativa que exclua depreciação já contabilizada é bloqueada. O processo registra despesa e depreciação acumulada.
 
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.
 
 O responsável contábil revisa o documento, o valor e as contas em separado. A aprovação debita o ativo e credita o patrimônio líquido na data de aquisição, em competência aberta. O lançamento integra a reconciliação do razão e preserva a evidência da decisão. O fluxo atende aporte em bens, enquanto as compras seguem pelo módulo de compras.
+
+## Baixa contábil sem receita
+
+A gestão patrimonial solicita a baixa contábil depois da baixa operacional de um ativo capitalizado. O cálculo exige contabilização de todas as competências positivas de depreciação anteriores à baixa e uma única conta de depreciação acumulada. A solicitação registra o valor capitalizado, a depreciação aprovada, o valor residual contábil e a justificativa. Quando existe valor residual contábil, a solicitação indica a conta de despesa da perda.
+
+A aprovação por um gestor contábil independente confere a base e lança, na data da baixa e em competência aberta, o crédito da conta original do ativo e os débitos da depreciação acumulada e da perda aplicáveis. A conciliação usa o registro aprovado. A rejeição permite encaminhar outra solicitação. Baixas com receita exigem um fluxo próprio.

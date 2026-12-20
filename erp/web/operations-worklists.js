@@ -77,6 +77,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
         opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais",
+        stock_serial_issue: "Saída por número de série",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_order_close: "Encerramento da manutenção" };
       const rows = registry.movements.map(movement => [
@@ -700,8 +701,7 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
       const { serials, truncated } = await api(params.size ? `${path}?${params}` : path);
       const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", row.evidenceReference,
         activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
-        actor.role === "controller" && row.status === "REGISTERED" && row.createdBy !== actor.id
-          ? button("Encerrar registro", () => openOperationalForm("Encerrar registro de série", `${path}/${encodeURIComponent(row.id)}/retire`, [proof, reason])) : "—",
+        renderIssueHistory(row),
       ]);
       output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
@@ -709,6 +709,45 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  function renderIssueHistory(row) {
+    const serialPath = `${path}/${encodeURIComponent(row.id)}`;
+    const issuePath = `${serialPath}/issues`;
+    const panel = element("details");
+    const body = element("div");
+    body.setAttribute("aria-live", "polite");
+    panel.append(element("summary", "Saída física e encerramento"), body);
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open || panel.dataset.loaded || panel.dataset.loading) return;
+      panel.dataset.loading = "true";
+      body.textContent = "Consultando saídas…";
+      try {
+        const { issues, truncated } = await api(issuePath);
+        const status = { PENDING: "Em revisão", APPROVED: "Saída registrada", REJECTED: "Rejeitada" };
+        body.replaceChildren();
+        if (row.status === "REGISTERED" && !issues.some(issue => issue.status === "PENDING")) {
+          if (actor.role === "warehouse") body.append(button("Solicitar saída de uma unidade", () => openOperationalForm(
+            "Solicitar saída física por série", issuePath, [proof, reason], `A aprovação baixa uma unidade disponível do SKU ${row.sku}.`,
+          )));
+          if (actor.role === "controller" && row.createdBy !== actor.id) body.append(button("Encerrar somente o registro", () => openOperationalForm(
+            "Encerrar registro de série", `${serialPath}/retire`, [proof, reason], "Essa ação encerra a identificação cadastral.")));
+        }
+        const rows = issues.map(issue => {
+          const actions = element("div", undefined, "filter");
+          if (actor.role === "controller" && issue.status === "PENDING" && issue.requestedBy !== actor.id) {
+            for (const [decision, label] of [["approve", "Aprovar saída"], ["reject", "Rejeitar saída"]]) actions.append(button(label,
+              () => openOperationalForm(label, `${issuePath}/${encodeURIComponent(issue.id)}/review`, [reason], "", { decision })));
+          }
+          return [activityDate(issue.requestedAt), issue.evidenceReference, status[issue.status], issue.reviewReason ?? issue.reason, actions];
+        });
+        body.append(rows.length ? makeTable(["Data", "Evidência física", "Situação", "Justificativa", "Ações"], rows)
+          : element("p", "Nenhuma saída física solicitada."));
+        if (truncated) body.append(element("p", "Exibindo as solicitações mais recentes."));
+        panel.dataset.loaded = "true";
+      } catch (error) { body.textContent = error.message; }
+      finally { delete panel.dataset.loading; }
+    });
+    return panel;
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });

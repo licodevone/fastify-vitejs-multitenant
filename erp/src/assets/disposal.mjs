@@ -1,0 +1,148 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { postJournalDelta } from '../accounting/index.mjs';
+import { fail } from '../platform/errors.mjs';
+import { getAsset, projectDepreciation } from './index.mjs';
+
+const readers = ['asset_manager', 'asset_registrar', 'accounting_manager'];
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const account = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+const columns = `id, asset_id AS "assetId", acquisition_id AS "acquisitionId", asset_tag AS "assetTag",
+  to_char(disposal_date, 'YYYY-MM-DD') AS "disposalDate", to_char(disposal_date, 'YYYY-MM') AS period, currency,
+  acquisition_minor::text AS "acquisitionMinor", accumulated_minor::text AS "accumulatedMinor",
+  (acquisition_minor - accumulated_minor)::text AS "carryingMinor", asset_account AS "assetAccount",
+  accumulated_account AS "accumulatedAccount", loss_account AS "lossAccount", lines,
+  status, reason, created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
+  reviewed_at AS "reviewedAt", review_reason AS "reviewReason", posted_entry_id::text AS "postedEntryId"`;
+
+function scope(actor, role) {
+  if (!(role ? actor?.role === role : readers.includes(actor?.role)) || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'Perfil sem acesso à contabilização da baixa.', 'ASSET_DISPOSAL_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function explanation(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 400 || value.includes('\0')) {
+    fail(400, 'Informe a justificativa com até 400 caracteres.', 'INVALID_ASSET_DISPOSAL_REASON');
+  }
+  return value.trim();
+}
+
+async function lockAsset(client, actor, id, parameters) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um ativo válido.', 'INVALID_ASSET_IDENTIFIER');
+  const { rowCount } = await client.query(`SELECT id FROM erp_fixed_asset WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
+    [...parameters, id]);
+  if (!rowCount) fail(404, 'Ativo não encontrado nesta filial.', 'ASSET_NOT_FOUND');
+  return getAsset(client, actor, id);
+}
+
+async function disposalBasis(client, parameters, asset, lossAccount) {
+  if (asset.status !== 'DISPOSED') fail(409, 'Registre a baixa operacional do ativo antes de contabilizar.', 'ASSET_DISPOSAL_NOT_RECORDED');
+  const scope = [...parameters, asset.id];
+  const { rows: [acquisition] } = await client.query(`SELECT id, amount_minor::text AS amount, debit_account AS account, currency
+    FROM erp_asset_acquisition WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status = 'APPROVED'`, scope);
+  if (!acquisition || acquisition.amount !== String(asset.acquisitionAmountMinor) || acquisition.currency !== asset.currency) {
+    fail(409, 'Contabilize a aquisição do ativo antes da baixa.', 'ASSET_DISPOSAL_ACQUISITION_REQUIRED');
+  }
+  const { rows: depreciation } = await client.query(`SELECT to_char(period, 'YYYY-MM') AS period, amount_minor::text AS amount,
+    credit_account AS account, currency FROM erp_asset_depreciation
+    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND status = 'APPROVED'`, scope);
+  const schedule = projectDepreciation(asset).periods.filter(row => row.depreciationMinor > 0);
+  const projected = new Map(schedule.map(row => [row.period, String(row.depreciationMinor)]));
+  if (depreciation.length !== schedule.length || depreciation.some(row => row.currency !== asset.currency || projected.get(row.period) !== row.amount)) {
+    fail(409, 'Conclua a contabilização das competências de depreciação anteriores à baixa.', 'ASSET_DISPOSAL_DEPRECIATION_REQUIRED');
+  }
+  const contraAccount = depreciation[0]?.account ?? null;
+  if (contraAccount === acquisition.account || depreciation.some(row => row.account !== contraAccount)) {
+    fail(422, 'A baixa exige uma conta de depreciação acumulada distinta do ativo.', 'ASSET_DISPOSAL_DEPRECIATION_ACCOUNTS');
+  }
+  const accumulated = depreciation.reduce((sum, row) => sum + BigInt(row.amount), 0n);
+  const carrying = BigInt(acquisition.amount) - accumulated;
+  if (carrying > 0n && (typeof lossAccount !== 'string' || !account.test(lossAccount))) {
+    fail(400, 'Informe a conta de despesa da perda na baixa.', 'INVALID_ASSET_DISPOSAL_LOSS_ACCOUNT');
+  }
+  if (carrying === 0n && lossAccount != null && lossAccount !== '') {
+    fail(400, 'O ativo integralmente depreciado dispensa conta de perda.', 'INVALID_ASSET_DISPOSAL_LOSS_ACCOUNT');
+  }
+  const loss = carrying === 0n ? null : lossAccount;
+  const { rows: accounts } = await client.query(`SELECT code, type FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code FOR SHARE`,
+  [asset.companyId, [acquisition.account, contraAccount, loss].filter(Boolean)]);
+  const type = new Map(accounts.map(row => [row.code, row.type]));
+  if (type.get(acquisition.account) !== 'ASSET' || (contraAccount && type.get(contraAccount) !== 'ASSET') || (loss && type.get(loss) !== 'EXPENSE')) {
+    fail(422, 'Use contas analíticas ativas de ativo e de despesa.', 'INVALID_ASSET_DISPOSAL_ACCOUNTS');
+  }
+  const lines = [];
+  if (contraAccount) lines.push({ account: contraAccount, debitMinor: Number(accumulated), creditMinor: 0 });
+  if (loss) lines.push({ account: loss, debitMinor: Number(carrying), creditMinor: 0 });
+  lines.push({ account: acquisition.account, debitMinor: 0, creditMinor: Number(acquisition.amount) });
+  return { acquisitionId: acquisition.id, acquisitionMinor: acquisition.amount, accumulatedMinor: String(accumulated),
+    assetAccount: acquisition.account, accumulatedAccount: contraAccount, lossAccount: loss, lines };
+}
+
+export async function listAssetDisposal(db, actor, assetId) {
+  const parameters = scope(actor);
+  await getAsset(db, actor, assetId);
+  const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3
+    ORDER BY created_at DESC, id DESC LIMIT 101`, [...parameters, assetId]);
+  return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function createAssetDisposal(client, actor, assetId, input = {}) {
+  const parameters = scope(actor, 'asset_manager');
+  if (Object.keys(input).some(key => !['lossAccount', 'reason'].includes(key))) {
+    fail(400, 'Informe apenas a conta de perda e o motivo da baixa sem receita.', 'INVALID_ASSET_DISPOSAL_INPUT');
+  }
+  const { lossAccount, reason } = input;
+  const justification = explanation(reason);
+  const asset = await lockAsset(client, actor, assetId, parameters);
+  const basis = await disposalBasis(client, parameters, asset, lossAccount);
+  const { rows: [posting] } = await client.query(`INSERT INTO erp_asset_disposal
+    (id, asset_id, acquisition_id, company_id, branch_id, asset_tag, disposal_date, currency, acquisition_minor,
+     accumulated_minor, asset_account, accumulated_account, loss_account, lines, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) ON CONFLICT DO NOTHING RETURNING ${columns}`,
+  [randomUUID(), assetId, basis.acquisitionId, ...parameters, asset.assetTag, asset.disposalDate, asset.currency,
+    basis.acquisitionMinor, basis.accumulatedMinor, basis.assetAccount, basis.accumulatedAccount, basis.lossAccount,
+    JSON.stringify(basis.lines), justification, actor.id]);
+  if (!posting) fail(409, 'Já existe baixa em revisão ou contabilizada para este ativo.', 'ASSET_DISPOSAL_DUPLICATE');
+  return posting;
+}
+
+export async function reviewAssetDisposal(client, actor, assetId, id, { decision, reason } = {}) {
+  const parameters = scope(actor, 'accounting_manager');
+  if (typeof id !== 'string' || !uuid.test(id) || !['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe a baixa e a decisão de revisão.', 'INVALID_ASSET_DISPOSAL_REVIEW');
+  }
+  const justification = explanation(reason);
+  const asset = await lockAsset(client, actor, assetId, parameters);
+  const keys = [...parameters, assetId, id];
+  const where = 'company_id = $1 AND branch_id = $2 AND asset_id = $3 AND id = $4';
+  const { rows: [posting] } = await client.query(`SELECT ${columns} FROM erp_asset_disposal WHERE ${where} FOR UPDATE`, keys);
+  if (!posting) fail(404, 'Baixa contábil não encontrada para este ativo.', 'ASSET_DISPOSAL_NOT_FOUND');
+  if (posting.createdBy === actor.id) fail(403, 'A contabilização exige revisão independente.', 'ASSET_DISPOSAL_SEGREGATION');
+  if (posting.status !== 'PENDING') fail(409, 'A baixa já recebeu uma decisão.', 'ASSET_DISPOSAL_ALREADY_REVIEWED');
+
+  let effectiveAt = null;
+  let postedEntryId = null;
+  if (decision === 'approve') {
+    const basis = await disposalBasis(client, parameters, asset, posting.lossAccount);
+    if (basis.acquisitionId !== posting.acquisitionId || !isDeepStrictEqual(basis.lines, posting.lines)
+      || asset.disposalDate !== posting.disposalDate || asset.currency !== posting.currency || asset.assetTag !== posting.assetTag) {
+      fail(409, 'A base contábil diverge da solicitação. Rejeite e registre nova baixa.', 'ASSET_DISPOSAL_SNAPSHOT_CHANGED');
+    }
+    const { rows: [policy] } = await client.query(`SELECT $2::date::timestamp AT TIME ZONE time_zone AS effective
+      FROM erp_accounting_policy WHERE company_id = $1 FOR SHARE`, [actor.companyId, posting.disposalDate]);
+    if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+    effectiveAt = policy.effective.toISOString();
+    await postJournalDelta(client, actor, { module: 'asset_disposal', documentId: id, entries: [{ id, sourceType: 'asset_disposal',
+      sourceId: posting.assetTag, occurredAt: effectiveAt, currency: posting.currency, lines: posting.lines }] });
+    const { rows: [ledger] } = await client.query(`SELECT id FROM erp_ledger_entry WHERE company_id = $1 AND branch_id = $2
+      AND module = 'asset_disposal' AND document_id = $3 AND source_entry_id = $3::text`, [...parameters, id]);
+    postedEntryId = ledger.id;
+  }
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_asset_disposal SET status = $5, reviewed_by = $6,
+    reviewed_at = clock_timestamp(), review_reason = $7, effective_at = $8, posted_entry_id = $9 WHERE ${where} RETURNING ${columns}`,
+  [...keys, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification, effectiveAt, postedEntryId]);
+  return reviewed;
+}

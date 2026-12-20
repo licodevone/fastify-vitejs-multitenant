@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { moveStock } from '../platform/stock.mjs';
 
 const readers = ['warehouse', 'controller'];
 const pageSize = 100;
@@ -13,6 +14,15 @@ const serialsQuery = `SELECT item.id, item.sku, item.serial, item.evidence_refer
   FROM erp_stock_serial item LEFT JOIN erp_stock_serial_retirement decision
     ON decision.company_id = item.company_id AND decision.branch_id = item.branch_id AND decision.serial_id = item.id
   WHERE item.company_id = $1 AND item.branch_id = $2`;
+const issuesQuery = `SELECT request.id, request.serial_id AS "serialId", item.sku, item.serial,
+    request.evidence_reference AS "evidenceReference", request.reason,
+    request.requested_by AS "requestedBy", request.requested_at AS "requestedAt",
+    COALESCE(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy",
+    review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
+  FROM erp_stock_serial_issue request
+  JOIN erp_stock_serial item ON (item.company_id, item.branch_id, item.id) = (request.company_id, request.branch_id, request.serial_id)
+  LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
+  WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3`;
 
 function scope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -37,9 +47,24 @@ function code(value, label, max) {
 }
 
 async function getSerial(db, params, id) {
+  if (typeof id !== 'string' || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
   const { rows: [record] } = await db.query(`${serialsQuery} AND item.id = $3`, [...params, id]);
   if (!record) fail(404, 'Número de série não encontrado nesta filial.', 'STOCK_SERIAL_NOT_FOUND');
   return record;
+}
+
+async function lockSerial(client, params, id) {
+  if (typeof id !== 'string' || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
+  await client.query('SELECT id FROM erp_stock_serial WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', [...params, id]);
+  return getSerial(client, params, id);
+}
+
+async function requireNoPendingIssue(client, params, id) {
+  const { rowCount } = await client.query(`SELECT request.id FROM erp_stock_serial_issue request
+    LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
+    WHERE request.company_id = $1 AND request.branch_id = $2 AND request.serial_id = $3 AND review.issue_id IS NULL LIMIT 1`,
+  [...params, id]);
+  if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
 export async function listStockSerials(db, actor, { sku, serial } = {}) {
@@ -71,14 +96,69 @@ export async function registerStockSerial(client, actor, { sku, serial, evidence
 
 export async function retireStockSerial(client, actor, id, { evidenceReference, reason } = {}) {
   const params = scope(actor, ['controller']);
-  if (typeof id !== 'string' || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
   const reference = requiredText(evidenceReference, 'a referência do encerramento', 160);
   const explanation = requiredText(reason, 'a justificativa', 400);
-  const record = await getSerial(client, params, id);
+  const record = await lockSerial(client, params, id);
   if (record.createdBy === actor.id) fail(403, 'O encerramento exige uma identidade independente.', 'STOCK_SERIAL_SEGREGATION_REQUIRED');
+  await requireNoPendingIssue(client, params, id);
+  return recordRetirement(client, actor, params, record, reference, explanation);
+}
+
+async function recordRetirement(client, actor, params, record, reference, explanation) {
   const { rowCount } = await client.query(`INSERT INTO erp_stock_serial_retirement
     (company_id, branch_id, serial_id, created_by, evidence_reference, reason, retired_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, [...params, id, record.createdBy, reference, explanation, actor.id]);
+    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, [...params, record.id, record.createdBy, reference, explanation, actor.id]);
   if (!rowCount) fail(409, 'O registro de série já foi encerrado.', 'STOCK_SERIAL_ALREADY_RETIRED');
-  return getSerial(client, params, id);
+  return getSerial(client, params, record.id);
+}
+
+export async function listStockSerialIssues(db, actor, serialId) {
+  const params = scope(actor);
+  await getSerial(db, params, serialId);
+  const { rows } = await db.query(`${issuesQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
+    [...params, serialId, pageSize + 1]);
+  return { issues: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+async function getIssue(client, params, serialId, id) {
+  const { rows: [issue] } = await client.query(`${issuesQuery} AND request.id = $4`, [...params, serialId, id]);
+  if (!issue) fail(404, 'Solicitação de saída não encontrada para esta série.', 'STOCK_SERIAL_ISSUE_NOT_FOUND');
+  return issue;
+}
+
+export async function createStockSerialIssue(client, actor, serialId, { evidenceReference, reason } = {}) {
+  const params = scope(actor, ['warehouse']);
+  const reference = requiredText(evidenceReference, 'a referência da conferência física', 160);
+  const explanation = requiredText(reason, 'a justificativa da saída', 400);
+  const record = await lockSerial(client, params, serialId);
+  if (record.status !== 'REGISTERED') fail(409, 'A série já foi encerrada.', 'STOCK_SERIAL_ALREADY_RETIRED');
+  await requireNoPendingIssue(client, params, serialId);
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_stock_serial_issue
+    (id, company_id, branch_id, serial_id, evidence_reference, reason, requested_by) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+  [id, ...params, serialId, reference, explanation, actor.id]);
+  return getIssue(client, params, serialId, id);
+}
+
+export async function reviewStockSerialIssue(client, actor, serialId, id, { decision, reason } = {}) {
+  const params = scope(actor, ['controller']);
+  if (typeof id !== 'string' || !uuidPattern.test(id) || !['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe a solicitação e a decisão.', 'INVALID_STOCK_SERIAL_ISSUE_REVIEW');
+  }
+  const explanation = requiredText(reason, 'a justificativa da revisão', 400);
+  const record = await lockSerial(client, params, serialId);
+  const issue = await getIssue(client, params, serialId, id);
+  if (issue.requestedBy === actor.id || record.createdBy === actor.id) {
+    fail(403, 'A saída exige revisão independente da solicitação e do cadastro.', 'STOCK_SERIAL_SEGREGATION_REQUIRED');
+  }
+  if (issue.status !== 'PENDING') fail(409, 'A saída já recebeu uma decisão.', 'STOCK_SERIAL_ISSUE_ALREADY_REVIEWED');
+  if (decision === 'approve') {
+    if (record.status !== 'REGISTERED') fail(409, 'A série já foi encerrada.', 'STOCK_SERIAL_ALREADY_RETIRED');
+    await moveStock(client, actor, 'stock_serial_issue', id, new Map([[record.sku, { onHand: -1, reserved: 0 }]]));
+    await recordRetirement(client, actor, params, record, issue.evidenceReference, explanation);
+  }
+  await client.query(`INSERT INTO erp_stock_serial_issue_review
+    (issue_id, company_id, branch_id, serial_id, requested_by, status, reason, reviewed_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+  [id, ...params, serialId, issue.requestedBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', explanation, actor.id]);
+  return getIssue(client, params, serialId, id);
 }

@@ -265,6 +265,7 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     actions.append(historyControl(element, api, path, "risk", value => makeTable(["Evento", "Quando", "Responsável"],
       value.history.map(event => [labels[event.action] ?? event.action, activityDate(event.occurredAt),
         personas.find(person => person.id === event.actorId)?.name ?? event.actorId]))));
+    actions.append(renderControlChecks(risk, `${path}/control-checks`, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     const keys = [];
     if (actor.role === "risk_owner" && actor.id === risk.ownerId && risk.status !== "CLOSED") keys.push("mitigate");
     if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId) {
@@ -283,4 +284,47 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   });
   container.replaceChildren(heading, rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Mitigação", "Parecer", "Ações"], rows)
     : element("p", "Nenhum risco registrado nesta filial.", "empty"));
+}
+
+function renderControlChecks(risk, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const details = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Testes de eficácia"), output);
+  const statuses = { PENDING: "Em revisão", APPROVED: "Aprovado", CHANGES_REQUESTED: "Ajustes solicitados" };
+  const outcomes = { EFFECTIVE: "Eficaz", INEFFECTIVE: "Ineficaz" };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando os testes do controle…";
+    try {
+      const { checks, truncated } = await api(path);
+      output.replaceChildren();
+      if (actor.role === "risk_owner" && actor.id === risk.ownerId) output.append(button("Registrar teste de eficácia", () => openOperationalForm(
+        "Registrar teste de eficácia", path, [
+          { name: "controlCode", label: "Código do controle", options: { maxLength: 60 } },
+          { name: "period", label: "Competência", options: { type: "month" } },
+          { name: "sampleCount", label: "Itens avaliados", options: { type: "number", min: 1, max: 1000000 } },
+          { name: "passedCount", label: "Itens conformes", options: { type: "number", min: 0 } },
+          { name: "method", label: "Método de verificação", options: { multiline: true, maxLength: 1000 } },
+          { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
+        ], "Use os itens da mesma amostra e competência.")));
+      const rows = checks.map(check => {
+        const actions = element("div", undefined, "filter");
+        if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId && check.createdBy !== actor.id && check.status === "PENDING") {
+          for (const [decision, label] of [["approve", "Aprovar teste"], ["changes_requested", "Solicitar ajustes"]]) actions.append(button(label,
+            () => openOperationalForm(label, `${path}/${encodeURIComponent(check.id)}/review`,
+              [{ name: "note", label: "Parecer", options: { maxLength: 800 } }], "", { decision })));
+        }
+        return [check.controlCode, check.period, check.revision, `${check.passedCount} / ${check.sampleCount}`, outcomes[check.outcome],
+          check.method, check.evidenceReference, activityDate(check.createdAt), statuses[check.status], check.reviewNote ?? "—", actions];
+      });
+      output.append(rows.length ? makeTable(["Controle", "Competência", "Revisão", "Conformes / avaliados", "Resultado", "Método", "Evidência",
+        "Data", "Situação", "Parecer", "Ações"], rows) : element("p", "Nenhum teste de eficácia registrado."));
+      if (truncated) output.append(element("p", "Exibindo os testes mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }

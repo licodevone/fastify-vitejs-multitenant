@@ -8,7 +8,7 @@ import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } fro
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
-import { listStockSerials, registerStockSerial, retireStockSerial } from '../inventory/serials.mjs';
+import { createStockSerialIssue, listStockSerialIssues, listStockSerials, registerStockSerial, retireStockSerial, reviewStockSerialIssue } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
@@ -149,6 +149,24 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const serial = await mutate(request, actor, { module: 'stock-serial', action: 'retire', id, payload },
       client => retireStockSerial(client, actor, id, payload));
     return { serial };
+  });
+  const serialIssuePath = `${stockSerialPath}/:id/issues`;
+  app.get(serialIssuePath, async request => listStockSerialIssues(pool, requireActor(request), request.params.id));
+  app.post(serialIssuePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const issue = await mutate(request, actor, { module: 'stock-serial-issue', action: 'create', id, payload },
+      client => createStockSerialIssue(client, actor, id, payload));
+    return reply.code(201).send({ issue });
+  });
+  app.post(`${serialIssuePath}/:issueId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, issueId } = request.params;
+    const payload = bodyObject(request);
+    const issue = await mutate(request, actor, { module: 'stock-serial-issue', action: 'review', id, issueId, payload },
+      client => reviewStockSerialIssue(client, actor, id, issueId, payload));
+    return { issue };
   });
   app.post(stockTransferPath, async (request, reply) => {
     const actor = requireActor(request);

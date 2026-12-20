@@ -1246,7 +1246,7 @@ function renderAccounting(container) {
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
       [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação",
-        asset_acquisition: "Capitalização por aporte" }[entry.module] ?? entry.module,
+        asset_acquisition: "Capitalização por aporte", asset_disposal: "Baixa contábil de ativo" }[entry.module] ?? entry.module,
         entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));

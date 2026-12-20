@@ -6,4 +6,10 @@ O registro avalia probabilidade e impacto em escalas inteiras de 1 a 5. O produt
 2. O responsável descreve a mitigação e os controles planejados. Uma nova versão da mitigação exige nova revisão.
 3. O revisor designado registra a aprovação ou solicita ajustes. O encerramento exige aprovação da versão atual. A reabertura invalida a aprovação em vigor e mantém o histórico da decisão.
 
-Os perfis de governança e controle consultam os riscos da filial. As escritas têm verificação de versão e devem usar a transação do chamador junto com o histórico. O detalhe apresenta os 100 eventos mais recentes em ordem decrescente e informa se existem registros anteriores. O encerramento comprova somente a decisão interna registrada. Testes independentes, eficácia dos controles e conformidade regulatória exigem evidências e processos próprios.
+Os perfis de governança e controle consultam os riscos da filial. As escritas têm verificação de versão e devem usar a transação do chamador junto com o histórico. O detalhe apresenta os 100 eventos mais recentes em ordem decrescente e informa se existem registros anteriores.
+
+## Verificação mensal de controles
+
+O responsável designado registra o código do controle, a competência, o procedimento aplicado, a quantidade de elementos examinados, a quantidade aprovada e a referência da evidência. O resultado da amostra é eficaz quando todos os elementos passam. O revisor designado aprova a documentação do teste ou solicita ajustes mediante parecer, inclusive quando a amostra aponta falhas. O parecer confirma a análise interna da evidência apresentada.
+
+Cada controle e competência pode ter uma revisão pendente por risco. Novas revisões preservam o procedimento, as quantidades e a evidência de cada revisão anterior. O registro da amostra e o parecer são imutáveis. A filial delimita a consulta, e a execução do teste segue o procedimento da operação responsável.
