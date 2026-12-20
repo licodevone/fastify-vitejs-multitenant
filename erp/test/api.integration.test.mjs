@@ -405,6 +405,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(batchAgenda.statusCode, 200, batchAgenda.payload);
   assert.equal(batchAgenda.json().simulation.scheduledCount, 2);
   assert.deepEqual(batchAgenda.json().simulation.results.map(entry => entry.suggestion.startsAt), ['09:00', '09:30']);
+  const calendarPath = '/api/planning/resource-calendar';
+  const calendarDate = '2026-12-22';
+  const closedDay = { resourceId: slotPayload.resourceId, date: calendarDate, status: 'CLOSED', reason: 'Manutenção da bancada' };
+  assert.equal((await post(planner, calendarPath, closedDay)).statusCode, 403);
+  const calendarClosed = await post(productionManager, calendarPath, closedDay);
+  assert.equal(calendarClosed.statusCode, 201, calendarClosed.payload);
+  assert.equal((await post(planner, agenda, { ...slotPayload, startsOn: calendarDate })).statusCode, 409);
+  const calendarOpen = await post(productionManager, calendarPath, {
+    ...closedDay, status: 'OPEN', opensAt: '10:00', closesAt: '12:00', reason: 'Bancada disponível após a manutenção',
+  });
+  assert.equal(calendarOpen.statusCode, 201, calendarOpen.payload);
+  const calendar = await get(`${calendarPath}?resourceId=${slotPayload.resourceId}&from=${calendarDate}&to=${calendarDate}`, planner);
+  assert.deepEqual(calendar.days.map(({ revision, opensAt, closesAt }) => [revision, opensAt, closesAt]), [[2, '10:00', '12:00']]);
   const executionUrl = `${productionUrl}/${production.id}/route-execution`;
   const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
   const loggedExecution = await post(operator, executionUrl, executionInput);
@@ -925,6 +938,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(confirmedRehearsal.statusCode, 200, confirmedRehearsal.payload);
   assert.equal(confirmedRehearsal.json().rehearsal.status, 'CONFIRMED');
   assert.equal((await get(rehearsalPath, rolloutPlanner)).rehearsals[0].restoredCount, '9007199254740993');
+  const windowPath = `${wavePath}/cutover-windows`;
+  const publishedWindow = await post(rolloutPlanner, windowPath, {
+    startsAt: '2026-12-20T20:00:00-03:00', endsAt: '2026-12-20T23:00:00-03:00', communicatedAt: '2025-12-19T09:00:00-03:00',
+    audience: 'Operação e controladoria', communicationReference: 'COMUNICADO-001', reason: 'Janela comunicada às equipes',
+  });
+  assert.equal(publishedWindow.statusCode, 201, publishedWindow.payload);
+  const windowId = publishedWindow.json().window.id;
+  const confirmedWindow = await post(rolloutApprover, `${windowPath}/${windowId}/review`, {
+    decision: 'confirm', reason: 'A janela e a comunicação foram conferidas',
+  });
+  assert.equal(confirmedWindow.statusCode, 200, confirmedWindow.payload);
+  const windowRegistry = await get(windowPath, rolloutPlanner);
+  assert.equal(windowRegistry.effectiveWindowId, windowId);
+  assert.equal(windowRegistry.windows[0].startsAt, '2026-12-20T23:00:00.000Z');
   for (const action of ['pause', 'resume', 'conclude']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
@@ -1365,4 +1392,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(depletedLot.quantity, '0');
   assert.equal(depletedLot.lotReserved, '0');
   assert.equal(BigInt(depletedLot.onHand), BigInt(beforeLotStock.onHand) - 1n);
+  const invoicedLot = await post(billing, `${lotSalePath}/invoice`, {
+    invoiceId: 'KIT-FAT-1', items: [{ shipmentId: 'KIT-EXP-1', sku: 'KIT', quantity: 1 }],
+  });
+  assert.equal(invoicedLot.statusCode, 200, invoicedLot.payload);
+  const returnPayload = { returnId: 'KIT-DEV-1', invoiceId: 'KIT-FAT-1', reason: 'Devolução de unidade conferida',
+    items: [{ ...allocationLine, shipmentId: 'KIT-EXP-1', lotCode: lotSelection.lotCode }] };
+  assert.equal((await post(warehouse, `${lotSalePath}/return`, returnPayload)).statusCode, 400);
+  const lotInspectionReference = 'CONFERENCIA-DEV-01';
+  const returnedLot = await post(warehouse, `${lotSalePath}/return`, { ...returnPayload, lotInspectionReference });
+  assert.equal(returnedLot.statusCode, 200, returnedLot.payload);
+  assert.equal(returnedLot.json().order.returns[0].lotInspectionReference, lotInspectionReference);
+  const restoredLot = (await get(lotQuery, warehouse)).lot;
+  assert.equal(restoredLot.lotAvailable, '1');
+  assert.ok(restoredLot.events.some(event => event.action === 'sale_return'));
 });

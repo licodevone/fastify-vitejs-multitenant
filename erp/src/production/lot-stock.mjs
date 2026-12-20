@@ -120,6 +120,7 @@ const saleEffects = new Map([
   ['RESERVE', { action: 'sale_reserve', onHand: 0, reserved: 1, reason: 'Reserva de estoque para venda' }],
   ['SHIP_RESERVED', { action: 'sale_ship', onHand: -1, reserved: -1, reason: 'Expedição de venda' }],
   ['RELEASE_RESERVED', { action: 'sale_release', onHand: 0, reserved: -1, reason: 'Liberação de reserva de venda' }],
+  ['RETURN', { action: 'sale_return', onHand: 1, reserved: 0, reason: 'Devolução de venda com conferência física' }],
 ]);
 
 // The caller locks every affected aggregate stock position before writing lot effects.

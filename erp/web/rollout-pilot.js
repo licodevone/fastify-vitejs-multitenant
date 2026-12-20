@@ -191,12 +191,49 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
         output.append(list);
       }
       if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
-      if (cutover) output.append(await renderRehearsals(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+      if (cutover) {
+        const options = { actor, api, element, button, makeTable, openOperationalForm, activityDate };
+        output.append(...await Promise.all([renderCutoverWindows(wave, wavePath, options), renderRehearsals(wave, wavePath, options)]));
+      }
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   });
   return details;
+}
+
+async function renderCutoverWindows(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${wavePath}/cutover-windows`;
+  const section = element('section', undefined, 'accounting-section');
+  section.append(element('h4', 'Janelas de corte comunicadas'));
+  const active = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  try {
+    const { windows, effectiveWindowId, truncated } = await api(path);
+    if (active && actor.role === 'rollout_planner' && !windows.some(row => row.status === 'PENDING')) {
+      const timestamp = (name, label) => ({ name, label, options: { placeholder: '2026-12-20T20:00:00-03:00', maxLength: 35 } });
+      section.append(button('Registrar janela comunicada', () => openOperationalForm('Registrar janela comunicada', path, [
+        timestamp('startsAt', 'Início da janela'), timestamp('endsAt', 'Fim da janela'), timestamp('communicatedAt', 'Data e hora da comunicação'),
+        { name: 'audience', label: 'Público comunicado', options: { maxLength: 160 } },
+        { name: 'communicationReference', label: 'Referência do comunicado', options: { maxLength: 160 } }, reason,
+      ], 'Preencha as datas com hora e fuso, como 2026-12-20T20:00:00-03:00.')));
+    }
+    const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
+    const dateTime = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', dateStyle: 'short', timeStyle: 'short' });
+    const rows = windows.map(row => {
+      const controls = element('div', undefined, 'filter');
+      if (active && row.status === 'PENDING' && actor.role === 'rollout_approver' && row.createdBy !== actor.id) {
+        for (const [decision, label] of [['confirm', 'Confirmar'], ['return', 'Devolver']]) controls.append(button(label,
+          () => openOperationalForm(`${label} janela`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision })));
+      }
+      return [row.revision, ...[row.startsAt, row.endsAt, row.communicatedAt].map(value => dateTime.format(new Date(value))), row.audience,
+        row.communicationReference, row.id === effectiveWindowId ? 'Confirmada e vigente' : labels[row.status], row.reviewReason ?? row.reason, controls];
+    });
+    section.append(rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
+      : element('p', 'Nenhuma janela comunicada registrada.'));
+    if (truncated) section.append(element('p', 'Exibindo as revisões mais recentes.'));
+  } catch (error) { section.append(element('p', error.message)); }
+  return section;
 }
 
 async function renderRehearsals(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

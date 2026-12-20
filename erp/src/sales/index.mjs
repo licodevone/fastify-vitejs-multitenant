@@ -38,7 +38,7 @@ function compositeKey(item, fields) {
   return JSON.stringify(fields.map((field) => item[field]));
 }
 
-function readItems(values, fields, decorate = () => ({})) {
+function readItems(values, fields, decorate = () => ({}), identityFields = fields) {
   requireThat(Array.isArray(values) && values.length > 0 && values.length <= 100, 'Informe entre 1 e 100 itens.');
   const items = values.map((value) => {
     requireThat(value && typeof value === 'object' && !Array.isArray(value), 'Item inválido.');
@@ -47,7 +47,7 @@ function readItems(values, fields, decorate = () => ({})) {
     item.quantity = integer(value.quantity, 'Quantidade');
     return { ...item, ...decorate(value, item) };
   });
-  requireThat(new Set(items.map((item) => compositeKey(item, fields))).size === items.length, 'Item repetido no documento.');
+  requireThat(new Set(items.map((item) => compositeKey(item, identityFields))).size === items.length, 'Item repetido no documento.');
   return items;
 }
 
@@ -273,23 +273,41 @@ function returnSale(order, payload, occurredAt) {
   const invoice = recordById(order.invoices, payload.invoiceId, 'Fatura');
   const id = newId(order.returns, payload.returnId, 'Devolução');
   const reason = requiredText(payload.reason, 'Justificativa', 400);
-  const items = readItems(payload.items, ['shipmentId', 'sku', 'positionId']);
+  const itemFields = ['shipmentId', 'sku', 'positionId'];
+  const items = readItems(payload.items, itemFields, raw => {
+    const lotCode = readSalesLotCode(raw.lotCode);
+    return lotCode ? { lotCode } : {};
+  }, [...itemFields, 'lotCode']);
+  const tracked = items.some(item => item.lotCode);
+  const lotInspectionReference = tracked ? requiredText(payload.lotInspectionReference, 'Referência da conferência física', 160) : undefined;
+  requireThat(!lotInspectionReference?.includes('\0'), 'Referência da conferência física inválida.');
   const preceding = order.returns.filter(({ invoiceId }) => invoiceId === invoice.id);
   for (const item of items) {
     const match = ({ shipmentId, sku }) => shipmentId === item.shipmentId && sku === item.sku;
     const billed = invoice.items.find(match);
     requireThat(billed, 'Item fora do faturamento informado.', 409);
     const shipment = recordById(order.shipments, item.shipmentId, 'Expedição');
-    if (shipment.items.some(({ sku, lotCode }) => sku === item.sku && lotCode)) {
-      fail(409, 'A devolução exige conferência física e identificação do lote expedido.', 'TRACKED_LOT_RETURN_UNSUPPORTED');
+    const sameLot = ({ sku, lotCode }) => sku === item.sku && lotCode === item.lotCode;
+    const returnedFromLot = returnedItem => match(returnedItem) && sameLot(returnedItem);
+    const shippedQuantity = quantity([shipment], sameLot);
+    if (!item.lotCode && !shippedQuantity) {
+      fail(409, 'Informe o lote expedido que foi conferido fisicamente.', 'SALES_RETURN_LOT_REQUIRED');
+    }
+    if (item.lotCode && item.positionId !== 'principal') {
+      fail(409, 'A devolução de lote deve entrar na posição principal.', 'SALES_RETURN_LOT_POSITION');
     }
     const returned = quantity(preceding, match);
     const requested = quantity([{ items }], match);
     requireThat(requested <= billed.quantity - returned, 'Devolução excede o saldo faturado.', 409);
+    const lotBalance = shippedQuantity - quantity(order.returns, returnedFromLot);
+    if (quantity([{ items }], returnedFromLot) > lotBalance) {
+      fail(409, 'A quantidade excede o saldo expedido nesse lote ou sem lote.', 'SALES_RETURN_LOT_QUANTITY');
+    }
     item.totalMinor = integer(item.quantity * billed.unitPriceMinor, 'Valor devolvido');
   }
   const amountMinor = sum(items.map((item) => item.totalMinor));
-  order.returns.push({ id, invoiceId: invoice.id, items, amountMinor, reason, occurredAt });
+  order.returns.push({ id, invoiceId: invoice.id, items, amountMinor, reason, occurredAt,
+    ...(lotInspectionReference ? { lotInspectionReference } : {}) });
   for (const item of items) stock(order, 'RETURN', id, item, occurredAt);
   entry(order, 'RETURN', id, 'SALES_RETURNS', 'ACCOUNTS_RECEIVABLE', amountMinor, occurredAt);
   refreshInvoice(order, invoice);

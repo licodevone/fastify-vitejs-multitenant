@@ -64,3 +64,9 @@ A sugestão escolhe o primeiro horário local válido que comporte a duração i
 `/api/planning/schedule/simulation` recebe a mesma janela e lista de recursos, com `requests` contendo de 1 a 12 pares distintos de `orderId` e `stepSequence`, cada um com seus `minutes`. A sequência da lista é a prioridade. Cada intervalo sugerido ocupa virtualmente a ordem e o recurso para as próximas etapas da simulação. Uma etapa sem intervalo retorna `suggestion: null`, e as demais continuam a ser analisadas.
 
 A consulta exige etapas de ordens em rascunho ou liberadas e recusa uma etapa já reservada na agenda. O cálculo usa uma única leitura transacional e não cria reservas. A confirmação de um horário ocorre pela agenda e verifica novamente a disponibilidade.
+
+### Calendário operacional
+
+A gerência de manufatura registra, com justificativa, uma janela local de funcionamento ou o fechamento de um recurso em uma data. Cada alteração preserva a revisão anterior. Uma revisão que conflita com uma alocação ativa exige o cancelamento ou reagendamento da alocação antes da mudança do calendário.
+
+Nas datas configuradas, as sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A confirmação verifica também as datas atravessadas pela alocação. Nas datas sem configuração, o planejamento segue as janelas da consulta e as alocações existentes. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.

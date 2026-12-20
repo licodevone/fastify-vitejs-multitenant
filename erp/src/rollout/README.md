@@ -30,3 +30,11 @@ Em ondas em andamento ou pausadas que já tenham a autorização interna registr
 Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distinta das pessoas que criaram o ensaio e a onda pode confirmar o resultado quando as contagens coincidem e a duração fica dentro do prazo. A devolução exige justificativa e preserva o ensaio anterior. O planejamento pode registrar uma nova evidência com referência própria. A confirmação documenta as medições declaradas. A execução e a conferência dos artefatos referenciados são responsabilidades dos operadores.
 
 `createCutoverRehearsal` e `reviewCutoverRehearsal` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverRehearsals` apresenta os últimos 100 ensaios da onda. A migração `067-rollout-rehearsals.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.
+
+## Janela de corte e registro de comunicação
+
+Após a autorização interna, o planejamento registra início, término, público e referência da comunicação feita à operação. As datas aceitam ISO 8601 com fuso explícito e são armazenadas como instantes. A comunicação deve ocorrer até o início da janela e até o momento do registro. A aplicação documenta a comunicação declarada pelo operador. A equipe realiza a comunicação por seus canais operacionais.
+
+Um aprovador independente do autor da janela e da onda pode confirmar ou devolver a versão. A confirmação mais recente define a versão vigente, inclusive enquanto outra revisão aguarda decisão. A devolução preserva o histórico e permite que o planejamento apresente nova versão. A criação e a revisão acontecem em ondas em execução ou pausadas com corte autorizado. Ondas concluídas preservam a leitura.
+
+`createCutoverWindow` e `reviewCutoverWindow` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverWindows` apresenta as últimas 100 versões e a referência da versão vigente. A migração `069-rollout-cutover-windows.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.

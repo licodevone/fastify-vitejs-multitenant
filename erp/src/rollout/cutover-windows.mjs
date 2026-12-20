@@ -1,0 +1,127 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const timestamp = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+const pageSize = 100;
+const fields = `evidence.id, evidence.cutover_id AS "cutoverId", evidence.revision, evidence.starts_at AS "startsAt",
+  evidence.ends_at AS "endsAt", evidence.communicated_at AS "communicatedAt", evidence.audience,
+  evidence.communication_reference AS "communicationReference", evidence.reason, evidence.created_by AS "createdBy",
+  evidence.created_at AS "createdAt", COALESCE(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy",
+  review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"`;
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    fail(400, 'Informe um identificador válido para a janela de corte.', 'INVALID_CUTOVER_WINDOW_IDENTIFIER');
+  }
+  return value;
+}
+
+function scope(actor, waveId, role) {
+  const roles = role ? [role] : ['rollout_planner', 'rollout_approver'];
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'O perfil não tem autorização sobre as janelas de corte.', 'CUTOVER_WINDOW_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId, identifier(waveId)];
+}
+
+function requiredText(value, field, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_CUTOVER_WINDOW_INPUT');
+  }
+  return value.trim();
+}
+
+function instant(value) {
+  const match = typeof value === 'string' && timestamp.exec(value);
+  if (match && !match[1].startsWith('0000') && Number.isFinite(Date.parse(value))) {
+    const date = new Date(`${match[1]}T00:00:00Z`);
+    if (Number.isFinite(date.getTime()) && date.toISOString().startsWith(match[1])) return new Date(value);
+  }
+  fail(400, 'Informe datas válidas com fuso horário explícito para a janela e sua comunicação.', 'INVALID_CUTOVER_WINDOW_TIME');
+}
+
+async function lockCutover(client, params) {
+  const { rows: [wave] } = await client.query(`SELECT id, status, created_by AS "createdBy" FROM erp_rollout_wave
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, params);
+  if (!wave) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  if (!['IN_PROGRESS', 'PAUSED'].includes(wave.status)) {
+    fail(409, 'A onda deve estar em andamento ou pausada para registrar ou revisar a janela.', 'CUTOVER_WINDOW_WAVE_STATE');
+  }
+  const { rows: [cutover] } = await client.query(`SELECT id, clock_timestamp() AS now
+    FROM erp_rollout_parallel_cutover WHERE wave_id = $1`, [wave.id]);
+  if (!cutover) fail(409, 'A autorização de corte deve ser registrada antes da janela.', 'CUTOVER_WINDOW_AUTHORIZATION_REQUIRED');
+  return { cutoverId: cutover.id, waveCreator: wave.createdBy, now: cutover.now };
+}
+
+async function getWindow(client, cutoverId, id) {
+  const { rows: [window] } = await client.query(`SELECT ${fields} FROM erp_rollout_cutover_window evidence
+    LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
+    WHERE evidence.cutover_id = $1 AND evidence.id = $2`, [cutoverId, id]);
+  return window;
+}
+
+export async function listCutoverWindows(db, actor, waveId) {
+  const { rows } = await db.query(`SELECT ${fields}, effective.id AS "effectiveWindowId"
+    FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    LEFT JOIN LATERAL (
+      SELECT candidate.id FROM erp_rollout_cutover_window candidate
+      JOIN erp_rollout_cutover_window_review decision ON decision.window_id = candidate.id
+      WHERE candidate.cutover_id = cutover.id AND decision.status = 'CONFIRMED'
+      ORDER BY candidate.revision DESC LIMIT 1
+    ) effective ON true
+    LEFT JOIN LATERAL (
+      SELECT * FROM erp_rollout_cutover_window WHERE cutover_id = cutover.id ORDER BY revision DESC LIMIT $4
+    ) evidence ON true
+    LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ORDER BY evidence.revision DESC`, [...scope(actor, waveId), pageSize + 1]);
+  if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  const windows = rows[0].id ? rows.slice(0, pageSize).map(({ effectiveWindowId, ...window }) => window) : [];
+  return { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated: rows.length > pageSize };
+}
+
+export async function createCutoverWindow(client, actor, waveId, payload) {
+  const params = scope(actor, waveId, 'rollout_planner');
+  const { startsAt, endsAt, communicatedAt, audience, communicationReference, reason } = payload ?? {};
+  const start = instant(startsAt);
+  const end = instant(endsAt);
+  const communication = instant(communicatedAt);
+  if (end <= start || communication > start) {
+    fail(400, 'A comunicação deve anteceder ou coincidir com o início e o término deve suceder o início.', 'INVALID_CUTOVER_WINDOW_CHRONOLOGY');
+  }
+  const values = [requiredText(audience, 'o público comunicado', 160), requiredText(communicationReference, 'a referência da comunicação', 160),
+    requiredText(reason, 'a justificativa', 400)];
+  const { cutoverId, now } = await lockCutover(client, params);
+  if (communication > now) fail(400, 'A comunicação deve ter ocorrido até o momento do registro.', 'CUTOVER_WINDOW_COMMUNICATION_IN_FUTURE');
+  const { rows: [latest] } = await client.query(`SELECT evidence.revision, review.status FROM erp_rollout_cutover_window evidence
+    LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
+    WHERE evidence.cutover_id = $1 ORDER BY evidence.revision DESC LIMIT 1`, [cutoverId]);
+  if (latest && !latest.status) fail(409, 'Revise a janela de corte pendente antes de registrar outra versão.', 'CUTOVER_WINDOW_REVIEW_PENDING');
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_rollout_cutover_window (id, cutover_id, revision, starts_at, ends_at, communicated_at,
+    audience, communication_reference, reason, created_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+  [id, cutoverId, (latest?.revision ?? 0) + 1, start, end, communication, ...values, actor.id]);
+  return getWindow(client, cutoverId, id);
+}
+
+export async function reviewCutoverWindow(client, actor, waveId, windowId, payload) {
+  const params = scope(actor, waveId, 'rollout_approver');
+  const id = identifier(windowId);
+  const { decision, reason } = payload ?? {};
+  if (!['confirm', 'return'].includes(decision)) {
+    fail(400, 'Informe confirmação ou devolução da janela.', 'INVALID_CUTOVER_WINDOW_DECISION');
+  }
+  const reviewReason = requiredText(reason, 'a justificativa da revisão', 400);
+  const { cutoverId, waveCreator } = await lockCutover(client, params);
+  const window = await getWindow(client, cutoverId, id);
+  if (!window) fail(404, 'Janela de corte não encontrada nesta onda.', 'CUTOVER_WINDOW_NOT_FOUND');
+  if (window.createdBy === actor.id || waveCreator === actor.id) {
+    fail(403, 'A confirmação ou devolução da janela exige revisão independente.', 'CUTOVER_WINDOW_SEGREGATION_REQUIRED');
+  }
+  if (window.status !== 'PENDING') fail(409, 'A janela já foi revisada.', 'CUTOVER_WINDOW_ALREADY_REVIEWED');
+  await client.query(`INSERT INTO erp_rollout_cutover_window_review (window_id, status, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4)`, [id, decision === 'confirm' ? 'CONFIRMED' : 'RETURNED', reviewReason, actor.id]);
+  return getWindow(client, cutoverId, id);
+}

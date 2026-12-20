@@ -63,6 +63,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
   await db.query(await readFile(new URL('./061-production-output-lots.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./062-production-lot-stock.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./065-sales-production-lots.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./068-sales-lot-returns.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusÃ£o antiga');
@@ -426,10 +427,41 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await db.query("INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('co', 'America/Sao_Paulo')");
     const billedLine = { sku: line.sku, shipmentId: 'S', quantity: 1 };
     const billed = await mutate({ ...warehouse, role: 'billing' }, shipped, 'invoice', { invoiceId: 'I', items: [billedLine] });
+    const item = { ...billedLine, positionId: line.positionId };
+    const payload = { returnId: 'D', invoiceId: 'I', reason, items: [item] };
+    await assert.rejects(mutate(warehouse, billed, 'return', payload), { code: 'SALES_RETURN_LOT_REQUIRED' });
+    const tracked = { ...payload, items: [{ ...item, lotCode: ' lote-venda ' }] };
+    await assert.rejects(mutate(warehouse, billed, 'return', tracked), { statusCode: 400 });
+    const inspected = { ...tracked, lotInspectionReference: 'CONFERENCIA-D' };
     await assert.rejects(mutate(warehouse, billed, 'return', {
-      returnId: 'D', invoiceId: 'I', reason, items: [{ ...billedLine, positionId: line.positionId }],
-    }), { code: 'TRACKED_LOT_RETURN_UNSUPPORTED' });
+      ...inspected, items: [{ ...item, lotCode: 'LOTE-DIFERENTE' }],
+    }), { code: 'SALES_RETURN_LOT_QUANTITY' });
+    await assert.rejects(mutate(remote, billed, 'return', inspected), { code: 'SALES_ORDER_NOT_FOUND' });
     assert.deepEqual(await lotStock(), after);
     assert.deepEqual((await store.get(warehouse, billed.id)).returns, []);
+
+    const returnKey = randomUUID();
+    const competingKey = randomUUID();
+    const competingReturn = { ...inspected, returnId: 'D-REPETIDA' };
+    const returndocs = await Promise.allSettled([
+      mutate(warehouse, billed, 'return', inspected, returnKey),
+      mutate(warehouse, billed, 'return', competingReturn, competingKey),
+    ]);
+    assert.equal(returndocs.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(returndocs.find(result => result.status === 'rejected').reason.statusCode, 409);
+    const returned = returndocs.find(result => result.status === 'fulfilled').value;
+    const returnRecord = returned.returns[0];
+    assert.equal(returnRecord.lotInspectionReference, 'CONFERENCIA-D');
+    assert.equal(returnRecord.items[0].lotCode, lot.lotCode);
+    assert.equal(returned.invoices[0].status, 'RETURNED');
+    const restored = await lotStock();
+    assert.equal(restored.quantity, before.quantity);
+    assert.equal(restored.onHand, before.onHand);
+    assert.equal(restored.unassignedAvailable, before.unassignedAvailable);
+    assert.equal(restored.events[0].action, 'sale_return');
+    assert.equal(restored.events[0].saleStockEffectId, returned.stockEffects.at(-1).id);
+    const [retriedPayload, retriedKey] = returnRecord.id === inspected.returnId ? [inspected, returnKey] : [competingReturn, competingKey];
+    assert.deepEqual(await mutate(warehouse, billed, 'return', retriedPayload, retriedKey), returned);
+    assert.deepEqual(await lotStock(), restored);
   });
 });

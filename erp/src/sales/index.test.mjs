@@ -88,6 +88,36 @@ test('isola venda por escopo e invalida papéis e referências duplicadas', () =
   assert.throws(() => apply(paid, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C1', amountMinor: 1_000 }), { statusCode: 409 });
 });
 
+test('devolução limita cada lote, incluindo saldo sem lote, entre faturas da mesma expedição', () => {
+  let order = confirmed();
+  const position = 'principal';
+  const batches = [['R1', 2, 'L-01'], ['R2', 3, 'L-02'], ['R3', 1, undefined]];
+  for (const [allocationId, quantity, lotCode] of batches) {
+    order = apply(order, 'allocate', 'warehouse', {
+      allocationId, items: [{ ...reserveLine(position, quantity), lotCode }],
+    });
+  }
+  order = apply(order, 'ship', 'warehouse', {
+    shipmentId: 'S1', items: batches.map(([allocation, quantity]) => shipLine(allocation, position, quantity)),
+  });
+  for (const invoiceId of ['I1', 'I2']) {
+    order = apply(order, 'invoice', 'billing', { invoiceId, items: [billedLine('S1', 3)] });
+  }
+  const line = (quantity, lotCode) => ({ ...returnedLine('S1', position, quantity), lotCode });
+  const receive = (invoiceId, returnId, items) => apply(order, 'return', 'warehouse', {
+    invoiceId, returnId, items, lotInspectionReference: 'CONT-01', reason: 'Lotes recebidos e conferidos',
+  });
+  assert.throws(() => receive('I1', 'D1', [line(2)]), { code: 'SALES_RETURN_LOT_QUANTITY' });
+  assert.throws(() => receive('I1', 'D1', [line(1, 'L-01'), line(1, 'l-01')]), { statusCode: 400 });
+  order = receive('I1', 'D1', [line(2, 'L-01'), line(1, 'L-02')]);
+  assert.throws(() => receive('I2', 'D2', [line(1, 'L-01')]), { code: 'SALES_RETURN_LOT_QUANTITY' });
+  assert.throws(() => receive('I2', 'D2', [line(3, 'L-02')]), { code: 'SALES_RETURN_LOT_QUANTITY' });
+  assert.throws(() => receive('I2', 'D2', [{ ...line(1, 'L-02'), positionId: 'outro' }]), { code: 'SALES_RETURN_LOT_POSITION' });
+  order = receive('I2', 'D2', [line(2, 'L-02'), line(1)]);
+  assert.deepEqual(order.invoices.map(({ status }) => status), ['RETURNED', 'RETURNED']);
+  assert.deepEqual(order.returns[1].items.map(({ lotCode }) => lotCode), ['L-02', undefined]);
+});
+
 test('libera apenas itens não expedidos e permite realocar o saldo', () => {
   let order = apply(confirmed(), 'allocate', 'warehouse', { allocationId: 'R1', items: [reserveLine('P1', 100)] });
   order = apply(order, 'ship', 'warehouse', { shipmentId: 'S1', items: [shipLine('R1', 'P1', 60)] });

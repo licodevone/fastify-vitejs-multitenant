@@ -382,7 +382,8 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   submit.type = "submit";
   form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
   const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
-    sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda" };
+    sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda",
+    sale_return: "Devolução de venda" };
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
@@ -525,6 +526,9 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     finally { submit.disabled = false; }
   });
   section.append(header, form, output);
+  if (resourceChoices.length) section.append(renderResourceCalendar(resourceChoices, today, {
+    actor, api, element, button, field, makeTable, openOperationalForm,
+  }));
   if (active.length && resources.length) section.append(renderScheduleSuggestion(active, resourceChoices, today, {
     actor, api, element, button, field, openOperationalForm,
   }), renderScheduleSimulation(active, resourceChoices, today, {
@@ -532,6 +536,46 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   }));
   if (registry.truncated) section.append(element("p", "A lista de recursos apresenta um recorte do cadastro."));
   return section;
+}
+
+function renderResourceCalendar(resourceChoices, today, { actor, api, element, button, field, makeTable, openOperationalForm }) {
+  const path = "/api/planning/resource-calendar";
+  const details = element("details", undefined, "accounting-section");
+  details.append(element("summary", "Calendário operacional dos recursos"));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar calendário", "secondary");
+  submit.type = "submit";
+  form.append(field("resourceId", "Recurso", { choices: resourceChoices }),
+    field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando calendário…";
+    try {
+      const { days, timeZone } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
+      output.replaceChildren(element("p", `Horários no fuso ${timeZone}. Dias sem configuração seguem a janela da consulta de agenda.`),
+        days.length ? makeTable(["Data", "Situação", "Abertura", "Fechamento", "Revisão", "Justificativa"], days.map(day => [
+          day.date, day.status === "OPEN" ? "Aberto" : "Fechado", day.opensAt ?? "—", day.closesAt ?? "—", day.revision, day.reason,
+        ])) : element("p", "Nenhum dia configurado neste período."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(form, output);
+  if (actor.role === "manufacturing_manager") {
+    const controls = element("div", undefined, "filter");
+    const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+    for (const [status, label] of [["OPEN", "Definir horário operacional"], ["CLOSED", "Fechar dia no calendário"]]) {
+      const fields = [{ name: "resourceId", label: "Recurso", options: { choices: resourceChoices } },
+        { name: "date", label: "Data", options: { type: "date", value: today } }];
+      if (status === "OPEN") fields.push({ name: "opensAt", label: "Abertura", options: { type: "time" } },
+        { name: "closesAt", label: "Fechamento (HH:mm)", options: { placeholder: "17:00", maxLength: 5 } });
+      controls.append(button(label, () => openOperationalForm(label, path, [...fields, reason], "", { status })));
+    }
+    details.prepend(details.firstChild, controls);
+  }
+  return details;
 }
 
 function renderScheduleSimulation(orders, resourceChoices, today, { api, element, field, makeTable }) {

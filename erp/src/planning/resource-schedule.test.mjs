@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep,
-  simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
+  scheduleProductionStep, setProductionCalendarDay, simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
@@ -19,6 +19,10 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(suggestProductionSlot(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(simulateProductionSchedule(db, planner, { requests: [] }), { statusCode: 400 });
+  await assert.rejects(setProductionCalendarDay(db, planner), { statusCode: 403 });
+  await assert.rejects(setProductionCalendarDay(db, manager, {
+    date: '2026-12-20', status: 'OPEN', opensAt: ['08:00'], closesAt: '09:00', reason: 'Janela inválida',
+  }), { code: 'INVALID_PRODUCTION_CALENDAR_DAY' });
 });
 
 test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { skip: !url }, async t => {
@@ -33,7 +37,7 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   await admin.query('CREATE SCHEMA ' + schema);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
-    '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql']) {
+    '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql', './070-production-resource-calendar.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   const bill = randomUUID();
@@ -116,6 +120,44 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     const { resourceId, startsOn, startsAt, minutes } = preview.suggestion;
     const accepted = await book({ orderId: stored.orderId, stepSequence: 2, resourceId, startsOn, startsAt, minutes });
     assert.equal(accepted.startsAt, preview.suggestion.startsAtUtc);
+  });
+  await t.test('aplica o calendário persistente à simulação e à agenda, preservando revisões e alocações', async () => {
+    const date = '2026-12-22';
+    const edit = (input, actor = manager) => transaction(db, client => setProductionCalendarDay(client, actor, {
+      resourceId: machine.id, date, status: 'CLOSED', reason: 'Calendário operacional', ...input,
+    }));
+    await assert.rejects(edit({ resourceId: lisbonMachine.id }), { statusCode: 404 });
+    const closed = await edit({});
+    assert.equal(closed.revision, 1);
+    const window = { resourceId: machine.id, from: date, to: date };
+    assert.deepEqual((await listProductionCalendar(db, planner, window)).days, [closed]);
+    await assert.rejects(listProductionCalendar(db, { ...planner, branchId: 'other' }, window), { statusCode: 404 });
+    const candidate = await order('main');
+    const booking = { orderId: candidate, startsOn: date, startsAt: '09:00' };
+    const suggestion = { orderId: candidate, stepSequence: 1, resourceIds: [machine.id], from: date, to: date,
+      dayStartsAt: '09:00', dayEndsAt: '12:00', minutes: 30 };
+    assert.equal((await suggestProductionSlot(db, planner, suggestion)).suggestion, null);
+    await assert.rejects(book(booking), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    const opened = await edit({ status: 'OPEN', opensAt: '10:00', closesAt: '24:00' });
+    assert.equal(opened.revision, 2);
+    assert.equal(opened.closesAt, '24:00');
+    const batch = await simulateProductionSchedule(db, planner, {
+      resourceIds: suggestion.resourceIds, from: date, to: date, dayStartsAt: '09:00', dayEndsAt: '12:00',
+      requests: [{ orderId: candidate, stepSequence: 1, minutes: 30 }, { orderId: candidate, stepSequence: 2, minutes: 30 }],
+    });
+    assert.deepEqual(batch.results.map(item => item.suggestion.startsAt), ['10:00', '10:30']);
+    await assert.rejects(book({ ...booking, startsAt: '09:59' }), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    await book({ ...booking, startsAt: '10:00' });
+    await assert.rejects(edit({}), { code: 'PRODUCTION_CALENDAR_SLOT_CONFLICT' });
+    const crossing = await order('main');
+    await assert.rejects(book({ orderId: crossing, startsOn: '2026-12-21', startsAt: '23:45' }), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    await assert.rejects(edit({ resourceId: lisbonMachine.id, date: '2026-03-29', status: 'OPEN', opensAt: '01:30', closesAt: '04:00' },
+      { ...manager, branchId: 'lisbon' }), { code: 'PRODUCTION_SLOT_LOCAL_TIME_INVALID' });
+    const raceDate = '2026-12-23';
+    const outcomes = await Promise.allSettled([edit({ date: raceDate }), book({ orderId: crossing, startsOn: raceDate })]);
+    assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
+    await assert.rejects(db.query('DELETE FROM erp_production_resource_calendar WHERE resource_id = $1', [machine.id]), { code: 'P0001' });
+    assert.deepEqual((await listProductionCalendar(db, planner, window)).days, [opened]);
   });
   await t.test('simula etapas em sequência de prioridade com bloqueios virtuais de recurso e ordem', async () => {
     const batchFirst = await order('main');

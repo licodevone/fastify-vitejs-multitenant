@@ -18,7 +18,8 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep, simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
+  scheduleProductionStep, setProductionCalendarDay, simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
@@ -99,6 +100,17 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { simulation };
   });
   app.get('/api/planning/resources', async request => listProductionResources(pool, requireActor(request)));
+  app.get('/api/planning/resource-calendar', async request => {
+    const { resourceId, from, to } = request.query;
+    return listProductionCalendar(pool, requireActor(request), { resourceId, from, to });
+  });
+  app.post('/api/planning/resource-calendar', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const day = await mutate(request, actor, { module: 'production-resource-calendar', action: 'set-day', payload },
+      client => setProductionCalendarDay(client, actor, payload));
+    return reply.code(201).send({ day });
+  });
   app.post('/api/planning/resources', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

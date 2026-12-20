@@ -1557,9 +1557,9 @@ function renderSale(focus = false) {
   }
   const lotMovements = [["allocations", "Reserva"], ["shipments", "Expedição"], ["releases", "Liberação"], ["returns", "Devolução"]]
     .flatMap(([key, label]) => (order[key] ?? []).flatMap(record => record.items.filter(item => item.lotCode)
-      .map(item => [label, record.id, item.sku, item.lotCode, item.quantity])));
+      .map(item => [label, record.id, item.sku, item.lotCode, item.quantity, record.lotInspectionReference ?? "—"])));
   if (lotMovements.length) records.append(element("h3", "Movimentos por lote"),
-    makeTable(["Movimento", "Registro", "SKU", "Lote", "Quantidade"], lotMovements));
+    makeTable(["Movimento", "Registro", "SKU", "Lote", "Quantidade", "Conferência física"], lotMovements));
   const reconciliationHistory = order.receipts.flatMap(receipt => receipt.reconciliationHistory ?? []);
   if (reconciliationHistory.length) records.append(element("h3", "Histórico de desconciliações"),
     makeTable(["Recebimento", "Crédito bancário", "Conciliado em", "Desconciliado em", "Responsável", "Justificativa"],
@@ -2101,11 +2101,18 @@ function saleLines(order, action) {
   } else {
     for (const invoice of order.invoices) {
       for (const { sku, shipmentId, quantity } of invoice.items) {
-        if (order.shipments.some(shipment => shipment.id === shipmentId && shipment.items.some(item => item.sku === sku && item.lotCode))) continue;
-        const returned = order.returns.filter((entry) => entry.invoiceId === invoice.id).flatMap((entry) => entry.items)
-          .filter((item) => item.sku === sku && item.shipmentId === shipmentId).reduce((sum, item) => sum + item.quantity, 0);
-        lines.push({ label: `${invoice.id} · ${shipmentId} · ${sku}`, sku, shipmentId,
-          invoiceId: invoice.id, positionId: "principal", available: quantity - returned });
+        const sameShipmentItem = item => item.sku === sku && item.shipmentId === shipmentId;
+        const returned = order.returns.filter(entry => entry.invoiceId === invoice.id).flatMap(entry => entry.items)
+          .filter(sameShipmentItem).reduce((sum, item) => sum + item.quantity, 0);
+        const previous = order.returns.flatMap(entry => entry.items).filter(sameShipmentItem);
+        const shipped = order.shipments.find(entry => entry.id === shipmentId)?.items.filter(item => item.sku === sku) ?? [];
+        for (const lotCode of new Set(shipped.map(item => item.lotCode))) {
+          const shippedQuantity = shipped.filter(item => item.lotCode === lotCode).reduce((sum, item) => sum + item.quantity, 0);
+          const returnedQuantity = previous.filter(item => item.lotCode === lotCode).reduce((sum, item) => sum + item.quantity, 0);
+          lines.push({ label: [invoice.id, shipmentId, sku, lotCode ?? "Sem lote"].join(" · "), sku, shipmentId,
+            invoiceId: invoice.id, positionId: "principal", ...(lotCode ? { lotCode } : {}),
+            available: Math.min(quantity - returned, shippedQuantity - returnedQuantity) });
+        }
       }
     }
   }
@@ -2165,6 +2172,17 @@ function saleFields(action, order) {
   item.addEventListener("change", () => { quantity.max = lines[item.selectedIndex].available; });
   const result = [reference(...references[action]), itemField, quantityField];
   if (action === "allocate") result.push(field("lotCode", "Código do lote, se houver", { maxLength: 80, optional: true }));
+  if (action === "return" && lines.some(line => line.lotCode)) {
+    const inspection = field("lotInspectionReference", "Referência da conferência física do lote", { maxLength: 160 });
+    const input = inspection.querySelector("input");
+    const updateInspection = () => {
+      inspection.hidden = !lines[item.selectedIndex].lotCode;
+      input.disabled = inspection.hidden;
+    };
+    item.addEventListener("change", updateInspection);
+    updateInspection();
+    result.push(inspection);
+  }
   if (action === "invoice") result.push(field("dueDate", "Vencimento", { type: "date", optional: true }));
   if (action === "return" || action === "release") result.push(reason());
   return result;
@@ -2184,6 +2202,7 @@ function salePayload(action, form) {
     if (action === "return") {
       payload.invoiceId = line.invoiceId;
       delete line.invoiceId;
+      if (line.lotCode) payload.lotInspectionReference = values.get("lotInspectionReference")?.trim();
     }
     payload.items = [{ ...line, quantity: Number(values.get("lineQuantity")) }];
   }

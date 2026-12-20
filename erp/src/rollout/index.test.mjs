@@ -7,6 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
+import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -20,7 +21,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql']) {
+    './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -74,7 +75,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.equal(concluded.checklist.at(-1).evidenceReference, 'REF-ROLLBACK-2');
   await assert.rejects(act(approver, 'resume'), { code: 'ROLLOUT_STATE_CONFLICT' });
 
-  await t.test('autorização preserva revisões e exige duas datas reconciliadas antes da virada', async () => {
+  await t.test('autorização preserva revisões e exige duas datas reconciliadas antes da virada', async parallelTest => {
     const { id } = await create(planner);
     const waveAction = (actor, action, fields = {}) => transaction(db, client =>
       actOnRolloutWave(client, actor, id, action, { reason: 'Registros do ensaio', ...fields }));
@@ -98,9 +99,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       createCutoverRehearsal(client, actor, id, { ...rehearsalPayload, ...fields }));
     const reviewRehearsal = (rehearsalId, decision = 'confirm', actor = approver) => transaction(db, client =>
       reviewCutoverRehearsal(client, actor, id, rehearsalId, { decision, reason: 'Conferência independente do relatório' }));
+    const windowPayload = { startsAt: '2025-11-20T22:00-03:00', endsAt: '2025-11-21T02:00-03:00',
+      communicatedAt: '2025-11-19T10:00-03:00', audience: 'Operação e suporte', communicationReference: 'AVISO-1',
+      reason: 'Janela informada aos responsáveis pela operação' };
+    const recordWindow = (fields = {}, actor = planner) => transaction(db, client =>
+      createCutoverWindow(client, actor, id, { ...windowPayload, ...fields }));
+    const reviewWindow = (windowId, decision = 'confirm', actor = approver) => transaction(db, client =>
+      reviewCutoverWindow(client, actor, id, windowId, { decision, reason: 'Confirmação independente da comunicação' }));
 
     assert.deepEqual(await listCutoverRehearsals(db, planner, id), { rehearsals: [], truncated: false });
     await assert.rejects(recordRehearsal(), { code: 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED' });
+    assert.deepEqual(await listCutoverWindows(db, planner, id), { windows: [], effectiveWindowId: null, truncated: false });
+    await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_AUTHORIZATION_REQUIRED' });
     await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
     const mismatch = await observe('2025-11-14', '9007199254740994');
@@ -168,9 +178,42 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       [passed.id, 'alteração direta']), { code: 'P0001' });
     await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_rehearsal_review WHERE rehearsal_id = $1',
       [passed.id]), { code: 'P0001' });
+    await parallelTest.test('janela de corte versiona a comunicação e conserva a versão confirmada', async () => {
+      await assert.rejects(listCutoverWindows(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(recordWindow({}, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(recordWindow({}, approver), { code: 'CUTOVER_WINDOW_ACCESS_DENIED' });
+      await assert.rejects(recordWindow({ communicatedAt: '2025-02-30T10:00-03:00' }), { code: 'INVALID_CUTOVER_WINDOW_TIME' });
+      await assert.rejects(recordWindow({ startsAt: '2025-11-20T22:00' }), { code: 'INVALID_CUTOVER_WINDOW_TIME' });
+      await assert.rejects(recordWindow({ endsAt: '2025-11-21T00:00Z' }), { code: 'INVALID_CUTOVER_WINDOW_CHRONOLOGY' });
+      await assert.rejects(recordWindow({ startsAt: '2099-08-02T00:00Z', endsAt: '2099-08-02T01:00Z',
+        communicatedAt: '2099-08-01T22:00Z' }), { code: 'CUTOVER_WINDOW_COMMUNICATION_IN_FUTURE' });
+      const registrations = await Promise.allSettled([recordWindow(), recordWindow()]);
+      const first = registrations.find(result => result.status === 'fulfilled').value;
+      assert.equal(registrations.find(result => result.status === 'rejected').reason.code, 'CUTOVER_WINDOW_REVIEW_PENDING');
+      assert.equal(first.cutoverId, cutover.id);
+      assert.equal(first.startsAt.toISOString(), '2025-11-21T01:00:00.000Z');
+      assert.equal(first.status, 'PENDING');
+      await assert.rejects(reviewWindow(first.id, 'confirm', { ...approver, id: planner.id }), { code: 'CUTOVER_WINDOW_SEGREGATION_REQUIRED' });
+      await assert.rejects(reviewWindow(first.id, 'confirm', { ...approver, branchId: 'other' }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      const windowReviews = await Promise.allSettled([reviewWindow(first.id), reviewWindow(first.id)]);
+      assert.equal(windowReviews.find(result => result.status === 'fulfilled').value.status, 'CONFIRMED');
+      assert.equal(windowReviews.find(result => result.status === 'rejected').reason.code, 'CUTOVER_WINDOW_ALREADY_REVIEWED');
+      const second = await recordWindow({ communicationReference: 'AVISO-2' });
+      assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
+      assert.equal((await reviewWindow(second.id, 'return')).status, 'RETURNED');
+      assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
+      const third = await recordWindow({ communicationReference: 'AVISO-3' });
+      await reviewWindow(third.id);
+      const result = await listCutoverWindows(db, planner, id);
+      assert.equal(result.effectiveWindowId, third.id);
+      assert.deepEqual(result.windows.map(row => [row.revision, row.status]), [[3, 'CONFIRMED'], [2, 'RETURNED'], [1, 'CONFIRMED']]);
+      await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window WHERE id = $1', [third.id]), { code: 'P0001' });
+      await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window_review WHERE window_id = $1', [third.id]), { code: 'P0001' });
+    });
     await waveAction(approver, 'resume');
     await waveAction(approver, 'conclude');
     await assert.rejects(recordRehearsal({ reference: 'ENSAIO-5' }), { code: 'ROLLOUT_REHEARSAL_WAVE_STATE' });
+    await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_WAVE_STATE' });
     assert.equal((await listCutoverRehearsals(db, planner, id)).rehearsals.length, 3);
   });
 });

@@ -7,6 +7,7 @@ import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, lis
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
+import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -200,6 +201,24 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const rehearsal = await mutate(request, actor, { module: 'rollout-rehearsals', action: 'review', id, rehearsalId, payload },
       client => reviewCutoverRehearsal(client, actor, id, rehearsalId, payload));
     return { rehearsal };
+  });
+  const windowPath = '/api/rollout/waves/:id/cutover-windows';
+  app.get(windowPath, async request => listCutoverWindows(pool, requireActor(request), request.params.id));
+  app.post(windowPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const window = await mutate(request, actor, { module: 'rollout-cutover-windows', action: 'create', id, payload },
+      client => createCutoverWindow(client, actor, id, payload));
+    return reply.code(201).send({ window });
+  });
+  app.post(`${windowPath}/:windowId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, windowId } = request.params;
+    const payload = bodyObject(request);
+    const window = await mutate(request, actor, { module: 'rollout-cutover-windows', action: 'review', id, windowId, payload },
+      client => reviewCutoverWindow(client, actor, id, windowId, payload));
+    return { window };
   });
   app.post('/api/rollout/waves', async (request, reply) => {
     const actor = requireActor(request);
