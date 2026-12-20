@@ -158,6 +158,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/quality/supplier-corrective-actions` acompanha ações corretivas vinculadas a amostras rejeitadas. Um operador designado registra a tratativa, e a gerência revisa a evidência.
 - `/api/quality/supplier-corrective-actions/:id/dossier` reúne amostra de origem, tratativas, revisão, prazo e situação atual da retenção. `download=1` exporta o dossiê JSON com o mesmo controle de acesso da consulta.
 - `/api/quality/supplier-corrective-actions/summary` agrega ocorrências, reinspeções rejeitadas e ações corretivas por fornecedor e SKU. A data local da filial orienta os indicadores de prazo.
+- `/api/quality/supplier-corrective-actions/summary/export` exporta a mesma consulta em CSV e indica no cabeçalho `X-ERP-Export-Truncated` se existem resultados além do limite.
 - A fila de ações corretivas admite prazo informado na atribuição e filtros por situação do prazo conforme a data local da filial.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.

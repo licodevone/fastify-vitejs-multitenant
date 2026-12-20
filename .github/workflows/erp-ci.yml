@@ -65,3 +65,5 @@ jobs:
           node --check web/migration-pilot.js
           node --check web/operations-worklists.js
           node --check web/access-and-contacts.js
+          node --check web/maintenance-part-posting-drafts.js
+          node --check web/supplier-corrective-action-summary.js

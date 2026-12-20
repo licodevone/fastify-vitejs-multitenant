@@ -1,7 +1,22 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateNotNullOrEmpty()]
+    [string] $ReportPath
+)
 
 $ErrorActionPreference = 'Stop'
+if ($ReportPath) {
+    $reportFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    $reportDirectory = [IO.Path]::GetDirectoryName($reportFullPath)
+    if (-not [IO.Directory]::Exists($reportDirectory)) {
+        throw 'O diretório do relatório PITR deve existir.'
+    }
+    if (Test-Path -LiteralPath $reportFullPath) {
+        throw 'O caminho do relatório PITR já existe.'
+    }
+}
+$startedAt = [DateTimeOffset]::UtcNow
+$stopwatch = [Diagnostics.Stopwatch]::StartNew()
 $erpRoot = Split-Path -Parent $PSScriptRoot
 $migrationFiles = Get-ChildItem -LiteralPath (Join-Path $erpRoot 'src') -Recurse -File -Filter '*.sql' |
     Where-Object Name -Match '^\d{3}-.*\.sql$' | Sort-Object Name
@@ -197,9 +212,80 @@ fi
 printf 'Estado: recuperado e conferido no alvo erp_pitr_target\n'
 printf 'Migrações SQL aplicadas: __ERP_MIGRATION_COUNT__\n'
 printf 'LSN do alvo: %s\nSegmento arquivado após o alvo: %s\n' "$target_lsn" "$archived_wal"
+
+state_json() {
+    query "$1" <<'EVIDENCE'
+SELECT json_build_object(
+  'purchaseStatus', (SELECT snapshot->>'status' FROM erp_purchase),
+  'unitsOnHand', (SELECT on_hand FROM erp_stock_position),
+  'stockMovementCount', (SELECT count(*) FROM erp_stock_movement),
+  'stockMovementBalance', (SELECT sum(on_hand_delta) FROM erp_stock_movement),
+  'accountingPeriod', (SELECT period FROM erp_accounting_period),
+  'accountingPeriodStatus', (SELECT status FROM erp_accounting_period),
+  'ledgerEntryCount', (SELECT count(*) FROM erp_ledger_entry),
+  'accountBalancesMinor', (
+    SELECT json_agg(json_build_object('account', account, 'currency', currency, 'amountMinor', balance::text)
+      ORDER BY account, currency)
+    FROM (
+      SELECT line.account, entry.currency, sum(line.debit_minor - line.credit_minor) AS balance
+      FROM erp_ledger_line line JOIN erp_ledger_entry entry ON entry.id = line.entry_id
+      GROUP BY line.account, entry.currency
+    ) balances
+  )
+);
+EVIDENCE
+}
+
+if [ "${ERP_PITR_REPORT:-0}" = 1 ]; then
+    source_json=$(state_json 5443)
+    restored_json=$(state_json 5444)
+    printf 'ERP_PITR_REPORT {"target":{"name":"erp_pitr_target","lsn":"%s","archivedWalAfterTarget":"%s"},"source":%s,"restored":%s}\n' \
+        "$target_lsn" "$archived_wal" "$source_json" "$restored_json"
+fi
 '@
 
 $rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', $schema)
-$rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n")
-$rehearsal | & docker run --rm --interactive --pull never --network none --user postgres --entrypoint sh postgres:17-alpine -s
+# O PowerShell no Windows acrescenta CRLF ao enviar a última linha ao Docker.
+$rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n") + "`n# EOF"
+$dockerArgs = @('run', '--rm', '--interactive', '--pull', 'never', '--network', 'none', '--user', 'postgres', '--entrypoint', 'sh')
+if ($ReportPath) { $dockerArgs += @('--env', 'ERP_PITR_REPORT=1') }
+$dockerArgs += @('postgres:17-alpine', '-s')
+$prefix = 'ERP_PITR_REPORT '
+$evidence = $null
+$rehearsal | & docker @dockerArgs | ForEach-Object {
+    if ($ReportPath -and $_.StartsWith($prefix)) {
+        $evidence = $_.Substring($prefix.Length)
+    } else {
+        $_
+    }
+}
 if ($LASTEXITCODE -ne 0) { throw "O ensaio PITR retornou código $LASTEXITCODE." }
+$stopwatch.Stop()
+
+if ($ReportPath) {
+    if (-not $evidence) { throw 'O ensaio PITR não retornou a evidência estruturada.' }
+    $verified = $evidence | ConvertFrom-Json
+    $report = [ordered]@{
+        schemaVersion = 1
+        outcome = 'verified'
+        startedAtUtc = $startedAt.ToString('o')
+        durationMs = $stopwatch.ElapsedMilliseconds
+        migrationCount = $migrationFiles.Count
+        target = $verified.target
+        source = $verified.source
+        restored = $verified.restored
+    }
+    $pendingPath = Join-Path $reportDirectory ('.erp-pitr-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)
+    try {
+        try {
+            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+            $pendingStream.Write($reportBytes, 0, $reportBytes.Length)
+        } finally {
+            $pendingStream.Dispose()
+        }
+        [IO.File]::Move($pendingPath, $reportFullPath, $false)
+    } finally {
+        if ([IO.File]::Exists($pendingPath)) { [IO.File]::Delete($pendingPath) }
+    }
+}

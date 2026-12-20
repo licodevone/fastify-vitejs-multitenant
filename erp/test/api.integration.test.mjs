@@ -156,6 +156,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(supplierSummaryPath, supplierOperator, 403);
   const supplierSummary = (await get(supplierSummaryPath, receivingQualityManager)).rows.find(row => row.sku === 'CAIXA');
   assert.deepEqual([supplierSummary.rejectedHolds, supplierSummary.repeatRejections, supplierSummary.closedActions, supplierSummary.openActions], ['1', '0', '1', '0']);
+  const supplierSummaryExport = `${supplierActionsPath}/summary/export`;
+  await get(`${supplierSummaryExport}?sku=CAIXA`, supplierOperator, 403);
+  await get(`${supplierSummaryExport}?limit=101`, receivingQualityManager, 400);
+  const supplierSummaryDownload = await app.inject({ url: `${supplierSummaryExport}?sku=CAIXA`, headers: { cookie: receivingQualityManager } });
+  assert.equal(supplierSummaryDownload.statusCode, 200, supplierSummaryDownload.payload);
+  assert.match(supplierSummaryDownload.headers['content-type'], /^text\/csv; charset=utf-8$/i);
+  assert.equal(supplierSummaryDownload.headers['content-disposition'], 'attachment; filename="acoes-corretivas-por-fornecedor.csv"');
+  assert.equal(supplierSummaryDownload.headers['x-erp-export-truncated'], 'false');
+  assert.equal(supplierSummaryDownload.headers['cache-control'], 'private, no-store');
+  assert.match(supplierSummaryDownload.payload, /CAIXA/);
   const correctiveDossierPath = `${supplierActionsPath}/${supplierActionId}/dossier`;
   await get(correctiveDossierPath, requester, 403);
   const dossierDownload = await app.inject({ url: `${correctiveDossierPath}?download=1`, headers: { cookie: supplierOperator } });
@@ -740,6 +750,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(postingDraftQueue.drafts.some(row => row.id === draftPartPostingId && row.status === 'PENDING'));
   const postingDraftHistory = await get(partPostingDraftPath, maintenancePlanner);
   assert.equal(postingDraftHistory.drafts.find(row => row.id === draftPartPostingId).current, true);
+  const selectedPartPostingPath = `${partPostingDraftPath}?draftId=${draftPartPostingId}`;
+  const { selectedDraft: validPartPosting } = await get(selectedPartPostingPath, controller);
+  assert.equal(validPartPosting.id, draftPartPostingId);
+  assert.equal(validPartPosting.current, true);
   const confirmedPartPosting = await post(controller, `${partPostingDraftPath}/${draftPartPostingId}/review`, {
     decision: 'approve', reason: 'Competência, contas e valor conferidos de forma independente',
   });
@@ -2242,6 +2256,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const obsoletePartPosting = (await get(partPostingDraftPath, technician)).drafts.find(row => row.id === draftPartPostingId);
   assert.equal(obsoletePartPosting.status, 'APPROVED');
   assert.equal(obsoletePartPosting.current, false);
+  const { selectedDraft: outdatedPartPosting } = await get(selectedPartPostingPath, controller);
+  assert.equal(outdatedPartPosting.id, draftPartPostingId);
+  assert.equal(outdatedPartPosting.status, 'APPROVED');
+  assert.equal(outdatedPartPosting.current, false);
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);

@@ -1,3 +1,5 @@
+const summaryPath = '/api/quality/supplier-corrective-actions/summary';
+
 export function renderSupplierCorrectiveActionSummary({ api, element, field, makeTable }) {
   const panel = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
@@ -15,8 +17,12 @@ export function renderSupplierCorrectiveActionSummary({ api, element, field, mak
     try {
       const sku = new FormData(form).get('sku').trim();
       const query = sku ? `?${new URLSearchParams({ sku })}` : '';
-      const { businessDate, rows, truncated } = await api(`/api/quality/supplier-corrective-actions/summary${query}`);
+      const { businessDate, rows, truncated } = await api(`${summaryPath}${query}`);
       output.replaceChildren(element('p', `Data operacional da filial ${businessDate}.`));
+      const download = element('a', 'Baixar resumo em CSV', 'secondary');
+      download.href = `${summaryPath}/export${query}`;
+      download.download = 'acoes-corretivas-por-fornecedor.csv';
+      output.append(download);
       if (rows.length) {
         output.append(makeTable([
           'Fornecedor no pedido', 'SKU', 'Retenções com rejeição', 'Reincidências', 'Amostras rejeitadas', 'Amostras sem ação',

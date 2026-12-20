@@ -325,6 +325,14 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(staleDraft.status, 'APPROVED');
     assert.equal(staleDraft.current, false);
     assert.deepEqual(staleDraft.snapshot, draft.snapshot);
+    const lookup = (id, actor = controller) => transaction(db, client => listMaintenancePartPostingDrafts(client,
+      actor, active.id, { draftId: id }), { consistentSnapshot: true });
+    const confirmation = await lookup(draft.id);
+    assert.deepEqual(confirmation.selectedDraft, staleDraft);
+    assert.equal(confirmation.currentEvidence.row.netQuantity, '1');
+    assert.equal(confirmation.currentEvidence.row.status, 'BASIS_STALE');
+    await assert.rejects(lookup('inválido'), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND' });
+    await assert.rejects(lookup(draft.id, { ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     const updatedBasis = await propose();
     assert.equal(updatedBasis.netQuantity, '1');
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);

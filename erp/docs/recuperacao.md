@@ -26,6 +26,14 @@ No ensaio local de 20/12/2026, a origem terminou com a competência reaberta, a 
 
 O backup e o WAL ficam no mesmo contêiner e são descartados ao término. O cenário insere os dados por SQL e confere compras, estoque e contabilidade. A execução das migrações cria as estruturas dos demais módulos. A validação para produção exige armazenamento independente do WAL e do backup, retenção definida e testes com volume representativo, fluxos da aplicação e integrações.
 
+Para guardar a evidência do ensaio em JSON, informe um arquivo novo em um diretório já existente.
+
+```powershell
+pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ReportPath ./pitr-ensaio.json
+```
+
+O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de recuperação, segmento WAL posterior ao alvo, quantidade de migrações e estados da origem e da instância recuperada. O campo `durationMs` cobre a leitura das migrações e a execução completa do contêiner. O campo `amountMinor` usa texto decimal para preservar os valores exatos em unidades monetárias mínimas.
+
 ## Critérios para produção
 
 Defina o tempo-alvo de recuperação e a perda de dados tolerável com o responsável pela operação. Faça um ensaio periódico com volumes representativos e valide acesso, integrações e operações após recuperar os dados. Teste retenção, proteção e acesso aos backups, restauração em outra instância e recuperação até um ponto no tempo. O temporizador deste script mede o backup e a restauração do conjunto sintético local.

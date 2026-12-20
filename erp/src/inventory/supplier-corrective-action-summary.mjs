@@ -1,6 +1,11 @@
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['quality_inspector', 'quality_manager', 'controller']);
+const exportColumns = [
+  'businessDate', 'truncated', 'supplierId', 'supplierName', 'sku', 'rejectedHolds', 'repeatRejections',
+  'rejectedSamples', 'samplesWithoutAction', 'openActions', 'overdueActions', 'dueTodayActions',
+  'noDeadlineActions', 'closedActions', 'nextDueOn',
+];
 
 export async function listSupplierCorrectiveActionSummary(db, actor, { sku, limit = 100 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.has(actor.role)) {
@@ -61,4 +66,19 @@ export async function listSupplierCorrectiveActionSummary(db, actor, { sku, limi
   const { businessDate } = rows[0];
   const groups = rows[0].sku === null ? [] : rows.slice(0, size).map(({ businessDate: _businessDate, ...group }) => group);
   return { businessDate, rows: groups, truncated: rows.length > size };
+}
+
+function csvField(value) {
+  const text = String(value ?? '');
+  const safe = /^[\t\r\n]|^[\s\p{Cc}]*[=+\-@＝＋－＠]/u.test(text) ? `'${text}` : text;
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+export async function exportSupplierCorrectiveActionSummary(db, actor, filters) {
+  const { businessDate, rows, truncated } = await listSupplierCorrectiveActionSummary(db, actor, filters);
+  const records = rows.map(row => {
+    const record = { ...row, businessDate, truncated };
+    return exportColumns.map(column => csvField(record[column])).join(',');
+  });
+  return { csv: `\uFEFF${[exportColumns.join(','), ...records].join('\r\n')}\r\n`, truncated };
 }

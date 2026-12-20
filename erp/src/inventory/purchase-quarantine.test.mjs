@@ -5,7 +5,7 @@ import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
-import { listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
+import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
@@ -222,4 +222,27 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(listSupplierCorrectiveActionSummary(pool, operator), { code: 'SUPPLIER_CORRECTIVE_ACCESS_DENIED' });
   await assert.rejects(listSupplierCorrectiveActionSummary(pool, manager, { limit: '101' }),
     { code: 'SUPPLIER_CORRECTIVE_INVALID_SUMMARY_FILTER' });
+
+  const limitedCsv = await exportSupplierCorrectiveActionSummary(pool, inspector, { limit: '1' });
+  assert.equal(limitedCsv.truncated, true);
+  assert.ok(limitedCsv.csv.startsWith('\uFEFFbusinessDate,truncated,supplierId,supplierName,sku,'));
+  assert.deepEqual(limitedCsv.csv.split('\r\n').slice(1), [
+    `"${summary.businessDate}","true","","Fornecedor sintético","ETIQUETA","1","0","1","0","1","1","0","0","0","${proposedAction.dueOn}"`,
+    '',
+  ]);
+  const filteredCsv = await exportSupplierCorrectiveActionSummary(pool, manager, { sku: ' CAIXA ' });
+  assert.match(filteredCsv.csv, /"Fornecedor sintético","CAIXA","2","1","3"/);
+  assert.doesNotMatch(filteredCsv.csv, /ETIQUETA/);
+  assert.equal((await exportSupplierCorrectiveActionSummary(pool, outsider)).csv.split('\r\n').length, 2);
+  await assert.rejects(exportSupplierCorrectiveActionSummary(pool, operator), { code: 'SUPPLIER_CORRECTIVE_ACCESS_DENIED' });
+});
+
+test('resumo CSV preserva delimitadores e neutraliza fórmulas em identificadores e texto', async () => {
+  const db = { query: async () => ({ rows: [{
+    businessDate: '2026-12-20', supplierId: '+1', supplierName: '  =linha,"amostra"\r\nseguinte', sku: '\t@item',
+  }] }) };
+  const { csv } = await exportSupplierCorrectiveActionSummary(db, {
+    id: 'controlador', role: 'controller', companyId: 'empresa', branchId: 'filial',
+  });
+  assert.ok(csv.includes(`"'+1","'  =linha,""amostra""\r\nseguinte","'\t@item"`));
 });

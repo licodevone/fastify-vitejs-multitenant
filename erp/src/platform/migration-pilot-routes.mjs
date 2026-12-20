@@ -14,7 +14,7 @@ import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQ
 import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
-import { listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
+import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
@@ -64,6 +64,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const quarantinePath = '/api/quality/purchase-quarantine';
   const correctivePath = '/api/quality/supplier-corrective-actions';
   app.get(`${correctivePath}/summary`, async request => listSupplierCorrectiveActionSummary(pool, requireActor(request), request.query));
+  app.get(`${correctivePath}/summary/export`, async (request, reply) => {
+    const { csv, truncated } = await exportSupplierCorrectiveActionSummary(pool, requireActor(request), request.query);
+    return reply.type('text/csv; charset=utf-8')
+      .header('Content-Disposition', 'attachment; filename="acoes-corretivas-por-fornecedor.csv"')
+      .header('X-ERP-Export-Truncated', String(truncated))
+      .header('Cache-Control', 'private, no-store')
+      .send(csv);
+  });
   app.get(correctivePath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
@@ -745,7 +753,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get(partPostingDraftPath, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listMaintenancePartPostingDrafts(client, actor, request.params.id), { consistentSnapshot: true });
+    return transaction(pool, client => listMaintenancePartPostingDrafts(client, actor, request.params.id, request.query), { consistentSnapshot: true });
   });
   app.post(partPostingDraftPath, async (request, reply) => {
     const actor = requireActor(request);

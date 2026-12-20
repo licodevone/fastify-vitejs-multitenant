@@ -4,13 +4,22 @@ const number = new Intl.NumberFormat('pt-BR');
 const basePath = '/api/maintenance/part-posting-drafts';
 const pathFor = orderId => `/api/maintenance/orders/${encodeURIComponent(orderId)}/part-posting-drafts`;
 const formatQuantity = value => number.format(BigInt(value));
+const periodStates = { OPEN: 'Aberta', CLOSED: 'Fechada', UNREGISTERED: 'Sem cadastro',
+  ORDER_NOT_COMPLETED: 'Ordem não concluída', POLICY_MISSING: 'Sem política contábil' };
+const evidenceStates = { MAPPED: 'Conciliada e mapeada', DIVERGENT: 'Movimentos divergentes', BASIS_STALE: 'Base de custo defasada',
+  NO_NET_CONSUMPTION: 'Sem consumo líquido', NO_COST_BASIS: 'Sem base de custo', ZERO_COST: 'Custo zero',
+  MAPPING_REQUIRED: 'Sem mapeamento', MAPPING_INVALID: 'Mapeamento inválido' };
 
-function renderDraftTable(drafts, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderDraftTable(drafts, { actor, element, button, makeTable, openOperationalForm, activityDate, inspect }) {
   if (!drafts.length) return element('p', 'Nenhuma proposta contábil de peças neste recorte.');
   return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação', 'Ações'], drafts.map(draft => {
     const { accountingPeriod, row } = draft.snapshot;
     const actions = element('div', undefined, 'filter');
-    if (actor.role === 'controller' && draft.status === 'PENDING' && draft.createdBy !== actor.id) {
+    if (inspect) {
+      const link = button('Conferir proposta', () => inspect(draft.orderId, draft.id));
+      link.setAttribute('aria-label', `Conferir proposta de ${draft.sku} na ordem ${draft.orderId}`);
+      actions.append(link);
+    } else if (actor.role === 'controller' && draft.status === 'PENDING' && draft.createdBy !== actor.id) {
       const decisions = draft.current === false ? [['reject', 'Rejeitar']] : [['approve', 'Aprovar'], ['reject', 'Rejeitar']];
       for (const [decision, label] of decisions) {
         actions.append(button(label, () => openOperationalForm(`${label} proposta contábil`,
@@ -27,10 +36,76 @@ function renderDraftTable(drafts, { actor, element, button, makeTable, openOpera
     history.append(element('summary', row.basis.evidenceReference),
       element('p', `${draft.createdBy} · ${activityDate(draft.createdAt)} · ${draft.reason}`));
     if (draft.reviewedAt) history.append(element('p', `${draft.reviewedBy} · ${activityDate(draft.reviewedAt)} · ${draft.reviewReason}`));
-    const status = draft.current === false && draft.status !== 'REJECTED' ? `${states[draft.status]} · Dados desatualizados` : states[draft.status];
+    const freshness = draft.current === true ? ' · Evidência vigente'
+      : draft.current === false ? ' · Dados desatualizados' : ' · Vigência a conferir';
+    const status = states[draft.status] + (draft.status === 'REJECTED' ? '' : freshness);
     return [draft.orderId.slice(0, 8).toUpperCase(), `${draft.sku} · ${formatQuantity(row.netQuantity)}`,
       accountingPeriod.date, lines, history, status, actions];
   }));
+}
+
+function compareEvidence(saved, current, makeTable) {
+  const period = ({ date, timeZone, status }) => [date, timeZone, periodStates[status]].filter(Boolean).join(' · ');
+  const details = evidence => {
+    const { row } = evidence;
+    return [period(evidence.accountingPeriod), row ? evidenceStates[row.status] : 'Evidência da peça ausente',
+      row ? formatQuantity(row.netQuantity) : '—',
+      row?.basis ? `${row.basis.evidenceReference} · ${row.basis.currency} ${formatQuantity(row.basis.costMinor)}` : '—',
+      row?.mapping ? `${row.mapping.debitAccount} / ${row.mapping.creditAccount}` : '—'];
+  };
+  const savedFields = details(saved);
+  const currentFields = details(current);
+  return makeTable(['Evidência', 'Na proposta', 'Na consulta'], [
+    'Competência', 'Conferência da peça', 'Consumo líquido', 'Base e custo em unidades monetárias mínimas', 'Contas de débito e crédito',
+  ].map((label, index) => [label, savedFields[index], currentFields[index]]));
+}
+
+function renderOrderLookup(options) {
+  const { api, element, makeTable } = options;
+  const container = element('section');
+  const form = element('form', undefined, 'filter');
+  const label = element('label', 'Identificador completo da ordem');
+  const input = element('input');
+  input.type = 'text';
+  input.required = true;
+  input.maxLength = 36;
+  label.append(input);
+  const search = element('button', 'Consultar histórico', 'secondary');
+  search.type = 'submit';
+  form.append(label, search);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  let version = 0;
+  const inspect = async (orderId, draftId) => {
+    const request = ++version;
+    input.value = orderId;
+    output.textContent = 'Consultando a ordem…';
+    try {
+      const query = draftId ? `?draftId=${encodeURIComponent(draftId)}` : '';
+      const { drafts, truncated, selectedDraft, currentEvidence } = await api(pathFor(orderId) + query);
+      if (request !== version) return;
+      const heading = element('h3', `Propostas da ordem ${orderId}`);
+      heading.tabIndex = -1;
+      output.replaceChildren(heading);
+      if (selectedDraft) {
+        output.append(element('h4', 'Proposta consultada'),
+          compareEvidence(selectedDraft.snapshot, currentEvidence, makeTable),
+          renderDraftTable([selectedDraft], options),
+          element('h4', 'Demais propostas da ordem'));
+      }
+      output.append(renderDraftTable(drafts.filter(draft => draft.id !== selectedDraft?.id), options));
+      if (truncated) output.append(element('p', 'O histórico exibe até 100 propostas recentes e inclui a proposta selecionada.'));
+      heading.focus();
+    } catch (error) {
+      if (request === version) output.textContent = error.message;
+    }
+  };
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void inspect(input.value.trim());
+  });
+  container.append(form, output);
+  return { container, inspect };
 }
 
 function renderPanel(order, options) {
@@ -55,7 +130,11 @@ function renderPanel(order, options) {
           { name: 'sku', label: 'SKU, quantidade e custo', options: { choices } }, reason,
         ], 'A proposta congela a base de custo, o mapeamento e a data contábil para revisão independente.')));
       }
-      output.append(renderDraftTable(drafts, options));
+      if (order) output.append(renderDraftTable(drafts, options));
+      else {
+        const lookup = renderOrderLookup(options);
+        output.append(renderDraftTable(drafts, { ...options, inspect: lookup.inspect }), lookup.container);
+      }
       if (drafts.length) output.append(element('p', 'Valores em unidades monetárias mínimas. As partidas propostas aguardam uma etapa própria para lançamento no razão.'));
       if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
     } catch (error) { output.textContent = error.message; }

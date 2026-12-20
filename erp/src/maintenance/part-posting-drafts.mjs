@@ -76,15 +76,29 @@ function sourceKey(sku, basisId, mappingId, date) {
   return JSON.stringify([sku, basisId, mappingId, date]);
 }
 
-export async function listMaintenancePartPostingDrafts(db, actor, orderId) {
+export async function listMaintenancePartPostingDrafts(db, actor, orderId, { draftId } = {}) {
   const keys = scopedOrder(actor, orderId, readers);
+  if (draftId !== undefined && (typeof draftId !== 'string' || !uuid.test(draftId))) {
+    fail(404, 'Proposta contábil não encontrada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND');
+  }
   const preview = await getMaintenancePartPostingPreview(db, actor, orderId);
+  const bySku = new Map(preview.rows.map(row => [row.sku, row]));
+  let selected;
+  if (draftId !== undefined) {
+    const { rows: [draft] } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
+      WHERE ${orderScope} AND id = $4`, [...keys, draftId]);
+    if (!draft) fail(404, 'Proposta contábil não encontrada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND');
+    const row = bySku.get(draft.sku);
+    selected = {
+      selectedDraft: currentDraft(draft, preview, row),
+      currentEvidence: { accountingPeriod: preview.accountingPeriod, row: row ?? null },
+    };
+  }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
     WHERE ${orderScope} ORDER BY created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);
   const { rows: active } = await db.query(`SELECT sku, status, basis_id AS "basisId", mapping_id AS "mappingId",
     to_char(posting_date, 'YYYY-MM-DD') AS date
     FROM erp_maintenance_part_posting_draft WHERE ${orderScope} AND status IN ('PENDING', 'APPROVED')`, keys);
-  const bySku = new Map(preview.rows.map(row => [row.sku, row]));
   const pending = new Set(active.filter(row => row.status === 'PENDING').map(row => row.sku));
   const approved = new Set(active.filter(row => row.status === 'APPROVED')
     .map(row => sourceKey(row.sku, row.basisId, row.mappingId, row.date)));
@@ -93,7 +107,7 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId) {
       && !approved.has(sourceKey(row.sku, row.basis.id, row.mapping.id, preview.accountingPeriod.date)))
     .map(({ sku, netQuantity, basis }) => ({ sku, netQuantity, currency: basis.currency, costMinor: basis.costMinor })) : [];
   return { drafts: rows.slice(0, pageSize).map(draft => currentDraft(draft, preview, bySku.get(draft.sku))),
-    truncated: rows.length > pageSize, eligibleRows };
+    truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
 export async function listMaintenancePartPostingDraftQueue(db, actor) {
