@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24 <25" },
+  "engines": {
+    "node": ">=24 <25"
+  },
   "scripts": {
     "dev": "node --watch src/server.mjs",
     "start": "node src/server.mjs",
@@ -13,6 +15,7 @@
   },
   "dependencies": {
     "fastify": "5.12.9",
-    "pg": "8.16.3"
+    "pg": "8.16.3",
+    "sax": "2.0.0"
   }
 }

@@ -1,0 +1,44 @@
+# ERP corporativo
+
+Aplicação modular em Node.js, Fastify e PostgreSQL com dados sintéticos para testar compras, estoque, financeiro e o núcleo de vendas. O catálogo contém o roteiro completo de produto. [Catálogo de implementação](../docs/erp/prompts-implementacao.md) · [Estado e pendências](docs/status.md) · [Localização fiscal](docs/localizacao.md)
+
+## Executar localmente
+
+Use Node.js 24, npm e Docker Desktop. Os comandos abaixo partem da pasta `erp` e criam um banco local exclusivo com porta `5442`.
+
+```powershell
+npm ci
+Copy-Item .env.example .env
+npm run db:up
+npm run dev
+```
+
+Acesse `http://127.0.0.1:4960`. A primeira sessão usa o perfil de solicitante da matriz. Use o seletor de perfil para executar etapas como aprovador, estoque, contas a pagar, tesouraria e controle. Troque de filial ou empresa para verificar o isolamento. Os perfis são sintéticos e a aplicação exige modo de demonstração e acesso local.
+
+1. Crie uma compra, informe os itens e envie para aprovação.
+2. Troque para o aprovador e aprove. Como estoquista, registre um recebimento parcial.
+3. Como contas a pagar, registre uma nota que inclua os itens restantes. Observe a divergência.
+4. Termine o recebimento. Use o perfil de controle para revisar a nota e autorizar o prosseguimento.
+5. Registre uma liquidação com o perfil de tesouraria e concilie com o perfil de controle. Use referências sintéticas.
+
+O modo local usa contas contábeis de demonstração. A prévia de NF-e não autoriza documentos, e os pagamentos e cobranças são registros internos sem envio a instituições financeiras.
+
+## APIs disponíveis
+
+- `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
+- `/api/stock` para posições de estoque da filial atual.
+- `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. Use `positionId` igual a `principal` para movimentar estoque.
+- `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
+- `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
+
+As mutações de compras e vendas exigem `Idempotency-Key`. Repetir a operação com a mesma chave, escopo e conteúdo devolve o primeiro resultado. O mesmo identificador com conteúdo diferente gera conflito. As mudanças de estoque e de documentos são transacionais.
+
+## Verificação
+
+```powershell
+npm test
+$env:ERP_TEST_DATABASE_URL = 'postgresql://erp_local:erp_local@127.0.0.1:5442/erp_local'
+npm run test:integration
+```
+
+O teste de integração cria e derruba um esquema descartável identificado por UUID. Use um banco dedicado ao desenvolvimento ou a testes.

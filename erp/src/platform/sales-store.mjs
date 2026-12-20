@@ -1,0 +1,75 @@
+import { randomUUID } from 'node:crypto';
+import { applySalesAction } from '../sales/index.mjs';
+import { fail } from './errors.mjs';
+import { moveStock, stockPosition } from './stock.mjs';
+import { idempotentMutation } from './store.mjs';
+
+function ensureStockItems(payload) {
+  if (!Array.isArray(payload.items) || payload.items.length > 100) return;
+  for (const item of payload.items) {
+    if (typeof item?.sku !== 'string' || !item.sku.trim() || item.sku.trim().length > 120 || item.positionId !== 'principal') {
+      fail(400, 'Informe um SKU válido e use a posição principal da filial.', 'INVALID_POSITION');
+    }
+  }
+}
+
+async function allocationInput(client, actor, payload) {
+  if (!Array.isArray(payload.items) || payload.items.length > 100) return payload;
+  const availability = new Map();
+  for (const sku of [...new Set(payload.items.map(item => item.sku.trim()))].sort((a, b) => a.localeCompare(b))) {
+    const position = await stockPosition(client, actor, sku);
+    availability.set(sku, position.onHand - position.reserved);
+  }
+  return { ...payload, items: payload.items.map(item => ({ ...item, availableQuantity: availability.get(item.sku.trim()) })) };
+}
+
+function stockDeltas(effects) {
+  const changes = new Map();
+  for (const { sku, kind, quantity } of effects) {
+    const change = changes.get(sku) ?? { onHand: 0, reserved: 0 };
+    if (kind === 'RESERVE') change.reserved += quantity;
+    if (kind === 'SHIP_RESERVED') { change.onHand -= quantity; change.reserved -= quantity; }
+    if (kind === 'RETURN') change.onHand += quantity;
+    changes.set(sku, change);
+  }
+  return changes;
+}
+
+export function createSalesStore(pool) {
+  async function get(actor, id, db = pool, lock = false) {
+    const result = await db.query(
+      `SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : ''}`,
+      [actor.companyId, actor.branchId, id],
+    );
+    if (!result.rowCount) fail(404, 'Pedido de venda não encontrado.', 'SALES_ORDER_NOT_FOUND');
+    return result.rows[0].snapshot;
+  }
+
+  return {
+    get,
+    async list(actor) {
+      const { rows } = await pool.query(
+        `SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 ORDER BY updated_at DESC, id DESC`,
+        [actor.companyId, actor.branchId],
+      );
+      return rows.map(row => row.snapshot);
+    },
+    async mutate({ actor, id, action, payload, key }) {
+      return idempotentMutation(pool, actor, key, { module: 'sales', id, action, payload }, async client => {
+        const previous = id ? await get(actor, id, client, true) : null;
+        if (['allocate', 'ship', 'return'].includes(action)) ensureStockItems(payload);
+        const input = action === 'allocate' ? await allocationInput(client, actor, payload) : payload;
+        const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
+        const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);
+        await moveStock(client, actor, 'sales', order.id, stockDeltas(newEffects));
+        if (id) {
+          await client.query('UPDATE erp_sales_order SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1', [id, order]);
+        } else {
+          await client.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+            [order.id, actor.companyId, actor.branchId, order]);
+        }
+        return order;
+      });
+    },
+  };
+}

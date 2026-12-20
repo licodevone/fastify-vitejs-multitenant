@@ -1,0 +1,251 @@
+const roles = new Map([
+  ['create', 'sales'], ['confirm', 'sales_manager'],
+  ['allocate', 'warehouse'], ['ship', 'warehouse'], ['return', 'warehouse'],
+  ['invoice', 'billing'], ['collect', 'treasury'], ['refund', 'treasury'],
+]);
+
+function requireThat(condition, message, statusCode = 400) {
+  if (!condition) throw Object.assign(new Error(message), { statusCode });
+}
+
+function requiredText(value, field, limit = 120) {
+  requireThat(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= limit, `${field} inválido.`);
+  return value.trim();
+}
+
+function integer(value, field, minimum = 1) {
+  requireThat(Number.isSafeInteger(value) && value >= minimum, `${field} deve ser inteiro e maior ou igual a ${minimum}.`);
+  return value;
+}
+
+function sum(values) {
+  return values.reduce((total, value) => integer(total + value, 'Total', 0), 0);
+}
+
+function compositeKey(item, fields) {
+  return JSON.stringify(fields.map((field) => item[field]));
+}
+
+function readItems(values, fields, decorate = () => ({})) {
+  requireThat(Array.isArray(values) && values.length > 0 && values.length <= 100, 'Informe entre 1 e 100 itens.');
+  const items = values.map((value) => {
+    requireThat(value && typeof value === 'object' && !Array.isArray(value), 'Item inválido.');
+    const item = {};
+    for (const field of fields) item[field] = requiredText(value[field], field);
+    item.quantity = integer(value.quantity, 'Quantidade');
+    return { ...item, ...decorate(value, item) };
+  });
+  requireThat(new Set(items.map((item) => compositeKey(item, fields))).size === items.length, 'Item repetido no documento.');
+  return items;
+}
+
+function newId(records, raw, field) {
+  const id = requiredText(raw, field);
+  requireThat(!records.some((record) => record.id === id), `${field} já registrado.`, 409);
+  return id;
+}
+
+function recordById(records, raw, field) {
+  const id = requiredText(raw, field);
+  const record = records.find((entry) => entry.id === id);
+  requireThat(record, `${field} não encontrado.`, 404);
+  return record;
+}
+
+function quantity(records, filter) {
+  return sum(records.flatMap(({ items }) => items.filter(filter).map((item) => item.quantity)));
+}
+
+function entry(order, kind, reference, debit, credit, amountMinor, occurredAt) {
+  order.journal.push({
+    id: `J-${order.journal.length + 1}`,
+    kind, reference, occurredAt, currency: order.currency,
+    lines: [{ account: debit, debitMinor: amountMinor, creditMinor: 0 }, { account: credit, debitMinor: 0, creditMinor: amountMinor }],
+  });
+}
+
+function stock(order, kind, reference, item, occurredAt) {
+  order.stockEffects.push({
+    id: `S-${order.stockEffects.length + 1}`,
+    kind, reference, sku: item.sku, positionId: item.positionId, quantity: item.quantity, occurredAt,
+  });
+}
+
+function createOrder(payload, actor) {
+  const currency = payload.currency ?? 'BRL';
+  requireThat(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'Moeda inválida.');
+  const items = readItems(payload.items, ['sku'], (raw, item) => {
+    const unitPriceMinor = integer(raw.unitPriceMinor, 'Preço unitário');
+    return { unitPriceMinor, totalMinor: integer(unitPriceMinor * item.quantity, 'Total do item') };
+  });
+  return {
+    id: requiredText(payload.id, 'Pedido'),
+    companyId: requiredText(actor.companyId, 'Empresa'),
+    branchId: requiredText(actor.branchId, 'Filial'),
+    customer: requiredText(payload.customer, 'Cliente'),
+    creatorId: actor.id,
+    currency, items, totalMinor: sum(items.map(({ totalMinor }) => totalMinor)), status: 'DRAFT',
+    allocations: [], shipments: [], invoices: [], receipts: [], returns: [], refunds: [], stockEffects: [], journal: [], timeline: [],
+  };
+}
+
+function allocate(order, payload, occurredAt) {
+  requireThat(['CONFIRMED', 'PARTIALLY_SHIPPED'].includes(order.status), 'A venda não está disponível para reserva.', 409);
+  const id = newId(order.allocations, payload.allocationId, 'Reserva');
+  const items = readItems(payload.items, ['sku', 'positionId'], (raw) => ({
+    availableQuantity: integer(raw.availableQuantity, 'Saldo disponível', 0),
+  }));
+  for (const item of items) {
+    const ordered = order.items.find(({ sku }) => sku === item.sku);
+    requireThat(ordered, `SKU ${item.sku} ausente no pedido.`, 409);
+    const reserved = quantity(order.allocations, ({ sku }) => sku === item.sku);
+    const requested = quantity([{ items }], ({ sku }) => sku === item.sku);
+    requireThat(requested <= ordered.quantity - reserved, 'Reserva excede a quantidade pendente do pedido.', 409);
+    requireThat(item.quantity <= item.availableQuantity, 'Saldo insuficiente na posição.', 409);
+  }
+  const reservedItems = items.map(({ sku, positionId, quantity }) => ({ sku, positionId, quantity }));
+  order.allocations.push({ id, items: reservedItems, occurredAt });
+  for (const item of reservedItems) stock(order, 'RESERVE', id, item, occurredAt);
+  return id;
+}
+
+function ship(order, payload, occurredAt) {
+  requireThat(['CONFIRMED', 'PARTIALLY_SHIPPED'].includes(order.status), 'A venda não está disponível para expedição.', 409);
+  const id = newId(order.shipments, payload.shipmentId, 'Expedição');
+  const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
+  for (const item of items) {
+    const allocated = recordById(order.allocations, item.allocationId, 'Reserva');
+    const reserved = allocated.items.find(({ sku, positionId }) => sku === item.sku && positionId === item.positionId);
+    requireThat(reserved, 'SKU ou posição não pertence à reserva.', 409);
+    const shipped = quantity(order.shipments, ({ allocationId, sku, positionId }) =>
+      allocationId === item.allocationId && sku === item.sku && positionId === item.positionId);
+    requireThat(item.quantity <= reserved.quantity - shipped, 'Expedição excede o saldo reservado.', 409);
+  }
+  order.shipments.push({ id, items, occurredAt });
+  for (const item of items) stock(order, 'SHIP_RESERVED', id, item, occurredAt);
+  const complete = order.items.every((item) => quantity(order.shipments, ({ sku }) => sku === item.sku) === item.quantity);
+  order.status = complete ? 'SHIPPED' : 'PARTIALLY_SHIPPED';
+  return id;
+}
+
+function invoice(order, payload, occurredAt) {
+  const id = newId(order.invoices, payload.invoiceId, 'Fatura');
+  const items = readItems(payload.items, ['shipmentId', 'sku'], (_raw, item) => {
+    const shipment = recordById(order.shipments, item.shipmentId, 'Expedição');
+    const shipped = quantity([shipment], ({ sku }) => sku === item.sku);
+    const billed = quantity(order.invoices, ({ shipmentId, sku }) => shipmentId === item.shipmentId && sku === item.sku);
+    requireThat(item.quantity <= shipped - billed, 'Faturamento excede o saldo expedido.', 409);
+    const { unitPriceMinor } = order.items.find(({ sku }) => sku === item.sku);
+    return { unitPriceMinor, totalMinor: integer(unitPriceMinor * item.quantity, 'Total do item') };
+  });
+  const totalMinor = sum(items.map((item) => item.totalMinor));
+  order.invoices.push({
+    id, items, totalMinor, occurredAt, status: 'OPEN', outstandingMinor: totalMinor, refundableMinor: 0,
+  });
+  entry(order, 'INVOICE', id, 'ACCOUNTS_RECEIVABLE', 'SALES', totalMinor, occurredAt);
+  return id;
+}
+
+function refreshInvoice(order, invoice) {
+  const total = (records) => sum(records.filter((item) => item.invoiceId === invoice.id).map((item) => item.amountMinor));
+  invoice.collectedMinor = total(order.receipts);
+  invoice.returnedMinor = total(order.returns);
+  invoice.refundedMinor = total(order.refunds);
+  const net = invoice.totalMinor - invoice.returnedMinor - (invoice.collectedMinor - invoice.refundedMinor);
+  invoice.outstandingMinor = Math.max(0, net);
+  invoice.refundableMinor = Math.max(0, -net);
+  if (invoice.refundableMinor) invoice.status = 'REFUND_DUE';
+  else if (invoice.returnedMinor === invoice.totalMinor) invoice.status = 'RETURNED';
+  else if (!invoice.outstandingMinor) invoice.status = 'SETTLED';
+  else invoice.status = invoice.collectedMinor ? 'PARTIALLY_COLLECTED' : 'OPEN';
+}
+
+function payableAmount(value, limit) {
+  requireThat(limit > 0, 'Documento sem saldo disponível.', 409);
+  const amountMinor = value === undefined ? limit : integer(value, 'Valor');
+  requireThat(amountMinor <= limit, 'Valor excede o saldo disponível.', 409);
+  return amountMinor;
+}
+
+function collect(order, payload, occurredAt) {
+  const invoice = recordById(order.invoices, payload.invoiceId, 'Fatura');
+  const id = newId(order.receipts, payload.receiptId, 'Recebimento');
+  const amountMinor = payableAmount(payload.amountMinor, invoice.outstandingMinor);
+  order.receipts.push({ id, invoiceId: invoice.id, amountMinor, occurredAt });
+  entry(order, 'COLLECTION', id, 'BANK', 'ACCOUNTS_RECEIVABLE', amountMinor, occurredAt);
+  refreshInvoice(order, invoice);
+  return id;
+}
+
+function returnSale(order, payload, occurredAt) {
+  const invoice = recordById(order.invoices, payload.invoiceId, 'Fatura');
+  const id = newId(order.returns, payload.returnId, 'Devolução');
+  const reason = requiredText(payload.reason, 'Justificativa', 400);
+  const items = readItems(payload.items, ['shipmentId', 'sku', 'positionId']);
+  const preceding = order.returns.filter(({ invoiceId }) => invoiceId === invoice.id);
+  for (const item of items) {
+    const match = ({ shipmentId, sku }) => shipmentId === item.shipmentId && sku === item.sku;
+    const billed = invoice.items.find(match);
+    requireThat(billed, 'Item fora do faturamento informado.', 409);
+    const returned = quantity(preceding, match);
+    const requested = quantity([{ items }], match);
+    requireThat(requested <= billed.quantity - returned, 'Devolução excede o saldo faturado.', 409);
+    item.totalMinor = integer(item.quantity * billed.unitPriceMinor, 'Valor devolvido');
+  }
+  const amountMinor = sum(items.map((item) => item.totalMinor));
+  order.returns.push({ id, invoiceId: invoice.id, items, amountMinor, reason, occurredAt });
+  for (const item of items) stock(order, 'RETURN', id, item, occurredAt);
+  entry(order, 'RETURN', id, 'SALES_RETURNS', 'ACCOUNTS_RECEIVABLE', amountMinor, occurredAt);
+  refreshInvoice(order, invoice);
+  return id;
+}
+
+function refund(order, payload, occurredAt) {
+  const returnDocument = recordById(order.returns, payload.returnId, 'Devolução');
+  const invoice = recordById(order.invoices, returnDocument.invoiceId, 'Fatura');
+  const id = newId(order.refunds, payload.refundId, 'Reembolso');
+  const refunded = sum(order.refunds.filter(({ returnId }) => returnId === returnDocument.id).map(({ amountMinor }) => amountMinor));
+  const amountMinor = payableAmount(payload.amountMinor, Math.min(invoice.refundableMinor, returnDocument.amountMinor - refunded));
+  order.refunds.push({ id, invoiceId: invoice.id, returnId: returnDocument.id, amountMinor, occurredAt });
+  entry(order, 'REFUND', id, 'ACCOUNTS_RECEIVABLE', 'BANK', amountMinor, occurredAt);
+  refreshInvoice(order, invoice);
+  return id;
+}
+
+function transition(order, action, payload, actor, occurredAt) {
+  switch (action) {
+    case 'confirm':
+      requireThat(order.status === 'DRAFT', 'O pedido já foi confirmado.', 409);
+      requireThat(order.creatorId !== actor.id, 'O autor não pode confirmar o próprio pedido.', 403);
+      order.status = 'CONFIRMED';
+      return order.id;
+    case 'allocate': return allocate(order, payload, occurredAt);
+    case 'ship': return ship(order, payload, occurredAt);
+    case 'invoice': return invoice(order, payload, occurredAt);
+    case 'collect': return collect(order, payload, occurredAt);
+    case 'return': return returnSale(order, payload, occurredAt);
+    case 'refund': return refund(order, payload, occurredAt);
+    default: throw new Error('Ação interna desconhecida.');
+  }
+}
+
+export function applySalesAction(order, action, payload, actor) {
+  requireThat(roles.has(action), 'Ação desconhecida.');
+  requireThat(actor && actor.role === roles.get(action), 'Perfil sem autorização para esta ação.', 403);
+  requiredText(actor.id, 'Usuário');
+  requireThat(payload && typeof payload === 'object' && !Array.isArray(payload), 'Dados da ação inválidos.');
+  const occurredAt = new Date().toISOString();
+  let next;
+  let targetId;
+  if (action === 'create') {
+    requireThat(!order, 'Pedido já existe.', 409);
+    next = createOrder(payload, actor);
+    targetId = next.id;
+  } else {
+    requireThat(order && order.companyId === actor.companyId && order.branchId === actor.branchId, 'Pedido não encontrado.', 404);
+    next = structuredClone(order);
+    targetId = transition(next, action, payload, actor, occurredAt);
+  }
+  next.timeline.push({ id: `T-${next.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, targetId });
+  return next;
+}

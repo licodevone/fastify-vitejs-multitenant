@@ -16,6 +16,9 @@ const assignments = [
   { role: 'accounts', name: 'Bruno Almeida' },
   { role: 'treasury', name: 'Carla Ribeiro' },
   { role: 'controller', name: 'Daniel Ferreira' },
+  { role: 'sales', name: 'Fernanda Santos' },
+  { role: 'sales_manager', name: 'Gabriel Moraes' },
+  { role: 'billing', name: 'Helena Dias' },
 ];
 
 export const personas = branches.flatMap(branch => assignments.map(assignment => ({
@@ -25,4 +28,4 @@ export const personas = branches.flatMap(branch => assignments.map(assignment =>
   branchName: branch.name,
   companyId: branch.companyId,
   companyName: companies.find(company => company.id === branch.companyId).name,
-}))); 
+})));

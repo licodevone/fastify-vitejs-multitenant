@@ -1,0 +1,7 @@
+# Prévia de NF-e de entrada
+
+Use `parseNfePreview(xml)` em `nfe.mjs` para ler XML UTF-8 textual ou bytes, limitado a 512 KiB. O resultado é uma prévia de `nfeProc` no leiaute 4.00 e modelo 55. Ela expõe chave, ambiente, série, número, emissão, identificadores e nomes das partes, protocolo declarado e itens com seus decimais como texto. O extrator compara o identificador do documento com a chave declarada no protocolo, verifica o ambiente e recusa DTD, estruturas fora dos limites e campos selecionados duplicados.
+
+`verification: "unverified"` é parte do contrato. O processamento fiscal deve complementar a prévia com esquemas oficiais vigentes, verificação de autenticidade e situação autorizativa, validação de destinatário pelo cadastro, protocolo/eventos, gestão de armazenamento e duplicidade em todo o escopo do estabelecimento. Use a informação declarada pelo XML apenas para conferência preliminar, sem lançar estoque ou gerar títulos. O teste usa exclusivamente XML sintético.
+
+O Context7 retornou erro de cota. A API estrita, namespaces, eventos e limites foram conferidos na documentação do pacote instalado. [sax-js](https://github.com/isaacs/sax-js) · [Manual de Orientação ao Contribuinte da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D) · [Nota técnica do CNPJ alfanumérico](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?AspxAutoDetectCookieSupport=1&conteudo=5ZkvIZt10mQ%3D)

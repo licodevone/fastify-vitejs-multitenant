@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { applyPurchaseAction } from '../procurement/index.mjs';
 import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
+import { moveStock, purchaseStockChanges } from './stock.mjs';
 
-async function transaction(pool, execute) {
+export async function transaction(pool, execute) {
   const client = await pool.connect();
   let discardClient;
   try {
@@ -21,21 +22,26 @@ async function transaction(pool, execute) {
 }
 
 export async function migrate(pool) {
-  const migration = await readFile(new URL('./001-initial.sql', import.meta.url), 'utf8');
+  const migrationFiles = ['001-initial.sql', '002-stock-and-sales.sql'];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
     await client.query('CREATE TABLE IF NOT EXISTS erp_migration (version integer PRIMARY KEY)');
-    const current = await client.query('SELECT version FROM erp_migration WHERE version = 1');
-    if (current.rowCount) return;
-    await client.query(migration);
-    for (const company of companies) {
-      await client.query('INSERT INTO erp_company (id, name) VALUES ($1, $2)', [company.id, company.name]);
+    const current = new Set((await client.query('SELECT version FROM erp_migration')).rows.map(row => row.version));
+    for (const [index, file] of migrationFiles.entries()) {
+      const version = index + 1;
+      if (current.has(version)) continue;
+      await client.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+      if (version === 1) {
+        for (const company of companies) {
+          await client.query('INSERT INTO erp_company (id, name) VALUES ($1, $2)', [company.id, company.name]);
+        }
+        for (const branch of branches) {
+          await client.query('INSERT INTO erp_branch (company_id, id, name, jurisdiction) VALUES ($1, $2, $3, $4)',
+            [branch.companyId, branch.id, branch.name, branch.jurisdiction]);
+        }
+      }
+      await client.query('INSERT INTO erp_migration (version) VALUES ($1)', [version]);
     }
-    for (const branch of branches) {
-      await client.query('INSERT INTO erp_branch (company_id, id, name, jurisdiction) VALUES ($1, $2, $3, $4)',
-        [branch.companyId, branch.id, branch.name, branch.jurisdiction]);
-    }
-    await client.query('INSERT INTO erp_migration (version) VALUES (1)');
   });
 }
 
@@ -44,6 +50,33 @@ function stableJson(value) {
   if (!value || typeof value !== 'object') return JSON.stringify(value);
   const fields = Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`);
   return `{${fields.join(',')}}`;
+}
+
+export async function idempotentMutation(pool, actor, key, intent, mutate) {
+  const fingerprint = stableJson(intent);
+  const requestKey = [actor.companyId, actor.branchId, actor.id, key];
+  return transaction(pool, async client => {
+    const reservation = await client.query(
+      `INSERT INTO erp_action_request (company_id, branch_id, actor_id, request_key, fingerprint)
+       VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
+      [...requestKey, fingerprint],
+    );
+    if (!reservation.rowCount) {
+      const saved = (await client.query(
+        `SELECT fingerprint, result FROM erp_action_request
+         WHERE company_id = $1 AND branch_id = $2 AND actor_id = $3 AND request_key = $4`, requestKey,
+      )).rows[0];
+      if (saved.fingerprint !== fingerprint) fail(409, 'Esta chave já foi usada em outra operação.', 'IDEMPOTENCY_CONFLICT');
+      return saved.result;
+    }
+    const result = await mutate(client);
+    await client.query(
+      `UPDATE erp_action_request SET result = $5
+       WHERE company_id = $1 AND branch_id = $2 AND actor_id = $3 AND request_key = $4`,
+      [...requestKey, result],
+    );
+    return result;
+  });
 }
 
 async function reserveReference(client, purchase, action, payload) {
@@ -84,23 +117,7 @@ export function createPurchaseStore(pool) {
     },
 
     async mutate({ actor, id, action, payload, key }) {
-      const fingerprint = stableJson({ id, action, payload });
-      const requestKey = [actor.companyId, actor.branchId, actor.id, key];
-      return transaction(pool, async client => {
-        const reservation = await client.query(
-          `INSERT INTO erp_action_request (company_id, branch_id, actor_id, request_key, fingerprint)
-           VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-          [...requestKey, fingerprint],
-        );
-        if (!reservation.rowCount) {
-          const saved = (await client.query(
-            `SELECT fingerprint, result FROM erp_action_request
-             WHERE company_id = $1 AND branch_id = $2 AND actor_id = $3 AND request_key = $4`, requestKey,
-          )).rows[0];
-          if (saved.fingerprint !== fingerprint) fail(409, 'Esta chave já foi usada em outra operação.', 'IDEMPOTENCY_CONFLICT');
-          return saved.result;
-        }
-
+      return idempotentMutation(pool, actor, key, { id, action, payload }, async client => {
         let previous = null;
         if (id) {
           const current = await client.query(
@@ -113,6 +130,9 @@ export function createPurchaseStore(pool) {
         }
 
         const purchase = await applyPurchaseAction(previous, action, { ...payload, ...(id ? {} : { id: randomUUID() }) }, actor);
+        if (action === 'receive' || action === 'reverse') {
+          await moveStock(client, actor, 'purchase', purchase.id, purchaseStockChanges(previous, purchase));
+        }
         if (previous) {
           await client.query('UPDATE erp_purchase SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1',
             [purchase.id, purchase]);
@@ -124,11 +144,6 @@ export function createPurchaseStore(pool) {
         await client.query(
           'INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key) VALUES ($1, $2, $3, $4)',
           [purchase.id, actor.id, action, key],
-        );
-        await client.query(
-          `UPDATE erp_action_request SET result = $5
-           WHERE company_id = $1 AND branch_id = $2 AND actor_id = $3 AND request_key = $4`,
-          [...requestKey, purchase],
         );
         return purchase;
       });
