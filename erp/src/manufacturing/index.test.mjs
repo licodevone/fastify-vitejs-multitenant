@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('estrutura versionada separa empresas e funções e bloqueia ciclos incrementais e concorrentes', { skip: !url }, async t => {
+  const schema = `erp_bom_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', './010-bills-of-materials.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('company', 'Empresa'), ('other', 'Outra empresa');
+    INSERT INTO erp_product (company_id, sku, name, unit)
+    SELECT 'company', sku, sku, 'UN' FROM unnest(ARRAY['A','B','C','D','E','F','G']) AS sku;
+    INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('other','EXTERNAL','Externo','UN');`);
+  const planner = { companyId: 'company', branchId: 'sp', id: 'planner', role: 'manufacturing_planner' };
+  const manager = { ...planner, id: 'manager', role: 'manufacturing_manager' };
+  const external = { ...manager, companyId: 'other' };
+  const draft = (sku, components) => transaction(db, client =>
+    createBillOfMaterials(client, planner, { sku, components: components.map(component => ({ sku: component, quantity: 2 })) }));
+  const decide = (id, action = 'activate', actor = manager) => transaction(db, client =>
+    actOnBillOfMaterials(client, actor, id, action, { reason: 'Revisão técnica concluída' }));
+
+  await assert.rejects(draft('A', ['EXTERNAL']), { code: 'BOM_PRODUCT_UNAVAILABLE' });
+  await assert.rejects(draft('A', ['A']), { code: 'BOM_CYCLE' });
+  await assert.rejects(draft('A', ['B', 'B']), { code: 'INVALID_BOM_COMPONENTS' });
+  const first = await draft('A', ['B']);
+  assert.equal(first.revision, 1);
+  assert.equal(first.status, 'DRAFT');
+  await assert.rejects(decide(first.id, 'activate', { ...manager, id: planner.id }), { code: 'BOM_SEGREGATION' });
+  await assert.rejects(decide(first.id, 'activate', external), { code: 'BOM_NOT_FOUND' });
+  assert.deepEqual(await listBillsOfMaterials(db, external), []);
+  await decide(first.id);
+  await decide((await draft('B', ['C'])).id);
+  await assert.rejects(decide((await draft('C', ['A'])).id), { code: 'BOM_CYCLE' });
+
+  const earlierDraft = await draft('A', ['C']);
+  const latestDraft = await draft('A', ['D']);
+  const active = await decide(latestDraft.id);
+  assert.equal(active.revision, 3);
+  assert.deepEqual(active.components, [{ sku: 'D', quantity: 2 }]);
+  const historical = await listBillsOfMaterials(db, planner, { sku: 'A' });
+  assert.deepEqual(historical.map(record => record.status), ['ACTIVE', 'DRAFT', 'RETIRED']);
+  assert.deepEqual(historical[2].components, first.components);
+  await assert.rejects(decide(earlierDraft.id), { code: 'BOM_REVISION_SUPERSEDED' });
+  await decide(active.id, 'retire');
+  assert.equal((await listActiveBillsOfMaterials(db, manager)).some(record => record.sku === 'A'), false);
+
+  const [e, f] = await Promise.all([draft('E', ['F']), draft('F', ['E'])]);
+  const outcomes = await Promise.allSettled([decide(e.id), decide(f.id)]);
+  assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1);
+  assert.equal(outcomes.find(outcome => outcome.status === 'rejected').reason.code, 'BOM_CYCLE');
+  const g = await draft('G', ['C']);
+  await db.query(`UPDATE erp_product SET active = false WHERE company_id = 'company' AND sku = 'C'`);
+  await assert.rejects(decide(g.id), { code: 'BOM_PRODUCT_UNAVAILABLE' });
+});

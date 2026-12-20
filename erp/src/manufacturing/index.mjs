@@ -1,0 +1,151 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const readers = ['warehouse', 'controller', 'manufacturing_planner', 'manufacturing_manager'];
+const oldRevisionOrder = 'bill.sku, bill.revision DESC';
+const withComponents = `SELECT bill.*,
+  ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
+    FROM erp_bill_of_materials_component part
+    WHERE part.company_id = bill.company_id AND part.bill_id = bill.id ORDER BY part.sku COLLATE "C") AS components
+  FROM erp_bill_of_materials bill`;
+
+function authorize(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de manufatura.', 'MANUFACTURING_ACCESS_DENIED');
+}
+
+function parseSku(value) {
+  if (typeof value !== 'string' || !skuPattern.test(value)) fail(400, 'Informe um SKU de produto válido.', 'INVALID_BOM_SKU');
+  return value;
+}
+
+function expose(row) {
+  return {
+    id: row.id, sku: row.sku, revision: row.revision, status: row.status, components: row.components,
+    createdBy: row.created_by, createdAt: row.created_at, activatedBy: row.activated_by,
+    activatedAt: row.activated_at, retiredBy: row.retired_by, retiredAt: row.retired_at,
+    activationReason: row.activation_reason, retirementReason: row.retirement_reason,
+  };
+}
+
+function parseComponents(components) {
+  if (!Array.isArray(components) || components.length < 1 || components.length > 100) {
+    fail(400, 'Informe de 1 a 100 componentes.', 'INVALID_BOM_COMPONENTS');
+  }
+  const seen = new Set();
+  return components.map(part => {
+    const sku = parseSku(part?.sku);
+    if (!Number.isSafeInteger(part.quantity) || part.quantity < 1 || seen.has(sku)) {
+      fail(400, 'Informe quantidade inteira positiva sem repetir SKU.', 'INVALID_BOM_COMPONENTS');
+    }
+    seen.add(sku);
+    return { sku, quantity: part.quantity };
+  });
+}
+
+async function lockCompany(client, actor) {
+  await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', [`bill-of-materials:${actor.companyId}`]);
+}
+
+async function verifyActiveProducts(client, actor, skus) {
+  const result = await client.query(
+    'SELECT sku FROM erp_product WHERE company_id = $1 AND sku = ANY($2::text[]) AND active ORDER BY sku FOR SHARE',
+    [actor.companyId, skus],
+  );
+  if (result.rowCount !== skus.length) fail(409, 'Todos os produtos devem estar ativos no cadastro da empresa.', 'BOM_PRODUCT_UNAVAILABLE');
+}
+
+async function verifyAcyclic(client, actor, bill, components) {
+  const { rowCount } = await client.query(
+    `WITH RECURSIVE reachable(sku) AS (
+       SELECT unnest($3::text[])
+       UNION
+       SELECT part.sku FROM reachable
+       JOIN erp_bill_of_materials parent ON parent.sku = reachable.sku AND parent.company_id = $1 AND parent.status = 'ACTIVE'
+       JOIN erp_bill_of_materials_component part ON part.company_id = parent.company_id AND part.bill_id = parent.id
+     )
+     SELECT sku FROM reachable WHERE sku = $2 LIMIT 1`, [actor.companyId, bill.sku, components.map(part => part.sku)],
+  );
+  if (rowCount) fail(409, 'A estrutura formaria uma dependência circular entre produtos.', 'BOM_CYCLE');
+}
+
+export async function listBillsOfMaterials(db, actor, { sku } = {}) {
+  authorize(actor, readers);
+  if (sku !== undefined) parseSku(sku);
+  const { rows } = await db.query(
+    `${withComponents} WHERE bill.company_id = $1 AND ($2::text IS NULL OR bill.sku = $2)
+     ORDER BY ${oldRevisionOrder} LIMIT 100`, [actor.companyId, sku ?? null],
+  );
+  return rows.map(expose);
+}
+
+export async function listActiveBillsOfMaterials(db, actor) {
+  authorize(actor, readers);
+  const { rows } = await db.query(
+    `${withComponents} WHERE bill.company_id = $1 AND bill.status = 'ACTIVE' ORDER BY bill.sku`, [actor.companyId],
+  );
+  return rows.map(expose);
+}
+
+export async function createBillOfMaterials(client, actor, { sku, components: rawComponents }) {
+  authorize(actor, ['manufacturing_planner']);
+  parseSku(sku);
+  const components = parseComponents(rawComponents);
+  if (components.some(part => part.sku === sku)) fail(409, 'O produto não pode ser componente de si mesmo.', 'BOM_CYCLE');
+  await lockCompany(client, actor);
+  await verifyActiveProducts(client, actor, [sku, ...components.map(part => part.sku)]);
+  const { rows: [bill] } = await client.query(
+    `INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
+     SELECT $1, $2, $3, coalesce(max(revision), 0) + 1, 'DRAFT', $4
+     FROM erp_bill_of_materials WHERE company_id = $2 AND sku = $3 RETURNING *`,
+    [randomUUID(), actor.companyId, sku, actor.id],
+  );
+  await client.query(
+    `INSERT INTO erp_bill_of_materials_component (company_id, bill_id, sku, quantity)
+     SELECT $1, $2, sku, qty FROM unnest($3::text[], $4::bigint[]) AS input(sku, qty)`,
+    [actor.companyId, bill.id, components.map(part => part.sku), components.map(part => part.quantity)],
+  );
+  components.sort((left, right) => left.sku < right.sku ? -1 : 1);
+  return expose({ ...bill, components });
+}
+
+export async function actOnBillOfMaterials(client, actor, id, action, { reason }) {
+  authorize(actor, ['manufacturing_manager']);
+  if (typeof id !== 'string' || !idPattern.test(id)) fail(404, 'Estrutura não encontrada.', 'BOM_NOT_FOUND');
+  if (!['activate', 'retire'].includes(action) || typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400) {
+    fail(400, 'Informe uma ação válida e uma justificativa de até 400 caracteres.', 'INVALID_BOM_ACTION');
+  }
+  await lockCompany(client, actor);
+  const scope = [actor.companyId, id];
+  const { rows: [bill] } = await client.query(`${withComponents} WHERE bill.company_id = $1 AND bill.id = $2 FOR UPDATE`, scope);
+  if (!bill) fail(404, 'Estrutura não encontrada.', 'BOM_NOT_FOUND');
+  if (action === 'retire') {
+    if (bill.status !== 'ACTIVE') fail(409, 'Somente a revisão ativa pode ser desativada.', 'BOM_INVALID_STATE');
+    const { rows: [retired] } = await client.query(
+      `UPDATE erp_bill_of_materials SET status = 'RETIRED', retired_by = $3, retired_at = clock_timestamp(), retirement_reason = $4
+       WHERE company_id = $1 AND id = $2 RETURNING *`, [...scope, actor.id, reason.trim()],
+    );
+    return expose({ ...retired, components: bill.components });
+  }
+
+  if (bill.status !== 'DRAFT') fail(409, 'Somente um rascunho pode ser ativado.', 'BOM_INVALID_STATE');
+  if (bill.created_by === actor.id) fail(403, 'O autor da revisão não pode ativá-la.', 'BOM_SEGREGATION');
+  const laterActivation = await client.query(
+    `SELECT id FROM erp_bill_of_materials WHERE company_id = $1 AND sku = $2
+     AND revision > $3 AND activated_at IS NOT NULL LIMIT 1`, [actor.companyId, bill.sku, bill.revision],
+  );
+  if (laterActivation.rowCount) fail(409, 'Uma revisão posterior já foi ativada. Crie uma nova revisão.', 'BOM_REVISION_SUPERSEDED');
+  await verifyActiveProducts(client, actor, [bill.sku, ...bill.components.map(part => part.sku)]);
+  await verifyAcyclic(client, actor, bill, bill.components);
+  await client.query(
+    `UPDATE erp_bill_of_materials SET status = 'RETIRED', retired_by = $3, retired_at = clock_timestamp(), retirement_reason = $4
+     WHERE company_id = $1 AND sku = $2 AND status = 'ACTIVE'`,
+    [actor.companyId, bill.sku, actor.id, `Substituída pela revisão ${bill.revision}.`],
+  );
+  const { rows: [activated] } = await client.query(
+    `UPDATE erp_bill_of_materials SET status = 'ACTIVE', activated_by = $3, activated_at = clock_timestamp(), activation_reason = $4
+     WHERE company_id = $1 AND id = $2 RETURNING *`, [...scope, actor.id, reason.trim()],
+  );
+  return expose({ ...activated, components: bill.components });
+}

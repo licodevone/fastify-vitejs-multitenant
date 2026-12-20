@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { applySalesAction } from '../sales/index.mjs';
 import { fail } from './errors.mjs';
@@ -76,6 +77,7 @@ export function createSalesStore(pool) {
         if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
         const input = action === 'allocate' ? await allocationInput(client, actor, payload) : payload;
         const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
+        await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
         await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
           previousEntries: previous?.journal, entries: order.journal });
         const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);

@@ -2,18 +2,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, listLedger, listPeriods } from './accounting/index.mjs';
+import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { reconcileLedger } from './accounting/reconcile.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
+import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
 import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
+import { planMaterialRequirements } from './planning/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
-import { createPurchaseStore, idempotentMutation } from './platform/store.mjs';
+import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
 import { createSalesStore } from './platform/sales-store.mjs';
 import { getCashForecast } from './treasury/index.mjs';
@@ -235,6 +238,77 @@ export function buildApp({ pool, logger = false }) {
 
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/accounting/accounts/:code/history', async request => {
+    const actor = requireActor(request);
+    const { beforeVersion } = request.query;
+    const limit = beforeVersion === undefined ? null : /^[1-9]\d*$/.test(beforeVersion) ? Number(beforeVersion) : NaN;
+    return listAccountHistory(pool, actor, request.params.code, { beforeVersion: limit });
+  });
+  app.post('/api/accounting/accounts', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const account = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'chart', action: 'create', payload },
+      client => createAccount(client, actor, payload));
+    return reply.code(201).send({ account });
+  });
+  app.post('/api/accounting/accounts/:code/revisions', async request => {
+    const actor = requireActor(request);
+    const { code } = request.params;
+    const payload = bodyObject(request);
+    const account = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'chart', action: 'revise', code, payload },
+      client => reviseAccount(client, actor, code, payload));
+    return { account };
+  });
+
+  app.get('/api/manufacturing/boms', async request => ({
+    bills: await listBillsOfMaterials(pool, requireActor(request), { sku: request.query.sku }),
+  }));
+  app.post('/api/manufacturing/boms', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const bill = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'manufacturing', action: 'draft', payload },
+      client => createBillOfMaterials(client, actor, payload));
+    return reply.code(201).send({ bill });
+  });
+  app.post('/api/manufacturing/boms/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason } = bodyObject(request);
+    const bill = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'manufacturing', id, action, reason },
+      client => actOnBillOfMaterials(client, actor, id, action, { reason }));
+    return { bill };
+  });
+  app.post('/api/planning/materials', async request => {
+    const actor = requireActor(request);
+    if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor.role)) {
+      fail(403, 'Perfil sem permissão para calcular necessidades de materiais.', 'PLANNING_ACCESS_DENIED');
+    }
+    const { asOf, demands, policies, scheduledReceipts } = bodyObject(request);
+    const combined = [demands, policies, scheduledReceipts].flatMap(group => Array.isArray(group) ? group : []);
+    if (combined.length > 1000) fail(400, 'O cenário aceita até 1.000 linhas de entrada.', 'PLANNING_INPUT_LIMIT');
+    const requested = [...new Set(combined.filter(row => typeof row?.sku === 'string').map(row => row.sku.trim()))];
+    return transaction(pool, async client => {
+      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+      const active = new Map((await listActiveBillsOfMaterials(client, actor)).map(bill => [bill.sku, bill]));
+      const relevant = new Set(requested);
+      const boms = [];
+      // Iteration also covers components inserted into the set during the walk.
+      for (const sku of relevant) {
+        const bill = active.get(sku);
+        if (!bill) continue;
+        boms.push({ sku, components: bill.components, outputQuantity: 1 });
+        for (const component of bill.components) relevant.add(component.sku);
+      }
+      const registered = await client.query('SELECT sku FROM erp_product WHERE company_id = $1 AND active AND sku = ANY($2::text[])',
+        [actor.companyId, [...relevant]]);
+      if (registered.rowCount !== relevant.size) {
+        fail(400, 'A demanda e os componentes vinculados devem estar ativos no cadastro da empresa.', 'PLANNING_PRODUCT_UNAVAILABLE');
+      }
+      const stock = (await listStock(client, actor)).filter(position => relevant.has(position.sku));
+      return { plan: planMaterialRequirements({ asOf, demands, stock, boms, policies, scheduledReceipts }) };
+    });
+  });
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
     const actor = requireActor(request);

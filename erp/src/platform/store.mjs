@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { applyPurchaseAction } from '../procurement/index.mjs';
+import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { findActiveSupplier } from '../master-data/index.mjs';
 import { fail } from './errors.mjs';
@@ -28,6 +29,7 @@ export async function migrate(pool) {
     '001-initial.sql', '002-stock-and-sales.sql', '003-sales-references.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../fiscal/006-incoming-nfe.sql',
     '../inventory/007-inventory-counts.sql', '../master-data/008-partner-tax-country.sql',
+    '../accounting/009-chart-of-accounts.sql', '../manufacturing/010-bills-of-materials.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -147,6 +149,7 @@ export function createPurchaseStore(pool) {
           }
         }
         const purchase = await applyPurchaseAction(previous, action, input, actor);
+        await validatePostingAccounts(client, actor, purchase.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
         await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,
           previousEntries: previous?.journal, entries: purchase.journal });
         if (action === 'receive' || action === 'reverse') {

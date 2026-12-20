@@ -1,6 +1,6 @@
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
-  view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null };
+  view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null, bills: [] };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
@@ -14,6 +14,7 @@ const roleLabels = {
   controller: "Controladoria",
   accounting_manager: "Gerência contábil", master_data: "Cadastros mestres",
   sales: "Vendas", sales_manager: "Gestão de vendas", billing: "Faturamento",
+  manufacturing_planner: "Planejamento de produção", manufacturing_manager: "Gestão da produção",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -35,6 +36,7 @@ const views = {
   contabilidade: ["Contabilidade", "Consulte lançamentos e acompanhe o fechamento mensal."],
   tesouraria: ["Tesouraria", "Consulte contas a pagar e a receber por vencimento."],
   cadastros: ["Cadastros", "Gerencie os parceiros e produtos da empresa."],
+  manufatura: ["Manufatura", "Revise estruturas de produto e calcule necessidades de materiais."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -93,6 +95,7 @@ function applySession(session) {
   select("nav-contabilidade").hidden = !canReadAccounting();
   select("nav-tesouraria").hidden = !canReadTreasury();
   select("nav-cadastros").hidden = !canManageCatalog();
+  select("nav-manufatura").hidden = !canReadManufacturing();
   updateCreate();
 }
 
@@ -105,7 +108,7 @@ function updateCreate() {
 
 async function loadView() {
   const hash = location.hash.slice(1);
-  const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog };
+  const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog, manufatura: canReadManufacturing };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -137,6 +140,10 @@ async function loadView() {
     await loadTreasury(version, state.treasury?.asOf);
   } else if (view === "cadastros") {
     await loadCatalog(version);
+  } else if (view === "manufatura") {
+    const { bills } = await api("/api/manufacturing/boms");
+    if (version !== state.selectionVersion) return;
+    state.bills = bills;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -166,6 +173,10 @@ function renderAlternate() {
     renderCatalog(container);
     return;
   }
+  if (state.view === "manufatura") {
+    renderManufacturing(container);
+    return;
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -189,6 +200,67 @@ function renderAlternate() {
 
 function canReadAccounting() {
   return ["controller", "accounting_manager"].includes(state.actor?.role);
+}
+
+function canReadManufacturing() {
+  return ["manufacturing_planner", "manufacturing_manager", "warehouse", "controller"].includes(state.actor?.role);
+}
+
+function canPlanMaterials() {
+  return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
+}
+
+function renderManufacturing(container) {
+  const heading = element("div", undefined, "panel-head");
+  const title = element("h2", "Estruturas de produto");
+  title.id = "alternate-title";
+  heading.append(title);
+  if (state.actor.role === "manufacturing_planner") heading.append(button("Criar revisão", () => openManufacturingCommand("draft")));
+  const labels = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
+  const rows = state.bills.map(bill => {
+    let control = "—";
+    if (state.actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(bill.status)) {
+      const action = bill.status === "DRAFT" ? "activate" : "retire";
+      control = button(action === "activate" ? "Ativar revisão" : "Retirar revisão", () => openManufacturingCommand(action, bill));
+    }
+    return [bill.sku, bill.revision, labels[bill.status], bill.components.map(line => `${line.sku} × ${line.quantity}`).join(" · "), control];
+  });
+  container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
+    : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
+  if (canPlanMaterials()) container.append(renderMaterialsPlanning());
+}
+
+function renderMaterialsPlanning() {
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const submit = element("button", "Calcular necessidades", "secondary");
+  submit.type = "submit";
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  form.append(field("sku", "SKU da demanda"), field("quantity", "Quantidade", { type: "number", min: 1 }),
+    field("asOf", "Data de referência", { type: "date", value: today }), field("dueDate", "Data necessária", { type: "date" }), submit);
+  section.append(element("h3", "Planejamento de materiais"),
+    element("p", "Informe demanda ainda sem reserva. O cenário considera o saldo disponível da filial e as estruturas ativas."), form, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    submit.disabled = true;
+    result.textContent = "Calculando…";
+    try {
+      const { plan } = await api("/api/planning/materials", { asOf: fields.get("asOf"), demands: [{
+        sku: fields.get("sku").trim(), quantity: Number(fields.get("quantity")), dueDate: fields.get("dueDate"),
+      }] });
+      result.replaceChildren(plan.suggestions.length ? makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Prazo"],
+        plan.suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity,
+          row.dueDate, row.releaseDate, row.late ? "Em atraso" : "No prazo"])) : element("p", "A demanda informada está coberta pelo cenário."));
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return section;
 }
 
 function canReadInventoryCounts() {
@@ -243,11 +315,12 @@ function currentAccountingMonth() {
 async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
   const query = `?period=${encodeURIComponent(month)}`;
-  const [ledger, { periods }, reconciliation] = await Promise.all([
+  const [ledger, { periods }, reconciliation, chart] = await Promise.all([
     api(`/api/accounting/ledger${query}`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
+    api("/api/accounting/accounts"),
   ]);
   if (version !== state.selectionVersion) return;
-  state.accounting = { ...ledger, periods, month, reconciliation };
+  state.accounting = { ...ledger, periods, month, reconciliation, chart };
 }
 
 function accountingMoney(minor, code) {
@@ -321,7 +394,38 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, entrySection);
+  container.replaceChildren(header, check, balanceSection, entrySection, renderAccounts());
+}
+
+const accountTypes = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
+
+function renderAccounts() {
+  const section = element("section", undefined, "accounting-section");
+  const heading = element("div", undefined, "panel-head");
+  const manager = state.actor.role === "accounting_manager";
+  heading.append(element("h3", "Plano de contas da empresa"));
+  if (manager) heading.append(button("Cadastrar conta", () => openAccountCommand()));
+  const chart = state.accounting.chart;
+  section.append(heading, makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
+    row.code, manager ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
+    row.parentCode ?? "—", row.postable ? "Sim" : "Não", row.active ? "Ativa" : "Inativa",
+  ])));
+  if (chart.nextCursor) {
+    const next = button("Carregar mais contas", async () => {
+      next.disabled = true;
+      try {
+        const page = await api(`/api/accounting/accounts?cursor=${encodeURIComponent(chart.nextCursor)}`);
+        chart.accounts.push(...page.accounts);
+        chart.nextCursor = page.nextCursor;
+        if (state.view === "contabilidade") section.replaceWith(renderAccounts());
+      } catch (error) {
+        feedback(error.message, true);
+        next.disabled = false;
+      }
+    });
+    section.append(next);
+  }
+  return section;
 }
 
 const forecastBuckets = {
@@ -1164,6 +1268,52 @@ function openAccountingCommand(action, period) {
   select("command-dialog").showModal();
 }
 
+function openManufacturingCommand(action, bill = null) {
+  state.command = { manufacturingAction: action, bill };
+  const titles = { draft: "Criar revisão da estrutura", activate: "Ativar estrutura", retire: "Retirar estrutura" };
+  select("command-title").textContent = titles[action];
+  select("command-error").textContent = "";
+  const fields = [];
+  if (action === "draft") {
+    const group = element("div", undefined, "field");
+    const label = element("label", "Componentes, um por linha no formato SKU,quantidade");
+    const components = element("textarea");
+    components.id = "manufacturing-components";
+    components.name = "components";
+    components.required = true;
+    components.rows = 5;
+    label.htmlFor = components.id;
+    group.append(label, components);
+    fields.push(field("sku", "SKU do produto fabricado"), group);
+  } else {
+    fields.push(element("p", `${bill.sku} · revisão ${bill.revision}`), field("reason", "Justificativa", { maxLength: 400 }));
+  }
+  select("command-fields").replaceChildren(...fields);
+  select("command-dialog").showModal();
+}
+
+function openAccountCommand(account = null) {
+  state.command = { chartAccount: true, account };
+  select("command-title").textContent = account ? `Revisar conta ${account.code}` : "Cadastrar conta contábil";
+  select("command-error").textContent = "";
+  const fields = [field("name", "Nome da conta", { value: account?.name, maxLength: 120 })];
+  if (!account) fields.unshift(field("code", "Código"), field("type", "Tipo", { choices: Object.entries(accountTypes) }));
+  fields.push(field("parentCode", "Código da conta superior", { value: account?.parentCode ?? "", optional: true }));
+  if (!account?.system) {
+    const postable = field("postable", "Aceita lançamentos", { choices: [["true", "Sim"], ["false", "Não"]] });
+    postable.querySelector("select").value = String(account?.postable ?? true);
+    fields.push(postable);
+    if (account) {
+      const active = field("active", "Situação", { choices: [["true", "Ativa"], ["false", "Inativa"]] });
+      active.querySelector("select").value = String(account.active);
+      fields.push(active);
+    }
+  }
+  fields.push(field("reason", "Justificativa", { maxLength: 400 }));
+  select("command-fields").replaceChildren(...fields);
+  select("command-dialog").showModal();
+}
+
 function openInventoryCommand(action, count = null) {
   state.command = { inventoryAction: action, count };
   select("command-title").textContent = countLabels[action];
@@ -1280,6 +1430,37 @@ async function submitCommand(event) {
     errorNode.textContent = "";
     if (command.catalogType) {
       await submitCatalogCommand(command);
+      return;
+    }
+    if (command.manufacturingAction || command.chartAccount) {
+      const form = new FormData(select("command-form"));
+      let path;
+      let payload = { reason: form.get("reason")?.trim() };
+      if (command.manufacturingAction) {
+        const { bill, manufacturingAction } = command;
+        path = "/api/manufacturing/boms";
+        if (bill) path += `/${encodeURIComponent(bill.id)}/actions/${manufacturingAction}`;
+        else {
+          const components = form.get("components").trim().split(/\r?\n/).filter(line => line.trim()).map(line => {
+            const parts = line.split(",").map(value => value.trim());
+            if (parts.length !== 2 || !/^[1-9]\d*$/.test(parts[1])) throw new Error("Informe cada componente como SKU,quantidade inteira positiva.");
+            return { sku: parts[0], quantity: Number(parts[1]) };
+          });
+          payload = { sku: form.get("sku").trim(), components };
+        }
+      } else {
+        const { account } = command;
+        path = "/api/accounting/accounts";
+        if (account) path += `/${encodeURIComponent(account.code)}/revisions`;
+        payload = { ...payload, name: form.get("name").trim(), parentCode: form.get("parentCode").trim() || null };
+        if (account) payload.version = account.version;
+        else Object.assign(payload, { code: form.get("code").trim(), type: form.get("type") });
+        for (const field of ["postable", "active"]) if (form.has(field)) payload[field] = form.get(field) === "true";
+      }
+      await api(path, payload, stableKey(command, payload));
+      select("command-dialog").close();
+      await loadView();
+      feedback("Operação registrada.");
       return;
     }
     if (command.action === "register-incoming-nfe") {

@@ -1,0 +1,168 @@
+import { fail } from '../platform/errors.mjs';
+
+const accountTypes = new Set(['ASSET', 'LIABILITY', 'EQUITY', 'REVENUE', 'EXPENSE']);
+const readableRoles = new Set(['controller', 'accounting_manager']);
+const codePattern = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+const accountColumns = 'code, name, type, parent_code AS "parentCode", postable, active, system, version';
+const pageSize = 100;
+
+function requireRead(actor) {
+  if (!readableRoles.has(actor.role)) fail(403, 'Perfil sem acesso ao plano de contas.', 'ACCOUNTING_ACCESS_DENIED');
+}
+
+async function lockCompany(client, actor) {
+  if (actor.role !== 'accounting_manager') {
+    fail(403, 'Somente a gestão contábil pode alterar o plano de contas.', 'ACCOUNTING_ACCESS_DENIED');
+  }
+  const company = await client.query('SELECT id FROM erp_company WHERE id = $1 FOR NO KEY UPDATE', [actor.companyId]);
+  if (!company.rowCount) fail(404, 'Empresa não encontrada.', 'COMPANY_NOT_FOUND');
+}
+
+function parseCode(value) {
+  if (typeof value !== 'string' || !codePattern.test(value.trim())) {
+    fail(400, 'Use até 40 caracteres no código da conta, com letras maiúsculas, números, ponto, hífen ou sublinhado.', 'INVALID_ACCOUNT_CODE');
+  }
+  return value.trim();
+}
+
+function parseText(value, field, max) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max) fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_ACCOUNT');
+  return normalized;
+}
+
+function flag(value) {
+  if (typeof value !== 'boolean') fail(400, 'Informe valores booleanos para os indicadores da conta.', 'INVALID_ACCOUNT');
+  return value;
+}
+
+async function checkParent(client, companyId, account) {
+  if (account.parentCode === null) return;
+  const { rows: [parent] } = await client.query(
+    'SELECT type, postable, active FROM erp_chart_account WHERE company_id = $1 AND code = $2', [companyId, account.parentCode],
+  );
+  if (!parent || parent.type !== account.type || parent.postable || (account.active && !parent.active)) {
+    fail(409, 'A conta superior deve ser sintética e do mesmo tipo. Uma conta ativa exige uma conta superior ativa.', 'INVALID_ACCOUNT_PARENT');
+  }
+  const loop = await client.query(
+    `WITH RECURSIVE ancestors(code, parent_code) AS (
+       SELECT code, parent_code FROM erp_chart_account WHERE company_id = $1 AND code = $2
+       UNION
+       SELECT entry.code, entry.parent_code FROM erp_chart_account entry
+       JOIN ancestors ON entry.code = ancestors.parent_code WHERE entry.company_id = $1
+     )
+     SELECT 1 FROM ancestors WHERE code = $3`, [companyId, account.parentCode, account.code],
+  );
+  if (loop.rowCount) fail(409, 'A hierarquia da conta não pode conter ciclos.', 'ACCOUNT_HIERARCHY_CYCLE');
+}
+
+async function recordRevision(client, actor, account, reason) {
+  await client.query(
+    `INSERT INTO erp_chart_account_revision (company_id, code, version, actor_id, reason, snapshot)
+     VALUES ($1, $2, $3, $4, $5, $6)`,
+    [actor.companyId, account.code, account.version, actor.id, reason, account],
+  );
+  return account;
+}
+
+export async function listAccounts(db, actor, { cursor = null } = {}) {
+  requireRead(actor);
+  if (cursor !== null) cursor = parseCode(cursor);
+  const { rows } = await db.query(
+    `SELECT ${accountColumns} FROM erp_chart_account
+     WHERE company_id = $1 AND ($2::text IS NULL OR code > $2)
+     ORDER BY code LIMIT $3`, [actor.companyId, cursor, pageSize + 1],
+  );
+  return { accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
+}
+
+export async function listAccountHistory(db, actor, code, { beforeVersion = null } = {}) {
+  requireRead(actor);
+  if (beforeVersion !== null && (!Number.isInteger(beforeVersion) || beforeVersion < 1 || beforeVersion > 2_147_483_647)) {
+    fail(400, 'Informe uma versão válida.', 'INVALID_ACCOUNT_VERSION');
+  }
+  const { rows } = await db.query(
+    `SELECT version, actor_id AS "actorId", reason, snapshot, occurred_at AS "occurredAt"
+     FROM erp_chart_account_revision WHERE company_id = $1 AND code = $2 AND ($3::integer IS NULL OR version < $3)
+     ORDER BY version DESC LIMIT $4`, [actor.companyId, parseCode(code), beforeVersion, pageSize + 1],
+  );
+  if (!rows.length && beforeVersion === null) fail(404, 'Conta não encontrada.', 'ACCOUNT_NOT_FOUND');
+  return { history: rows.slice(0, pageSize), nextVersion: rows.length > pageSize ? rows[pageSize - 1].version : null };
+}
+
+export async function createAccount(client, actor, input) {
+  await lockCompany(client, actor);
+  const code = parseCode(input.code);
+  const name = parseText(input.name, 'o nome da conta', 120);
+  const reason = parseText(input.reason, 'a justificativa', 400);
+  const { type } = input;
+  if (!accountTypes.has(type)) fail(400, 'Informe um tipo de conta válido.', 'INVALID_ACCOUNT_TYPE');
+  const parentCode = input.parentCode == null ? null : parseCode(input.parentCode);
+  const postable = flag(input.postable);
+  if (parentCode === code) fail(409, 'A hierarquia da conta não pode conter ciclos.', 'ACCOUNT_HIERARCHY_CYCLE');
+  await checkParent(client, actor.companyId, { code, parentCode, type, active: true });
+  const { rows: [account] } = await client.query(
+    `INSERT INTO erp_chart_account (company_id, code, name, type, parent_code, postable)
+     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING ${accountColumns}`,
+    [actor.companyId, code, name, type, parentCode, postable],
+  );
+  if (!account) fail(409, 'A empresa já possui uma conta com esse código.', 'DUPLICATE_ACCOUNT');
+  return recordRevision(client, actor, account, reason);
+}
+
+export async function reviseAccount(client, actor, code, input) {
+  await lockCompany(client, actor);
+  code = parseCode(code);
+  if (Object.hasOwn(input, 'code') || Object.hasOwn(input, 'type')) {
+    fail(400, 'Código e tipo são definidos na criação da conta.', 'IMMUTABLE_ACCOUNT_FIELDS');
+  }
+  const reason = parseText(input.reason, 'a justificativa', 400);
+  const { rows: [previous] } = await client.query(
+    `SELECT ${accountColumns} FROM erp_chart_account WHERE company_id = $1 AND code = $2`, [actor.companyId, code],
+  );
+  if (!previous) fail(404, 'Conta não encontrada.', 'ACCOUNT_NOT_FOUND');
+  if (input.version !== previous.version) fail(409, 'A conta foi alterada. Consulte a versão atual.', 'STALE_ACCOUNT_VERSION');
+  const account = { ...previous,
+    name: Object.hasOwn(input, 'name') ? parseText(input.name, 'o nome da conta', 120) : previous.name,
+    parentCode: Object.hasOwn(input, 'parentCode') ? (input.parentCode === null ? null : parseCode(input.parentCode)) : previous.parentCode,
+    active: Object.hasOwn(input, 'active') ? flag(input.active) : previous.active,
+    postable: Object.hasOwn(input, 'postable') ? flag(input.postable) : previous.postable,
+  };
+  if (account.system && (!account.active || !account.postable)) {
+    fail(409, 'A conta de integração precisa receber lançamentos automáticos.', 'SYSTEM_ACCOUNT_REQUIRED');
+  }
+  await checkParent(client, actor.companyId, account);
+  const children = await client.query(
+    `SELECT 1 FROM erp_chart_account WHERE company_id = $1 AND parent_code = $2
+       AND ($3::boolean OR (NOT $4::boolean AND active)) LIMIT 1`,
+    [actor.companyId, code, account.postable, account.active],
+  );
+  if (children.rowCount) {
+    fail(409, 'Revise as contas subordinadas antes de alterar a disponibilidade ou o tipo de uso.', 'ACCOUNT_HAS_CHILDREN');
+  }
+  const { rows: [revised] } = await client.query(
+    `UPDATE erp_chart_account SET name = $3, parent_code = $4, active = $5, postable = $6, version = version + 1
+     WHERE company_id = $1 AND code = $2 RETURNING ${accountColumns}`,
+    [actor.companyId, code, account.name, account.parentCode, account.active, account.postable],
+  );
+  return recordRevision(client, actor, revised, reason);
+}
+
+// Call within the posting transaction, before inserting ledger lines.
+export async function validatePostingAccounts(client, actor, lines) {
+  const codes = [...new Set(lines.map(line => {
+    const code = parseCode(line.account);
+    if (code !== line.account) fail(409, 'O lançamento contém código de conta fora do padrão.', 'UNAVAILABLE_POSTING_ACCOUNT');
+    return code;
+  }))];
+  if (codes.length === 0) return;
+  const { rows } = await client.query(
+    `SELECT code, active, postable FROM erp_chart_account WHERE company_id = $1 AND code = ANY($2::text[])
+     ORDER BY code FOR SHARE`, [actor.companyId, codes],
+  );
+  const allowed = new Set(rows.filter(row => row.active && row.postable).map(row => row.code));
+  const blocked = codes.filter(code => !allowed.has(code));
+  if (blocked.length) {
+    fail(409, `Contas indisponíveis para lançamento: ${blocked.join(', ')}.`, 'UNAVAILABLE_POSTING_ACCOUNT');
+  }
+}

@@ -296,4 +296,40 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { rows: [currentPeriod] } = await pool.query('SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2',
     ['horizonte', `${date}-01`]);
   assert.equal(currentPeriod.status, 'OPEN');
+
+  const accountsUrl = '/api/accounting/accounts';
+  const chart = await app.inject({ url: accountsUrl, headers: { cookie: controller } });
+  assert.equal(chart.statusCode, 200, chart.payload);
+  assert.ok(chart.json().accounts.some(account => account.code === 'INVENTORY' && account.postable));
+  const accountDraft = { code: '1.5', name: 'Ativos de teste', type: 'ASSET', postable: false, reason: 'Plano corporativo' };
+  const newAccount = await post(accountingManager, accountsUrl, accountDraft);
+  assert.equal(newAccount.statusCode, 201, newAccount.payload);
+  const accountCode = newAccount.json().account.code;
+  const revisedAccount = await post(accountingManager, `${accountsUrl}/${accountCode}/revisions`,
+    { version: 1, name: 'Ativo operacional', reason: 'Padronização do grupo' });
+  assert.equal(revisedAccount.statusCode, 200, revisedAccount.payload);
+  const history = await app.inject({ url: `${accountsUrl}/${accountCode}/history?beforeVersion=2`, headers: { cookie: controller } });
+  assert.equal(history.statusCode, 200, history.payload);
+  assert.deepEqual(history.json().history.map(row => row.version), [1]);
+
+  const [planner, productionManager] = await Promise.all(['horizonte-sp-manufacturing_planner', 'horizonte-sp-manufacturing_manager'].map(login));
+  for (const [sku, name] of [['CAIXA', 'Caixa'], ['KIT', 'Kit de teste']]) {
+    const res = await post(masterData, '/api/catalog/products', { sku, name, unit: 'UN' });
+    assert.equal(res.statusCode, 201, res.payload);
+  }
+  const billUrl = '/api/manufacturing/boms';
+  const newBill = await post(planner, billUrl, { sku: 'KIT', components: [{ sku: 'CAIXA', quantity: 1 }] });
+  assert.equal(newBill.statusCode, 201, newBill.payload);
+  const materialStructure = newBill.json().bill;
+  const activated = await post(productionManager, `${billUrl}/${materialStructure.id}/actions/activate`, { reason: 'Estrutura validada' });
+  assert.equal(activated.statusCode, 200, activated.payload);
+  assert.equal(activated.json().bill.status, 'ACTIVE');
+  const materialPlan = await post(planner, '/api/planning/materials', { asOf: '2026-12-20', demands: [
+    { sku: 'KIT', quantity: 120, dueDate: '2026-12-25' },
+  ] });
+  assert.equal(materialPlan.statusCode, 200, materialPlan.payload);
+  const { suggestions } = materialPlan.json().plan;
+  assert.equal(suggestions.find(row => row.sku === 'KIT').quantity, 120);
+  assert.equal(suggestions.find(row => row.sku === 'CAIXA').quantity, 17);
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
 });
