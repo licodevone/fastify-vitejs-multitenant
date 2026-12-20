@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('registro exige etapas independentes e conserva somente referências opacas e datas declaradas', { skip: !url }, async t => {
+  const schema = `erp_privacy_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './027-privacy-requests.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
+      ('external','main','Externa','BR-SP');`);
+  const intake = { id: 'intake', role: 'privacy_intake', companyId: 'co', branchId: 'main' };
+  const officer = { ...intake, id: 'officer', role: 'privacy_officer' };
+  const decide = { ...intake, id: 'decide', role: 'privacy_decider' };
+  const closer = { ...intake, id: 'closer', role: 'privacy_closer' };
+  const other = { ...intake, branchId: 'other' };
+  const external = { ...intake, companyId: 'external' };
+  const input = { externalReference: randomUUID(), requestType: 'ERASURE', receivedDate: '2027-02-01' };
+  const create = (actor, payload = input) => transaction(db, client => createPrivacyRequest(client, actor, payload));
+  await assert.rejects(create(officer), { code: 'PRIVACY_ACCESS_DENIED' });
+  await assert.rejects(create(intake, { ...input, externalReference: 'email@example.invalid' }), { code: 'INVALID_PRIVACY_REFERENCE' });
+  await assert.rejects(create(intake, { ...input, targetDate: '2027-01-31' }), { code: 'PRIVACY_DATE_ORDER' });
+  await assert.rejects(create(intake, { ...input, receivedDate: '2027-02-30' }), { code: 'INVALID_PRIVACY_DATE' });
+  const received = await create(intake, { ...input, contact: 'email@example.invalid' });
+  assert.equal(received.status, 'RECEIVED');
+  assert.equal(received.targetDate, null);
+  assert.doesNotMatch(JSON.stringify(received), /email@example.invalid/);
+  await assert.rejects(create(other), { code: 'PRIVACY_REFERENCE_DUPLICATE' });
+  assert.equal((await create(external)).externalReference, input.externalReference);
+  assert.deepEqual(await listPrivacyRequests(db, other), []);
+  await assert.rejects(getPrivacyRequest(db, other, received.id), { code: 'PRIVACY_REQUEST_NOT_FOUND' });
+
+  const act = (actor, action, payload, id = received.id) => transaction(db, client =>
+    actOnPrivacyRequest(client, actor, id, action, { effectiveDate: '2027-02-03', evidenceReference: randomUUID(), ...payload }));
+  await assert.rejects(act(decide, 'decide', { decision: 'APPROVED' }), { code: 'PRIVACY_STATE_CONFLICT' });
+  await assert.rejects(act({ ...officer, id: intake.id }, 'verify', { verificationOutcome: 'VERIFIED' }), { code: 'PRIVACY_SEGREGATION_REQUIRED' });
+  await assert.rejects(act(officer, 'verify', { verificationOutcome: 'VERIFIED', effectiveDate: '2027-01-31' }), { code: 'PRIVACY_DATE_ORDER' });
+  const race = await Promise.allSettled([1, 2].map(() => act(officer, 'verify', { verificationOutcome: 'VERIFICATION_FAILED' })));
+  assert.equal(race.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(race.find(result => result.status === 'rejected').reason.code, 'PRIVACY_STATE_CONFLICT');
+  await assert.rejects(act(decide, 'decide', { decision: 'APPROVED' }), { code: 'PRIVACY_VERIFICATION_REQUIRED' });
+  assert.equal((await act(decide, 'decide', { decision: 'DENIED' })).status, 'DECIDED');
+  await assert.rejects(act({ ...closer, id: decide.id }, 'close'), { code: 'PRIVACY_SEGREGATION_REQUIRED' });
+  await assert.rejects(act(closer, 'close', { effectiveDate: '2027-02-02' }), { code: 'PRIVACY_DATE_ORDER' });
+  const closed = await act(closer, 'close', { effectiveDate: '2027-02-05' });
+  assert.deepEqual(closed.history.map(item => [item.action, item.effectiveDate]), [
+    ['create', '2027-02-01'], ['verify', '2027-02-03'], ['decide', '2027-02-03'], ['close', '2027-02-05'],
+  ]);
+  assert.equal(closed.status, 'CLOSED');
+  assert.equal(closed.decision, 'DENIED');
+  assert.equal(closed.verificationOutcome, 'VERIFICATION_FAILED');
+  assert.equal(closed.closureDate, '2027-02-05');
+  assert.equal(new Set(closed.history.map(item => item.actorId)).size, 4);
+
+  const verified = await create(intake, { ...input, externalReference: randomUUID(), requestType: 'ACCESS', targetDate: '2027-02-15' });
+  await act(officer, 'verify', { verificationOutcome: 'VERIFIED' }, verified.id);
+  await act(decide, 'decide', { decision: 'PARTIALLY_APPROVED' }, verified.id);
+  const finished = await act(closer, 'close', { effectiveDate: '2027-02-16' }, verified.id);
+  assert.equal(finished.targetDate, '2027-02-15');
+  assert.equal(finished.closureDate, '2027-02-16');
+  assert.equal(finished.status, 'CLOSED');
+});

@@ -1,0 +1,163 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { isValidBrazilianCnpj, normalizeBrazilianCnpj } from '../localization/brasil.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function authorize(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de preparação fiscal.', 'FISCAL_OUT_ACCESS_DENIED');
+}
+
+function allowFields(payload, names) {
+  if (Object.keys(payload).some(key => !names.includes(key))) {
+    fail(400, 'Use somente os campos previstos para a preparação fiscal de saída.', 'INVALID_FISCAL_OUT_FIELDS');
+  }
+}
+
+function label(value, limit, field) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > limit || value.includes('\0')) {
+    fail(400, `Informe ${field} com até ${limit} caracteres.`, 'INVALID_FISCAL_OUT_FIELD');
+  }
+  return value.trim();
+}
+
+function identifier(value, code) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro de origem ou preparação fiscal não encontrado.', code);
+  return value;
+}
+
+function expose(row) {
+  return {
+    id: row.id, saleId: row.sale_id, invoiceId: row.invoice_id, status: row.status, environment: row.environment,
+    verification: row.verification, customer: row.customer_snapshot, currency: row.currency,
+    invoiceTotalMinor: Number(row.invoice_total_minor), lines: row.line_snapshot,
+    createdBy: row.created_by, createdAt: row.created_at, reviewedBy: row.reviewed_by, reviewedAt: row.reviewed_at,
+    reviewReason: row.review_reason, cancelledBy: row.cancelled_by, cancelledAt: row.cancelled_at,
+    cancellationReason: row.cancellation_reason,
+  };
+}
+
+function positive(value) { return Number.isSafeInteger(value) && value > 0; }
+
+async function readOrigin(client, actor, saleId, invoiceId) {
+  const { rows: [origin] } = await client.query(
+    'SELECT snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE',
+    [actor.companyId, actor.branchId, saleId],
+  );
+  if (!origin) fail(404, 'Venda não encontrada na filial.', 'FISCAL_OUT_SALE_NOT_FOUND');
+  const { snapshot: sale } = origin;
+  const invoice = sale.invoices.find(record => record.id === invoiceId);
+  if (!invoice) fail(404, 'Fatura operacional não encontrada na venda.', 'FISCAL_OUT_INVOICE_NOT_FOUND');
+  if (sale.currency !== 'BRL' || sale.returns.some(record => record.invoiceId === invoice.id)) {
+    fail(409, 'O piloto aceita somente faturas em reais sem devolução registrada.', 'FISCAL_OUT_INVOICE_UNAVAILABLE');
+  }
+  if (!sale.customerPartner || typeof sale.customerPartner.id !== 'string' || !uuid.test(sale.customerPartner.id)) {
+    fail(409, 'A venda deve estar vinculada ao cadastro do cliente.', 'FISCAL_OUT_CUSTOMER_REQUIRED');
+  }
+  const { rows: [customer] } = await client.query(
+    `SELECT id, name, version, tax_id FROM erp_partner WHERE company_id = $1 AND id = $2
+     AND active AND kind IN ('customer', 'both') FOR SHARE`, [actor.companyId, sale.customerPartner.id],
+  );
+  if (!customer || customer.version !== sale.customerPartner.version || customer.name !== sale.customerPartner.name
+    || !isValidBrazilianCnpj(customer.tax_id)) {
+    fail(409, 'O cadastro brasileiro do cliente não está ativo ou diverge da versão da venda.', 'FISCAL_OUT_CUSTOMER_STALE');
+  }
+  const lines = invoice.items.map(({ sku, shipmentId, quantity, unitPriceMinor, totalMinor }, index) => ({
+    line: index + 1, sku, shipmentId, quantity, unitPriceMinor, totalMinor,
+  }));
+  if (!positive(invoice.totalMinor) || lines.length === 0
+      || lines.some(line => typeof line.sku !== 'string' || !line.sku || typeof line.shipmentId !== 'string' || !line.shipmentId
+        || !positive(line.quantity) || !positive(line.unitPriceMinor) || !positive(line.totalMinor)
+        || BigInt(line.quantity) * BigInt(line.unitPriceMinor) !== BigInt(line.totalMinor))
+      || lines.reduce((sum, line) => sum + BigInt(line.totalMinor), 0n) !== BigInt(invoice.totalMinor)) {
+    fail(409, 'As linhas e os valores da fatura de origem são inconsistentes.', 'FISCAL_OUT_INVOICE_TOTAL_MISMATCH');
+  }
+  return {
+    customer: { id: customer.id, name: customer.name, version: customer.version, taxId: normalizeBrazilianCnpj(customer.tax_id) },
+    currency: sale.currency, invoiceTotalMinor: invoice.totalMinor, lines,
+  };
+}
+
+export async function listOutboundFiscalDrafts(db, actor, { saleId } = {}) {
+  authorize(actor, ['billing', 'fiscal_reviewer']);
+  if (saleId !== undefined) identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND');
+  const { rows } = await db.query(
+    `SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR sale_id = $3)
+     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, saleId ?? null],
+  );
+  return rows.map(expose);
+}
+
+export async function listEligibleOutboundInvoices(db, actor) {
+  authorize(actor, ['billing']);
+  const { rows } = await db.query(
+    `SELECT sale.id AS sale_id, invoice.data->>'id' AS invoice_id, invoice.data->>'totalMinor' AS total_minor,
+       customer.name, customer.tax_id, sale.snapshot->>'currency' AS currency
+     FROM erp_sales_order sale
+     JOIN erp_partner customer ON customer.company_id = sale.company_id AND customer.active AND customer.kind IN ('customer', 'both')
+       AND customer.id::text = sale.snapshot->'customerPartner'->>'id'
+       AND customer.version::text = sale.snapshot->'customerPartner'->>'version'
+       AND customer.name = sale.snapshot->'customerPartner'->>'name'
+     CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'invoices') AS invoice(data)
+     WHERE sale.company_id = $1 AND sale.branch_id = $2 AND sale.snapshot->>'currency' = 'BRL'
+       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(sale.snapshot->'returns') AS returned(data)
+         WHERE returned.data->>'invoiceId' = invoice.data->>'id')
+       AND NOT EXISTS (SELECT 1 FROM erp_outbound_fiscal_draft draft
+         WHERE draft.company_id = sale.company_id AND draft.branch_id = sale.branch_id AND draft.sale_id = sale.id
+           AND draft.invoice_id = invoice.data->>'id')
+     ORDER BY sale.updated_at DESC, sale.id DESC, invoice.data->>'id' LIMIT 100`, [actor.companyId, actor.branchId],
+  );
+  return rows.filter(row => positive(Number(row.total_minor)) && isValidBrazilianCnpj(row.tax_id))
+    .map(row => ({ saleId: row.sale_id, invoiceId: row.invoice_id, customer: row.name, totalMinor: Number(row.total_minor), currency: row.currency }));
+}
+
+export async function createOutboundFiscalDraft(client, actor, payload) {
+  authorize(actor, ['billing']);
+  allowFields(payload, ['saleId', 'invoiceId']);
+  const saleId = identifier(payload.saleId, 'FISCAL_OUT_SALE_NOT_FOUND');
+  const invoiceId = label(payload.invoiceId, 120, 'a referência da fatura operacional');
+  const origin = await readOrigin(client, actor, saleId, invoiceId);
+  const { rows: [draft] } = await client.query(
+    `INSERT INTO erp_outbound_fiscal_draft (id, company_id, branch_id, sale_id, invoice_id, status, environment, verification,
+       customer_snapshot, currency, invoice_total_minor, line_snapshot, created_by)
+     VALUES ($1, $2, $3, $4, $5, 'DRAFT', 'sandbox', 'unverified', $6, $7, $8, $9::jsonb, $10)
+     ON CONFLICT (company_id, branch_id, sale_id, invoice_id) DO NOTHING RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, saleId, invoiceId, origin.customer, origin.currency,
+      origin.invoiceTotalMinor, JSON.stringify(origin.lines), actor.id],
+  );
+  if (!draft) fail(409, 'Já existe uma preparação para esta fatura operacional.', 'FISCAL_OUT_DUPLICATE_INVOICE');
+  return expose(draft);
+}
+
+export async function actOnOutboundFiscalDraft(client, actor, id, action, payload) {
+  authorize(actor, ['fiscal_reviewer']);
+  allowFields(payload, ['reason']);
+  if (!['ready', 'cancel'].includes(action)) fail(400, 'Ação de preparação fiscal inválida.', 'INVALID_FISCAL_OUT_ACTION');
+  const reason = label(payload.reason, 400, 'a justificativa');
+  const scope = [actor.companyId, actor.branchId, identifier(id, 'FISCAL_OUT_DRAFT_NOT_FOUND')];
+  const { rows: [draft] } = await client.query(
+    'SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+  );
+  if (!draft) fail(404, 'Preparação fiscal não encontrada na filial.', 'FISCAL_OUT_DRAFT_NOT_FOUND');
+  if (draft.created_by === actor.id) fail(403, 'Quem preparou o documento não pode decidir sua revisão.', 'FISCAL_OUT_SEGREGATION');
+  if (action === 'cancel') {
+    if (draft.status === 'CANCELLED') fail(409, 'A preparação fiscal já foi arquivada.', 'FISCAL_OUT_INVALID_STATE');
+    const { rows: [cancelled] } = await client.query(
+      `UPDATE erp_outbound_fiscal_draft SET status = 'CANCELLED', cancelled_by = $4, cancelled_at = clock_timestamp(),
+        cancellation_reason = $5 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`, [...scope, actor.id, reason],
+    );
+    return expose(cancelled);
+  }
+  if (draft.status !== 'DRAFT') fail(409, 'Apenas o rascunho pode passar por conferência.', 'FISCAL_OUT_INVALID_STATE');
+  const origin = await readOrigin(client, actor, draft.sale_id, draft.invoice_id);
+  if (origin.currency !== draft.currency || origin.invoiceTotalMinor !== Number(draft.invoice_total_minor)
+      || !isDeepStrictEqual(origin.customer, draft.customer_snapshot) || !isDeepStrictEqual(origin.lines, draft.line_snapshot)) {
+    fail(409, 'A origem mudou após a preparação. Arquive o rascunho.', 'FISCAL_OUT_ORIGIN_CHANGED');
+  }
+  const { rows: [reviewed] } = await client.query(
+    `UPDATE erp_outbound_fiscal_draft SET status = 'READY', reviewed_by = $4, reviewed_at = clock_timestamp(), review_reason = $5
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`, [...scope, actor.id, reason],
+  );
+  return expose(reviewed);
+}

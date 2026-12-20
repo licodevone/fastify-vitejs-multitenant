@@ -1,0 +1,7 @@
+# Preparação fiscal de saída em ambiente de testes
+
+O faturamento registra uma preparação a partir de uma fatura operacional da própria filial, em reais, sem devolução registrada. O cliente associado à venda precisa manter a mesma versão de cadastro e um CNPJ estruturalmente válido. Identificação do cliente, itens, referências de expedição e valores são copiados da origem. Cada fatura operacional admite uma única preparação, inclusive depois do arquivamento.
+
+A revisão fiscal de outro responsável repete as verificações antes de marcar o registro como conferido para testes. O revisor pode arquivar rascunhos ou preparações conferidas sem remover o histórico. Uma conferência posterior depende do estado atual da origem. A marcação anterior registra apenas a decisão tomada naquele momento.
+
+Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.

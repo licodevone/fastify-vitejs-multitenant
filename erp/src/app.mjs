@@ -40,6 +40,7 @@ const assets = {
   '/enterprise.js': ['enterprise.js', 'text/javascript; charset=utf-8'],
   '/finance-pilot.js': ['finance-pilot.js', 'text/javascript; charset=utf-8'],
   '/review-pilot.js': ['review-pilot.js', 'text/javascript; charset=utf-8'],
+  '/compliance.js': ['compliance.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -79,11 +80,12 @@ export function buildApp({ pool, logger = false }) {
     return {};
   }
 
-  function requireActor(request, { operations = false, group = false } = {}) {
+  function requireActor(request, { operations = false, group = false, privacy = false } = {}) {
     const { actor } = readSession(request);
     if (!actor) fail(401, 'Inicie a sessão de demonstração.', 'SESSION_REQUIRED');
     if (operations !== (actor.role === 'operations')) fail(403, 'Perfil sem acesso a esta área.', 'OPERATIONS_ACCESS_DENIED');
     if (group !== (actor.role === 'group_controller')) fail(403, 'Perfil sem acesso a esta área.', 'GROUP_ACCESS_DENIED');
+    if (privacy !== actor.role.startsWith('privacy_')) fail(403, 'Perfil sem acesso a esta área.', 'PRIVACY_AREA_ACCESS_DENIED');
     return actor;
   }
 

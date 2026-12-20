@@ -1,0 +1,139 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const roles = new Set(['privacy_intake', 'privacy_officer', 'privacy_decider', 'privacy_closer']);
+const requestTypes = new Set(['ACCESS', 'RECTIFICATION', 'ERASURE', 'RESTRICTION', 'PORTABILITY', 'OBJECTION', 'CONSENT_WITHDRAWAL', 'OTHER']);
+const outcomes = new Set(['VERIFIED', 'VERIFICATION_FAILED']);
+const decisions = new Set(['APPROVED', 'PARTIALLY_APPROVED', 'DENIED']);
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const transitions = new Map([
+  ['verify', { role: 'privacy_officer', from: ['RECEIVED'], field: 'received_iso' }],
+  ['decide', { role: 'privacy_decider', from: ['VERIFIED', 'VERIFICATION_FAILED'], field: 'verification_iso' }],
+  ['close', { role: 'privacy_closer', from: ['DECIDED'], field: 'decision_iso' }],
+]);
+const columns = `r.*, to_char(r.received_date,'YYYY-MM-DD') AS received_iso, to_char(r.target_date,'YYYY-MM-DD') AS target_iso,
+ to_char(r.verification_date,'YYYY-MM-DD') AS verification_iso, to_char(r.decision_date,'YYYY-MM-DD') AS decision_iso,
+ to_char(r.closure_date,'YYYY-MM-DD') AS closure_iso`;
+
+function authorize(actor, role) {
+  if (!roles.has(actor?.role) || (role && actor.role !== role) || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'O perfil não pode executar esta operação de privacidade.', 'PRIVACY_ACCESS_DENIED');
+  }
+}
+
+function identifier(value, field) {
+  if (typeof value !== 'string' || !uuid.test(value) || value === '00000000-0000-0000-0000-000000000000') {
+    fail(400, `Informe ${field} como UUID opaco.`, 'INVALID_PRIVACY_REFERENCE');
+  }
+  return value;
+}
+
+function date(value, field) {
+  if (!isBusinessDate(value)) fail(400, `Informe ${field} no formato AAAA-MM-DD.`, 'INVALID_PRIVACY_DATE');
+  return value;
+}
+
+function serialize(row) {
+  return {
+    id: row.id, companyId: row.company_id, branchId: row.branch_id, externalReference: row.external_reference,
+    requestType: row.request_type, status: row.status, receivedDate: row.received_iso, targetDate: row.target_iso,
+    verificationOutcome: row.verification_outcome, verificationDate: row.verification_iso, decision: row.decision,
+    decisionDate: row.decision_iso, closureDate: row.closure_iso, createdBy: row.created_by, createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+async function event(client, id, actor, action, previous, next, effective, { evidence = null, verification = null, decision = null } = {}) {
+  await client.query(
+    `INSERT INTO erp_privacy_request_event (request_id, actor_id, action, previous_status, next_status,
+      effective_date, evidence_reference, verification_outcome, decision)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [id, actor.id, action, previous, next, effective, evidence, verification, decision],
+  );
+}
+
+export async function listPrivacyRequests(db, actor) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT ${columns} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+  );
+  return rows.map(serialize);
+}
+
+export async function getPrivacyRequest(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT ${columns}, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+      'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'effectiveDate', to_char(e.effective_date, 'YYYY-MM-DD'),
+      'evidenceReference', e.evidence_reference, 'verificationOutcome', e.verification_outcome,
+      'decision', e.decision, 'occurredAt', e.occurred_at) ORDER BY e.id)
+      FROM erp_privacy_request_event e WHERE e.request_id = r.id), '[]'::jsonb) AS history
+     FROM erp_privacy_request r WHERE r.company_id = $1 AND r.branch_id = $2 AND r.id = $3`,
+    [actor.companyId, actor.branchId, identifier(id, 'um pedido')],
+  );
+  if (!row) fail(404, 'Pedido de privacidade não encontrado nesta filial.', 'PRIVACY_REQUEST_NOT_FOUND');
+  return { ...serialize(row), history: row.history };
+}
+
+export async function createPrivacyRequest(client, actor, { externalReference, requestType, receivedDate, targetDate }) {
+  authorize(actor, 'privacy_intake');
+  identifier(externalReference, 'a referência externa');
+  if (!requestTypes.has(requestType)) fail(400, 'Informe um tipo de pedido de privacidade válido.', 'INVALID_PRIVACY_TYPE');
+  date(receivedDate, 'a data de recebimento');
+  if (targetDate !== undefined && targetDate !== null && date(targetDate, 'a data-alvo') < receivedDate) {
+    fail(409, 'A data-alvo deve ser igual ou posterior ao recebimento.', 'PRIVACY_DATE_ORDER');
+  }
+  const id = randomUUID();
+  const inserted = await client.query(
+    `INSERT INTO erp_privacy_request (id, company_id, branch_id, external_reference, request_type, status,
+      received_date, target_date, created_by) VALUES ($1, $2, $3, $4, $5, 'RECEIVED', $6, $7, $8)
+     ON CONFLICT (company_id, external_reference) DO NOTHING`,
+    [id, actor.companyId, actor.branchId, externalReference, requestType, receivedDate, targetDate ?? null, actor.id],
+  );
+  if (!inserted.rowCount) fail(409, 'A referência externa já está registrada nesta empresa.', 'PRIVACY_REFERENCE_DUPLICATE');
+  await event(client, id, actor, 'create', null, 'RECEIVED', receivedDate);
+  return getPrivacyRequest(client, actor, id);
+}
+
+export async function actOnPrivacyRequest(client, actor, id, action, { effectiveDate, evidenceReference, verificationOutcome, decision }) {
+  const transition = transitions.get(action);
+  if (!transition) fail(400, 'Ação de privacidade inválida.', 'INVALID_PRIVACY_ACTION');
+  authorize(actor, transition.role);
+  date(effectiveDate, 'a data da ação');
+  const evidence = identifier(evidenceReference, 'a referência de evidência');
+  if (action === 'verify' ? !outcomes.has(verificationOutcome) : verificationOutcome !== undefined) {
+    fail(400, 'Informe a verificação somente na etapa de verificação.', 'INVALID_PRIVACY_VERIFICATION');
+  }
+  if (action === 'decide' ? !decisions.has(decision) : decision !== undefined) {
+    fail(400, 'Informe a decisão somente na etapa de decisão.', 'INVALID_PRIVACY_DECISION');
+  }
+  const { rows: [row] } = await client.query(
+    `SELECT ${columns} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
+    [actor.companyId, actor.branchId, identifier(id, 'um pedido')],
+  );
+  if (!row) fail(404, 'Pedido de privacidade não encontrado nesta filial.', 'PRIVACY_REQUEST_NOT_FOUND');
+  if (!transition.from.includes(row.status)) fail(409, 'O pedido não está na etapa exigida para a ação.', 'PRIVACY_STATE_CONFLICT');
+  if (effectiveDate < row[transition.field]) fail(409, 'A data informada antecede a etapa anterior.', 'PRIVACY_DATE_ORDER');
+  if (action === 'decide' && row.verification_outcome === 'VERIFICATION_FAILED' && decision !== 'DENIED') {
+    fail(409, 'A verificação sem êxito só permite registrar o indeferimento neste fluxo.', 'PRIVACY_VERIFICATION_REQUIRED');
+  }
+  const prior = await client.query('SELECT 1 FROM erp_privacy_request_event WHERE request_id = $1 AND actor_id = $2 LIMIT 1',
+    [id, actor.id]);
+  if (prior.rowCount) fail(403, 'A etapa exige uma identidade independente das etapas anteriores.', 'PRIVACY_SEGREGATION_REQUIRED');
+  const next = action === 'verify' ? verificationOutcome : action === 'decide' ? 'DECIDED' : 'CLOSED';
+  await client.query(
+    `UPDATE erp_privacy_request SET status = $2, updated_at = clock_timestamp(),
+      verification_outcome = CASE WHEN $3 = 'verify' THEN $2 ELSE verification_outcome END,
+      verification_date = CASE WHEN $3 = 'verify' THEN $4::date ELSE verification_date END,
+      decision = CASE WHEN $3 = 'decide' THEN $5 ELSE decision END,
+      decision_date = CASE WHEN $3 = 'decide' THEN $4::date ELSE decision_date END,
+      closure_date = CASE WHEN $3 = 'close' THEN $4::date ELSE closure_date END
+     WHERE id = $1`, [id, next, action, effectiveDate, decision ?? null],
+  );
+  await event(client, id, actor, action, row.status, next, effectiveDate, {
+    evidence, verification: verificationOutcome ?? null, decision: decision ?? null,
+  });
+  return getPrivacyRequest(client, actor, id);
+}

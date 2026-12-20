@@ -1,7 +1,18 @@
 import { importBankStatement, listBankStatementEntries } from '../bank/index.mjs';
 import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from '../regulatory/index.mjs';
+import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
+import { fail } from './errors.mjs';
 import { idempotentMutation } from './store.mjs';
+
+function privacyPayload(input, fields) {
+  if (Object.keys(input).some(key => !fields.includes(key))) {
+    fail(400, 'A solicitação de privacidade aceita somente os campos do fluxo interno.', 'PRIVACY_EXTRA_FIELDS');
+  }
+  return input;
+}
 
 export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
   function mutate(request, actor, intent, execute) {
@@ -53,5 +64,59 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const change = await mutate(request, actor, { module: 'regulatory', id, action, payload },
       client => actOnRegulatoryChange(client, actor, id, action, payload));
     return { change };
+  });
+
+  app.get('/api/tax-rules', async request => listTaxRules(pool, requireActor(request), { ruleKey: request.query.ruleKey, cursor: request.query.cursor }));
+  app.post('/api/tax-rules', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const rule = await mutate(request, actor, { module: 'tax-rule', action: 'create', payload }, client => createTaxRule(client, actor, payload));
+    return reply.code(201).send({ rule });
+  });
+  app.post('/api/tax-rules/:id/review', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const { decision, reason } = bodyObject(request);
+    const rule = await mutate(request, actor, { module: 'tax-rule', id, decision, reason }, client => reviewTaxRule(client, actor, id, { decision, reason }));
+    return { rule };
+  });
+  app.post('/api/tax-rules/:id/simulate', async request => ({
+    trace: await simulateTaxRule(pool, requireActor(request), request.params.id, bodyObject(request)),
+  }));
+
+  app.get('/api/fiscal/outbound/eligible-invoices', async request => ({ invoices: await listEligibleOutboundInvoices(pool, requireActor(request)) }));
+  app.get('/api/fiscal/outbound/drafts', async request => ({
+    drafts: await listOutboundFiscalDrafts(pool, requireActor(request), { saleId: request.query.saleId }),
+  }));
+  app.post('/api/fiscal/outbound/drafts', async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId, invoiceId } = bodyObject(request);
+    const draft = await mutate(request, actor, { module: 'fiscal-out', action: 'create', saleId, invoiceId },
+      client => createOutboundFiscalDraft(client, actor, { saleId, invoiceId }));
+    return reply.code(201).send({ draft });
+  });
+  app.post('/api/fiscal/outbound/drafts/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason } = bodyObject(request);
+    const draft = await mutate(request, actor, { module: 'fiscal-out', id, action, reason },
+      client => actOnOutboundFiscalDraft(client, actor, id, action, { reason }));
+    return { draft };
+  });
+
+  app.get('/api/privacy/requests', async request => ({ requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true })) }));
+  app.get('/api/privacy/requests/:id', async request => ({ request: await getPrivacyRequest(pool, requireActor(request, { privacy: true }), request.params.id) }));
+  app.post('/api/privacy/requests', async (request, reply) => {
+    const actor = requireActor(request, { privacy: true });
+    const payload = privacyPayload(bodyObject(request), ['externalReference', 'requestType', 'receivedDate', 'targetDate']);
+    const record = await mutate(request, actor, { module: 'privacy', action: 'create', payload }, client => createPrivacyRequest(client, actor, payload));
+    return reply.code(201).send({ request: record });
+  });
+  app.post('/api/privacy/requests/:id/actions/:action', async request => {
+    const actor = requireActor(request, { privacy: true });
+    const { id, action } = request.params;
+    const payload = privacyPayload(bodyObject(request), ['effectiveDate', 'evidenceReference', 'verificationOutcome', 'decision']);
+    const record = await mutate(request, actor, { module: 'privacy', id, action, payload }, client => actOnPrivacyRequest(client, actor, id, action, payload));
+    return { request: record };
   });
 }

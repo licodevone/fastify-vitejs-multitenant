@@ -599,4 +599,62 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const historyChange = await app.inject({ url: changePath, headers: { cookie: regulatoryRelease } });
   assert.equal(historyChange.json().change.status, 'ACTIVATION_RECORDED');
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
+
+  const [taxMaker, taxChecker, fiscalReviewer, privacyIntake, privacyOfficer, privacyDecider, privacyCloser] = await Promise.all([
+    'tax_rule_maker', 'tax_rule_checker', 'fiscal_reviewer', 'privacy_intake', 'privacy_officer', 'privacy_decider', 'privacy_closer',
+  ].map(role => login(`horizonte-sp-${role}`)));
+  const taxUrl = '/api/tax-rules';
+  const environment = { country: 'BR', jurisdiction: 'BR-SP', capability: 'taxDetermination', operation: 'COMPRA_INTERNA', regime: 'SIMULADO' };
+  const newTaxRule = await post(taxMaker, taxUrl, { ...environment, ruleKey: 'COMPRA-PILOTO', effectiveFrom: '2027-01-01',
+    sourceReference: 'Cenário sintético de regressão', rateBasisPoints: 1250 });
+  assert.equal(newTaxRule.statusCode, 201, newTaxRule.payload);
+  const taxPath = `${taxUrl}/${newTaxRule.json().rule.id}`;
+  assert.equal((await post(taxChecker, `${taxPath}/review`, { decision: 'approve', reason: 'Somente para teste' })).statusCode, 200);
+  const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
+  assert.equal(taxResult.statusCode, 200, taxResult.payload);
+  assert.equal(taxResult.json().trace.output.taxMinor, '125');
+  assert.equal(taxResult.json().trace.output.synthetic, true);
+
+  const brazilianCustomer = await post(masterData, partnerRevisions, { version: 2, kind: 'both' });
+  assert.equal(brazilianCustomer.statusCode, 200, brazilianCustomer.payload);
+  const domesticSale = await post(seller, '/api/sales', { customerId: partner.id,
+    items: [{ sku: 'CAIXA', quantity: 1, unitPriceMinor: 1600 }] });
+  assert.equal(domesticSale.statusCode, 201, domesticSale.payload);
+  const domesticId = domesticSale.json().order.id;
+  const domesticActions = `/api/sales/${domesticId}/actions`;
+  for (const [actor, action, payload] of [
+    [salesManager, 'confirm', {}],
+    [warehouse, 'allocate', { allocationId: 'FD-RES', items: [{ sku: 'CAIXA', positionId: 'principal', quantity: 1 }] }],
+    [warehouse, 'ship', { shipmentId: 'FD-SAI', items: [{ allocationId: 'FD-RES', sku: 'CAIXA', positionId: 'principal', quantity: 1 }] }],
+    [billing, 'invoice', { invoiceId: 'FD-FAT', items: [{ shipmentId: 'FD-SAI', sku: 'CAIXA', quantity: 1 }] }],
+  ]) {
+    const result = await post(actor, `${domesticActions}/${action}`, payload);
+    assert.equal(result.statusCode, 200, result.payload);
+  }
+  const eligibility = await app.inject({ url: '/api/fiscal/outbound/eligible-invoices', headers: { cookie: billing } });
+  assert.ok(eligibility.json().invoices.some(row => row.saleId === domesticId && row.invoiceId === 'FD-FAT'));
+  const fiscalDraft = await post(billing, '/api/fiscal/outbound/drafts', { saleId: domesticId, invoiceId: 'FD-FAT' });
+  assert.equal(fiscalDraft.statusCode, 201, fiscalDraft.payload);
+  const reviewedDraft = await post(fiscalReviewer, `/api/fiscal/outbound/drafts/${fiscalDraft.json().draft.id}/actions/ready`, { reason: 'Dados conferidos no cenário sintético' });
+  assert.equal(reviewedDraft.statusCode, 200, reviewedDraft.payload);
+  assert.equal(reviewedDraft.json().draft.status, 'READY');
+  assert.equal(reviewedDraft.json().draft.verification, 'unverified');
+
+  const privacyUrl = '/api/privacy/requests';
+  const requestBody = { externalReference: randomUUID(), requestType: 'ACCESS', receivedDate: '2026-12-20' };
+  const unknownField = await post(privacyIntake, privacyUrl, { ...requestBody, extra: 'dado que não pertence ao cadastro' });
+  assert.equal(unknownField.statusCode, 400, unknownField.payload);
+  const recordedRequest = await post(privacyIntake, privacyUrl, requestBody);
+  assert.equal(recordedRequest.statusCode, 201, recordedRequest.payload);
+  const requestPath = `${privacyUrl}/${recordedRequest.json().request.id}`;
+  for (const [actor, action, payload] of [
+    [privacyOfficer, 'verify', { verificationOutcome: 'VERIFIED' }], [privacyDecider, 'decide', { decision: 'APPROVED' }], [privacyCloser, 'close', {}],
+  ]) {
+    const actionResult = await post(actor, `${requestPath}/actions/${action}`, { ...payload, effectiveDate: '2026-12-20', evidenceReference: randomUUID() });
+    assert.equal(actionResult.statusCode, 200, actionResult.payload);
+  }
+  const closure = await app.inject({ url: requestPath, headers: { cookie: privacyCloser } });
+  assert.equal(closure.json().request.status, 'CLOSED');
+  assert.equal((await app.inject({ url: requestPath, headers: { cookie: controller } })).statusCode, 403);
+  assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: privacyCloser } })).statusCode, 403);
 });

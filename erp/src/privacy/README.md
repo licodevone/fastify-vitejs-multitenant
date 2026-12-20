@@ -1,0 +1,11 @@
+# Registro de pedidos de privacidade
+
+O registro interno usa um UUID aleatório do processo externo, tipo de pedido e datas declaradas. A equipe de atendimento, o encarregado que atesta a verificação, o responsável pela decisão e o responsável pelo encerramento usam perfis e identidades distintos. Cada etapa tem sua própria referência opaca de evidência. O registro leva ao processo controlado que guarda a evidência, sem copiar seu conteúdo.
+
+O piloto guarda tipos operacionais de pedido, resultado da verificação e decisão. Uma verificação sem êxito só permite registrar indeferimento neste fluxo. A data-alvo é opcional, informada pela equipe e não representa prazo calculado pelo sistema. O encerramento posterior à data-alvo pode ser registrado para preservar o ocorrido.
+
+Ao preencher referências opacas, use os identificadores de um processo externo e evite derivá-los de CPF, número de documento, e-mail ou outro identificador pessoal. A aplicação deve permitir somente os campos tipados, inclusive na camada de idempotência. A identificação real e os documentos ficam nos sistemas autorizados da organização.
+
+O registro interno não executa divulgações, exclusões ou notificações. A decisão e suas consequências são tratadas fora deste módulo pelos responsáveis identificados. Nenhum estado é evidência isolada de cumprimento de prazo ou de obrigação legal.
+
+`createPrivacyRequest` e `actOnPrivacyRequest` devem receber um cliente PostgreSQL vinculado a uma transação. `getPrivacyRequest` inclui a trilha e `listPrivacyRequests` apresenta os últimos 100 registros da filial. A migração `027-privacy-requests.sql` depende de empresas e filiais.

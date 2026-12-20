@@ -1,6 +1,7 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
 import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
+import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -28,6 +29,9 @@ const roleLabels = {
   asset_manager: "Gestão patrimonial", group_controller: "Controladoria do grupo",
   fx_maker: "Cadastro de câmbio", fx_checker: "Revisão de câmbio", regulatory_analyst: "Análise regulatória",
   regulatory_reviewer: "Revisão regulatória", regulatory_release: "Registro de ativação",
+  tax_rule_maker: "Cadastro de regra fiscal", tax_rule_checker: "Revisão de regra fiscal", fiscal_reviewer: "Revisão fiscal de saída",
+  privacy_intake: "Recepção de privacidade", privacy_officer: "Verificação de privacidade",
+  privacy_decider: "Decisão de privacidade", privacy_closer: "Encerramento de privacidade",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -64,6 +68,9 @@ const views = {
   extratos: ["Extratos", "Importe lançamentos e concilie saídas com pagamentos da filial."],
   cambio: ["Câmbio", "Registre, revise e consulte cotações por data e fonte."],
   regulatorio: ["Regulatório", "Acompanhe mudanças, evidências e decisões de revisão."],
+  "regras-fiscais": ["Regras fiscais", "Cadastre versões sintéticas e compare cenários."],
+  "saida-fiscal": ["Saída fiscal", "Prepare dados de saída com base em faturas comerciais."],
+  privacidade: ["Privacidade", "Acompanhe a tramitação interna por referência opaca."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -138,7 +145,10 @@ function applySession(session) {
   select("nav-extratos").hidden = !canReadBank();
   select("nav-cambio").hidden = !canReadFx();
   select("nav-regulatorio").hidden = !canReadRegulatory();
-  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup();
+  select("nav-regras-fiscais").hidden = !canReadTaxRules();
+  select("nav-saida-fiscal").hidden = !canReadFiscalOutbound();
+  select("nav-privacidade").hidden = !canReadPrivacy();
+  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy();
   updateCreate();
 }
 
@@ -155,9 +165,10 @@ async function loadView() {
     manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance,
     projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks,
     orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup,
-    extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory };
+    extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory,
+    "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
-  const view = canReadGroup() ? "grupo" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
+  const view = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
   state.view = view;
   const [title, subtitle] = views[view];
@@ -247,6 +258,16 @@ async function loadView() {
     const data = await api(view === "cambio" ? "/api/fx/quotes" : "/api/regulatory/changes");
     if (version !== state.selectionVersion) return;
     state.reviewData = data;
+  } else if (view === "saida-fiscal") {
+    const [{ drafts }, { invoices }] = await Promise.all([api("/api/fiscal/outbound/drafts"),
+      state.actor.role === "billing" ? api("/api/fiscal/outbound/eligible-invoices") : { invoices: [] },
+    ]);
+    if (version !== state.selectionVersion) return;
+    state.complianceData = { drafts, invoices };
+  } else if (["regras-fiscais", "privacidade"].includes(view)) {
+    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests");
+    if (version !== state.selectionVersion) return;
+    state.complianceData = data;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -311,6 +332,12 @@ function renderAlternate() {
     if (state.view === "cambio") return renderFx(container, options);
     return renderRegulatory(container, options);
   }
+  if (["regras-fiscais", "saida-fiscal", "privacidade"].includes(state.view)) {
+    const options = { actor: state.actor, data: state.complianceData, api, element, field, button, makeTable, openOperationalForm, accountingMoney };
+    if (state.view === "regras-fiscais") return renderTaxRules(container, options);
+    if (state.view === "saida-fiscal") return renderFiscalOutbound(container, options);
+    return renderPrivacy(container, options);
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -353,6 +380,9 @@ function canReadGroup() { return state.actor?.role === "group_controller"; }
 function canReadBank() { return ["treasury", "controller"].includes(state.actor?.role); }
 function canReadFx() { return ["fx_maker", "fx_checker", "controller", "accounting_manager", "treasury"].includes(state.actor?.role); }
 function canReadRegulatory() { return ["regulatory_analyst", "regulatory_reviewer", "regulatory_release"].includes(state.actor?.role); }
+function canReadTaxRules() { return ["tax_rule_maker", "tax_rule_checker", "controller", "accounting_manager"].includes(state.actor?.role); }
+function canReadFiscalOutbound() { return ["billing", "fiscal_reviewer"].includes(state.actor?.role); }
+function canReadPrivacy() { return ["privacy_intake", "privacy_officer", "privacy_decider", "privacy_closer"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);

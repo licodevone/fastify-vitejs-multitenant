@@ -1,0 +1,84 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão e preserva o histórico', { skip: !url }, async t => {
+  const schema = `erp_outbound_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
+    '../master-data/005-master-data.sql', './026-outbound-fiscal-drafts.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'), ('other','main','Matriz','BR-SP');`);
+  const biller = { companyId: 'co', branchId: 'main', id: 'billing', role: 'billing' };
+  const reviewer = { ...biller, id: 'reviewer', role: 'fiscal_reviewer' };
+  const external = { ...reviewer, companyId: 'other' };
+  const remote = { ...reviewer, branchId: 'other' };
+  const partner = { id: randomUUID(), name: 'Cliente de teste', version: 1 };
+  await db.query(`INSERT INTO erp_partner (id, company_id, name, tax_id, kind) VALUES ($1, 'co', $2, '04252011000110', 'customer')`,
+    [partner.id, partner.name]);
+  const firstInvoice = {
+    id: 'FAT-1', totalMinor: 700, items: [{ sku: 'PRODUTO', shipmentId: 'EXP-1', quantity: 2, unitPriceMinor: 350, totalMinor: 700 }],
+  };
+  const sale = {
+    id: randomUUID(), companyId: biller.companyId, branchId: biller.branchId, currency: 'BRL', customerPartner: partner,
+    invoices: [firstInvoice, { ...firstInvoice, id: 'FAT-2' }, { ...firstInvoice, id: 'FAT-3' }], returns: [],
+  };
+  const save = snapshot => db.query(
+    `INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (id) DO UPDATE SET snapshot = EXCLUDED.snapshot`, [snapshot.id, snapshot.companyId, snapshot.branchId, snapshot],
+  );
+  await save(sale);
+  const create = (actor, fields = {}) => transaction(db, client =>
+    createOutboundFiscalDraft(client, actor, { saleId: sale.id, invoiceId: 'FAT-1', ...fields }));
+  const act = (actor, id, action) => transaction(db, client =>
+    actOnOutboundFiscalDraft(client, actor, id, action, { reason: 'Conferência do ambiente de testes' }));
+
+  const available = await listEligibleOutboundInvoices(db, biller);
+  assert.deepEqual(available.map(row => row.invoiceId), ['FAT-1', 'FAT-2', 'FAT-3']);
+  assert.deepEqual(available[0], { saleId: sale.id, invoiceId: 'FAT-1', customer: partner.name, totalMinor: 700, currency: 'BRL' });
+  await assert.rejects(listEligibleOutboundInvoices(db, reviewer), { code: 'FISCAL_OUT_ACCESS_DENIED' });
+  await assert.rejects(create(reviewer), { code: 'FISCAL_OUT_ACCESS_DENIED' });
+  await assert.rejects(create({ ...biller, branchId: 'other' }), { code: 'FISCAL_OUT_SALE_NOT_FOUND' });
+  await assert.rejects(create(biller, { taxId: 'campo fora do escopo' }), { code: 'INVALID_FISCAL_OUT_FIELDS' });
+  const drafts = await Promise.allSettled([create(biller), create(biller)]);
+  assert.equal(drafts.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(drafts.find(result => result.status === 'rejected').reason.code, 'FISCAL_OUT_DUPLICATE_INVOICE');
+  const draft = drafts.find(result => result.status === 'fulfilled').value;
+  assert.equal(draft.customer.taxId, '04252011000110');
+  assert.deepEqual(draft.lines, [{ line: 1, ...firstInvoice.items[0] }]);
+  assert.equal(draft.environment, 'sandbox');
+  assert.equal(draft.verification, 'unverified');
+  assert.deepEqual((await listEligibleOutboundInvoices(db, biller)).map(row => row.invoiceId), ['FAT-2', 'FAT-3']);
+  assert.deepEqual(await listOutboundFiscalDrafts(db, remote), []);
+  assert.deepEqual(await listOutboundFiscalDrafts(db, external), []);
+  await assert.rejects(act(remote, draft.id, 'ready'), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(act({ ...reviewer, id: biller.id }, draft.id, 'ready'), { code: 'FISCAL_OUT_SEGREGATION' });
+  const ready = await act(reviewer, draft.id, 'ready');
+  assert.equal(ready.status, 'READY');
+  assert.equal(ready.verification, 'unverified');
+  const cancelled = await act(reviewer, draft.id, 'cancel');
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.reviewedBy, reviewer.id);
+  assert.deepEqual(cancelled.lines, ready.lines);
+
+  const later = await create(biller, { invoiceId: 'FAT-2' });
+  await save({ ...sale, returns: [{ invoiceId: 'FAT-2' }] });
+  await assert.rejects(act(reviewer, later.id, 'ready'), { code: 'FISCAL_OUT_INVOICE_UNAVAILABLE' });
+  await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [partner.id]);
+  await assert.rejects(create(biller, { invoiceId: 'FAT-3' }), { code: 'FISCAL_OUT_CUSTOMER_STALE' });
+  assert.deepEqual(await listEligibleOutboundInvoices(db, biller), []);
+});

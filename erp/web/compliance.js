@@ -1,0 +1,123 @@
+export function renderTaxRules(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {
+  const base = "/api/tax-rules";
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Regras tributárias sintéticas"));
+  if (actor.role === "tax_rule_maker") header.append(button("Criar versão", () => openOperationalForm("Criar versão sintética", base, [
+    { name: "ruleKey", label: "Chave da regra" }, { name: "country", label: "País do cenário" }, { name: "jurisdiction", label: "Jurisdição do cenário" },
+    { name: "operation", label: "Operação" }, { name: "regime", label: "Regime" }, { name: "effectiveFrom", label: "Início da vigência", options: { type: "date" } },
+    { name: "effectiveUntil", label: "Fim exclusivo da vigência", options: { type: "date", optional: true } },
+    { name: "sourceReference", label: "Referência do cenário sintético" },
+    { name: "rateBasisPoints", label: "Taxa em pontos-base (100 equivale a 1%)", options: { type: "number", min: 0, max: 10000 } },
+  ], "Use cenários e taxas fictícios.", { capability: "taxDetermination" })));
+  const detail = element("section", undefined, "accounting-section");
+  function simulate(rule) {
+    const form = element("form", undefined, "filter");
+    const run = element("button", "Calcular cenário", "secondary");
+    run.type = "submit";
+    const result = element("p");
+    result.setAttribute("aria-live", "polite");
+    form.append(field("taxDate", "Data da operação", { type: "date", value: rule.effectiveFrom }),
+      field("baseMinor", "Base em unidades mínimas"), run);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      run.disabled = true;
+      try {
+        const fields = Object.fromEntries(new FormData(form));
+        const { trace } = await api(`${base}/${encodeURIComponent(rule.id)}/simulate`, {
+          ...fields, country: rule.country, jurisdiction: rule.jurisdiction, capability: rule.capability, operation: rule.operation, regime: rule.regime,
+        });
+        result.textContent = `Resultado fictício de ${trace.output.taxMinor} em unidades mínimas. Taxa ${trace.output.rateBasisPoints} pontos-base. Fonte ${trace.rule.source.reference}.`;
+      } catch (error) { result.textContent = error.message; }
+      finally { run.disabled = false; }
+    });
+    detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version}`), form, result);
+  }
+  const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };
+  const rows = data.rules.map(rule => {
+    const actions = element("div", undefined, "filter");
+    if (rule.status === "APPROVED") actions.append(button("Simular", () => simulate(rule)));
+    if (actor.role === "tax_rule_checker" && rule.status === "PENDING") {
+      for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
+        () => openOperationalForm(`${title} regra`, `${base}/${encodeURIComponent(rule.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
+    }
+    return [rule.ruleKey, rule.version, `${rule.country} · ${rule.jurisdiction}`, `${rule.operation} · ${rule.regime}`,
+      rule.effectiveFrom, rule.rateBasisPoints, states[rule.status] ?? rule.status, actions];
+  });
+  container.replaceChildren(header, rows.length ? makeTable(["Regra", "Versão", "Jurisdição", "Escopo", "Vigência", "Pontos-base", "Situação", "Ações"], rows)
+    : element("p", "Nenhuma regra sintética cadastrada."), detail);
+}
+
+export function renderFiscalOutbound(container, { data, actor, element, button, makeTable, accountingMoney, openOperationalForm }) {
+  const base = "/api/fiscal/outbound/drafts";
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Preparação fiscal de saída"));
+  if (actor.role === "billing" && data.invoices.length) header.append(button("Preparar a partir de uma fatura", () => openOperationalForm("Preparar documento de saída", base, [
+    { name: "invoice", label: "Fatura comercial elegível", unpack: true, options: { choices: data.invoices.map(invoice => [
+      JSON.stringify({ saleId: invoice.saleId, invoiceId: invoice.invoiceId }), `${invoice.invoiceId} · ${invoice.customer}`,
+    ]) } },
+  ], "O registro fica em simulação e não é transmitido à SEFAZ.")));
+  const states = { DRAFT: "Em preparação", READY: "Revisado para simulação", CANCELLED: "Cancelado" };
+  const rows = data.drafts.map(draft => {
+    const actions = element("div", undefined, "filter");
+    const path = `${base}/${encodeURIComponent(draft.id)}/actions`;
+    if (actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
+      for (const [action, title] of [["ready", "Revisar prontidão"], ["cancel", "Cancelar preparação"]]) {
+        if (action === "ready" && draft.status !== "DRAFT") continue;
+        actions.append(button(title, () => openOperationalForm(title, `${path}/${action}`, [{ name: "reason", label: "Justificativa" }])));
+      }
+    }
+    return [draft.invoiceId, draft.customer.name, accountingMoney(draft.invoiceTotalMinor, draft.currency), states[draft.status] ?? draft.status, actions];
+  });
+  container.replaceChildren(header, element("p", "Dados da fatura comercial para conferência interna. Nenhum XML fiscal, protocolo ou autorização é gerado."),
+    rows.length ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], rows) : element("p", "Nenhum documento de saída preparado."));
+}
+
+export function renderPrivacy(container, { data, actor, api, element, button, makeTable, openOperationalForm }) {
+  const base = "/api/privacy/requests";
+  const header = element("div", undefined, "panel-head");
+  const types = { ACCESS: "Acesso", RECTIFICATION: "Correção", ERASURE: "Eliminação", RESTRICTION: "Restrição", PORTABILITY: "Portabilidade",
+    OBJECTION: "Oposição", CONSENT_WITHDRAWAL: "Revogação do consentimento", OTHER: "Outro tipo" };
+  header.append(element("h2", "Solicitações de privacidade"));
+  if (actor.role === "privacy_intake") header.append(button("Registrar solicitação", () => openOperationalForm("Registrar solicitação", base, [
+    { name: "externalReference", label: "Referência externa opaca (UUID)" }, { name: "requestType", label: "Tipo", options: { choices: Object.entries(types) } },
+    { name: "receivedDate", label: "Data de recebimento", options: { type: "date" } }, { name: "targetDate", label: "Prazo atribuído", options: { type: "date", optional: true } },
+  ], "Use a referência do processo externo, sem incluir nome, contato ou documento de identidade.")));
+  const statuses = { RECEIVED: "Recebida", VERIFIED: "Verificação registrada", VERIFICATION_FAILED: "Falha na verificação", DECIDED: "Decisão registrada", CLOSED: "Encerrada" };
+  const decisions = { APPROVED: "Aprovada", PARTIALLY_APPROVED: "Aprovada em parte", DENIED: "Indeferida" };
+  const names = { verify: "Registrar verificação", decide: "Registrar decisão", close: "Encerrar solicitação" };
+  const rows = data.requests.map(request => {
+    const path = `${base}/${encodeURIComponent(request.id)}`;
+    const tools = element("div", undefined, "filter");
+    const history = element("details");
+    history.append(element("summary", "Histórico"));
+    history.addEventListener("toggle", async () => {
+      if (!history.open || history.dataset.loaded) return;
+      const result = element("p", "Carregando…");
+      history.replaceChildren(history.firstChild, result);
+      try {
+        const detail = (await api(path)).request;
+        result.replaceWith(makeTable(["Etapa", "Data efetiva", "Situação", "Referência"], detail.history.map(event => [
+          names[event.action] ?? "Recebimento", event.effectiveDate, statuses[event.nextStatus] ?? event.nextStatus, event.evidenceReference ?? "—",
+        ])));
+        history.dataset.loaded = "true";
+      } catch (error) { result.textContent = error.message; }
+    });
+    tools.append(history);
+    const action = actor.role === "privacy_officer" && request.status === "RECEIVED" ? "verify" :
+      actor.role === "privacy_decider" && ["VERIFIED", "VERIFICATION_FAILED"].includes(request.status) ? "decide" :
+        actor.role === "privacy_closer" && request.status === "DECIDED" ? "close" : null;
+    if (action) {
+      const fields = [{ name: "effectiveDate", label: "Data efetiva", options: { type: "date" } },
+        { name: "evidenceReference", label: "Referência opaca da evidência (UUID)" }];
+      if (action === "verify") fields.push({ name: "verificationOutcome", label: "Resultado", options: { choices: [["VERIFIED", "Verificada"], ["VERIFICATION_FAILED", "Falha na verificação"]] } });
+      if (action === "decide") fields.push({ name: "decision", label: "Decisão", options: { choices: request.status === "VERIFICATION_FAILED" ?
+        [["DENIED", "Indeferida"]] : Object.entries(decisions) } });
+      tools.append(button(names[action], () => openOperationalForm(names[action], `${path}/actions/${action}`, fields)));
+    }
+    return [request.externalReference, types[request.requestType], request.receivedDate, request.targetDate ?? "—",
+      statuses[request.status], decisions[request.decision] ?? "—", tools];
+  });
+  container.replaceChildren(header, element("p", "A trilha interna registra decisões. A resposta e eventuais ações sobre dados ocorrem pelo processo autorizado."),
+    rows.length ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação", "Decisão", "Ações"], rows)
+      : element("p", "Nenhuma solicitação registrada na filial."));
+}

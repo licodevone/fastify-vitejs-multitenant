@@ -60,3 +60,4 @@ jobs:
           node --check web/enterprise.js
           node --check web/finance-pilot.js
           node --check web/review-pilot.js
+          node --check web/compliance.js

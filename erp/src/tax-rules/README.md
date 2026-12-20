@@ -1,0 +1,7 @@
+# Regras tributárias sintéticas
+
+O piloto guarda versões de regras hipotéticas por empresa, código, país, jurisdição, capacidade, operação e regime. A primeira versão define o escopo do código. A vigência começa na data inicial e termina antes da data final, quando informada. A fonte descreve a origem do cenário sintético, como um caso de teste interno.
+
+O registrador propõe uma versão e outro usuário, com perfil de revisão, aprova ou rejeita. As versões revisadas permanecem no histórico. Em cada simulação, indique o identificador de uma versão aprovada e informe um contexto compatível com ela. Isso permite comparar resultados históricos e versões que tenham vigências sobrepostas.
+
+A base é uma string inteira de unidades monetárias mínimas. A alíquota hipotética é um inteiro em pontos-base. O cálculo multiplica a base pelos pontos-base, divide por 10.000 e arredonda empates para cima na unidade mínima. O resultado inclui o contexto, a unidade de entrada e saída, a taxa, a revisão e a versão selecionada. A simulação é somente leitura e usa o ambiente de homologação. Este fluxo registra cenários fictícios. Obrigações, autorizações e cálculos tributários reais exigem regras oficiais verificadas e integração própria.
