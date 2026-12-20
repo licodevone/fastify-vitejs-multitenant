@@ -49,7 +49,7 @@ export function renderHr(container, { data, actor, element, button, makeTable, o
   container.append(section);
 }
 
-export function renderTransport(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+export function renderTransport(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const base = "/api/transport/records";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Transporte da filial"));
@@ -82,10 +82,10 @@ export function renderTransport(container, { data, actor, api, element, field, b
   container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Ações"], rows)
     : element("p", "Nenhum transporte registrado nesta filial.", "empty"));
   if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
-  container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
+  container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }));
 }
 
-function renderTransportLoads(registry, eligibility, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+function renderTransportLoads(registry, eligibility, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }) {
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
   header.append(element("h3", "Cargas da filial"));
@@ -121,6 +121,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
     controls.append(historyControl(element, api, path, "load", value => makeTable(["Evento", "Data", "Justificativa"], value.history.map(event => [
       labels[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
     ]))));
+    controls.append(renderFreightEstimates(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }));
     if (dispatcher && load.status !== "CANCELLED") {
       const actions = load.status === "DRAFT" ? [["release", "Liberar carga"], ["cancel", "Cancelar carga"]] : [["cancel", "Cancelar carga"]];
       for (const [action, label] of actions) controls.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`,
@@ -132,6 +133,54 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
     : element("p", "Nenhuma carga registrada nesta filial."));
   if (registry.truncated || eligibility.truncated) section.append(element("p", "A consulta apresenta um recorte das cargas e expedições recentes."));
   return section;
+}
+
+function renderFreightEstimates(load, loadPath, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }) {
+  const details = element("details");
+  const result = element("div");
+  const path = `${loadPath}/freight-estimates`;
+  details.append(element("summary", "Estimativas de frete"), result);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    result.textContent = "Carregando estimativas…";
+    try {
+      const { estimates, truncated } = await api(path);
+      const labels = { DRAFT: "Aguardando revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+      const rows = estimates.map(estimate => {
+        const controls = element("div", undefined, "filter");
+        if (actor.role === "transport_receiver" && estimate.status === "DRAFT") {
+          const decisions = load.status === "CANCELLED" ? [["reject", "Rejeitar"]] : [["approve", "Aprovar"], ["reject", "Rejeitar"]];
+          for (const [decision, label] of decisions) controls.append(button(label,
+            () => openOperationalForm(`${label} estimativa de frete`, `${path}/${encodeURIComponent(estimate.id)}/review`,
+              [{ name: "reason", label: "Justificativa" }], "", { decision })));
+        }
+        const breakdown = element("details");
+        breakdown.append(element("summary", "Composição"), makeTable(["Parcela", "Valor"], [
+          ["Base", estimate.baseMinor], [`Distância · ${estimate.distanceKm} km`, estimate.distanceMinor],
+          ["Pedágios", estimate.tollsMinor], ["Adicionais", estimate.surchargeMinor],
+        ].map(([caption, amount]) => [caption, accountingMoney(amount, estimate.currency)])));
+        return [estimate.revision, labels[estimate.status], accountingMoney(estimate.totalMinor, estimate.currency),
+          breakdown, estimate.reviewReason ?? estimate.reason, controls];
+      });
+      result.replaceChildren(rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Registro", "Ações"], rows)
+        : element("p", "Nenhuma estimativa nesta carga."));
+      if (truncated) result.append(element("p", "Exibindo as revisões mais recentes."));
+      if (actor.role === "transport_dispatcher" && load.status !== "CANCELLED" && !estimates.some(item => item.status === "DRAFT")) {
+        const moneyField = (name, label) => ({ name, label, minor: true, options: { inputMode: "decimal", value: "0,00" } });
+        result.prepend(button("Criar estimativa", () => openOperationalForm("Estimar frete da carga", path, [
+          { name: "currency", label: "Moeda (código de três letras)", options: { value: "BRL", maxLength: 3 } },
+          moneyField("baseMinor", "Tarifa base"),
+          { name: "distanceKm", label: "Distância em km inteiros", options: { type: "number", min: 0 } },
+          moneyField("perKmMinor", "Tarifa por quilômetro"), moneyField("tollsMinor", "Pedágios"), moneyField("surchargeMinor", "Adicionais"),
+          { name: "reason", label: "Fonte da tarifa e justificativa" },
+        ], "Informe os valores na moeda indicada.")));
+      }
+      details.dataset.loaded = "true";
+    } catch (error) { result.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 function historyControl(element, api, path, key, render) {

@@ -1,0 +1,134 @@
+import { randomUUID } from 'node:crypto';
+import { findActiveCustomer } from '../master-data/index.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const identifierPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const statuses = ['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'];
+const pageSize = 100;
+const transitions = new Map([
+  ['start', { role: 'crm_agent', from: 'OPEN', to: 'IN_PROGRESS' }],
+  ['resolve', { role: 'crm_agent', from: 'IN_PROGRESS', to: 'RESOLVED' }],
+  ['close', { role: 'crm_manager', from: 'RESOLVED', to: 'CLOSED' }],
+  ['reopen', { role: 'crm_manager', from: 'CLOSED', to: 'OPEN' }],
+]);
+const fields = `id, partner_id AS "partnerId", partner_name AS "partnerName", sales_order_id AS "salesOrderId",
+  subject, description, status, version, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
+
+function authorize(actor, role) {
+  if (!['crm_agent', 'crm_manager'].includes(actor?.role) || (role && actor.role !== role) ||
+      !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'O perfil não tem permissão para esta ação de atendimento.', 'CRM_SERVICE_ACCESS_DENIED');
+  }
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !identifierPattern.test(value)) fail(400, 'Informe um identificador válido.', 'CRM_SERVICE_INVALID_ID');
+  return value;
+}
+
+function text(value, label, maximum) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > maximum) {
+    fail(400, `Informe ${label} com até ${maximum} caracteres.`, 'CRM_SERVICE_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+function scope(actor) {
+  return [actor.companyId, actor.branchId];
+}
+
+async function writeEvent(client, actor, ticket, action, reason = null) {
+  await client.query(`INSERT INTO erp_crm_service_ticket_event
+    (company_id, branch_id, ticket_id, version, action, status, actor_id, reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+    [...scope(actor), ticket.id, ticket.version, action, ticket.status, actor.id, reason]);
+}
+
+export async function listServiceTickets(db, actor, { status, partnerId } = {}) {
+  authorize(actor);
+  if (status !== undefined && !statuses.includes(status)) {
+    fail(400, 'Informe um estado válido para filtrar os atendimentos.', 'CRM_SERVICE_INVALID_STATUS');
+  }
+  const partner = partnerId === undefined ? null : identifier(partnerId);
+  const { rows } = await db.query(`SELECT ${fields}
+    FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2
+      AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR partner_id = $4)
+    ORDER BY updated_at DESC, id DESC LIMIT $5`, [...scope(actor), status ?? null, partner, pageSize + 1]);
+  return { tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function getServiceTicket(db, actor, id) {
+  authorize(actor);
+  const { rows: [ticket] } = await db.query(`SELECT ${fields},
+    ARRAY(SELECT jsonb_build_object('version', event.version, 'action', event.action, 'status', event.status,
+      'actorId', event.actor_id, 'reason', event.reason, 'occurredAt', event.occurred_at)
+      FROM erp_crm_service_ticket_event event
+      WHERE (event.company_id, event.branch_id, event.ticket_id) = (ticket.company_id, ticket.branch_id, ticket.id)
+      ORDER BY event.version DESC LIMIT $4) AS history
+    FROM erp_crm_service_ticket ticket WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [...scope(actor), identifier(id), pageSize + 1]);
+  if (!ticket) fail(404, 'Atendimento não encontrado nesta filial.', 'CRM_SERVICE_NOT_FOUND');
+  return { ...ticket, history: ticket.history.slice(0, pageSize), historyTruncated: ticket.history.length > pageSize };
+}
+
+export async function listEligibleServiceSales(db, actor, partnerId) {
+  authorize(actor, 'crm_agent');
+  const { rows } = await db.query(`SELECT sale.id, sale.snapshot->>'status' AS status,
+    sale.snapshot->>'currency' AS currency, sale.snapshot->>'totalMinor' AS "totalMinor"
+    FROM erp_sales_order sale JOIN erp_partner partner ON partner.company_id = sale.company_id AND partner.id = $3::uuid
+    WHERE sale.company_id = $1 AND sale.branch_id = $2 AND sale.snapshot->'customerPartner'->>'id' = partner.id::text
+      AND sale.snapshot->>'status' <> 'CANCELLED' AND partner.active AND partner.kind IN ('customer', 'both')
+    ORDER BY sale.updated_at DESC, sale.id DESC LIMIT $4`, [...scope(actor), identifier(partnerId), pageSize + 1]);
+  return { orders: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createServiceTicket(client, actor, payload) {
+  authorize(actor, 'crm_agent');
+  if (Object.keys(payload).some(key => !['partnerId', 'salesOrderId', 'subject', 'description'].includes(key))) {
+    fail(400, 'Informe apenas os campos de abertura do atendimento.', 'CRM_SERVICE_INVALID_INPUT');
+  }
+  const subject = text(payload.subject, 'o assunto', 160);
+  const description = text(payload.description, 'a descrição', 2000);
+  const salesOrderId = payload.salesOrderId === undefined ? null : identifier(payload.salesOrderId);
+  const partner = await findActiveCustomer(client, actor, identifier(payload.partnerId));
+  if (salesOrderId) {
+    const { rows } = await client.query(`SELECT id FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3
+      AND snapshot->'customerPartner'->>'id' = $4 AND snapshot->>'status' <> 'CANCELLED' FOR SHARE`,
+      [...scope(actor), salesOrderId, partner.id]);
+    if (!rows.length) fail(409, 'O pedido não está disponível para este cliente e filial.', 'CRM_SERVICE_SALE_INELIGIBLE');
+  }
+  const { rows: [ticket] } = await client.query(`INSERT INTO erp_crm_service_ticket
+    (id, company_id, branch_id, partner_id, partner_name, sales_order_id, subject, description, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${fields}`,
+    [randomUUID(), ...scope(actor), partner.id, partner.name, salesOrderId, subject, description, actor.id]);
+  await writeEvent(client, actor, ticket, 'create');
+  return ticket;
+}
+
+export async function actOnServiceTicket(client, actor, id, action, payload) {
+  const transition = transitions.get(action);
+  if (!transition) fail(400, 'Ação de atendimento inválida.', 'CRM_SERVICE_INVALID_ACTION');
+  authorize(actor, transition.role);
+  const { version } = payload;
+  if (!Number.isSafeInteger(version) || version < 1 || Object.keys(payload).some(key => !['version', 'reason'].includes(key))) {
+    fail(400, 'Informe apenas a versão do atendimento e a justificativa.', 'CRM_SERVICE_INVALID_INPUT');
+  }
+  const reason = text(payload.reason, 'a justificativa', 400);
+  const scoped = [...scope(actor), identifier(id)];
+  const { rows: [previous] } = await client.query(`SELECT ${fields}
+    FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scoped);
+  if (!previous) fail(404, 'Atendimento não encontrado nesta filial.', 'CRM_SERVICE_NOT_FOUND');
+  if (previous.version !== version || previous.status !== transition.from) {
+    fail(409, 'O atendimento mudou. Recarregue antes de executar a ação.', 'CRM_SERVICE_STATE_CONFLICT');
+  }
+  if (action === 'close') {
+    const { rows: [resolution] } = await client.query(`SELECT actor_id FROM erp_crm_service_ticket_event
+      WHERE company_id = $1 AND branch_id = $2 AND ticket_id = $3 AND version = $4 AND action = 'resolve'`, [...scoped, version]);
+    if (previous.createdBy === actor.id || resolution?.actor_id === actor.id) {
+      fail(403, 'O encerramento deve ser feito por alguém diferente de quem abriu e resolveu o atendimento.', 'CRM_SERVICE_SEGREGATION_REQUIRED');
+    }
+  }
+  const { rows: [ticket] } = await client.query(`UPDATE erp_crm_service_ticket SET status = $4, version = version + 1,
+    updated_at = clock_timestamp() WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${fields}`, [...scoped, transition.to]);
+  await writeEvent(client, actor, ticket, action, reason);
+  return ticket;
+}

@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { getTransportLoad } from './loads.mjs';
+
+const pageSize = 100;
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const unsignedAmount = /^(?:0|[1-9][0-9]{0,17})$/;
+const selectEstimates = `SELECT estimate.id, estimate.load_id AS "loadId", estimate.revision, estimate.currency,
+  estimate.base_minor::text AS "baseMinor", estimate.distance_km AS "distanceKm", estimate.per_km_minor::text AS "perKmMinor",
+  estimate.distance_minor::text AS "distanceMinor", estimate.tolls_minor::text AS "tollsMinor",
+  estimate.surcharge_minor::text AS "surchargeMinor", estimate.total_minor::text AS "totalMinor",
+  estimate.load_snapshot AS "loadSnapshot", estimate.created_by AS "createdBy", estimate.created_at AS "createdAt", estimate.reason,
+  coalesce(review.status, 'DRAFT') AS status, review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt",
+  review.reason AS "reviewReason"
+  FROM erp_transport_freight_estimate estimate
+  LEFT JOIN erp_transport_freight_review review ON review.estimate_id = estimate.id`;
+
+function scoped(actor, roles) {
+  if (!roles.includes(actor?.role) || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'O perfil não tem acesso a esta operação de frete.', 'TRANSPORT_FREIGHT_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function id(value, kind) {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    fail(404, kind === 'load' ? 'Carga não encontrada nesta filial.' : 'Estimativa de frete não encontrada nesta carga.',
+      kind === 'load' ? 'TRANSPORT_LOAD_NOT_FOUND' : 'TRANSPORT_FREIGHT_NOT_FOUND');
+  }
+  return value;
+}
+
+function reasonText(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 400 || value.includes('\0')) {
+    fail(400, 'Informe uma justificativa de até 400 caracteres.', 'INVALID_TRANSPORT_FREIGHT_INPUT');
+  }
+  return value.trim();
+}
+
+function amountText(value) {
+  const exact = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof exact !== 'string' || !unsignedAmount.test(exact)) {
+    fail(400, 'Informe valores inteiros não negativos em unidades monetárias mínimas.', 'INVALID_TRANSPORT_FREIGHT_AMOUNT');
+  }
+  return exact;
+}
+
+async function loadRow(db, scope, loadId, lock = false) {
+  const { rows: [load] } = await db.query(
+    `SELECT status, carrier_id FROM erp_transport_load WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`,
+    [...scope, id(loadId, 'load')],
+  );
+  if (!load) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');
+  return load;
+}
+
+async function findEstimate(db, scope, loadId, estimateId) {
+  const { rows: [estimate] } = await db.query(
+    `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3 AND estimate.id = $4`,
+    [...scope, loadId, id(estimateId, 'estimate')],
+  );
+  if (!estimate) fail(404, 'Estimativa de frete não encontrada nesta carga.', 'TRANSPORT_FREIGHT_NOT_FOUND');
+  return estimate;
+}
+
+export async function listFreightEstimates(db, actor, loadId) {
+  const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
+  await loadRow(db, scope, loadId);
+  const { rows } = await db.query(
+    `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
+      ORDER BY estimate.revision DESC LIMIT $4`, [...scope, loadId, pageSize + 1],
+  );
+  return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createFreightEstimate(client, actor, loadId, payload = {}) {
+  const scope = scoped(actor, ['transport_dispatcher']);
+  const { currency, distanceKm } = payload;
+  if (Object.keys(payload).some(key => !['currency', 'baseMinor', 'distanceKm', 'perKmMinor', 'tollsMinor', 'surchargeMinor', 'reason'].includes(key)) ||
+    typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) ||
+    !Number.isInteger(distanceKm) || distanceKm < 0 || distanceKm > 1_000_000) {
+    fail(400, 'Informe a moeda e uma distância inteira de até 1.000.000 km.', 'INVALID_TRANSPORT_FREIGHT_INPUT');
+  }
+  const amounts = ['baseMinor', 'perKmMinor', 'tollsMinor', 'surchargeMinor'].map(key => amountText(payload[key]));
+  const [base, perKm, tolls, surcharge] = amounts.map(BigInt);
+  if (base + BigInt(distanceKm) * perKm + tolls + surcharge === 0n) {
+    fail(400, 'Informe uma estimativa de frete com total positivo.', 'INVALID_TRANSPORT_FREIGHT_AMOUNT');
+  }
+  const reason = reasonText(payload.reason);
+  const load = await loadRow(client, scope, loadId, true);
+  if (load.status === 'CANCELLED') fail(409, 'A carga está cancelada.', 'TRANSPORT_FREIGHT_LOAD_CANCELLED');
+  const { rows: [latest] } = await client.query(
+    `${selectEstimates} WHERE estimate.load_id = $1 ORDER BY estimate.revision DESC LIMIT 1`, [loadId],
+  );
+  if (latest?.status === 'DRAFT') {
+    fail(409, 'A carga já tem uma estimativa aguardando revisão.', 'TRANSPORT_FREIGHT_PENDING');
+  }
+  const { reference, carrierId, carrierName, shipments, status } = await getTransportLoad(client, actor, loadId);
+  const estimateId = randomUUID();
+  await client.query(
+    `INSERT INTO erp_transport_freight_estimate
+      (id, company_id, branch_id, carrier_id, load_id, revision, currency, base_minor, distance_km, per_km_minor,
+       tolls_minor, surcharge_minor, load_snapshot, created_by, reason)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+    [estimateId, ...scope, load.carrier_id, loadId, (latest?.revision ?? 0) + 1, currency, amounts[0], distanceKm,
+      amounts[1], amounts[2], amounts[3], { reference, carrierId, carrierName, shipments, status }, actor.id, reason],
+  );
+  return findEstimate(client, scope, loadId, estimateId);
+}
+
+export async function reviewFreightEstimate(client, actor, loadId, estimateId, payload = {}) {
+  const scope = scoped(actor, ['transport_receiver']);
+  const { decision } = payload;
+  if (Object.keys(payload).some(key => !['decision', 'reason'].includes(key)) || !['approve', 'reject'].includes(decision)) {
+    fail(400, 'Selecione aprovação ou rejeição da estimativa.', 'INVALID_TRANSPORT_FREIGHT_INPUT');
+  }
+  const reason = reasonText(payload.reason);
+  const load = await loadRow(client, scope, loadId, true);
+  const estimate = await findEstimate(client, scope, loadId, estimateId);
+  if (estimate.createdBy === actor.id) fail(403, 'A revisão exige uma identidade diferente da autoria.', 'TRANSPORT_FREIGHT_SEGREGATION');
+  if (estimate.status !== 'DRAFT') fail(409, 'A estimativa já foi revisada.', 'TRANSPORT_FREIGHT_REVIEWED');
+  if (decision === 'approve' && load.status === 'CANCELLED') fail(409, 'A carga está cancelada.', 'TRANSPORT_FREIGHT_LOAD_CANCELLED');
+  await client.query(
+    'INSERT INTO erp_transport_freight_review (estimate_id, status, reviewed_by, reason) VALUES ($1,$2,$3,$4)',
+    [estimate.id, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, reason],
+  );
+  return findEstimate(client, scope, loadId, estimateId);
+}

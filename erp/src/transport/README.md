@@ -6,7 +6,7 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 `createTransportRecord` e `actOnTransportRecord` devem receber um cliente PostgreSQL numa transação. `getTransportRecord` devolve o histórico. `listEligibleShipments`, `listTransportRecords` e `listTransportCarriers` devolvem até 100 registros. A migração `017-transport.sql` depende de Vendas e do cadastro mestre.
 
-O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem fora deste piloto.
+O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte
 
@@ -15,3 +15,11 @@ Uma carga reúne de dois a trinta transportes prontos da mesma filial e transpor
 O cancelamento de um rascunho libera os vínculos para nova montagem. A carga já liberada pode ser cancelada enquanto todos os seus transportes permanecem prontos. O histórico conserva transportes, responsáveis, datas e motivos.
 
 A carga organiza a operação interna. Despacho, ocorrências e entrega de cada expedição seguem o fluxo de transporte existente. Emissão fiscal e contabilização de frete seguem pendentes.
+
+## Estimativas de frete
+
+O despachante informa moeda, tarifa fixa, distância inteira em quilômetros, tarifa por quilômetro, pedágios, adicionais e justificativa. Valores monetários usam unidades mínimas e são recebidos como números inteiros seguros ou strings de dígitos. Use zero nos componentes que não se aplicam. O total soma tarifa fixa, distância multiplicada pela tarifa por quilômetro, pedágios e adicionais. A consulta retorna os valores monetários como strings de dígitos para manter a precisão.
+
+Cada estimativa registra a situação da carga, a transportadora e as expedições no momento da criação. Um recebedor distinto do despachante aprova ou rejeita a revisão. A próxima estimativa só pode ser criada depois da decisão da anterior. Uma carga cancelada conserva suas estimativas e permite rejeitar a revisão pendente.
+
+`/api/transport/loads/:id/freight-estimates` lista até 100 revisões ou registra a próxima estimativa. `/api/transport/loads/:id/freight-estimates/:estimateId/review` registra a decisão. A aprovação confirma uma estimativa interna. Emissão fiscal, contabilização e pagamento seguem seus fluxos próprios.

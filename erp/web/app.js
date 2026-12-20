@@ -4,9 +4,9 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingRoutings, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
   renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
-import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale } from './access-and-contacts.js';
+import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale, renderServiceTickets } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -271,11 +271,14 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const [{ opportunities }, contacts, quotations] = await Promise.all([api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations")]);
+    const [{ opportunities }, contacts, quotations, serviceTickets] = await Promise.all([
+      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"),
+    ]);
     if (version !== state.selectionVersion) return;
     state.opportunities = opportunities;
     state.commercialContacts = contacts;
     state.commercialQuotations = quotations;
+    state.serviceTickets = serviceTickets;
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -394,7 +397,7 @@ function renderAlternate() {
   });
   if (state.view === "indicadores") return renderAnalytics(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
-    const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate };
+    const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
     if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
     return renderGovernance(container, { ...options, data: state.governance });
@@ -520,7 +523,7 @@ function renderManufacturing(container) {
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaterialsPlanning(), renderReplenishmentProposals(state.replenishmentProposals, {
+  }), renderMaterialsPlanning(), renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionOrders());
@@ -673,13 +676,46 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   state.command = { operationalForm: true, path, fields, initial };
   select("command-title").textContent = title;
   select("command-error").textContent = "";
-  const inputs = fields.map(({ name, label, options, customer, supplier, country }) => {
+  const inputs = fields.map(({ name, label, options, customer, supplier, country, serviceSale }) => {
+    if (serviceSale) return field(name, "Venda vinculada (opcional)", { optional: true, choices: [["", "Nenhuma"]] });
     if (supplier) return partnerPicker(name, false, null, "supplier");
     return customer ? partnerPicker(name, false, country) : field(name, label, options);
   });
   if (note) inputs.unshift(element("p", note));
-  select("command-fields").replaceChildren(...inputs);
+  const fieldsNode = select("command-fields");
+  fieldsNode.replaceChildren(...inputs);
+  if (fields.some(input => input.serviceSale)) configureServiceSale(fieldsNode);
   select("command-dialog").showModal();
+}
+
+function configureServiceSale(fieldsNode) {
+  const customer = fieldsNode.querySelector('select[name="partnerId"]');
+  const salesOrder = fieldsNode.querySelector('select[name="salesOrderId"]');
+  const status = element("p");
+  status.setAttribute("role", "status");
+  salesOrder.after(status);
+  let version = 0;
+  customer.addEventListener("change", async () => {
+    const selected = customer.value;
+    const requestVersion = ++version;
+    const empty = element("option", "Nenhuma");
+    empty.value = "";
+    salesOrder.replaceChildren(empty);
+    status.textContent = "";
+    if (!selected) return;
+    try {
+      const { orders, truncated } = await api(`/api/crm/service-tickets/eligible-sales?partnerId=${encodeURIComponent(selected)}`);
+      if (version !== requestVersion || customer.value !== selected) return;
+      for (const order of orders) {
+        const option = element("option", `${purchaseNumber(order)} · ${statusText(order.status)} · ${accountingMoney(order.totalMinor, order.currency)}`);
+        option.value = order.id;
+        salesOrder.append(option);
+      }
+      if (truncated) status.textContent = "Exibindo as vendas mais recentes.";
+    } catch (error) {
+      if (version === requestVersion) status.textContent = error.message;
+    }
+  });
 }
 
 function openBankMatch(title, statementEntryId, choices, direction) {
@@ -997,6 +1033,8 @@ function renderCrm(container) {
   container.replaceChildren(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], rows)
     : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
+    }), renderServiceTickets(state.serviceTickets, {
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
     }), renderCommercialContacts(state.commercialContacts, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));

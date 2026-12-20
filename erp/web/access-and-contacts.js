@@ -183,3 +183,49 @@ export function renderQuotationsForSale({ quotations, truncated }, { element, bu
   if (truncated) details.append(element("p", "Exibindo as cotações mais recentes."));
   return details;
 }
+
+export function renderServiceTickets(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate, purchaseNumber }) {
+  const base = "/api/crm/service-tickets";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Atendimento comercial"));
+  if (actor.role === "crm_agent") header.append(button("Abrir chamado", () => openOperationalForm("Abrir chamado de atendimento", base, [
+    { name: "partnerId", customer: true },
+    { name: "salesOrderId", serviceSale: true, options: { optional: true } },
+    { name: "subject", label: "Assunto" },
+    { name: "description", label: "Descrição", options: { multiline: true } },
+  ])));
+  const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
+  const actionLabels = { create: "Abertura", start: "Iniciar atendimento", resolve: "Registrar resolução", close: "Encerrar", reopen: "Reabrir" };
+  const rows = registry.tickets.map(ticket => {
+    const path = `${base}/${encodeURIComponent(ticket.id)}`;
+    const detail = element("details");
+    const history = element("div");
+    detail.append(element("summary", "Descrição e histórico"), element("p", ticket.description), history);
+    detail.addEventListener("toggle", async () => {
+      if (!detail.open || detail.dataset.loaded || detail.dataset.loading) return;
+      detail.dataset.loading = "true";
+      history.textContent = "Carregando histórico…";
+      try {
+        const { ticket: current } = await api(path);
+        history.replaceChildren(makeTable(["Data", "Evento", "Situação", "Registro"], current.history.map(event => [
+          activityDate(event.occurredAt), actionLabels[event.action] ?? event.action, labels[event.status], event.reason ?? "—",
+        ])));
+        if (current.historyTruncated) history.append(element("p", "Exibindo os eventos mais recentes."));
+        detail.dataset.loaded = "true";
+      } catch (error) { history.textContent = error.message; }
+      finally { delete detail.dataset.loading; }
+    });
+    const actions = element("div", undefined, "filter");
+    const available = actor.role === "crm_agent" ? { OPEN: ["start"], IN_PROGRESS: ["resolve"] }
+      : { RESOLVED: ["close"], CLOSED: ["reopen"] };
+    for (const action of available[ticket.status] ?? []) actions.append(button(actionLabels[action],
+      () => openOperationalForm(actionLabels[action], `${path}/actions/${action}`, [{ name: "reason", label: "Registro do atendimento" }], "",
+        { version: ticket.version })));
+    return [ticket.subject, ticket.partnerName, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status], detail, actions];
+  });
+  section.append(header, rows.length ? makeTable(["Assunto", "Cliente", "Venda", "Situação", "Detalhes", "Ações"], rows)
+    : element("p", "Nenhum chamado nesta filial."));
+  if (registry.truncated) section.append(element("p", "Exibindo os chamados mais recentes."));
+  return section;
+}

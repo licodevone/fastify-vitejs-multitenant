@@ -1,0 +1,110 @@
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const orderIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseScenario({ orderIds, shifts }) {
+  if (!Array.isArray(orderIds) || orderIds.length < 1 || orderIds.length > 100
+      || orderIds.some(id => typeof id !== 'string' || !orderIdPattern.test(id))) {
+    fail(400, 'Informe de 1 a 100 ordens de produção identificadas.', 'INVALID_CAPACITY_ORDERS');
+  }
+  const identifiers = orderIds.map(id => id.toLowerCase());
+  if (new Set(identifiers).size !== identifiers.length) {
+    fail(400, 'A mesma ordem não pode ser informada mais de uma vez.', 'DUPLICATE_CAPACITY_ORDER');
+  }
+  if (!Array.isArray(shifts) || shifts.length < 1 || shifts.length > 366) {
+    fail(400, 'Informe a capacidade diária para 1 a 366 datas.', 'INVALID_CAPACITY_SHIFTS');
+  }
+  const dates = new Set();
+  const days = shifts.map(shift => {
+    const { date, minutes } = shift ?? {};
+    if (!isBusinessDate(date) || dates.has(date) || !Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
+      fail(400, 'Informe datas únicas e uma capacidade inteira de 0 a 1440 minutos por dia.', 'INVALID_CAPACITY_SHIFT');
+    }
+    dates.add(date);
+    return { date, capacityMinutes: minutes, plannedMinutes: 0, availableMinutes: minutes };
+  }).sort((first, second) => first.date.localeCompare(second.date));
+  return { identifiers, days };
+}
+
+const ordersWithExecution = `
+WITH scoped_orders AS (
+  SELECT production.id, production.sku, production.status, production.routing_snapshot, requested.sequence
+  FROM unnest($3::uuid[]) WITH ORDINALITY AS requested(id, sequence)
+  JOIN erp_production_order production ON production.id = requested.id
+    AND production.company_id = $1 AND production.branch_id = $2
+), actual_by_step AS (
+  SELECT event.order_id, event.step_sequence, sum(event.actual_minutes)::text AS minutes
+  FROM erp_production_route_execution event JOIN scoped_orders ON scoped_orders.id = event.order_id
+  GROUP BY event.order_id, event.step_sequence
+), actual_by_order AS (
+  SELECT order_id, jsonb_object_agg(step_sequence, minutes) AS actual
+  FROM actual_by_step GROUP BY order_id
+)
+SELECT scoped_orders.id, scoped_orders.sku, scoped_orders.status, scoped_orders.routing_snapshot AS routing,
+       coalesce(actual_by_order.actual, '{}') AS actual
+FROM scoped_orders LEFT JOIN actual_by_order ON actual_by_order.order_id = scoped_orders.id
+ORDER BY scoped_orders.sequence
+`;
+
+function calculateDemand({ id, sku, status, routing, actual }) {
+  const base = { id, sku, status, routingRevision: routing?.revision ?? null, issue: null };
+  if (!routing?.steps?.length) return {
+    ...base, issue: 'NO_FROZEN_ROUTING', plannedMinutes: null, actualMinutes: '0', remainingMinutes: null,
+  };
+  let plannedMinutes = 0;
+  let actualMinutes = 0n;
+  let remainingMinutes = 0;
+  for (const step of routing.steps) {
+    const planned = BigInt(step.durationMinutes);
+    const logged = BigInt(actual[step.sequence] ?? '0');
+    plannedMinutes += step.durationMinutes;
+    actualMinutes += logged;
+    if (logged < planned) remainingMinutes += Number(planned - logged);
+  }
+  return { ...base, plannedMinutes, actualMinutes: actualMinutes.toString(), remainingMinutes };
+}
+
+export async function simulateManufacturingCapacity(db, actor, input = {}) {
+  if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso à simulação de capacidade.', 'CAPACITY_ACCESS_DENIED');
+  }
+  const { identifiers, days } = parseScenario(input ?? {});
+  const { rows } = await db.query(ordersWithExecution, [actor.companyId, actor.branchId, identifiers]);
+  if (rows.length !== identifiers.length) {
+    fail(404, 'Uma ou mais ordens não foram encontradas nesta filial.', 'CAPACITY_ORDER_NOT_FOUND');
+  }
+  if (rows.some(order => !['DRAFT', 'RELEASED'].includes(order.status))) {
+    fail(409, 'A simulação aceita apenas ordens em rascunho ou liberadas.', 'CAPACITY_ORDER_NOT_ACTIVE');
+  }
+
+  let dayIndex = 0;
+  const orders = rows.map(row => {
+    const demand = calculateDemand(row);
+    if (demand.remainingMinutes === null) return { ...demand, scheduledMinutes: 0, unscheduledMinutes: null, allocations: [] };
+    let unscheduledMinutes = demand.remainingMinutes;
+    let scheduledMinutes = 0;
+    const allocations = [];
+    while (unscheduledMinutes > 0 && dayIndex < days.length) {
+      const day = days[dayIndex];
+      const minutes = Math.min(unscheduledMinutes, day.availableMinutes);
+      if (minutes > 0) {
+        allocations.push({ date: day.date, minutes });
+        day.plannedMinutes += minutes;
+        day.availableMinutes -= minutes;
+        scheduledMinutes += minutes;
+        unscheduledMinutes -= minutes;
+      }
+      if (day.availableMinutes === 0) dayIndex++;
+    }
+    return { ...demand, scheduledMinutes, unscheduledMinutes, allocations };
+  });
+  const total = {
+    demandMinutes: orders.reduce((sum, order) => sum + (order.remainingMinutes ?? 0), 0),
+    capacityMinutes: days.reduce((sum, day) => sum + day.capacityMinutes, 0),
+    allocatedMinutes: orders.reduce((sum, order) => sum + order.scheduledMinutes, 0),
+    unscheduledMinutes: orders.reduce((sum, order) => sum + (order.unscheduledMinutes ?? 0), 0),
+    ordersWithoutRouting: orders.filter(order => order.issue === 'NO_FROZEN_ROUTING').length,
+  };
+  return { orders, shifts: days, total };
+}

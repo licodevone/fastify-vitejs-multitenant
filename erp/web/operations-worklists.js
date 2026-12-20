@@ -345,3 +345,59 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
   details.append(totals, history, status, more);
   return details;
 }
+
+export function renderManufacturingCapacity(orders, { api, element, button, field, makeTable }) {
+  const section = element("section", undefined, "accounting-section");
+  section.append(element("h3", "Simulação de capacidade"));
+  const eligible = orders.filter(order => ["DRAFT", "RELEASED"].includes(order.status));
+  if (!eligible.length) {
+    section.append(element("p", "Nenhuma ordem em rascunho ou liberada nesta filial."));
+    return section;
+  }
+  const form = element("form", undefined, "accounting-section");
+  const shifts = element("div");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  function addShift(initialDate) {
+    const row = element("div", undefined, "filter");
+    row.append(field("shiftDate", "Data da capacidade", { type: "date", value: initialDate }),
+      field("shiftMinutes", "Minutos disponíveis", { type: "number", min: 0, max: 1440, value: 480 }));
+    if (shifts.children.length) row.append(button("Remover dia", () => row.remove()));
+    shifts.append(row);
+  }
+  const choice = field("orderIds", "Ordens em sequência de prioridade", { checklist: eligible.map(order => [
+    order.id, `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${order.routing ? `roteiro ${order.routing.revision}` : "sem roteiro"}`,
+  ]) });
+  const calculate = element("button", "Simular capacidade", "secondary");
+  calculate.type = "submit";
+  addShift(day);
+  form.append(choice, shifts, button("Adicionar dia", () => addShift()), calculate);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const data = new FormData(form);
+    const orderIds = data.getAll("orderIds");
+    const minutes = data.getAll("shiftMinutes");
+    if (!orderIds.length) { output.textContent = "Selecione pelo menos uma ordem."; return; }
+    calculate.disabled = true;
+    output.textContent = "Calculando capacidade…";
+    try {
+      const { simulation } = await api("/api/planning/capacity", { orderIds, shifts: data.getAll("shiftDate").map((date, index) => ({
+        date, minutes: Number(minutes[index]),
+      })) });
+      const total = simulation.total;
+      output.replaceChildren(element("p", `${total.allocatedMinutes} min alocados de ${total.demandMinutes} min de demanda calculada. ${total.unscheduledMinutes} min ficaram sem capacidade.`),
+        makeTable(["Dia", "Capacidade em minutos", "Alocado", "Disponível"], simulation.shifts.map(shift => [
+          shift.date, shift.capacityMinutes, shift.plannedMinutes, shift.availableMinutes,
+        ])), makeTable(["Ordem", "Produto", "Previsto", "Realizado", "Restante", "Alocado", "Sem capacidade", "Distribuição por dia"],
+          simulation.orders.map(order => [order.id.slice(0, 8).toUpperCase(), order.sku, order.plannedMinutes ?? "—",
+            order.actualMinutes ?? "—", order.remainingMinutes ?? "—", order.scheduledMinutes ?? "—", order.unscheduledMinutes ?? "—",
+            order.allocations.map(allocation => `${allocation.date} · ${allocation.minutes} min`).join(" / ") || "—"])));
+      if (total.ordersWithoutRouting) output.append(element("p", `${total.ordersWithoutRouting} ordem(ns) sem roteiro ficaram fora do cálculo de demanda.`));
+    } catch (error) { output.textContent = error.message; }
+    finally { calculate.disabled = false; }
+  });
+  section.append(element("p", "Informe os minutos disponíveis por dia. A simulação usa a ordem da lista e os tempos do roteiro de cada ordem."),
+    form, output);
+  return section;
+}

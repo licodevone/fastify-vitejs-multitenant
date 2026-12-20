@@ -7,6 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
+import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -20,7 +21,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
-    '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', './017-transport.sql', './054-transport-loads.sql']) {
+    '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', './017-transport.sql', './054-transport-loads.sql',
+    './055-transport-freight.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -144,5 +146,54 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(action(dispatchShift, draft.id, 'release'), { code: 'TRANSPORT_LOAD_RECORD_NOT_READY' });
     assert.equal((await action(dispatcher, draft.id, 'cancel')).status, 'CANCELLED');
     assert.deepEqual(new Set((await listEligibleTransportLoadRecords(db, dispatcher)).records.map(record => record.id)), new Set([b.id, mixed.id]));
+  });
+
+  await t.test('estima frete com cálculo exato, revisão independente e retrato da carga', async () => {
+    const a = await create(dispatcher, (await sale('main', true)).id);
+    const b = await create(dispatcher, (await sale('main', true)).id);
+    const load = await transaction(db, client => createTransportLoad(client, dispatcher, {
+      reference: 'FRETE-PILOTO', transportIds: [a.id, b.id], reason: 'Preparação da carga para estimar frete',
+    }));
+    const estimateData = { currency: 'BRL', baseMinor: '9007199254740993', distanceKm: 7, perKmMinor: 1350,
+      tollsMinor: '25', surchargeMinor: 3, reason: 'Estimativa de transporte interno' };
+    const estimate = (who, data = estimateData) => transaction(db, client => createFreightEstimate(client, who, load.id, data));
+    const review = (who, estimateId, decision = 'approve') => transaction(db, client =>
+      reviewFreightEstimate(client, who, load.id, estimateId, { decision, reason: 'Verificação interna dos componentes' }));
+
+    await assert.rejects(estimate(receiver), { code: 'TRANSPORT_FREIGHT_ACCESS_DENIED' });
+    await assert.rejects(estimate(other), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+    await assert.rejects(estimate(dispatcher, { ...estimateData, totalMinor: '1' }), { code: 'INVALID_TRANSPORT_FREIGHT_INPUT' });
+    await assert.rejects(estimate(dispatcher, { ...estimateData, baseMinor: 9007199254740992 }), { code: 'INVALID_TRANSPORT_FREIGHT_AMOUNT' });
+    const racing = await Promise.allSettled([estimate(dispatcher), estimate(dispatchShift)]);
+    const draft = racing.find(result => result.status === 'fulfilled').value;
+    assert.equal(racing.find(result => result.status === 'rejected').reason.code, 'TRANSPORT_FREIGHT_PENDING');
+    assert.equal(draft.status, 'DRAFT');
+    assert.equal(draft.revision, 1);
+    assert.equal(draft.distanceMinor, '9450');
+    assert.equal(draft.totalMinor, '9007199254750471');
+    assert.deepEqual(draft.loadSnapshot.shipments, load.shipments);
+    assert.equal(draft.loadSnapshot.status, 'DRAFT');
+    await assert.rejects(review(dispatcher, draft.id), { code: 'TRANSPORT_FREIGHT_ACCESS_DENIED' });
+    await assert.rejects(review({ ...receiver, id: draft.createdBy }, draft.id), { code: 'TRANSPORT_FREIGHT_SEGREGATION' });
+    await transaction(db, client => actOnTransportLoad(client, dispatchShift, load.id, 'release', { reason: 'Carga conferida' }));
+    const reviewed = await Promise.allSettled([review(receiver, draft.id), review(receiver, draft.id)]);
+    assert.equal(reviewed.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(reviewed.find(result => result.status === 'rejected').reason.code, 'TRANSPORT_FREIGHT_REVIEWED');
+
+    const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });
+    assert.equal(next.revision, 2);
+    assert.equal(next.loadSnapshot.status, 'RELEASED');
+    await transaction(db, client => actOnTransportLoad(client, dispatchShift, load.id, 'cancel', { reason: 'Carga retirada do planejamento' }));
+    await assert.rejects(review(receiver, next.id), { code: 'TRANSPORT_FREIGHT_LOAD_CANCELLED' });
+    assert.equal((await review(receiver, next.id, 'reject')).status, 'REJECTED');
+    await assert.rejects(estimate(dispatcher), { code: 'TRANSPORT_FREIGHT_LOAD_CANCELLED' });
+    const { estimates } = await listFreightEstimates(db, receiver, load.id);
+    assert.deepEqual(estimates.map(row => [row.revision, row.status]), [[2, 'REJECTED'], [1, 'APPROVED']]);
+    assert.equal(estimates[1].loadSnapshot.status, 'DRAFT');
+    await assert.rejects(listFreightEstimates(db, other, load.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+    await assert.rejects(db.query('UPDATE erp_transport_freight_estimate SET reason = $1 WHERE id = $2', ['alterada', draft.id]), { code: 'P0001' });
+    assert.equal((await getTransportRecord(db, dispatcher, a.id)).status, 'READY');
+    assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_ledger_entry')).rows[0].total, '0');
+    assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_stock_movement')).rows[0].total, '0');
   });
 });

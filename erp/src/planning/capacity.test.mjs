@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { simulateManufacturingCapacity } from './capacity.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
+const scenario = { orderIds: [randomUUID()], shifts: [{ date: '2026-12-21', minutes: 20 }] };
+
+test('simulação de capacidade valida autorização, ordens e datas antes de consultar o banco', async () => {
+  const db = { query: () => assert.fail('consulta inesperada') };
+  await assert.rejects(simulateManufacturingCapacity(db, { ...planner, role: 'warehouse' }, scenario), { statusCode: 403 });
+  await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, orderIds: [
+    scenario.orderIds[0], scenario.orderIds[0].toUpperCase(),
+  ] }), { code: 'DUPLICATE_CAPACITY_ORDER' });
+  await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, shifts: [...scenario.shifts, ...scenario.shifts] }),
+    { code: 'INVALID_CAPACITY_SHIFT' });
+  await assert.rejects(simulateManufacturingCapacity(db, planner, { ...scenario, shifts: [{ date: '2026-02-30', minutes: 100 }] }),
+    { code: 'INVALID_CAPACITY_SHIFT' });
+});
+
+test('capacidade da filial distribui saldo de tempo por prioridade sem mover estoque ou reprogramar', { skip: !url }, async t => {
+  const schema = `erp_capacity_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
+    '../manufacturing/050-manufacturing-routings.sql', '../production/052-route-execution.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+
+  const billId = randomUUID();
+  await db.query(`INSERT INTO erp_company VALUES ('co', 'Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'),('co','other','Outra filial','BR-MG');
+    INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('co','AA','Peça','UN')`);
+  await db.query(`INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
+    VALUES ($1,'co','AA',1,'DRAFT','planner')`, [billId]);
+
+  async function order(branch, status, routing) {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by,
+      released_by, released_at, release_reason, cancelled_by, cancelled_at, cancellation_reason, routing_snapshot)
+      VALUES ($1,'co',$2,'AA',$3,1,8,$4,'planner',
+        CASE WHEN $4='RELEASED' THEN 'manager' END, CASE WHEN $4='RELEASED' THEN now() END, CASE WHEN $4='RELEASED' THEN 'Teste' END,
+        CASE WHEN $4='CANCELLED' THEN 'manager' END, CASE WHEN $4='CANCELLED' THEN now() END, CASE WHEN $4='CANCELLED' THEN 'Teste' END,$5)`,
+      [id, branch, billId, status, routing]);
+    return id;
+  }
+  const routing = { id: randomUUID(), revision: 7, steps: [
+    { sequence: 1, description: 'Montagem', durationMinutes: 30 },
+    { sequence: 2, description: 'Controle', durationMinutes: 20 },
+  ] };
+  const released = await order('main', 'RELEASED', routing);
+  const draft = await order('main', 'DRAFT', routing);
+  const legacy = await order('main', 'DRAFT', null);
+  const external = await order('other', 'DRAFT', routing);
+  const cancelled = await order('main', 'CANCELLED', routing);
+  await db.query(`INSERT INTO erp_production_route_execution (order_id, step_sequence, actual_minutes, reference, reason, recorded_by)
+    VALUES ($1,1,35,'PILOTO-1','Conferência','operator'),($1,2,10,'PILOTO-2','Conferência','operator')`, [released]);
+  const request = { orderIds: [released, legacy, draft], shifts: [
+    { date: '2026-12-22', minutes: 15 }, { date: '2026-12-21', minutes: 20 },
+  ] };
+  const report = await simulateManufacturingCapacity(db, planner, request);
+  assert.deepEqual(report.orders.map(row => [row.id, row.plannedMinutes, row.actualMinutes, row.remainingMinutes, row.unscheduledMinutes]), [
+    [released, 50, '45', 10, 0], [legacy, null, '0', null, null], [draft, 50, '0', 50, 25],
+  ]);
+  assert.equal(report.orders[1].issue, 'NO_FROZEN_ROUTING');
+  assert.deepEqual(report.orders[2].allocations, [{ date: '2026-12-21', minutes: 10 }, { date: '2026-12-22', minutes: 15 }]);
+  assert.deepEqual(report.shifts, [
+    { date: '2026-12-21', capacityMinutes: 20, plannedMinutes: 20, availableMinutes: 0 },
+    { date: '2026-12-22', capacityMinutes: 15, plannedMinutes: 15, availableMinutes: 0 },
+  ]);
+  assert.deepEqual(report.total, { demandMinutes: 60, capacityMinutes: 35, allocatedMinutes: 35, unscheduledMinutes: 25, ordersWithoutRouting: 1 });
+  assert.deepEqual(await simulateManufacturingCapacity(db, planner, request), report);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
+  await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [draft, external] }), { statusCode: 404 });
+  await assert.rejects(simulateManufacturingCapacity(db, planner, { ...request, orderIds: [cancelled] }), { statusCode: 409 });
+});

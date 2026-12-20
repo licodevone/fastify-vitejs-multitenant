@@ -37,3 +37,11 @@ Depois da aprovação, o planejador pode converter uma sugestão de fabricação
 A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitante as sugestões de compra já aprovadas na própria filial, com o número estável de cada linha e os vínculos já registrados. O solicitante seleciona o fornecedor cadastrado, informa preço unitário em unidades mínimas da moeda e justifica a conversão em `POST /api/planning/proposals/:id/purchases`. A moeda padrão é BRL.
 
 O SKU e a quantidade são lidos da proposta aprovada. A conversão exige SKU ativo e cria uma requisição em rascunho em nome do solicitante autenticado. A compra segue o fluxo normal de envio e aprovação. O vínculo com a proposta é único por linha, registra a autoria e a justificativa e é persistido na mesma transação que a requisição. Cancelar a requisição preserva esse vínculo.
+
+## Simulação de capacidade
+
+`POST /api/planning/capacity` recebe `orderIds` e `shifts`. Planejadores e gerentes de produção podem consultar até 100 ordens da própria filial, em rascunho ou liberadas. A ordem dos identificadores determina a prioridade. Cada elemento de `shifts` traz uma data civil `date` e a capacidade total `minutes`, de 0 a 1440 minutos. A consulta aceita até 366 datas únicas, processadas em ordem cronológica. Datas omitidas têm capacidade indisponível.
+
+Para cada ordem, a simulação lê o roteiro congelado e subtrai de cada etapa os minutos já registrados. O restante de cada etapa tem mínimo zero. Se os registros de uma etapa ultrapassarem a estimativa, o excedente permanece no total real e não compensa as demais etapas. A duração do roteiro é tratada como estimativa da ordem inteira e não é multiplicada pela quantidade de unidades. Ordens sem roteiro são sinalizadas separadamente porque a demanda de tempo é desconhecida.
+
+O resultado distribui os minutos restantes por data, informa a capacidade livre e indica os minutos sem capacidade no horizonte escolhido. O cálculo usa uma única reserva teórica de capacidade para as ordens selecionadas. Disponibilidade de máquinas e operadores, dependências, setup e ordens externas ao cenário exigem análise própria. A consulta não agenda produção, não grava apontamentos e não movimenta estoque.

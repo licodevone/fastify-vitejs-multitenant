@@ -382,6 +382,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const executionHistory = await app.inject({ url: executionUrl, headers: { cookie: productionManager } });
   assert.equal(executionHistory.statusCode, 200, executionHistory.payload);
   assert.equal(executionHistory.json().steps[0].actualMinutes, '14');
+  const capacityResult = await post(planner, '/api/planning/capacity', {
+    orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }],
+  });
+  assert.equal(capacityResult.statusCode, 200, capacityResult.payload);
+  assert.equal(capacityResult.json().simulation.total.allocatedMinutes, 2);
+  assert.equal(capacityResult.json().simulation.total.unscheduledMinutes, 1);
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, { reference: 'TURNO-01', quantity: 1, reason: 'Primeiro apontamento do lote' });
@@ -1118,4 +1124,37 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedLoad.json().load.status, 'RELEASED');
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
+
+  const freightPath = loadUrl + '/freight-estimates';
+  const freightDraft = await post(dispatcher, freightPath, {
+    currency: 'BRL', baseMinor: 1000, distanceKm: 5, perKmMinor: 200, tollsMinor: 250, surchargeMinor: 50,
+    reason: 'Tarifa piloto conferida na carga',
+  });
+  assert.equal(freightDraft.statusCode, 201, freightDraft.payload);
+  assert.equal(freightDraft.json().estimate.totalMinor, '2300');
+  assert.equal(freightDraft.json().estimate.loadSnapshot.shipments.length, 2);
+  const approvedFreight = await post(deliveryReceiver, freightPath + '/' + freightDraft.json().estimate.id + '/review', {
+    decision: 'approve', reason: 'Composição revisada',
+  });
+  assert.equal(approvedFreight.statusCode, 200, approvedFreight.payload);
+  assert.equal(approvedFreight.json().estimate.status, 'APPROVED');
+
+  const ticketsUrl = '/api/crm/service-tickets';
+  const eligibleServiceSales = await get(ticketsUrl + '/eligible-sales?partnerId=' + customerId, crmAgent);
+  assert.ok(eligibleServiceSales.orders.some(order => order.id === saleForLoad.id));
+  const ticketCreated = await post(crmAgent, ticketsUrl, {
+    partnerId: customerId, salesOrderId: saleForLoad.id, subject: 'Acompanhamento da entrega', description: 'Conferir andamento das expedições.',
+  });
+  assert.equal(ticketCreated.statusCode, 201, ticketCreated.payload);
+  let ticket = ticketCreated.json().ticket;
+  const ticketPath = ticketsUrl + '/' + ticket.id;
+  for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
+    const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
+    assert.equal(decision.statusCode, 200, decision.payload);
+    ticket = decision.json().ticket;
+  }
+  assert.equal(ticket.status, 'CLOSED');
+  const detailedTicket = await get(ticketPath, crmManager);
+  assert.equal(detailedTicket.ticket.salesOrderId, saleForLoad.id);
+  assert.ok(detailedTicket.ticket.history.some(event => event.action === 'resolve'));
 });

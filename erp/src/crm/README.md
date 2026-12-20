@@ -24,3 +24,9 @@ O agente submete a versão atual e a gerência aprova ou rejeita com justificati
 O detalhe preserva as últimas 100 revisões e ações para consulta. O perfil de vendas pode converter uma cotação aprovada em um pedido em rascunho na mesma filial, usando versão e justificativa explícitas. Um vínculo imutável registra cotação, revisão, decisão de aprovação, pedido e autoria. O fluxo normal de vendas mantém a responsabilidade do vendedor e a confirmação comercial.
 
 A conversão verifica cliente e produtos ativos e copia preços positivos e quantidades da revisão aprovada na moeda original. Cotações cujo total excede a precisão suportada pelo pedido exigem uma revisão comercial. Apenas uma conversão por cotação é permitida, e sua execução preserva o estoque e o razão.
+
+## Atendimento comercial
+
+O agente pode abrir um atendimento para um cliente ativo e vincular opcionalmente um pedido da mesma filial e cliente. O protocolo guarda a identificação do cliente na abertura. A consulta de pedidos elegíveis exclui pedidos cancelados e clientes inativos.
+
+O agente inicia o atendimento e registra a resolução. A gerência encerra após conferir a resolução e pode reabrir o chamado para novo tratamento. O encerramento exige uma identidade diferente de quem abriu ou resolveu o protocolo. Cada mudança recebe a versão esperada e registra autor, estado, data e justificativa no histórico. Chamados abertos permanecem disponíveis para resolução após a desativação do cliente. O módulo registra o atendimento interno e preserva o estado do pedido comercial.
