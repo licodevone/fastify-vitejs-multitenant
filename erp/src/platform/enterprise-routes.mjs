@@ -1,6 +1,7 @@
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
-import { createControlTestRecurrence, generateRecurringControlTest, listControlTestRecurrences, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
+import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
+  previewRecurringControlTestBatch, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -118,6 +119,18 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     const payload = bodyObject(request);
     return mutate(request, actor, { module: 'control-test-recurrences', action: 'generate', id, recurrenceId, payload },
       client => generateRecurringControlTest(client, actor, id, recurrenceId, payload));
+  });
+  const recurrenceBatchPath = `${recurrencePath}/:recurrenceId/batch`;
+  app.get(recurrenceBatchPath, async request => {
+    const { id, recurrenceId } = request.params;
+    return previewRecurringControlTestBatch(pool, requireActor(request), id, recurrenceId, request.query);
+  });
+  app.post(recurrenceBatchPath, async request => {
+    const actor = requireActor(request);
+    const { id, recurrenceId } = request.params;
+    const payload = bodyObject(request);
+    return mutate(request, actor, { module: 'control-test-recurrences', action: 'generate-batch', id, recurrenceId, payload },
+      client => generateRecurringControlTestBatch(client, actor, id, recurrenceId, payload));
   });
   app.post('/api/governance/risks', async (request, reply) => {
     const actor = requireActor(request);

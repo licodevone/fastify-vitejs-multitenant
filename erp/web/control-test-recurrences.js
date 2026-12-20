@@ -45,7 +45,8 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
         }
         if (rule.status === 'APPROVED' && actor.role === 'risk_owner' && actor.id === rule.ownerId) {
           actions.append(button('Gerar programação', () => openOperationalForm('Gerar programação de teste', `${path}/generate`,
-            [{ name: 'period', label: 'Competência a gerar', options: { type: 'month', max: rule.endsIn } }])));
+            [{ name: 'period', label: 'Competência a gerar', options: { type: 'month', max: rule.endsIn } }])),
+          renderControlTestBatch(path, rule, { api, element, button, field, makeTable }));
         }
         const evidence = element('details');
         evidence.append(element('summary', rule.evidenceReference), element('p', `${rule.reason} · ${rule.createdBy} · ${activityDate(rule.createdAt)}`));
@@ -61,4 +62,64 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
   });
   section.append(element('summary', 'Recorrência de testes de controle'), output);
   return section;
+}
+
+function renderControlTestBatch(path, rule, { api, element, button, field, makeTable }) {
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Pré-visualizar', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Primeira competência', { type: 'month', max: rule.endsIn }),
+    field('to', 'Última competência', { type: 'month', max: rule.endsIn }), submit);
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  const labels = { READY: 'A gerar', CREATED: 'Gerada para revisão', EXISTING: 'Já gerada', CONFLICT: 'Programação existente fora da regra' };
+  let version = 0;
+
+  function show(occurrences) {
+    result.replaceChildren(occurrences.length ? makeTable(['Competência', 'Situação'],
+      occurrences.map(row => [row.period, labels[row.status]])) : element('p', 'Nenhuma ocorrência no intervalo informado.'));
+  }
+
+  form.addEventListener('input', () => {
+    version++;
+    result.replaceChildren();
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    const current = ++version;
+    const values = Object.fromEntries(new FormData(form));
+    result.textContent = 'Consultando competências…';
+    try {
+      const { occurrences } = await api(`${path}/batch?${new URLSearchParams(values)}`);
+      if (current !== version) return;
+      show(occurrences);
+      if (occurrences.some(row => row.status === 'READY')) {
+        const confirm = button('Gerar programações em lote', async () => {
+          confirm.disabled = true;
+          submit.disabled = true;
+          const dateInputs = form.querySelectorAll('input');
+          for (const dateInput of dateInputs) dateInput.disabled = true;
+          try {
+            const batch = await api(`${path}/batch`, values, crypto.randomUUID());
+            if (current === version) show(batch.occurrences);
+          } catch (error) {
+            if (current === version) result.append(element('p', error.message));
+          } finally {
+            submit.disabled = false;
+            confirm.disabled = false;
+            for (const dateInput of dateInputs) dateInput.disabled = false;
+          }
+        });
+        result.append(confirm);
+      }
+    } catch (error) {
+      if (current === version) result.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  details.append(element('summary', 'Gerar por intervalo'), form, result);
+  return details;
 }

@@ -134,3 +134,60 @@ export async function generateRecurringControlTest(client, actor, riskId, id, { 
   if (!rowCount) fail(409, 'Já existe uma programação pendente ou aprovada para esta competência.', 'CONTROL_TEST_SCHEDULE_CONFLICT');
   return { scheduleId, period, created: true };
 }
+
+function monthFromIndex(index) {
+  const year = String(Math.floor((index - 1) / 12)).padStart(4, '0');
+  const month = String((index - 1) % 12 + 1).padStart(2, '0');
+  return `${year}-${month}`;
+}
+
+async function planBatch(db, actor, riskId, id, { from, to }, lock) {
+  const keys = riskScope(actor, riskId, 'risk_owner');
+  periodDate(from);
+  periodDate(to);
+  const start = periodIndex(from);
+  const end = periodIndex(to);
+  if (start > end || end - start >= 12) {
+    fail(400, 'Informe um intervalo em ordem com até 12 competências.', 'CONTROL_TEST_RECURRENCE_INVALID_BATCH');
+  }
+  const rule = await findRecurrence(db, keys, id, lock);
+  if (rule.ownerId !== actor.id) fail(403, 'A geração exige o responsável designado pelo risco.', 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED');
+  if (rule.status !== 'APPROVED') fail(409, 'A recorrência precisa estar aprovada.', 'CONTROL_TEST_RECURRENCE_NOT_APPROVED');
+  if (from <= rule.startsIn || to > rule.endsIn) {
+    fail(400, 'Informe um intervalo posterior à base e dentro da recorrência aprovada.', 'CONTROL_TEST_RECURRENCE_INVALID_BATCH');
+  }
+  const base = periodIndex(rule.startsIn);
+  const periods = Array.from({ length: end - start + 1 }, (_, index) => start + index)
+    .filter(index => (index - base) % rule.intervalMonths === 0).map(monthFromIndex);
+  const { rows } = await db.query(`SELECT DISTINCT ON (period) to_char(period, 'YYYY-MM') AS period, id AS "scheduleId",
+      CASE WHEN recurrence_id = $6 THEN 'EXISTING' ELSE 'CONFLICT' END AS status
+    FROM erp_control_test_schedule WHERE company_id = $1 AND branch_id = $2 AND risk_id = $3 AND control_code = $4
+      AND period = ANY($5::date[]) AND (recurrence_id = $6 OR status <> 'REJECTED')
+    ORDER BY period, recurrence_id = $6 DESC NULLS LAST, id`, [...keys, rule.controlCode, periods.map(periodDate), id]);
+  const planned = new Map(rows.map(row => [row.period, row]));
+  return { keys, rule, occurrences: periods.map(period => planned.get(period) ?? { period, status: 'READY', scheduleId: null }) };
+}
+
+export async function previewRecurringControlTestBatch(db, actor, riskId, id, { from, to } = {}) {
+  const { occurrences } = await planBatch(db, actor, riskId, id, { from, to }, false);
+  return { from, to, occurrences };
+}
+
+export async function generateRecurringControlTestBatch(client, actor, riskId, id, { from, to } = {}) {
+  const { keys, rule, occurrences } = await planBatch(client, actor, riskId, id, { from, to }, true);
+  const dates = occurrences.filter(row => row.status === 'READY').map(row => periodDate(row.period));
+  if (dates.length) {
+    const { rows } = await client.query(`INSERT INTO erp_control_test_schedule
+      (company_id, branch_id, risk_id, id, control_code, period, evidence_reference, reason, created_by, recurrence_id)
+      SELECT $1,$2,$3, item.id, $4, item.period, $5,$6,$7,$8
+      FROM unnest($9::date[], $10::uuid[]) AS item(period, id)
+      ON CONFLICT DO NOTHING RETURNING to_char(period, 'YYYY-MM') AS period, id AS "scheduleId"`,
+    [...keys, rule.controlCode, rule.evidenceReference, rule.reason, actor.id, id, dates, dates.map(() => randomUUID())]);
+    const created = new Map(rows.map(row => [row.period, row.scheduleId]));
+    for (const row of occurrences.filter(item => item.status === 'READY')) {
+      row.scheduleId = created.get(row.period) ?? null;
+      row.status = row.scheduleId ? 'CREATED' : 'CONFLICT';
+    }
+  }
+  return { from, to, occurrences };
+}

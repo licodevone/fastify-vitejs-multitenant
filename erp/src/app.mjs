@@ -36,6 +36,7 @@ import { createProjectBilling, listProjectBilling, reviewProjectBilling } from '
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
 import { projectFinancialOverview } from './projects/financial-overview.mjs';
+import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
@@ -77,6 +78,8 @@ const assets = {
   '/custody-issue-reversals.js': ['custody-issue-reversals.js', 'text/javascript; charset=utf-8'],
   '/control-test-recurrences.js': ['control-test-recurrences.js', 'text/javascript; charset=utf-8'],
   '/project-financial-overview.js': ['project-financial-overview.js', 'text/javascript; charset=utf-8'],
+  '/project-budget-revisions.js': ['project-budget-revisions.js', 'text/javascript; charset=utf-8'],
+  '/custody-reconciliation.js': ['custody-reconciliation.js', 'text/javascript; charset=utf-8'],
   '/sales-returns-review.js': ['sales-returns-review.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -272,6 +275,24 @@ export function buildApp({ pool, logger = false }) {
   }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
+  const projectBudgetPath = '/api/projects/:id/budget-revisions';
+  app.get(projectBudgetPath, async request => listProjectBudgetRevisions(pool, requireActor(request), request.params.id));
+  app.post(projectBudgetPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const revision = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-budget', action: 'request', id, payload },
+      client => createProjectBudgetRevision(client, actor, id, payload));
+    return reply.code(201).send({ revision });
+  });
+  app.post(`${projectBudgetPath}/:revisionId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, revisionId } = request.params;
+    const payload = bodyObject(request);
+    const revision = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-budget', action: 'review', id, revisionId, payload },
+      client => reviewProjectBudgetRevision(client, actor, id, revisionId, payload));
+    return { revision };
+  });
   app.get('/api/projects/milestone-deadlines', async request => listProjectMilestoneDeadlines(pool, requireActor(request), request.query));
   const contractPath = '/api/projects/:id/contract';
   app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));

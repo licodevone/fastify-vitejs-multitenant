@@ -19,6 +19,7 @@ import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
+import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
@@ -144,6 +145,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
+  app.get('/api/stock/transferred-lots/reconciliation', async request => listCustodyReconciliation(pool, requireActor(request), request.query));
   const custodyReleasePath = '/api/stock/transferred-lots/releases';
   app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request)));
   app.post(custodyReleasePath, async (request, reply) => {

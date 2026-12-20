@@ -1,0 +1,37 @@
+export function renderCustodyReconciliation({ api, element, field, makeTable }) {
+  const panel = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Conferir custódia', 'secondary');
+  submit.type = 'submit';
+  form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const labels = {
+    RECEIPT_MISMATCH: 'Comprovante divergente', RECEIPT_OVERDRAWN: 'Baixas acima do comprovante',
+    ALLOCATION_MISMATCH: 'Alocação divergente', MOVEMENT_MISMATCH: 'Movimento físico divergente',
+    CUSTODY_BALANCE_MISMATCH: 'Saldo em custódia divergente', INSUFFICIENT_PHYSICAL: 'Físico livre abaixo do total protegido',
+  };
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Conferindo custódia…';
+    const sku = new FormData(form).get('sku').trim();
+    const query = sku ? `?${new URLSearchParams({ sku })}` : '';
+    try {
+      const { rows, truncated } = await api(`/api/stock/transferred-lots/reconciliation${query}`);
+      output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
+        'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência'], rows.map(row => [row.sku, row.receivedQuantity, row.releasedQuantity,
+        row.issuedQuantity, row.reversedQuantity, row.protectedQuantity, row.physicalQuantity, row.reservedQuantity,
+        row.totalProtectedQuantity, row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido']))
+        : element('p', 'Nenhum registro de custódia no recorte.'));
+      if (truncated) output.append(element('p', 'Refine o SKU para consultar outros registros.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
+  panel.append(element('summary', 'Conciliação de lotes em custódia'), form, output);
+  return panel;
+}

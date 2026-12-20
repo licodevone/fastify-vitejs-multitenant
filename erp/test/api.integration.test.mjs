@@ -43,7 +43,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'custody-issue-reversals.js',
-    'control-test-recurrences.js', 'project-financial-overview.js']) {
+    'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -714,6 +714,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const expectedCost = 9500n + 9007199254740993n;
   assert.equal(financialOverview.budget.approvedCostMinor, expectedCost.toString());
   assert.equal(financialOverview.budget.remainingMinor, (50000n - expectedCost).toString());
+  const projectBudgetRevisionsPath = `${projectUrl}/budget-revisions`;
+  await get(projectBudgetRevisionsPath, projectMember, 403);
+  const originalBudget = (await get(projectBudgetRevisionsPath, projectManager)).budget;
+  assert.equal(originalBudget.amountMinor, '50000');
+  assert.equal(originalBudget.originalAmountMinor, '50000');
+  const budgetChange = await post(projectManager, projectBudgetRevisionsPath, { amountMinor: '65000',
+    evidenceReference: 'REVISAO-ORC-01', reason: 'Ampliação de escopo documentada' });
+  assert.equal(budgetChange.statusCode, 201, budgetChange.payload);
+  const budgetRevision = budgetChange.json().revision;
+  assert.equal(budgetRevision.previousAmountMinor, '50000');
+  assert.equal(budgetRevision.proposedAmountMinor, '65000');
+  const approvedBudgetChange = await post(controller, `${projectBudgetRevisionsPath}/${budgetRevision.id}/review`, {
+    decision: 'approve', reason: 'Novo limite conferido pela controladoria',
+  });
+  assert.equal(approvedBudgetChange.statusCode, 200, approvedBudgetChange.payload);
+  assert.equal((await get(financialOverviewPath, controller)).budget.remainingMinor, (65000n - expectedCost).toString());
+  assert.equal((await get(projectBudgetRevisionsPath, controller)).budget.originalAmountMinor, '50000');
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -874,6 +891,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(repeatedControlTest.json(), { ...nextControlTest.json(), created: false });
   const generatedSchedule = (await get('/api/governance/control-test-schedules?period=2027-01', controller)).schedules.find(row => row.id === nextControlTest.json().scheduleId);
   assert.equal(generatedSchedule.status, 'PENDING');
+  const recurrenceBatchPath = `${recurrencePath}/batch`;
+  const recurrenceWindow = { from: '2027-01', to: '2027-03' };
+  const recurrencePreviewUrl = `${recurrenceBatchPath}?${new URLSearchParams(recurrenceWindow)}`;
+  await get(recurrencePreviewUrl, warehouse, 403);
+  const batchPreview = await get(recurrencePreviewUrl, riskOwner);
+  assert.deepEqual(batchPreview.occurrences.map(row => [row.period, row.status]),
+    [['2027-01', 'EXISTING'], ['2027-02', 'READY'], ['2027-03', 'READY']]);
+  const recurrenceBatch = await post(riskOwner, recurrenceBatchPath, recurrenceWindow);
+  assert.equal(recurrenceBatch.statusCode, 200, recurrenceBatch.payload);
+  assert.deepEqual(recurrenceBatch.json().occurrences.map(row => row.status), ['EXISTING', 'CREATED', 'CREATED']);
+  assert.ok((await get(recurrencePreviewUrl, riskOwner)).occurrences.every(row => row.status === 'EXISTING'));
   const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
   const controlChecksPath = `${riskPath}/control-checks`;
   const checkDraft = await post(riskOwner, controlChecksPath, {
@@ -2120,4 +2148,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const restoredPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku);
   assert.equal(restoredPosition.onHand, 1);
   assert.equal(restoredPosition.lotTracked, 1);
+  const custodyReconciliationPath = `/api/stock/transferred-lots/reconciliation?${new URLSearchParams({ sku: issueLotSelection.sku })}`;
+  await get(custodyReconciliationPath, requester, 403);
+  assert.deepEqual((await get(custodyReconciliationPath, warehouse)).rows, []);
+  const reconciledCustody = (await get(custodyReconciliationPath, receivingWarehouse)).rows[0];
+  assert.ok(reconciledCustody, 'A filial de destino deve conciliar o lote protegido restaurado');
+  assert.deepEqual([reconciledCustody.protectedQuantity, reconciledCustody.issuedQuantity, reconciledCustody.reversedQuantity], ['1', '0', '1']);
+  assert.deepEqual(reconciledCustody.issues, []);
 });

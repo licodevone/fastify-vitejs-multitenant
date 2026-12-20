@@ -7,7 +7,8 @@ import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from './control-test-schedules.mjs';
-import { createControlTestRecurrence, generateRecurringControlTest, listControlTestRecurrences, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
+import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
+  previewRecurringControlTestBatch, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const owner = { id: 'owner', companyId: 'a', branchId: 'sp', role: 'risk_owner' };
@@ -172,6 +173,25 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     await schedule('2027-04');
     await assert.rejects(generate('2027-04'), { code: 'CONTROL_TEST_SCHEDULE_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_control_test_recurrence WHERE id = $1', [recurrence.id]), { code: '55000' });
+
+    const bounds = { from: '2027-01', to: '2027-10' };
+    const preview = (actor = owner, range = bounds) => previewRecurringControlTestBatch(db, actor, risk.id, recurrence.id, range);
+    const generateBatch = () => transaction(db, client => generateRecurringControlTestBatch(client, owner, risk.id, recurrence.id, bounds));
+    const statuses = result => result.occurrences.map(row => [row.period, row.status]);
+    await assert.rejects(preview({ ...owner, id: 'other-owner' }), { code: 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED' });
+    await assert.rejects(preview(owner, { from: '2026-10', to: '2027-10' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_BATCH' });
+    await assert.rejects(preview(owner, { from: '2026-10', to: '2027-01' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_BATCH' });
+    assert.deepEqual(await preview(owner, { from: '2027-02', to: '2027-03' }), { from: '2027-02', to: '2027-03', occurrences: [] });
+    const expected = [['2027-01', 'EXISTING'], ['2027-04', 'CONFLICT'], ['2027-07', 'READY'], ['2027-10', 'READY']];
+    assert.deepEqual(statuses(await preview()), expected);
+    assert.deepEqual(statuses(await preview()), expected);
+    const batches = await Promise.all([generateBatch(), generateBatch()]);
+    assert.deepEqual(batches.map(batch => batch.occurrences.filter(row => row.status === 'CREATED').length).sort(), [0, 2]);
+    assert.deepEqual(batches[0].occurrences.map(row => row.scheduleId), batches[1].occurrences.map(row => row.scheduleId));
+    assert.deepEqual(statuses(await preview()), expected.map(([period, status]) => [period, status === 'READY' ? 'EXISTING' : status]));
+    const conflict = (await preview()).occurrences.find(row => row.status === 'CONFLICT');
+    const { rows: [manual] } = await db.query('SELECT recurrence_id FROM erp_control_test_schedule WHERE id = $1', [conflict.scheduleId]);
+    assert.equal(manual.recurrence_id, null);
   });
 
   await t.test('programa competências explícitas e acompanha somente a revisão vigente do teste correspondente', async () => {

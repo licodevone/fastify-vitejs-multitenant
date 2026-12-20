@@ -1,0 +1,88 @@
+import { fail } from '../platform/errors.mjs';
+
+const readers = new Set(['warehouse', 'controller']);
+
+export async function listCustodyReconciliation(db, actor, { sku, limit = 50 } = {}) {
+  if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
+    fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
+  }
+  const product = typeof sku === 'string' ? sku.trim().toUpperCase() : '';
+  const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
+  if ((sku !== undefined && !/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(product)) || !Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um SKU válido e um limite de 1 a 100.', 'INVALID_CUSTODY_RECONCILIATION_FILTERS');
+  }
+
+  const { rows } = await db.query(`WITH receipt_items AS (
+    SELECT receipt.id AS receipt_id, item->>'sku' AS sku, item->>'lotCode' AS lot_code,
+      sum((item->>'quantity')::numeric) AS quantity
+    FROM erp_stock_transfer_receipt receipt JOIN erp_stock_transfer transfer ON transfer.id = receipt.transfer_id
+    CROSS JOIN LATERAL jsonb_array_elements(receipt.items) item
+    WHERE transfer.company_id = $1 AND transfer.destination_branch_id = $2 AND item->>'lotCode' IS NOT NULL
+      AND ($3::text IS NULL OR item->>'sku' = $3)
+    GROUP BY receipt.id, item->>'sku', item->>'lotCode'
+  ), custody AS (
+    SELECT receipt_id, sku, lot_code, quantity, available
+    FROM erp_transferred_lot_custody_balance WHERE company_id = $1 AND branch_id = $2 AND ($3 IS NULL OR sku = $3)
+  ), receipts AS (
+    SELECT sku, sum(coalesce(custody.quantity, 0)) AS received, sum(coalesce(custody.available, 0)) AS protected,
+      count(*) FILTER (WHERE receipt_items.quantity IS DISTINCT FROM custody.quantity) AS conflicts,
+      count(*) FILTER (WHERE custody.available < 0) AS overdrawn
+    FROM receipt_items FULL JOIN custody USING (receipt_id, sku, lot_code) GROUP BY sku
+  ), dispositions AS (
+    SELECT request.id, request.report_id, report.lot_sku AS sku, request.quantity, request.purpose,
+      reversal.reversal_id, allocated.quantity IS DISTINCT FROM request.quantity OR NOT coalesce(allocated.matches, false) AS conflict
+    FROM erp_transferred_lot_release request
+    JOIN erp_transferred_lot_release_review review ON review.release_id = request.id AND review.status = 'APPROVED'
+    JOIN erp_production_report report ON report.id = request.report_id
+    LEFT JOIN erp_custody_issue_reversal_review reversal ON reversal.issue_id = request.id AND reversal.status = 'APPROVED'
+    CROSS JOIN LATERAL (
+      SELECT sum(allocation.quantity) AS quantity,
+        bool_and((custody.company_id, custody.branch_id, dispatch.report_id) = (request.company_id, request.branch_id, request.report_id)) AS matches
+      FROM erp_transferred_lot_release_allocation allocation
+      JOIN erp_transferred_lot_custody custody USING (receipt_id, sku, lot_code)
+      JOIN erp_transferred_lot_dispatch dispatch USING (transfer_id, sku, lot_code)
+      WHERE allocation.release_id = request.id
+    ) allocated
+    WHERE request.company_id = $1 AND request.branch_id = $2 AND ($3 IS NULL OR report.lot_sku = $3)
+  ), disposition_totals AS (
+    SELECT sku, coalesce(sum(quantity) FILTER (WHERE purpose = 'RELEASE'), 0) AS released,
+      coalesce(sum(quantity) FILTER (WHERE purpose = 'ISSUE'), 0) AS issued,
+      coalesce(sum(quantity) FILTER (WHERE reversal_id IS NOT NULL), 0) AS reversed,
+      count(*) FILTER (WHERE conflict) AS conflicts
+    FROM dispositions GROUP BY sku
+  ), expected_effects AS (
+    SELECT sku, id AS source_id, 'custody_lot_issue' AS source_type, -quantity AS delta FROM dispositions WHERE purpose = 'ISSUE'
+    UNION ALL
+    SELECT sku, reversal_id, 'custody_lot_issue_reversal', quantity FROM dispositions WHERE reversal_id IS NOT NULL
+  ), actual_effects AS (
+    SELECT sku, source_id, source_type, count(*) AS entries, sum(on_hand_delta) AS delta, bool_and(reserved_delta = 0) AS stock_only
+    FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND ($3 IS NULL OR sku = $3)
+      AND source_type IN ('custody_lot_issue', 'custody_lot_issue_reversal') GROUP BY sku, source_id, source_type
+  ), effects AS (
+    SELECT sku, count(*) FILTER (WHERE expected_effects.delta IS DISTINCT FROM actual_effects.delta OR entries <> 1 OR NOT stock_only) AS conflicts
+    FROM expected_effects FULL JOIN actual_effects USING (sku, source_id, source_type) GROUP BY sku
+  ), products AS (
+    SELECT sku FROM receipts UNION SELECT sku FROM disposition_totals UNION SELECT sku FROM effects
+  ), summary AS (
+    SELECT products.sku, coalesce(receipts.received, 0)::text AS "receivedQuantity",
+      coalesce(receipts.protected, 0)::text AS "protectedQuantity", coalesce(disposition_totals.released, 0)::text AS "releasedQuantity",
+      (coalesce(disposition_totals.issued, 0) - coalesce(disposition_totals.reversed, 0))::text AS "issuedQuantity",
+      coalesce(disposition_totals.reversed, 0)::text AS "reversedQuantity", coalesce(position.on_hand, 0)::text AS "physicalQuantity",
+      coalesce(position.reserved, 0)::text AS "reservedQuantity", all_protected.quantity::text AS "totalProtectedQuantity",
+      array_remove(ARRAY[
+        CASE WHEN receipts.conflicts > 0 THEN 'RECEIPT_MISMATCH' END,
+        CASE WHEN receipts.overdrawn > 0 THEN 'RECEIPT_OVERDRAWN' END,
+        CASE WHEN disposition_totals.conflicts > 0 THEN 'ALLOCATION_MISMATCH' END,
+        CASE WHEN effects.conflicts > 0 THEN 'MOVEMENT_MISMATCH' END,
+        CASE WHEN coalesce(receipts.received, 0) - coalesce(receipts.protected, 0) <> coalesce(disposition_totals.released, 0)
+                 + coalesce(disposition_totals.issued, 0) - coalesce(disposition_totals.reversed, 0) THEN 'CUSTODY_BALANCE_MISMATCH' END,
+        CASE WHEN coalesce(position.on_hand - position.reserved, 0) < all_protected.quantity THEN 'INSUFFICIENT_PHYSICAL' END
+      ], NULL) AS issues
+    FROM products LEFT JOIN receipts USING (sku) LEFT JOIN disposition_totals USING (sku) LEFT JOIN effects USING (sku)
+    LEFT JOIN erp_stock_position position ON position.company_id = $1 AND position.branch_id = $2 AND position.sku = products.sku
+    CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS quantity FROM erp_lot_protected_stock
+      WHERE company_id = $1 AND branch_id = $2 AND sku = products.sku AND quantity > 0) all_protected
+  ) SELECT * FROM summary ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
+  [actor.companyId, actor.branchId, product || null, size + 1]);
+  return { rows: rows.slice(0, size), truncated: rows.length > size };
+}
