@@ -1,5 +1,6 @@
 import { renderCutoverEvidenceBundle } from './rollout-evidence-bundle.js';
 import { renderEvidenceAttestations } from './rollout-evidence-attestations.js';
+import { renderEvidenceAttestationWorklist } from './rollout-attestation-worklist.js';
 
 export function renderEcdPreflight(container, { api, element, field, makeTable, accountingMoney, initialMonth }) {
   const endpoint = '/api/sped/ecd/preflight';
@@ -96,6 +97,7 @@ export function renderRollout(container, { data, actor, api, element, button, ma
   const labels = { create: 'Abertura', record_evidence: 'Registrar evidência', clear_evidence: 'Retirar evidência', approve: 'Aprovar onda',
     start: 'Registrar início', pause: 'Pausar onda', resume: 'Retomar onda', conclude: 'Concluir acompanhamento' };
   container.replaceChildren(heading, element('p', 'O acompanhamento registra o estado da implantação. Nenhuma ação nesta tela publica software ou migra dados.'));
+  container.append(renderEvidenceAttestationWorklist({ api, actor, element, button, makeTable, openOperationalForm }));
   if (!data.waves.length) container.append(element('p', 'Nenhuma onda planejada nesta filial.'));
   for (const wave of data.waves) {
     const path = `${base}/${encodeURIComponent(wave.id)}`;

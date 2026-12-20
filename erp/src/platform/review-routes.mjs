@@ -11,7 +11,8 @@ import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '..
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
-import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
+import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
+  listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -181,6 +182,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/rollout/waves', async request => ({ waves: await listRolloutWaves(pool, requireActor(request)) }));
+  app.get('/api/rollout/evidence-attestation-worklist', async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listEvidenceAttestationWorklist(client, actor, request.query), { consistentSnapshot: true });
+  });
   app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
   app.get('/api/rollout/waves/:id/evidence-bundle', async (request, reply) => {
     const actor = requireActor(request);

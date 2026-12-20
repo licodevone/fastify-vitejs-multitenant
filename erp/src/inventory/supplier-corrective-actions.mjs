@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { personas } from '../platform/organization.mjs';
 
 const roles = ['quality_inspector', 'quality_manager', 'quality_operator', 'controller'];
+const deadlines = ['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE', 'CLOSED'];
 const pageSize = 100;
 const historySize = 20;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -20,6 +22,7 @@ const history = `SELECT treatment.id, treatment.revision, treatment.description,
   WHERE treatment.action_id = action.id ORDER BY treatment.revision DESC LIMIT ${historySize + 1}`;
 const actionRows = `SELECT action.id, ${sourceFields}, action.supplier_name AS "supplierName", action.assignee_id AS "assigneeId",
     action.reason, action.created_by AS "createdBy", action.created_at AS "createdAt",
+    to_char(action.due_on, 'YYYY-MM-DD') AS "dueOn", action.due_on - erp_lot_business_date($1, $2) AS "dueOffset",
     CASE WHEN jsonb_array_length(evidence.treatments) = 0 THEN 'ASSIGNED'
          WHEN evidence.treatments->0->>'decision' IS NULL THEN 'PENDING_REVIEW'
          WHEN evidence.treatments->0->>'decision' = 'REWORK' THEN 'REWORK' ELSE 'CLOSED' END AS status,
@@ -30,6 +33,10 @@ const actionRows = `SELECT action.id, ${sourceFields}, action.supplier_name AS "
     SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry.revision DESC), '[]') AS treatments FROM (${history}) entry
   ) evidence
   WHERE action.company_id = $1 AND action.branch_id = $2`;
+const backlogRows = predicate => `WITH actions AS (${actionRows} AND ${predicate})
+  SELECT actions.*, CASE WHEN status = 'CLOSED' THEN 'CLOSED' WHEN "dueOffset" IS NULL THEN 'NO_DEADLINE'
+    WHEN "dueOffset" < 0 THEN 'OVERDUE' WHEN "dueOffset" = 0 THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline
+  FROM actions`;
 
 function scope(actor, allowed = roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
@@ -50,12 +57,13 @@ function requiredText(value, label, max) {
   return value.trim();
 }
 
-function expose({ treatments, ...action }) {
-  return { ...action, treatments: treatments.slice(0, historySize), historyTruncated: treatments.length > historySize };
+function expose({ treatments, dueOffset, ...action }) {
+  return { ...action, daysUntilDue: action.status === 'CLOSED' ? null : dueOffset,
+    treatments: treatments.slice(0, historySize), historyTruncated: treatments.length > historySize };
 }
 
 async function getAction(db, keys, id) {
-  const { rows: [action] } = await db.query(`${actionRows} AND action.id = $3`, [...keys, id]);
+  const { rows: [action] } = await db.query(backlogRows('action.id = $3'), [...keys, id]);
   if (!action) fail(404, 'Ação corretiva não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_NOT_FOUND');
   return expose(action);
 }
@@ -67,23 +75,30 @@ async function lockAction(client, keys, id) {
   return getAction(client, keys, id);
 }
 
-export async function listSupplierCorrectiveActions(db, actor) {
+export async function listSupplierCorrectiveActions(db, actor, { deadline = 'ALL' } = {}) {
   const keys = scope(actor);
-  const { rows } = await db.query(`${actionRows} AND ($3::text IS NULL OR action.assignee_id = $3)
-    ORDER BY action.created_at DESC, action.id DESC LIMIT $4`, [...keys, actor.role === 'quality_operator' ? actor.id : null, pageSize + 1]);
+  if (deadline !== 'ALL' && !deadlines.includes(deadline)) fail(400, 'Informe um filtro de prazo válido.', 'SUPPLIER_CORRECTIVE_INVALID_DEADLINE');
+  const { rows } = await db.query(`SELECT * FROM (${backlogRows('($3::text IS NULL OR action.assignee_id = $3)')}) backlog
+    WHERE $4 = 'ALL' OR backlog.deadline = $4
+    ORDER BY array_position($5::text[], backlog.deadline), "dueOn" ASC NULLS LAST, "createdAt" DESC, id DESC
+    LIMIT $6`, [...keys, actor.role === 'quality_operator' ? actor.id : null, deadline, deadlines, pageSize + 1]);
+  const { rows: [{ businessDate }] } = await db.query(`SELECT to_char(erp_lot_business_date($1, $2), 'YYYY-MM-DD') AS "businessDate"`, keys);
   const { rows: candidates } = actor.role === 'quality_manager' ? await db.query(`SELECT ${sourceFields},
     purchase.snapshot->>'supplier' AS "supplierName" FROM ${sources}
     WHERE hold.company_id = $1 AND hold.branch_id = $2
       AND NOT EXISTS (SELECT 1 FROM erp_supplier_corrective_action action WHERE action.sample_id = sample.id)
     ORDER BY inspection.reviewed_at DESC, sample.id DESC LIMIT $3`, [...keys, pageSize + 1]) : { rows: [] };
   return { actions: rows.slice(0, pageSize).map(expose), eligibleSamples: candidates.slice(0, pageSize),
-    truncated: rows.length > pageSize || candidates.length > pageSize };
+    businessDate, truncated: rows.length > pageSize || candidates.length > pageSize };
 }
 
-export async function createSupplierCorrectiveAction(client, actor, { sampleId, assigneeId, reason } = {}) {
+export async function createSupplierCorrectiveAction(client, actor, { sampleId, assigneeId, reason, dueOn } = {}) {
   const keys = scope(actor, ['quality_manager']);
   identifier(sampleId);
   const explanation = requiredText(reason, 'a justificativa', 400);
+  if (dueOn !== undefined && dueOn !== null && !isBusinessDate(dueOn)) {
+    fail(400, 'Informe o vencimento no formato AAAA-MM-DD.', 'SUPPLIER_CORRECTIVE_INVALID_DUE_ON');
+  }
   if (!personas.some(person => person.id === assigneeId && person.role === 'quality_operator'
     && person.companyId === actor.companyId && person.branchId === actor.branchId && person.id !== actor.id)) {
     fail(400, 'Selecione um operador de qualidade desta filial.', 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE');
@@ -93,9 +108,9 @@ export async function createSupplierCorrectiveAction(client, actor, { sampleId, 
   if (!source) fail(404, 'Amostra rejeitada não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_SAMPLE_NOT_FOUND');
   const id = randomUUID();
   const result = await client.query(`INSERT INTO erp_supplier_corrective_action
-      (company_id,branch_id,sample_id,id,supplier_name,assignee_id,reason,created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (sample_id) DO NOTHING`,
-  [...keys, sampleId, id, source.supplier, assigneeId, explanation, actor.id]);
+      (company_id,branch_id,sample_id,id,supplier_name,assignee_id,reason,created_by,due_on)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (sample_id) DO NOTHING`,
+  [...keys, sampleId, id, source.supplier, assigneeId, explanation, actor.id, dueOn ?? null]);
   if (!result.rowCount) fail(409, 'A amostra já tem uma ação corretiva.', 'SUPPLIER_CORRECTIVE_CONFLICT');
   return getAction(client, keys, id);
 }

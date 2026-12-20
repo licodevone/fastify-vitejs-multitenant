@@ -43,7 +43,7 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
   });
   return panel;
 }
-const sectionLabels = {
+export const sectionLabels = {
   WAVE: 'Estado e histórico da onda', CHECKLIST: 'Checklist', PARALLEL_RUN: 'Operação paralela e critérios de corte',
   REHEARSALS: 'Ensaios', CUTOVER_WINDOWS: 'Janelas de corte', SUPPORT: 'Suporte',
   EXCEPTIONS: 'Interrupção e retomada', SUMMARY: 'Resumo das ocorrências e dos ensaios',

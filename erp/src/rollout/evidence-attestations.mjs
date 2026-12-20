@@ -6,17 +6,23 @@ import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 const readers = ['rollout_planner', 'rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
+const worklistPageSize = 10;
 const scoped = 'company_id = $1 AND branch_id = $2 AND wave_id = $3';
 const columns = `id, wave_id AS "waveId", reason, status, bundle->'gaps' AS gaps,
     created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
     reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
-function scope(actor, waveId, roles = readers) {
+function branchScope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
     fail(403, 'Perfil sem acesso à conferência do dossiê.', 'EVIDENCE_ATTESTATION_ACCESS_DENIED');
   }
+  return [actor.companyId, actor.branchId];
+}
+
+function scope(actor, waveId, roles = readers) {
+  const keys = branchScope(actor, roles);
   if (typeof waveId !== 'string' || !uuid.test(waveId)) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  return [actor.companyId, actor.branchId, waveId];
+  return [...keys, waveId];
 }
 
 function reasonText(reason) {
@@ -55,10 +61,8 @@ function evidenceSections(bundle) {
   };
 }
 
-// Compare the JSON representation that was frozen with a single current read snapshot.
-export async function compareEvidenceAttestation(client, actor, waveId, id) {
-  const attestation = await getEvidenceAttestation(client, actor, waveId, id);
-  const current = JSON.parse(JSON.stringify(await getCutoverEvidenceBundle(client, actor, waveId)));
+function compareBundles(attestation, bundle) {
+  const current = JSON.parse(JSON.stringify(bundle));
   const frozenSections = evidenceSections(attestation.bundle);
   const currentSections = evidenceSections(current);
   const changedSections = Object.keys(currentSections).filter(key => !isDeepStrictEqual(frozenSections[key], currentSections[key]));
@@ -69,6 +73,50 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
   return { attestationId: attestation.id, waveId: attestation.waveId, attestationStatus: attestation.status,
     status: changed ? 'OUTDATED' : partialSections.length ? 'INDETERMINATE' : 'CURRENT',
     changedSections, partialSections, addedGaps, resolvedGaps };
+}
+
+// The caller keeps all reads in a repeatable-read transaction.
+export async function compareEvidenceAttestation(client, actor, waveId, id) {
+  const attestation = await getEvidenceAttestation(client, actor, waveId, id);
+  return compareBundles(attestation, await getCutoverEvidenceBundle(client, actor, waveId));
+}
+
+export async function listEvidenceAttestationWorklist(client, actor, { cursor } = {}) {
+  const keys = branchScope(actor);
+  if (cursor !== undefined) {
+    if (typeof cursor !== 'string' || !uuid.test(cursor)) fail(400, 'Informe um cursor válido para a fila.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
+    const { rowCount } = await client.query(`SELECT 1 FROM erp_rollout_wave
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [...keys, cursor]);
+    if (!rowCount) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  }
+  const { rows } = await client.query(`WITH page AS (
+      SELECT id, name, status, created_at FROM erp_rollout_wave wave
+      WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
+        SELECT anchor.created_at, anchor.id FROM erp_rollout_wave anchor
+        WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
+      ORDER BY wave.created_at DESC, wave.id DESC LIMIT $4
+    ) SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
+      confirmed.id AS "attestationId", confirmed.bundle, pending.id AS "pendingAttestationId"
+    FROM page wave LEFT JOIN LATERAL (
+      SELECT id, bundle FROM erp_rollout_evidence_attestation
+      WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id AND status = 'CONFIRMED'
+      ORDER BY created_at DESC, id DESC LIMIT 1
+    ) confirmed ON true LEFT JOIN erp_rollout_evidence_attestation pending
+      ON pending.company_id = $1 AND pending.branch_id = $2 AND pending.wave_id = wave.id AND pending.status = 'PENDING'
+    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1]);
+
+  const entries = [];
+  const page = rows.slice(0, worklistPageSize);
+  for (const { bundle, ...wave } of page) {
+    if (!bundle) {
+      entries.push({ ...wave, status: 'NO_CONFIRMED_ATTESTATION', changedSections: [], partialSections: [] });
+      continue;
+    }
+    const frozen = { id: wave.attestationId, waveId: wave.waveId, status: 'CONFIRMED', bundle, gaps: bundle.gaps };
+    const { status, changedSections, partialSections } = compareBundles(frozen, await getCutoverEvidenceBundle(client, actor, wave.waveId));
+    if (status !== 'CURRENT') entries.push({ ...wave, status, changedSections, partialSections });
+  }
+  return { entries, scannedCount: page.length, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null };
 }
 
 // The caller opens a repeatable-read transaction before freezing the bundle.

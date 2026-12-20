@@ -47,3 +47,9 @@ O histórico distingue a base vigente de uma quantidade alterada por estorno ou 
 `GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas e da competência antes de uma eventual contabilização.
 
 Consumos divergentes, bases ausentes ou desatualizadas e custos iguais a zero aparecem sem partidas indicativas. A consulta preserva o saldo e o razão.
+
+## Mapeamento de contas para a prévia de peças
+
+A gerência contábil propõe os códigos por filial e moeda. O débito exige conta postável e ativa de despesa e o crédito exige conta postável e ativa de ativo. A controladoria revisa a proposta, com identidade distinta de quem a criou. A aprovação mais recente passa a compor a prévia vigente. Se uma conta ficar indisponível, a prévia sinaliza a invalidação e omite partidas até a regularização.
+
+A consulta usa a configuração atual e preserva as decisões anteriores. Competência contábil e efetivação no razão permanecem pendentes.

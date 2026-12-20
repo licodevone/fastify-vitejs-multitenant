@@ -84,14 +84,23 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
     VALUES ($1,$2,'horizonte','horizonte-mg','Fornecedor sintético','operador','Origem divergente','gestor')`,
   [randomUUID(), firstSample.id]), { code: '55000' });
   const operator = { ...actor('quality_operator'), id: 'horizonte-sp-quality_operator' };
-  const proposedAction = { sampleId: firstSample.id, assigneeId: operator.id, reason: 'Investigar defeitos observados no recebimento' };
+  const proposedAction = { sampleId: firstSample.id, assigneeId: operator.id,
+    reason: 'Investigar defeitos observados no recebimento', dueOn: '2000-01-02' };
   const assign = (assignee = manager, payload = proposedAction) => transaction(pool, db => createSupplierCorrectiveAction(db, assignee, payload));
   const eligibleAction = (await listSupplierCorrectiveActions(pool, manager)).eligibleSamples.find(row => row.sampleId === firstSample.id);
   assert.equal(eligibleAction.outsideLimit, true);
+  await assert.rejects(assign(manager, { ...proposedAction, dueOn: '2026-02-30' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_DUE_ON' });
   await assert.rejects(assign(manager, { ...proposedAction, assigneeId: 'horizonte-mg-quality_operator' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE' });
   const assignments = await Promise.allSettled([assign(), assign()]);
   const corrective = assignments.find(result => result.status === 'fulfilled').value;
   assert.equal(corrective.status, 'ASSIGNED');
+  assert.equal(corrective.dueOn, proposedAction.dueOn);
+  assert.equal(corrective.deadline, 'OVERDUE');
+  const overdueActions = await listSupplierCorrectiveActions(pool, manager, { deadline: 'OVERDUE' });
+  assert.equal(overdueActions.actions[0].id, corrective.id);
+  assert.ok(overdueActions.actions[0].daysUntilDue < 0);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { deadline: 'NO_DEADLINE' })).actions, []);
+  await assert.rejects(listSupplierCorrectiveActions(pool, manager, { deadline: 'OPEN' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_DEADLINE' });
   assert.equal(assignments.find(result => result.status === 'rejected').reason.code, 'SUPPLIER_CORRECTIVE_CONFLICT');
   assert.deepEqual((await listSupplierCorrectiveActions(pool, outsider)).actions, []);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, actor('quality_operator'))).actions, []);
@@ -107,10 +116,15 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal((await treat('ACAO-01')).status, 'PENDING_REVIEW');
   await assert.rejects(decide('approve', { ...manager, id: operator.id }), { code: 'SUPPLIER_CORRECTIVE_SEGREGATION' });
   assert.equal((await decide('rework')).status, 'REWORK');
+  assert.equal((await listSupplierCorrectiveActions(pool, operator, { deadline: 'OVERDUE' })).actions[0].status, 'REWORK');
   assert.equal((await treat('ACAO-02')).status, 'PENDING_REVIEW');
   const decisions = await Promise.allSettled([decide('approve'), decide('approve')]);
   const closedAction = decisions.find(result => result.status === 'fulfilled').value;
   assert.equal(closedAction.status, 'CLOSED');
+  assert.equal(closedAction.deadline, 'CLOSED');
+  assert.equal(closedAction.daysUntilDue, null);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { deadline: 'OVERDUE' })).actions, []);
+  assert.equal((await listSupplierCorrectiveActions(pool, manager, { deadline: 'CLOSED' })).actions[0].dueOn, proposedAction.dueOn);
   assert.deepEqual(closedAction.treatments.map(row => [row.revision, row.decision]), [[2, 'APPROVED'], [1, 'REWORK']]);
   assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'SUPPLIER_CORRECTIVE_BAD_STATE');
   await assert.rejects(pool.query('DELETE FROM erp_supplier_corrective_action WHERE id = $1', [corrective.id]));

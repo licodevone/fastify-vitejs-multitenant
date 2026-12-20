@@ -8,6 +8,7 @@ import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
 import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
 import { renderMaintenancePartPostingPreview } from './maintenance-part-posting-preview.js';
+import { renderMaintenancePartAccountMappings } from './maintenance-part-account-mappings.js';
 import { renderSupplierCorrectiveActions } from './supplier-corrective-actions.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
@@ -1708,6 +1709,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
+  container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,

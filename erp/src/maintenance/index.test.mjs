@@ -11,6 +11,7 @@ import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } fr
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
+import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 
@@ -41,9 +42,10 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      '../accounting/009-chart-of-accounts.sql',
       '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
       './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql',
-      './126-maintenance-part-cost-basis.sql']) {
+      './126-maintenance-part-cost-basis.sql', './131-maintenance-part-account-mapping.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -224,6 +226,38 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       { side: 'DEBIT', role: 'MAINTENANCE_EXPENSE', amountMinor: '27021597764222979' },
       { side: 'CREDIT', role: 'INVENTORY_VALUATION', amountMinor: '27021597764222979' },
     ]);
+    const accountingManager = { ...controller, id: 'accounting-manager', role: 'accounting_manager' };
+    await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES
+      ('a','MAINTENANCE_EXPENSE','Despesa de manutenção','EXPENSE',true),
+      ('a','INVENTORY','Estoque','ASSET',true), ('a','INACTIVE','Ativo inativo','ASSET',true)`);
+    await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'INACTIVE'");
+    const mappingInput = { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE', creditAccount: 'INVENTORY', reason: 'Política interna conferida' };
+    const proposeMapping = (input = mappingInput) => transaction(db, client => createMaintenancePartAccountMapping(client, accountingManager, input));
+    const reviewMapping = (person, id) => transaction(db, client => reviewMaintenancePartAccountMapping(client, person, id,
+      { decision: 'approve', reason: 'Contas conferidas' }));
+    await assert.rejects(proposeMapping({ ...mappingInput, creditAccount: 'INACTIVE' }), { code: 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS' });
+    await assert.rejects(proposeMapping({ ...mappingInput, debitAccount: 'INVENTORY', creditAccount: 'MAINTENANCE_EXPENSE' }),
+      { code: 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS' });
+    const mapping = await proposeMapping();
+    assert.equal((await postingPreview()).status, 'MAPPING_REQUIRED');
+    await assert.rejects(proposeMapping(), { code: 'MAINTENANCE_PART_MAPPING_PENDING' });
+    await assert.rejects(reviewMapping({ ...controller, id: accountingManager.id }, mapping.id), { code: 'MAINTENANCE_PART_MAPPING_SEGREGATION' });
+    assert.equal((await listMaintenancePartAccountMappings(db, { ...controller, branchId: 'mg' })).mappings.length, 0);
+    await db.query("UPDATE erp_chart_account SET postable = false WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
+    await assert.rejects(reviewMapping(controller, mapping.id), { code: 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS' });
+    await db.query("UPDATE erp_chart_account SET postable = true WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
+    assert.equal((await reviewMapping(controller, mapping.id)).status, 'APPROVED');
+    const mapped = await postingPreview();
+    assert.equal(mapped.status, 'MAPPED');
+    assert.equal(mapped.mapping.id, mapping.id);
+    assert.deepEqual(mapped.candidateLines.map(line => [line.account, line.amountMinor]), [
+      ['MAINTENANCE_EXPENSE', '27021597764222979'], ['INVENTORY', '27021597764222979'],
+    ]);
+    await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
+    const invalidMapping = await postingPreview();
+    assert.equal(invalidMapping.status, 'MAPPING_INVALID');
+    assert.deepEqual(invalidMapping.candidateLines, []);
+    await assert.rejects(db.query('DELETE FROM erp_maintenance_part_account_mapping WHERE id = $1', [mapping.id]), { code: '55000' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_cost_basis WHERE id = $1', [basis.id]), { code: '55000' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
     assert.equal((await listMaintenancePartReversals(db, { ...controller, branchId: 'mg' })).reversals.length, 0);

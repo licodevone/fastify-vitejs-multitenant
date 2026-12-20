@@ -5,6 +5,7 @@ export function renderMaintenancePartPostingPreview(order, { api, element, makeT
   const statuses = {
     DIVERGENT: 'Divergência com o estoque', BASIS_STALE: 'Base aprovada desatualizada', NO_NET_CONSUMPTION: 'Sem consumo líquido',
     NO_COST_BASIS: 'Sem base aprovada', ZERO_COST: 'Base com custo zero', MAPPING_REQUIRED: 'Mapeamento contábil pendente',
+    MAPPED: 'Contas mapeadas', MAPPING_INVALID: 'Contas do mapeamento indisponíveis',
   };
   const sides = { DEBIT: 'Débito', CREDIT: 'Crédito' };
   const roles = { MAINTENANCE_EXPENSE: 'Despesa de manutenção', INVENTORY_VALUATION: 'Valor do estoque' };
@@ -19,8 +20,8 @@ export function renderMaintenancePartPostingPreview(order, { api, element, makeT
       const { rows } = await api(`/api/maintenance/orders/${encodeURIComponent(order.id)}/part-posting-preview`);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Consumo', 'Estorno', 'Líquido', 'Base aprovada', 'Situação', 'Partidas indicativas'], rows.map(row => {
         const basis = row.basis ? `${row.basis.evidenceReference} · ${row.basis.netQuantity} un. · ${row.basis.costMinor} ${row.basis.currency} em unidades mínimas` : '—';
-        const entries = row.candidateLines.length ? makeTable(['Partida', 'Natureza indicativa', 'Valor em unidades mínimas'],
-          row.candidateLines.map(line => [sides[line.side], roles[line.role], `${line.amountMinor} ${row.basis.currency}`])) : '—';
+        const entries = row.candidateLines.length ? makeTable(['Partida', 'Natureza indicativa', 'Conta', 'Valor em unidades mínimas'],
+          row.candidateLines.map(line => [sides[line.side], roles[line.role], line.account ?? '—', `${line.amountMinor} ${row.basis.currency}`])) : '—';
         return [row.sku, row.consumedQuantity, row.reversedQuantity, row.netQuantity, basis, statuses[row.status], entries];
       })) : element('p', 'Nenhum consumo de peça foi registrado nesta ordem.'));
       loaded = true;

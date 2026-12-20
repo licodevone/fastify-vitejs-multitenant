@@ -46,7 +46,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
     'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js',
     'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js',
-    'maintenance-part-posting-preview.js', 'supplier-corrective-actions.js']) {
+    'maintenance-part-posting-preview.js', 'supplier-corrective-actions.js', 'maintenance-part-account-mappings.js', 'rollout-attestation-worklist.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -133,10 +133,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const supplierActionsPath = '/api/quality/supplier-corrective-actions';
   const supplierOperatorId = 'horizonte-sp-quality_operator';
   const supplierOperator = await login(supplierOperatorId);
+  const correctiveDueOn = localDay.format(new Date());
   const supplierAction = await post(receivingQualityManager, supplierActionsPath, { sampleId: recordedSample.json().sample.id,
-    assigneeId: supplierOperatorId, reason: 'Apurar defeito observado no recebimento' });
+    assigneeId: supplierOperatorId, dueOn: correctiveDueOn, reason: 'Apurar defeito observado no recebimento' });
   assert.equal(supplierAction.statusCode, 201, supplierAction.payload);
   const supplierActionId = supplierAction.json().action.id;
+  const supplierDueToday = (await get(`${supplierActionsPath}?deadline=DUE_TODAY`, supplierOperator)).actions.find(row => row.id === supplierActionId);
+  assert.equal(supplierDueToday.dueOn, correctiveDueOn);
+  assert.equal(supplierDueToday.deadline, 'DUE_TODAY');
   const treatedSupplierAction = await post(supplierOperator, `${supplierActionsPath}/${supplierActionId}/treat`, {
     description: 'Unidade reinspecionada com procedimento e evidência registrados', evidenceReference: 'ACAO-FORNECEDOR-01',
   });
@@ -145,7 +149,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Evidência da tratativa conferida',
   });
   assert.equal(reviewedSupplierAction.statusCode, 200, reviewedSupplierAction.payload);
-  assert.ok((await get(supplierActionsPath, supplierOperator)).actions.some(row => row.id === supplierActionId && row.status === 'CLOSED'));
+  assert.ok((await get(`${supplierActionsPath}?deadline=CLOSED`, supplierOperator)).actions.some(row => row.id === supplierActionId && row.status === 'CLOSED'));
+  assert.ok(!(await get(`${supplierActionsPath}?deadline=DUE_TODAY`, supplierOperator)).actions.some(row => row.id === supplierActionId));
   const afterTreatmentRelease = await post(receivingQualityManager, `${heldReceiptPath}/release`, { reason: 'Tratativa conferida sem aprovação de nova amostra' });
   assert.equal(afterTreatmentRelease.statusCode, 409, afterTreatmentRelease.payload);
   const resampledReceipt = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 0,
@@ -679,6 +684,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(postingCandidate.status, 'MAPPING_REQUIRED');
   assert.equal(postingCandidate.candidateLines.length, 2);
   assert.ok(postingCandidate.candidateLines.every(row => row.amountMinor === '1234'));
+  const localAccountingManager = await login('horizonte-sp-accounting_manager');
+  const maintenanceExpense = await post(localAccountingManager, accountsUrl, { code: 'MAINTENANCE_EXPENSE', name: 'Despesa de manutenção',
+    type: 'EXPENSE', postable: true, reason: 'Conta interna para a prévia de peças' });
+  assert.equal(maintenanceExpense.statusCode, 201, maintenanceExpense.payload);
+  const mappingPath = '/api/maintenance/part-account-mappings';
+  await get(mappingPath, warehouse, 403);
+  const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
+    creditAccount: 'INVENTORY', reason: 'Classificação contábil interna de consumo de manutenção' });
+  assert.equal(proposedMapping.statusCode, 201, proposedMapping.payload);
+  const mappingId = proposedMapping.json().mapping.id;
+  const confirmedMapping = await post(controller, `${mappingPath}/${mappingId}/review`, { decision: 'approve', reason: 'Contas vigentes conferidas' });
+  assert.equal(confirmedMapping.statusCode, 200, confirmedMapping.payload);
+  const mappedPosting = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
+  assert.equal(mappedPosting.status, 'MAPPED');
+  assert.deepEqual(mappedPosting.candidateLines.map(({ side, account }) => [side, account]),
+    [['DEBIT', 'MAINTENANCE_EXPENSE'], ['CREDIT', 'INVENTORY']]);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
@@ -1051,7 +1072,6 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(schedule.statusCode, 200, schedule.payload);
   assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
   assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
-  const localAccountingManager = await login('horizonte-sp-accounting_manager');
   assert.ok((await get(adjustmentReviewPath, localAccountingManager)).adjustments.some(row => row.countId === count.id));
   const postingAccounts = [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET'],
     ['1.46', 'Imobilizado', 'ASSET'], ['3.46', 'Capital integralizado', 'EQUITY'], ['6.46', 'Perdas em baixas', 'EXPENSE']];
@@ -1480,6 +1500,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(comparison.changedSections.includes('SUPPORT'));
   assert.ok(comparison.resolvedGaps.includes('INTERRUPTION_IN_EFFECT'));
   assert.ok(comparison.resolvedGaps.includes('SEVERE_ISSUES_OPEN'));
+  const driftWorklistPath = '/api/rollout/evidence-attestation-worklist';
+  await get(driftWorklistPath, requester, 403);
+  const driftEntry = (await get(driftWorklistPath, rolloutPlanner)).entries.find(row => row.waveId === wave.json().wave.id);
+  assert.equal(driftEntry.status, 'OUTDATED');
+  assert.equal(driftEntry.attestationId, attestationId);
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };

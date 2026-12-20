@@ -34,6 +34,7 @@ import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidenc
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
+import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
@@ -60,7 +61,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const correctivePath = '/api/quality/supplier-corrective-actions';
   app.get(correctivePath, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listSupplierCorrectiveActions(client, actor), { consistentSnapshot: true });
+    return transaction(pool, client => listSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
   });
   app.post(correctivePath, async (request, reply) => {
     const actor = requireActor(request);
@@ -725,6 +726,23 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const preview = await transaction(pool, client => getMaintenancePartPostingPreview(client, actor, request.params.id), { consistentSnapshot: true });
     return preview;
+  });
+  const partAccountMappingPath = '/api/maintenance/part-account-mappings';
+  app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request)));
+  app.post(partAccountMappingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const mapping = await mutate(request, actor, { module: 'maintenance-part-account-mapping', action: 'create', payload },
+      client => createMaintenancePartAccountMapping(client, actor, payload));
+    return reply.code(201).send({ mapping });
+  });
+  app.post(`${partAccountMappingPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const mapping = await mutate(request, actor, { module: 'maintenance-part-account-mapping', action: 'review', id, payload },
+      client => reviewMaintenancePartAccountMapping(client, actor, id, payload));
+    return { mapping };
   });
   const partCostBasisPath = '/api/maintenance/orders/:id/part-cost-basis';
   app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request)));

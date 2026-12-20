@@ -12,7 +12,7 @@ import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
-  reviewEvidenceAttestation } from './evidence-attestations.mjs';
+  listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -47,6 +47,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     getCutoverEvidenceBundle(client, actor, waveId), { consistentSnapshot: true });
   const compare = (waveId, attestationId, actor = planner) => transaction(db, client =>
     compareEvidenceAttestation(client, actor, waveId, attestationId), { consistentSnapshot: true });
+  const worklist = (params, actor = planner) => transaction(db, client =>
+    listEvidenceAttestationWorklist(client, actor, params), { consistentSnapshot: true });
   const draftBundle = await bundleFor(draft.id);
   assert.deepEqual(draftBundle.missingCriteria, ROLLOUT_CRITERIA);
   assert.deepEqual(draftBundle.gaps, ['CHECKLIST_INCOMPLETE', 'CUTOVER_AUTHORIZATION_MISSING', 'CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING']);
@@ -95,7 +97,36 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       status: 'OUTDATED', changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [], addedGaps: [], resolvedGaps: ['CHECKLIST_INCOMPLETE'] });
     assert.equal((await getRolloutWave(db, planner, id)).status, 'DRAFT');
     await assert.rejects(db.query('UPDATE erp_rollout_evidence_attestation SET bundle = $2 WHERE id = $1', [frozen.id, {}]), { code: '55000' });
-    assert.equal((await attest()).status, 'PENDING');
+    const pending = await attest();
+    assert.equal(pending.status, 'PENDING');
+    const entries = (await worklist()).entries;
+    assert.deepEqual(entries.find(row => row.waveId === id), {
+      waveId: id, waveName: evidenceWave.name, waveStatus: 'DRAFT', status: 'OUTDATED', attestationId: frozen.id,
+      pendingAttestationId: pending.id, changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [],
+    });
+    assert.equal(entries.find(row => row.waveId === draft.id).status, 'NO_CONFIRMED_ATTESTATION');
+  });
+  await t.test('fila percorre ondas por cursor mesmo quando omite dossiês atuais e respeita a filial', async () => {
+    const current = await create(planner, { name: 'Onda atual' });
+    const attestation = await transaction(db, client => createEvidenceAttestation(client, planner, current.id, { reason: 'Retrato atual' }),
+      { consistentSnapshot: true });
+    await transaction(db, client => reviewEvidenceAttestation(client, approver, current.id, attestation.id,
+      { decision: 'confirm', reason: 'Conferência da onda atual' }));
+    const remote = await create(other, { name: 'Onda de outra filial' });
+    const newer = [];
+    for (let index = 0; index < 9; index++) newer.push(await create(planner, { name: `Onda para fila ${index + 1}` }));
+    const page = await worklist();
+    assert.equal(page.scannedCount, 10);
+    assert.equal(page.nextCursor, current.id);
+    assert.deepEqual(page.entries.map(row => row.waveId), newer.toReversed().map(wave => wave.id));
+    const tail = await worklist({ cursor: page.nextCursor }, approver);
+    assert.equal(tail.scannedCount, 2);
+    assert.equal(tail.nextCursor, null);
+    assert.deepEqual(tail.entries.map(row => row.status), ['OUTDATED', 'NO_CONFIRMED_ATTESTATION']);
+    assert.deepEqual((await worklist({}, other)).entries.map(row => row.waveId), [remote.id]);
+    await assert.rejects(worklist({ cursor: remote.id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(worklist({ cursor: 'inválido' }), { code: 'INVALID_EVIDENCE_ATTESTATION_CURSOR' });
+    await assert.rejects(worklist({}, { ...planner, role: 'requester' }), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
   });
   await assert.rejects(act(approver, 'start'), { code: 'ROLLOUT_STATE_CONFLICT' });
   await assert.rejects(act(approver, 'approve'), { code: 'ROLLOUT_CHECKLIST_INCOMPLETE' });
@@ -375,6 +406,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(partial.status, 'INDETERMINATE');
       assert.deepEqual(partial.partialSections, ['SUPPORT']);
       assert.deepEqual(partial.changedSections, []);
+      await transaction(db, client => reviewEvidenceAttestation(client, approver, id, attestation.id,
+        { decision: 'confirm', reason: 'Conferência dos registros disponíveis' }));
+      const partialRow = (await worklist()).entries.find(row => row.waveId === id);
+      assert.equal(partialRow.status, 'INDETERMINATE');
+      assert.deepEqual(partialRow.partialSections, ['SUPPORT']);
     });
   });
 });
