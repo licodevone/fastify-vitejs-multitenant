@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { addProjectMilestone, createProject, reviewProjectTime, submitProjectTime } from './index.mjs';
+import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './costs.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('apuração de trabalho congela horas aprovadas e exige revisão independente com total exato', { skip: !url }, async t => {
+  const schema = `erp_project_cost_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './101-project-labor-costs.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'),('co','other','Filial','BR-MG');`);
+  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+  const member = { ...manager, id: 'member', role: 'project_member' };
+  const reviewer = { ...manager, id: 'controller', role: 'controller' };
+  const project = await transaction(db, client => createProject(client, manager, { name: 'Obra', budgetMinor: 120, currency: 'EUR', dueDate: '2027-05-15' }));
+  const milestone = await transaction(db, client => addProjectMilestone(client, manager, project.id, { name: 'Execução', dueDate: '2027-04-15' }));
+  const time = (workDate, minutes) => transaction(db, client => submitProjectTime(client, member, project.id, {
+    milestoneId: milestone.id, workDate, minutes, description: 'Execução',
+  }));
+  const approveTime = entry => transaction(db, client => reviewProjectTime(client, manager, project.id, entry.id, 'approve', { reason: 'Validado' }));
+  const payload = { period: '2027-02', hourlyRateMinor: '9007199254740991', reason: 'Custo de trabalho interno' };
+  const create = (input = payload, actor = manager) => transaction(db, client => createProjectLaborCost(client, actor, project.id, input));
+  const review = (id, decision, actor = reviewer) => transaction(db, client => reviewProjectLaborCost(client, actor, project.id, id, { decision, reason: 'Conferência' }));
+  await assert.rejects(create(), { code: 'PROJECT_LABOR_COST_NO_APPROVED_TIME' });
+  await assert.rejects(create({ ...payload, hourlyRateMinor: '9007199254740992' }), { code: 'PROJECT_LABOR_COST_INVALID_RATE' });
+  await assert.rejects(create(payload, member), { code: 'PROJECT_LABOR_COST_ACCESS_DENIED' });
+  await assert.rejects(listProjectLaborCosts(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  const firstTime = await time('2027-02-01', 61);
+  const lastTime = await time('2027-02-28', 61);
+  const other = await time('2027-03-01', 300);
+  const waiting = await time('2027-02-20', 30);
+  await Promise.all([approveTime(firstTime), approveTime(lastTime), approveTime(other)]);
+  const attempts = await Promise.allSettled([create(), create()]);
+  const cost = attempts.find(result => result.status === 'fulfilled').value;
+  assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'PROJECT_LABOR_COST_CONFLICT');
+  assert.equal(cost.currency, 'EUR');
+  assert.equal(cost.entryCount, '2');
+  assert.equal(cost.approvedMinutes, '122');
+  assert.equal(cost.costMinor, '18314638484640015');
+  await assert.rejects(review(cost.id, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_LABOR_COST_SEGREGATION' });
+  await approveTime(waiting);
+  const decisions = await Promise.allSettled([review(cost.id, 'reject'), review(cost.id, 'reject')]);
+  assert.equal(decisions.find(result => result.status === 'fulfilled').value.approvedMinutes, '122');
+  assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'PROJECT_LABOR_COST_ALREADY_REVIEWED');
+  const replacement = await create({ ...payload, hourlyRateMinor: 3 });
+  assert.equal(replacement.approvedMinutes, '152');
+  assert.equal(replacement.costMinor, '8');
+  assert.equal((await review(replacement.id, 'approve')).status, 'APPROVED');
+  assert.deepEqual((await listProjectLaborCosts(db, reviewer, project.id)).costs.map(row => row.status), ['APPROVED', 'REJECTED']);
+  const stored = await db.query('SELECT entry_ids FROM erp_project_labor_cost WHERE id = $1', [cost.id]);
+  assert.deepEqual(stored.rows[0].entry_ids, [firstTime.id, lastTime.id]);
+  await assert.rejects(db.query('UPDATE erp_project_labor_cost SET reason = $2 WHERE id = $1', [cost.id, 'Alterado']), { code: '55000' });
+});

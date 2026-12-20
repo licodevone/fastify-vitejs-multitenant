@@ -5,3 +5,11 @@ O almoxarifado informa referência, data de corte e até 100 SKUs com quantidade
 O controle, com identidade diferente de quem criou o lote, aplica ou rejeita com justificativa. Na aplicação, as posições são travadas na ordem dos SKUs e todas as linhas passam por nova verificação. Uma posição com saldo, reserva ou qualquer movimento anterior impede a aplicação do lote, inclusive se o saldo atual for zero. Cada movimento aponta para o lote de origem. A data de corte registra a referência da migração. O instante do movimento é o da aplicação.
 
 O piloto carrega quantidades na posição de estoque da filial. Valoração, contabilidade, lotes, séries, saldos de terceiros e migração de documentos de origem continuam fora deste recorte.
+
+## Conferência de lotes aplicados
+
+A equipe de estoque pode registrar a conferência de um lote aplicado com referência da evidência física e justificativa. O registro compara as linhas esperadas com os movimentos do próprio lote por filial, origem e SKU. Cada linha deve ter um único movimento de carga, com a quantidade indicada e reserva igual a zero. A conferência distingue linhas ausentes, divergentes e inesperadas. Movimentos posteriores com outra origem ficam fora desse recorte.
+
+A gerência contábil revisa a conferência de forma independente de quem criou, aplicou ou conferiu o lote. A aprovação exige evidência idêntica à registrada e ausência de diferenças. A rejeição preserva a evidência original e permite registrar uma nova conferência. Os valores por linha são retornados como strings de inteiros exatos e cada conferência preserva até 250 linhas, com a contagem total de diferenças.
+
+`listOpeningStockReconciliations` apresenta até 100 conferências e prioriza pendências na fila da gerência contábil. A decisão registra evidência administrativa e preserva o saldo operacional.

@@ -27,7 +27,9 @@ import { registerMigrationPilotRoutes } from './platform/migration-pilot-routes.
 import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
+import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
+import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -110,6 +112,7 @@ export function buildApp({ pool, logger = false }) {
   const sessions = new Map();
   const localization = new LocalizationRegistry({ rules: syntheticRules });
   const metrics = createMetrics();
+  const operationalErrorDetector = createOperationalErrorDetector(pool);
 
   function readSession(request) {
     const token = /(?:^|;\s*)erp_demo=([0-9a-f-]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -162,6 +165,7 @@ export function buildApp({ pool, logger = false }) {
 
   app.addHook('onResponse', async (request, reply) => {
     metrics.observe(request.method, request.routeOptions.url, reply.statusCode, reply.elapsedTime);
+    await operationalErrorDetector.observe(readSession(request).actor, request.routeOptions.url, reply.statusCode);
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -230,6 +234,24 @@ export function buildApp({ pool, logger = false }) {
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
   app.get('/api/analytics/operations/history', async request => ({ history: await getHistoricalAnalytics(pool, requireActor(request), request.query) }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  const laborCostPath = '/api/projects/:id/labor-costs';
+  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id));
+  app.post(laborCostPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const cost = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-labor-cost', action: 'create', id, payload },
+      client => createProjectLaborCost(client, actor, id, payload));
+    return reply.code(201).send({ cost });
+  });
+  app.post(`${laborCostPath}/:costId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, costId } = request.params;
+    const payload = bodyObject(request);
+    const cost = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-labor-cost', action: 'review', id, costId, payload },
+      client => reviewProjectLaborCost(client, actor, id, costId, payload));
+    return { cost };
+  });
   const staffingPath = '/api/projects/:id/staffing';
   app.get(staffingPath, async request => listProjectStaffing(pool, requireActor(request), request.params.id));
   app.get(`${staffingPath}/candidates`, async request => listProjectStaffingCandidates(pool, requireActor(request), request.params.id, request.query));

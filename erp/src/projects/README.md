@@ -6,4 +6,10 @@ O gerente e o controle consultam os apontamentos da filial. Cada membro consulta
 
 O gerente também pode alocar um colaborador da filial cujo vínculo de RH cubra todo o intervalo. As datas são inclusivas e a última não pode passar do prazo do projeto. Cada colaborador pode ter uma alocação vigente por data, mesmo entre projetos, com carga planejada de até 2.400 minutos semanais. A liberação encerra a alocação e preserva o registro original, o responsável e a justificativa. Gerência e controladoria consultam o histórico.
 
-A alocação planeja a disponibilidade. Taxa horária, faturamento, contratos de serviço, conciliação contábil e comparação de custo com orçamento seguem pendentes.
+A alocação planeja a disponibilidade. Faturamento, contratos de serviço, conciliação contábil e comparação de custo com orçamento seguem pendentes.
+
+## Apuração interna de custo de trabalho
+
+O gestor informa a competência e o custo por hora na moeda do projeto, em unidades monetárias mínimas. A solicitação congela os identificadores e a soma dos minutos dos apontamentos aprovados na competência. A apuração usa a data de trabalho e soma até 10.000 apontamentos. Valores e quantidades são devolvidos como inteiros em formato decimal. O valor final resulta da multiplicação da tarifa pelos minutos dividida por 60, com arredondamento único de metade para cima.
+
+A controladoria aprova ou rejeita a solicitação com justificativa e identidade distinta. Uma rejeição permite nova apuração, e o histórico preserva as fontes e decisões anteriores. Apontamentos aprovados após a abertura ficam fora daquele recorte. O valor serve ao acompanhamento interno do projeto.

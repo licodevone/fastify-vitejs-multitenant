@@ -3,7 +3,7 @@ import { renderAccountingCorrections, renderBudgets, renderConsolidation, render
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
-import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
+import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
@@ -996,10 +996,49 @@ function renderProjects(container) {
       return [entry.workDate, milestone?.name ?? "—", entry.description, entry.minutes, labels[entry.status] ?? entry.status, entry.reviewReason || "—", actions];
     });
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
-    if (["project_manager", "controller"].includes(state.actor.role)) section.append(renderProjectStaffing(project));
+    if (["project_manager", "controller"].includes(state.actor.role)) section.append(renderProjectStaffing(project), renderProjectLaborCosts(project));
     container.append(section);
   }
   if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
+}
+
+function renderProjectLaborCosts(project) {
+  const path = `/api/projects/${encodeURIComponent(project.id)}/labor-costs`;
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Apuração de mão de obra"), output);
+  const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando apurações…";
+    try {
+      const { costs, truncated } = await api(path);
+      output.replaceChildren();
+      if (state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
+        "Apurar custo de mão de obra", path, [
+          { name: "period", label: "Competência", options: { type: "month", value: currentAccountingMonth() } },
+          { name: "hourlyRateMinor", label: `Custo por hora em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
+        ], "A apuração usa os apontamentos aprovados da competência e preserva a tarifa proposta para revisão.")));
+      const rows = costs.map(cost => {
+        const controls = element("div", undefined, "filter");
+        if (state.actor.role === "controller" && cost.status === "PENDING" && cost.createdBy !== state.actor.id) {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
+            () => openOperationalForm(`${label} apuração`, `${path}/${encodeURIComponent(cost.id)}/review`, [reason], "", { decision })));
+        }
+        return [cost.period, cost.entryCount, cost.approvedMinutes, accountingMoney(cost.hourlyRateMinor, cost.currency),
+          accountingMoney(cost.costMinor, cost.currency), status[cost.status], cost.reviewReason ?? cost.reason, controls];
+      });
+      output.append(rows.length ? makeTable(["Competência", "Apontamentos", "Minutos aprovados", "Custo por hora", "Custo apurado", "Situação", "Parecer", "Ações"], rows)
+        : element("p", "Nenhuma apuração registrada para este projeto."));
+      if (truncated) output.append(element("p", "Exibindo as apurações mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 function renderProjectStaffing(project) {
@@ -1294,7 +1333,7 @@ function renderOperationalAlerts(container) {
     const rows = alerts.map(alert => {
       const history = element("details");
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
-        ["Registro", activityDate(alert.createdAt), alert.createdBy, "—", alert.evidenceReference],
+        ["Registro", activityDate(alert.createdAt), alert.createdBy === "system:http-5xx" ? "Detecção de falhas HTTP" : alert.createdBy, "—", alert.evidenceReference],
         ...alert.history.map(event => [actions[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason, event.evidenceReference ?? "—"]),
       ]));
       const action = ({ OPEN: "acknowledge", ACKNOWLEDGED: "close" })[alert.status];
@@ -1429,6 +1468,9 @@ function renderAccounting(container) {
   container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,
+  }));
+  if (state.actor.role === "accounting_manager") container.append(renderOpeningStockReconciliations({
+    actor: state.actor, api, element, button, makeTable, openOperationalForm,
   }));
 }
 

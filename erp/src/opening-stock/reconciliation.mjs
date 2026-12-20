@@ -1,0 +1,127 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const readers = ['warehouse', 'controller', 'accounting_manager'];
+const fields = `SELECT record.id, record.batch_id AS "batchId", record.reference,
+  to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.rows, record.difference_count AS "differenceCount",
+  record.rows_truncated AS "rowsTruncated", record.evidence_reference AS "evidenceReference", record.reason,
+  COALESCE(review.status, 'PENDING') AS status, record.created_by AS "createdBy", record.created_at AS "createdAt",
+  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.review_reason AS "reviewReason"
+  FROM erp_opening_stock_reconciliation record
+  LEFT JOIN erp_opening_stock_reconciliation_review review ON review.reconciliation_id = record.id
+  WHERE record.company_id = $1 AND record.branch_id = $2`;
+
+function scope(actor, roles = readers) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à conferência do saldo inicial.', 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'INVALID_OPENING_STOCK_RECONCILIATION_ID');
+  return value;
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_OPENING_STOCK_RECONCILIATION_INPUT');
+  }
+  return value.trim();
+}
+
+async function getBatch(db, params, lock = false) {
+  const { rows: [batch] } = await db.query(`SELECT status, reference, to_char(cutoff_date, 'YYYY-MM-DD') AS "cutoffDate",
+    created_by AS "createdBy", decided_by AS "decidedBy"
+    FROM erp_opening_stock_batch WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, params);
+  if (!batch) fail(404, 'Lote de saldo inicial não encontrado nesta filial.', 'OPENING_STOCK_BATCH_NOT_FOUND');
+  if (batch.status !== 'APPLIED') fail(409, 'A conferência exige a aplicação do lote.', 'OPENING_STOCK_RECONCILIATION_NOT_APPLIED');
+  return batch;
+}
+
+async function snapshot(db, params) {
+  const { rows } = await db.query(`WITH expected AS (
+      SELECT line, sku, quantity FROM erp_opening_stock_line WHERE company_id = $1 AND branch_id = $2 AND batch_id = $3
+    ), movements AS (
+      SELECT sku, count(*)::text AS count, min(id)::text AS id, sum(on_hand_delta) AS quantity, sum(reserved_delta) AS reserved
+      FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND source_type = 'opening_stock' AND source_id = $3
+      GROUP BY sku
+    ), compared AS (
+      SELECT COALESCE(expected.sku, movements.sku) AS sku, line AS "lineNumber", expected.quantity::text AS "expectedQuantity",
+        movements.quantity::text AS "actualQuantity", movements.reserved::text AS "reservedDelta",
+        COALESCE(movements.count, '0') AS "movementCount", movements.id AS "movementId",
+        CASE WHEN expected.sku IS NULL THEN 'UNEXPECTED' WHEN movements.sku IS NULL THEN 'MISSING'
+          WHEN movements.count = '1' AND movements.quantity = expected.quantity AND movements.reserved = 0 THEN 'MATCHED'
+          ELSE 'MISMATCHED' END AS result
+      FROM expected FULL JOIN movements USING (sku)
+    )
+    SELECT compared.*, count(*) FILTER (WHERE result <> 'MATCHED') OVER ()::integer AS differences,
+      count(*) OVER () > 250 AS truncated FROM compared ORDER BY "lineNumber" NULLS LAST, sku LIMIT 250`, params);
+  if (!rows.length) fail(409, 'O lote aplicado não tem linhas ou movimentos para conferência.', 'OPENING_STOCK_RECONCILIATION_EMPTY');
+  return { differenceCount: rows[0].differences, rowsTruncated: rows[0].truncated, rows: rows.map(({ differences, truncated, ...row }) => row) };
+}
+
+async function getRecord(db, params, batchId, id) {
+  const { rows: [record] } = await db.query(`${fields} AND record.batch_id = $3 AND record.id = $4`, [...params, batchId, id]);
+  if (!record) fail(404, 'Conferência não encontrada neste lote.', 'OPENING_STOCK_RECONCILIATION_NOT_FOUND');
+  return record;
+}
+
+export async function listOpeningStockReconciliations(db, actor, batchId) {
+  const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
+  if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
+  const { rows } = await db.query(`${fields} AND ($3::uuid IS NULL OR record.batch_id = $3)
+    ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`, [...params, batchId ?? null]);
+  return { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function createOpeningStockReconciliation(client, actor, batchId, { evidenceReference, reason } = {}) {
+  const params = scope(actor, ['warehouse']);
+  const key = [...params, identifier(batchId)];
+  const evidence = requiredText(evidenceReference, 'a referência da evidência', 160);
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  const batch = await getBatch(client, key, true);
+  const existing = await client.query(`SELECT 1 FROM erp_opening_stock_reconciliation record
+    LEFT JOIN erp_opening_stock_reconciliation_review review ON review.reconciliation_id = record.id
+    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.batch_id = $3
+    AND (review.status IS NULL OR review.status = 'APPROVED')`, key);
+  if (existing.rowCount) fail(409, 'O lote já possui uma conferência pendente ou aprovada.', 'OPENING_STOCK_RECONCILIATION_DUPLICATE');
+  const evidenceSnapshot = await snapshot(client, key);
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_opening_stock_reconciliation
+    (company_id, branch_id, batch_id, id, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+  [...key, id, batch.reference, batch.cutoffDate, JSON.stringify(evidenceSnapshot.rows), evidenceSnapshot.differenceCount,
+    evidenceSnapshot.rowsTruncated, evidence, explanation, actor.id]);
+  return getRecord(client, params, batchId, id);
+}
+
+export async function reviewOpeningStockReconciliation(client, actor, batchId, id, { decision, reason } = {}) {
+  const params = scope(actor, ['accounting_manager']);
+  const key = [...params, identifier(batchId)];
+  identifier(id);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_OPENING_STOCK_RECONCILIATION_DECISION');
+  const explanation = requiredText(reason, 'o parecer', 400);
+  const batch = await getBatch(client, key, true);
+  const record = await getRecord(client, params, batchId, id);
+  if ([batch.createdBy, batch.decidedBy, record.createdBy].includes(actor.id)) {
+    fail(403, 'A conferência exige revisão por pessoa distinta da criação e da aplicação do lote.', 'OPENING_STOCK_RECONCILIATION_SEGREGATION');
+  }
+  if (record.status !== 'PENDING') fail(409, 'A conferência já foi revisada.', 'OPENING_STOCK_RECONCILIATION_ALREADY_REVIEWED');
+  if (decision === 'approve') {
+    const current = await snapshot(client, key);
+    if (record.reference !== batch.reference || record.cutoffDate !== batch.cutoffDate ||
+        !isDeepStrictEqual(current, { rows: record.rows, differenceCount: record.differenceCount, rowsTruncated: record.rowsTruncated })) {
+      fail(409, 'A origem da conferência diverge da evidência registrada.', 'OPENING_STOCK_RECONCILIATION_CHANGED');
+    }
+    if (current.differenceCount || current.rowsTruncated) {
+      fail(409, 'A conferência contém diferenças e não pode ser aprovada.', 'OPENING_STOCK_RECONCILIATION_HAS_DIFFERENCES');
+    }
+  }
+  await client.query(`INSERT INTO erp_opening_stock_reconciliation_review
+    (reconciliation_id, created_by, status, review_reason, reviewed_by) VALUES ($1,$2,$3,$4,$5)`,
+  [id, record.createdBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', explanation, actor.id]);
+  return getRecord(client, params, batchId, id);
+}

@@ -57,6 +57,9 @@ export async function createOperationalAlert(client, actor, { reference, categor
     fail(400, 'Informe uma categoria e gravidade válidas.', 'INVALID_OPERATIONAL_ALERT_INPUT');
   }
   const source = requiredText(reference, 'a referência do alerta', 120);
+  if (source.toUpperCase().startsWith('AUTO-HTTP-5XX:')) {
+    fail(400, 'Use uma referência própria para alertas registrados pela operação.', 'OPERATIONAL_ALERT_AUTOMATIC_REFERENCE');
+  }
   const description = requiredText(summary, 'o resumo do sintoma', 400);
   const evidence = requiredText(evidenceReference, 'a referência da observação', 160);
   const id = randomUUID();

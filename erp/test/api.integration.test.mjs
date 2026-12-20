@@ -573,6 +573,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedTime.statusCode, 200, approvedTime.payload);
   const projectList = await app.inject({ url: '/api/projects', headers: { cookie: projectMember } });
   assert.equal(projectList.json().projects[0].approvedMinutes, '95');
+  const laborCostPath = `${projectUrl}/labor-costs`;
+  const requestedCost = await post(projectManager, laborCostPath, { period: '2026-12', hourlyRateMinor: '6000', reason: 'Tarifa interna da implantação' });
+  assert.equal(requestedCost.statusCode, 201, requestedCost.payload);
+  assert.equal(requestedCost.json().cost.approvedMinutes, '95');
+  assert.equal(requestedCost.json().cost.costMinor, '9500');
+  const reviewedProjectCost = await post(controller, `${laborCostPath}/${requestedCost.json().cost.id}/review`, {
+    decision: 'approve', reason: 'Minutos aprovados e tarifa conferidos',
+  });
+  assert.equal(reviewedProjectCost.statusCode, 200, reviewedProjectCost.payload);
+  assert.equal((await get(laborCostPath, controller)).costs[0].status, 'APPROVED');
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -1145,6 +1155,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(balances.json().positions.find(row => row.sku === 'CX-01').onHand, 8);
   const repeatedOpening = await post(warehouse, openingUrl + '/preview', { ...opening, reference: 'CORTE-02' });
   assert.equal(repeatedOpening.json().preview.ready, false);
+  const stockReconciliationPath = `${openingUrl}/${openingBatch.json().batch.id}/reconciliations`;
+  const openingEvidence = await post(warehouse, stockReconciliationPath, { evidenceReference: 'CONTAGEM-CORTE-01', reason: 'Movimento da abertura cotejado' });
+  assert.equal(openingEvidence.statusCode, 201, openingEvidence.payload);
+  assert.equal(openingEvidence.json().reconciliation.differenceCount, 0);
+  const openingEvidenceId = openingEvidence.json().reconciliation.id;
+  const confirmedStockReconciliation = await post(localAccountingManager, `${stockReconciliationPath}/${openingEvidenceId}/review`, {
+    decision: 'approve', reason: 'Movimento de abertura e quantidade de origem conferidos',
+  });
+  assert.equal(confirmedStockReconciliation.statusCode, 200, confirmedStockReconciliation.payload);
+  const stockReconciliations = await get('/api/stock/opening-reconciliations', localAccountingManager);
+  const confirmedOpeningEvidence = stockReconciliations.reconciliations.find(row => row.id === openingEvidenceId);
+  assert.equal(confirmedOpeningEvidence.status, 'APPROVED');
+  assert.equal(confirmedOpeningEvidence.rows[0].actualQuantity, '8');
 
   const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
     ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),

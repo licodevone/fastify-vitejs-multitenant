@@ -1,4 +1,5 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
+import { createOpeningStockReconciliation, listOpeningStockReconciliations, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
@@ -696,6 +697,25 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/stock/opening-batches', async request => ({ batches: await listOpeningStockBatches(pool, requireActor(request)) }));
+  const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
+  app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(pool, requireActor(request)));
+  app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));
+  app.post(openingReconciliationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const reconciliation = await mutate(request, actor, { module: 'opening-stock-reconciliation', action: 'create', id, payload },
+      client => createOpeningStockReconciliation(client, actor, id, payload));
+    return reply.code(201).send({ reconciliation });
+  });
+  app.post(`${openingReconciliationPath}/:reconciliationId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, reconciliationId } = request.params;
+    const payload = bodyObject(request);
+    const reconciliation = await mutate(request, actor, { module: 'opening-stock-reconciliation', action: 'review', id, reconciliationId, payload },
+      client => reviewOpeningStockReconciliation(client, actor, id, reconciliationId, payload));
+    return { reconciliation };
+  });
   app.post('/api/stock/opening-batches/preview', async request => ({
     preview: await previewOpeningStock(pool, requireActor(request), bodyObject(request)),
   }));

@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
+const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const maxRate = BigInt(Number.MAX_SAFE_INTEGER);
+const sourceLimit = 10000;
+const pageSize = 100;
+const columns = `id, project_id AS "projectId", to_char(period, 'YYYY-MM') AS period, currency,
+  hourly_rate_minor::text AS "hourlyRateMinor", cardinality(entry_ids)::text AS "entryCount",
+  approved_minutes::text AS "approvedMinutes", cost_minor::text AS "costMinor", reason, status,
+  created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
+  reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+
+function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à apuração de custo do projeto.', 'PROJECT_LABOR_COST_ACCESS_DENIED');
+  }
+  if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return [actor.companyId, actor.branchId, projectId];
+}
+
+function explanation(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 400 || value.includes('\0')) {
+    fail(400, 'Informe uma justificativa de até 400 caracteres.', 'PROJECT_LABOR_COST_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+function exactRate(value) {
+  const raw = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof raw !== 'string' || !/^[1-9]\d{0,15}$/.test(raw) || BigInt(raw) > maxRate) {
+    fail(400, 'Informe um custo por hora inteiro e positivo em unidades monetárias mínimas.', 'PROJECT_LABOR_COST_INVALID_RATE');
+  }
+  return BigInt(raw);
+}
+
+async function getProject(db, keys) {
+  const { rows: [project] } = await db.query('SELECT currency FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
+  if (!project) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return project;
+}
+
+export async function listProjectLaborCosts(db, actor, projectId) {
+  const keys = scope(actor, projectId);
+  await getProject(db, keys);
+  const { rows } = await db.query(`SELECT ${columns} FROM erp_project_labor_cost
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);
+  return { costs: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createProjectLaborCost(client, actor, projectId, { period, hourlyRateMinor, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  if (typeof period !== 'string' || !month.test(period)) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_LABOR_COST_INVALID_PERIOD');
+  }
+  const rate = exactRate(hourlyRateMinor);
+  const justification = explanation(reason);
+  const { currency } = await getProject(client, keys);
+  const date = `${period}-01`;
+  const { rows: entries } = await client.query(`SELECT id, minutes FROM erp_project_time
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND status = 'APPROVED'
+      AND work_date >= $4::date AND work_date < $4::date + interval '1 month'
+    ORDER BY work_date, id LIMIT $5`, [...keys, date, sourceLimit + 1]);
+  if (!entries.length) fail(409, 'Nenhum apontamento aprovado para o projeto nesta competência.', 'PROJECT_LABOR_COST_NO_APPROVED_TIME');
+  if (entries.length > sourceLimit) fail(409, 'A competência excede o limite de 10.000 apontamentos para apuração.', 'PROJECT_LABOR_COST_TOO_MANY_ENTRIES');
+  const minutes = entries.reduce((total, entry) => total + BigInt(entry.minutes), 0n);
+  const cost = (minutes * rate + 30n) / 60n;
+  const { rows: [record] } = await client.query(`INSERT INTO erp_project_labor_cost
+    (id, company_id, branch_id, project_id, period, currency, hourly_rate_minor, entry_ids, approved_minutes, cost_minor, reason, created_by)
+    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT (project_id, period) WHERE status <> 'REJECTED' DO NOTHING
+    RETURNING ${columns}`, [...keys, randomUUID(), date, currency, rate.toString(), entries.map(entry => entry.id), minutes.toString(), cost.toString(), justification, actor.id]);
+  if (!record) fail(409, 'Já existe uma apuração pendente ou aprovada para esta competência.', 'PROJECT_LABOR_COST_CONFLICT');
+  return record;
+}
+
+export async function reviewProjectLaborCost(client, actor, projectId, costId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof costId !== 'string' || !uuid.test(costId)) fail(404, 'Apuração não encontrada nesta filial.', 'PROJECT_LABOR_COST_NOT_FOUND');
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'PROJECT_LABOR_COST_INVALID_DECISION');
+  const justification = explanation(reason);
+  const { rows: [record] } = await client.query(`SELECT ${columns} FROM erp_project_labor_cost
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4 FOR UPDATE`, [...keys, costId]);
+  if (!record) fail(404, 'Apuração não encontrada nesta filial.', 'PROJECT_LABOR_COST_NOT_FOUND');
+  if (record.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem solicitou.', 'PROJECT_LABOR_COST_SEGREGATION');
+  if (record.status !== 'PENDING') fail(409, 'A apuração já recebeu uma decisão.', 'PROJECT_LABOR_COST_ALREADY_REVIEWED');
+  const { rows: [reviewed] } = await client.query(`UPDATE erp_project_labor_cost
+    SET status = $5, reviewed_by = $6, reviewed_at = clock_timestamp(), review_reason = $7
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4
+    RETURNING ${columns}`, [...keys, costId, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification]);
+  return reviewed;
+}

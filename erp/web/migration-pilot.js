@@ -56,6 +56,55 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
   });
   container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), rows.length ? makeTable(['Referência', 'Corte', 'Situação', 'Itens', 'Decisão', 'Ações'], rows)
     : element('p', 'Nenhum lote registrado nesta filial.'));
+  for (const batch of data.batches.filter(row => row.status === 'APPLIED')) container.append(renderOpeningStockReconciliations({
+    batch, actor, api, element, button, makeTable, openOperationalForm,
+  }));
+}
+
+export function renderOpeningStockReconciliations({ batch, actor, api, element, button, makeTable, openOperationalForm }) {
+  const base = '/api/stock/opening-batches';
+  const path = batch ? `${base}/${encodeURIComponent(batch.id)}/reconciliations` : '/api/stock/opening-reconciliations';
+  const details = element('details', undefined, 'accounting-section');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  details.append(element('summary', batch ? `Conferência do lote ${batch.reference}` : 'Conferência de saldos iniciais de estoque'), output);
+  const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
+  const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  details.addEventListener('toggle', async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = 'true';
+    output.textContent = 'Consultando conferências do estoque…';
+    try {
+      const { reconciliations, truncated } = await api(path);
+      output.replaceChildren();
+      if (batch && actor.role === 'warehouse' && !reconciliations.some(row => row.status !== 'REJECTED')) output.append(button(
+        'Registrar conferência do lote', () => openOperationalForm('Registrar conferência de estoque inicial', path, [
+          { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } }, reason,
+        ], 'A conferência compara o lote aplicado com os movimentos registrados na abertura.'),
+      ));
+      const rows = reconciliations.map(record => {
+        const controls = element('div', undefined, 'filter');
+        if (actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {
+          const decisions = record.differenceCount === 0 ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']] : [['reject', 'Rejeitar']];
+          for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`,
+            `${base}/${encodeURIComponent(record.batchId)}/reconciliations/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
+        }
+        const snapshot = element('details');
+        snapshot.append(element('summary', 'Ver confronto por SKU'), makeTable(['Linha', 'SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimento', 'Resultado'],
+          record.rows.map(row => [row.lineNumber ?? '—', row.sku, row.expectedQuantity, row.actualQuantity, row.reservedDelta, row.movementId ?? '—', results[row.result]])));
+        if (record.rowsTruncated) snapshot.append(element('p', 'Exibindo um recorte das linhas de evidência.'));
+        return [record.reference, record.cutoffDate, labels[record.status], record.differenceCount, record.evidenceReference,
+          record.reviewReason ?? record.reason, snapshot, controls];
+      });
+      output.append(rows.length ? makeTable(['Lote', 'Corte', 'Situação', 'Divergências', 'Evidência', 'Parecer', 'Itens', 'Ações'], rows)
+        : element('p', 'Nenhuma conferência registrada neste recorte.'));
+      if (truncated) output.append(element('p', 'Exibindo as conferências mais recentes.'));
+      details.dataset.loaded = 'true';
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 export function renderPayroll(container, { actor, api, element, button, field, makeTable, openOperationalForm, initialMonth, periodChanged }) {

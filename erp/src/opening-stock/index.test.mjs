@@ -6,6 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
+import { createOpeningStockReconciliation, listOpeningStockReconciliations, reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('saldo inicial usa aprovação segregada e bloqueia posição com histórico mesmo que retornasse a zero', { skip: !url }, async t => {
@@ -19,7 +20,7 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
-    '../master-data/005-master-data.sql', './030-opening-stock.sql']) {
+    '../master-data/005-master-data.sql', './030-opening-stock.sql', './103-opening-stock-reconciliation.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -75,4 +76,49 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     .map(entry => ({ source_id: applied.id, sku: entry.sku, on_hand_delta: String(entry.quantity) })));
   const rolledBack = (await listStock(db, warehouse)).find(row => row.sku === skipped.entries.find(entry => entry.sku !== 'A').sku);
   assert.equal(rolledBack?.onHand ?? 0, 0);
+
+  await t.test('concilia a origem do lote e protege a evidência da revisão independente', async () => {
+    const checker = { ...controller, id: 'accounting', role: 'accounting_manager' };
+    const request = (batchId, actor = warehouse) => transaction(db, client => createOpeningStockReconciliation(client, actor, batchId,
+      { evidenceReference: 'CONTAGEM-PILOTO', reason: 'Comparar carga de corte com os movimentos de origem' }));
+    const review = (batchId, id, decision, actor = checker) => transaction(db, client => reviewOpeningStockReconciliation(
+      client, actor, batchId, id, { decision, reason: 'Conferência independente documentada' }));
+    await assert.rejects(request(skipped.id), { code: 'OPENING_STOCK_RECONCILIATION_NOT_APPLIED' });
+    await assert.rejects(request(applied.id, { ...warehouse, branchId: 'other' }), { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
+    await assert.rejects(listOpeningStockReconciliations(db, warehouse), { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await transaction(db, client => moveStock(client, warehouse, 'fixture', randomUUID(), new Map([['A', { onHand: -1, reserved: 0 }]])));
+    const proposed = await Promise.allSettled([request(applied.id), request(applied.id)]);
+    const captured = proposed.find(result => result.status === 'fulfilled').value;
+    assert.equal(proposed.find(result => result.status === 'rejected').reason.code, 'OPENING_STOCK_RECONCILIATION_DUPLICATE');
+    assert.equal(captured.differenceCount, 0);
+    assert.ok(captured.rows.every(row => row.result === 'MATCHED' && row.expectedQuantity === '6' && row.actualQuantity === '6' &&
+      row.movementCount === '1' && /^\d+$/.test(row.movementId)));
+    await assert.rejects(review(applied.id, captured.id, 'approve', { ...checker, id: controller.id }),
+      { code: 'OPENING_STOCK_RECONCILIATION_SEGREGATION' });
+    await assert.rejects(review(applied.id, captured.id, 'approve', { ...checker, id: warehouse.id }),
+      { code: 'OPENING_STOCK_RECONCILIATION_SEGREGATION' });
+    const reviews = await Promise.allSettled([review(applied.id, captured.id, 'approve'), review(applied.id, captured.id, 'approve')]);
+    assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'OPENING_STOCK_RECONCILIATION_ALREADY_REVIEWED');
+    assert.deepEqual((await listOpeningStockReconciliations(db, checker)).reconciliations[0].rows, captured.rows);
+    assert.deepEqual((await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' })).reconciliations, []);
+    await assert.rejects(db.query('UPDATE erp_opening_stock_reconciliation SET reason = $2 WHERE id = $1', [captured.id, 'Tentativa']),
+      /immutable/);
+    await assert.rejects(db.query('DELETE FROM erp_opening_stock_reconciliation_review WHERE reconciliation_id = $1', [captured.id]),
+      /immutable/);
+
+    const divergent = await draft(warehouse, payload('DIVERGENTE', [line('C')]));
+    await decide(controller, divergent.id);
+    const beforeTamper = await request(divergent.id);
+    await transaction(db, client => moveStock(client, warehouse, 'opening_stock', divergent.id, new Map([['C', { onHand: 1, reserved: 0 }]])));
+    await assert.rejects(review(divergent.id, beforeTamper.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_CHANGED' });
+    assert.equal((await review(divergent.id, beforeTamper.id, 'reject')).status, 'REJECTED');
+    const difference = await request(divergent.id);
+    assert.equal(difference.differenceCount, 1);
+    assert.equal(difference.rows[0].result, 'MISMATCHED');
+    assert.equal(difference.rows[0].expectedQuantity, '6');
+    assert.equal(difference.rows[0].actualQuantity, '7');
+    await assert.rejects(review(divergent.id, difference.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_HAS_DIFFERENCES' });
+    assert.equal((await review(divergent.id, difference.id, 'reject')).status, 'REJECTED');
+  });
 });

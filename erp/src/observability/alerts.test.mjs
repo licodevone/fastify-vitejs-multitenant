@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './alerts.mjs';
+import { createOperationalErrorDetector } from './detection.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -34,6 +35,8 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   const act = (actor, id, payload) => transaction(db, client => actOnOperationalAlert(client, actor, id, payload));
   await assert.rejects(create(controller), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
   await assert.rejects(create(operations, { ...input, category: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_INPUT' });
+  await assert.rejects(create(operations, { ...input, reference: 'auto-http-5xx:2026-12-20T00:00:00.000Z' }),
+    { code: 'OPERATIONAL_ALERT_AUTOMATIC_REFERENCE' });
 
   const detected = await Promise.allSettled([create(operations), create(operations, { ...input, reference: input.reference.toLowerCase() })]);
   const alert = detected.find(result => result.status === 'fulfilled').value;
@@ -63,4 +66,55 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'OPEN' }), { alerts: [], truncated: false });
   await assert.rejects(db.query('UPDATE erp_operational_alert SET summary = $1 WHERE id = $2', ['Editado', alert.id]));
   await assert.rejects(db.query('DELETE FROM erp_operational_alert_event WHERE alert_id = $1', [alert.id]));
+
+  const clock = () => Date.parse('2026-12-20T15:31:00.000Z');
+  const firstDetector = createOperationalErrorDetector(db, { now: clock });
+  const secondDetector = createOperationalErrorDetector(db, { now: clock });
+  const collect = async detector => {
+    for (const status of [200, 200, 200, 200, 200, 500, 500, 500, 500]) {
+      assert.equal(await detector.observe(operations, '/api/purchases/:id', status), false);
+    }
+    return detector.observe(operations, '/api/purchases/:id', 503);
+  };
+  assert.deepEqual((await Promise.all([collect(firstDetector), collect(secondDetector)])).sort(), [false, true]);
+  const [automatic] = (await listOperationalAlerts(db, controller, { status: 'OPEN' })).alerts;
+  assert.equal(automatic.createdBy, 'system:http-5xx');
+  assert.equal(automatic.reference, 'AUTO-HTTP-5XX:2026-12-20T15:30:00.000Z');
+  assert.match(automatic.summary, /5 respostas 5xx em 10 respostas/);
+  assert.doesNotMatch(automatic.summary, /purchase|:id/);
+  assert.equal((await listOperationalAlerts(db, otherController)).alerts.length, 0);
+  assert.equal((await act(controller, automatic.id, acknowledge)).status, 'ACKNOWLEDGED');
+});
+
+test('detector usa somente respostas elegíveis, separa janelas e aguarda após falha de gravação', async () => {
+  const actor = { id: 'person', companyId: 'company', branchId: 'branch' };
+  let time = Date.parse('2026-12-20T15:31:00.000Z');
+  let attempts = 0;
+  const detector = createOperationalErrorDetector({
+    async query() {
+      attempts += 1;
+      if (attempts === 1) throw new Error('database unavailable');
+      return { rowCount: 1 };
+    },
+  }, { now: () => time });
+  for (let i = 0; i < 20; i++) {
+    await detector.observe(null, '/api/production/orders', 500);
+    await detector.observe(actor, '/api/ops/alerts', 500);
+    await detector.observe(actor, '/api/session', 500);
+    await detector.observe(actor, '/api/production/orders', 400);
+  }
+  assert.equal(attempts, 0);
+  for (let i = 0; i < 9; i++) assert.equal(await detector.observe(actor, '/api/production/orders', 500), false);
+  assert.equal(await detector.observe(actor, '/api/production/orders', 500), false);
+  assert.equal(attempts, 1);
+  time += 29_999;
+  assert.equal(await detector.observe(actor, '/api/production/orders', 503), false);
+  assert.equal(attempts, 1);
+  time += 1;
+  assert.equal(await detector.observe(actor, '/api/production/orders', 200), true);
+  assert.equal(await detector.observe(actor, '/api/production/orders', 500), false);
+  time += 5 * 60 * 1000;
+  for (let i = 0; i < 30; i++) await detector.observe(actor, '/api/production/orders', 200);
+  for (let i = 0; i < 5; i++) await detector.observe(actor, '/api/production/orders', 500);
+  assert.equal(attempts, 2);
 });
