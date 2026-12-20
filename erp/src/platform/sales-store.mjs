@@ -3,6 +3,7 @@ import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { matchSaleBankStatementEntry, unmatchSaleBankStatementEntry } from '../bank/index.mjs';
 import { applySalesAction, readSalesLotCode } from '../sales/index.mjs';
+import { matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { findActiveCustomer } from '../master-data/index.mjs';
 import { recordSalesLotEffects, salesStockAvailability } from '../production/lot-stock.mjs';
 import { fail } from './errors.mjs';
@@ -81,6 +82,11 @@ export function createSalesStore(pool) {
       input.customer = input.customerPartner.name;
     }
     const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
+    if (action === 'ship') {
+      const shipment = order.shipments.at(-1);
+      const packingId = await matchDispatchPacking(client, actor, order.id, shipment);
+      if (packingId) shipment.dispatchPackingId = packingId;
+    }
     if (action === 'reconcile' || action === 'unreconcile') {
       const receiptId = order.timeline.at(-1).targetId;
       const receipt = order.receipts.find(record => record.id === receiptId);

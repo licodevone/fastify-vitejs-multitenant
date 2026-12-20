@@ -1,0 +1,92 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { previewShipment } from './index.mjs';
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const readers = ['warehouse', 'sales', 'sales_manager', 'controller', 'transport_dispatcher'];
+const limit = 100;
+const scopeCondition = 'company_id = $1 AND branch_id = $2 AND sale_id = $3';
+const projection = `id, sale_id AS "saleId", shipment_id AS "shipmentId", reference, reason, items,
+  created_by AS "createdBy", created_at AS "createdAt", cancelled_by AS "cancelledBy", cancelled_at AS "cancelledAt",
+  cancel_reason AS "cancelReason"`;
+
+function scope(actor, saleId, roles = readers) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à conferência de embalagem.', 'DISPATCH_PACKING_ACCESS_DENIED');
+  }
+  if (typeof saleId !== 'string' || !uuid.test(saleId)) fail(400, 'Informe uma venda válida.', 'INVALID_DISPATCH_PACKING_ID');
+  return [actor.companyId, actor.branchId, saleId];
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_DISPATCH_PACKING');
+  }
+  return value.trim();
+}
+
+async function getSale(db, params, lock = false) {
+  const { rows: [sale] } = await db.query(`SELECT snapshot FROM erp_sales_order
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, params);
+  if (!sale) fail(404, 'Venda não encontrada nesta filial.', 'DISPATCH_PACKING_SALE_NOT_FOUND');
+  return sale.snapshot;
+}
+
+function view(plan, sale) {
+  const shipped = sale.shipments.some(shipment => shipment.dispatchPackingId === plan.id);
+  return { ...plan, status: shipped ? 'SHIPPED' : plan.cancelledAt ? 'CANCELLED' : 'VERIFIED' };
+}
+
+export async function listDispatchPacking(db, actor, saleId) {
+  const params = scope(actor, saleId);
+  const sale = await getSale(db, params);
+  const { rows } = await db.query(`SELECT ${projection} FROM erp_dispatch_packing WHERE ${scopeCondition}
+    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, limit + 1]);
+  return { plans: rows.slice(0, limit).map(plan => view(plan, sale)), truncated: rows.length > limit };
+}
+
+export async function createDispatchPacking(client, actor, saleId, payload = {}) {
+  const params = scope(actor, saleId, ['warehouse']);
+  const shipmentId = requiredText(payload.shipmentId, 'a identificação proposta da expedição', 120);
+  const reference = requiredText(payload.reference, 'a referência da conferência', 120);
+  const reason = requiredText(payload.reason, 'a justificativa', 400);
+  if (!Array.isArray(payload.items) || payload.items.some(item => item?.positionId !== 'principal')) {
+    fail(400, 'Use a posição principal da filial.', 'INVALID_DISPATCH_PACKING');
+  }
+  const sale = await getSale(client, params, true);
+  const shipment = previewShipment({ ...sale, releases: sale.releases ?? [] }, { ...payload, shipmentId });
+  const { rows: [plan] } = await client.query(`INSERT INTO erp_dispatch_packing
+    (id, company_id, branch_id, sale_id, shipment_id, reference, reason, items, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${projection}`,
+  [randomUUID(), ...params, shipment.id, reference, reason, JSON.stringify(shipment.items), actor.id]);
+  if (!plan) fail(409, 'A referência já foi usada ou esta expedição já tem conferência ativa.', 'DISPATCH_PACKING_DUPLICATE');
+  return view(plan, sale);
+}
+
+export async function cancelDispatchPacking(client, actor, saleId, planId, { reason } = {}) {
+  const params = scope(actor, saleId, ['warehouse']);
+  if (typeof planId !== 'string' || !uuid.test(planId)) fail(400, 'Informe uma conferência válida.', 'INVALID_DISPATCH_PACKING_ID');
+  const justification = requiredText(reason, 'a justificativa do cancelamento', 400);
+  const sale = await getSale(client, params, true);
+  const { rows: [current] } = await client.query(`SELECT ${projection} FROM erp_dispatch_packing WHERE ${scopeCondition} AND id = $4`, [...params, planId]);
+  if (!current) fail(404, 'Conferência não encontrada nesta filial.', 'DISPATCH_PACKING_NOT_FOUND');
+  if (view(current, sale).status !== 'VERIFIED') fail(409, 'Esta conferência já foi encerrada.', 'DISPATCH_PACKING_CLOSED');
+  const { rows: [plan] } = await client.query(`UPDATE erp_dispatch_packing SET cancelled_by = $5, cancelled_at = clock_timestamp(),
+    cancel_reason = $6 WHERE ${scopeCondition} AND id = $4 RETURNING ${projection}`, [...params, planId, actor.id, justification]);
+  return view(plan, sale);
+}
+
+function lineKey(item) { return JSON.stringify([item.allocationId, item.sku, item.positionId, item.lotCode ?? null]); }
+
+export async function matchDispatchPacking(client, actor, saleId, shipment) {
+  const params = scope(actor, saleId, ['warehouse']);
+  const { rows: [plan] } = await client.query(`SELECT ${projection} FROM erp_dispatch_packing WHERE ${scopeCondition} AND shipment_id = $4
+    ORDER BY cancelled_at ASC NULLS FIRST, created_at DESC LIMIT 1`, [...params, shipment.id]);
+  if (!plan) return;
+  if (plan.cancelledAt) fail(409, 'Registre uma nova conferência para esta expedição.', 'DISPATCH_PACKING_REVERIFY_REQUIRED');
+  const confirmed = new Map(plan.items.map(item => [lineKey(item), item.quantity]));
+  if (confirmed.size !== shipment.items.length || shipment.items.some(item => confirmed.get(lineKey(item)) !== item.quantity)) {
+    fail(409, 'Os itens da expedição divergem da conferência de embalagem.', 'DISPATCH_PACKING_MISMATCH');
+  }
+  return plan.id;
+}

@@ -13,3 +13,9 @@ O controle concilia um recebimento registrado pelo endpoint `POST /api/sales/:id
 Use `POST /api/sales/:id/actions/unreconcile` com `receiptId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera o crédito para nova conciliação.
 
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
+
+### Conferência antes da expedição
+
+O perfil de armazém registra uma conferência por identificador proposto de expedição, com referência, justificativa e quantidades por reserva, SKU e posição. O lote vem da reserva existente. A conferência é validada contra o saldo ainda reservado e preserva as unidades declaradas para conferência física.
+
+A expedição com o mesmo identificador exige correspondência exata dos itens conferidos, incluindo a identificação de lote. Ao expedir, o pedido preserva o vínculo com a conferência. Cancelar uma conferência antes do despacho permite registrar outra referência para o mesmo identificador. Nesse caso, a expedição exige nova conferência. Identificadores sem histórico de conferência mantêm o comportamento anterior. A conferência é um registro de verificação e não movimenta estoque por si só.

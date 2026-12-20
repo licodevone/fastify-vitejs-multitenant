@@ -126,7 +126,7 @@ function allocate(order, payload, occurredAt) {
   return id;
 }
 
-function ship(order, payload, occurredAt) {
+export function previewShipment(order, payload) {
   requireThat(['CONFIRMED', 'PARTIALLY_SHIPPED'].includes(order.status), 'A venda não está disponível para expedição.', 409);
   const id = newId(order.shipments, payload.shipmentId, 'Expedição');
   const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
@@ -135,6 +135,11 @@ function ship(order, payload, occurredAt) {
     requireThat(item.quantity <= remaining, 'Expedição excede o saldo reservado.', 409);
     if (lotCode) item.lotCode = lotCode;
   }
+  return { id, items };
+}
+
+function ship(order, payload, occurredAt) {
+  const { id, items } = previewShipment(order, payload);
   order.shipments.push({ id, items, occurredAt });
   for (const item of items) stock(order, 'SHIP_RESERVED', id, item, occurredAt);
   const complete = order.items.every((item) => quantity(order.shipments, ({ sku }) => sku === item.sku) === item.quantity);

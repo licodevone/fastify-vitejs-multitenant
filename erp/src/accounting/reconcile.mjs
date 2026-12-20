@@ -22,6 +22,13 @@ WITH bounds AS (
     jsonb_build_object('id', id, 'occurredAt', effective_at, 'currency', currency,
       'sourceType', 'opening_reversal', 'sourceId', source_reference, 'lines', lines)))
   FROM erp_accounting_correction WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+  UNION ALL
+  SELECT id, 'depreciation' AS module, jsonb_build_object('journal', jsonb_build_array(
+    jsonb_build_object('id', id, 'occurredAt', effective_at, 'currency', currency,
+      'sourceType', 'asset_depreciation', 'sourceId', asset_tag, 'lines', jsonb_build_array(
+        jsonb_build_object('account', debit_account, 'debitMinor', amount_minor, 'creditMinor', 0),
+        jsonb_build_object('account', credit_account, 'debitMinor', 0, 'creditMinor', amount_minor)))))
+  FROM erp_asset_depreciation WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
 ), source AS MATERIALIZED (
   SELECT doc.id AS document_id, doc.module, journal.value->>'id' AS source_entry_id,
          bounds.period, (journal.value->>'occurredAt')::timestamptz AS occurred_at,

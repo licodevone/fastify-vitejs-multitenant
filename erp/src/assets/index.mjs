@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
-const roles = new Set(['asset_registrar', 'asset_manager']);
+const roles = new Set(['asset_registrar', 'asset_manager', 'accounting_manager']);
 const actions = new Map([
   ['activate', { from: 'DRAFT', to: 'ACTIVE' }],
   ['dispose', { from: 'ACTIVE', to: 'DISPOSED' }],
@@ -167,14 +167,19 @@ export async function actOnAsset(client, actor, id, action, { effectiveDate, rea
   if (action === 'activate' && period(monthIndex(effectiveDate) + row.useful_life_months - 1).length > 7) {
     fail(400, 'A vida útil excede o último período suportado.', 'INVALID_ASSET_DATE');
   }
-  await client.query(
-    `UPDATE erp_fixed_asset SET status = $2,
-      activated_by = CASE WHEN $5 = 'activate' THEN $3 ELSE activated_by END,
-      activation_date = CASE WHEN $5 = 'activate' THEN $4::date ELSE activation_date END,
-      disposed_by = CASE WHEN $5 = 'dispose' THEN $3 ELSE disposed_by END,
-      disposal_date = CASE WHEN $5 = 'dispose' THEN $4::date ELSE disposal_date END
-     WHERE id = $1`, [id, transition.to, actor.id, effectiveDate, action],
-  );
+  try {
+    await client.query(
+      `UPDATE erp_fixed_asset SET status = $2,
+        activated_by = CASE WHEN $5 = 'activate' THEN $3 ELSE activated_by END,
+        activation_date = CASE WHEN $5 = 'activate' THEN $4::date ELSE activation_date END,
+        disposed_by = CASE WHEN $5 = 'dispose' THEN $3 ELSE disposed_by END,
+        disposal_date = CASE WHEN $5 = 'dispose' THEN $4::date ELSE disposal_date END
+       WHERE id = $1`, [id, transition.to, actor.id, effectiveDate, action],
+    );
+  } catch (error) {
+    if (error.code === 'P8401') fail(409, 'A baixa conflita com uma depreciação já contabilizada. Informe competência posterior.', 'ASSET_DISPOSAL_DEPRECIATION_CONFLICT');
+    throw error;
+  }
   await event(client, id, actor, action, row.status, transition.to, effectiveDate, reason);
   return getAsset(client, actor, id);
 }

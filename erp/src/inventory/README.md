@@ -18,3 +18,8 @@ Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência 
 O estoque em trânsito permanece identificado pelo saldo a receber. Quando o saldo chega a zero, a transferência fica recebida. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. Documentos fiscais e devoluções de trânsito seguem processos próprios.
 
 O recebimento aceita `items` com SKU e quantidade e exige uma `receiptReference` única na transferência quando os itens são informados. Sem `items`, o comando recebe todo o saldo pendente e aceita a referência como campo opcional. O histórico preserva as quantidades de cada etapa e a referência informada.
+# Transferência de lotes identificados
+
+Cada item da transferência admite um código de lote junto ao SKU. A expedição exige saldo reconciliado e disponível do lote, sem bloqueio de qualidade ou vencimento na origem. O sistema preserva o apontamento de produção original e grava a saída por lote na mesma transação que atualiza o estoque.
+
+Cada recebimento confirma a combinação de SKU e lote. O saldo recebido entra em custódia identificada na filial de destino e aparece entre as unidades protegidas. A custódia pode ser consultada com o lote, a validade e a origem. A venda, a transferência seguinte e outras baixas de unidades em custódia aguardam um fluxo próprio de liberação.

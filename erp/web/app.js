@@ -4,7 +4,7 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderDemandForecast, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
+import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
   renderStockLocations, renderStockTransfers } from './operations-worklists.js';
@@ -522,7 +522,7 @@ function canReadHr() { return ["hr_manager", "hr_reader"].includes(state.actor?.
 function canReadTransport() { return ["transport_dispatcher", "transport_receiver"].includes(state.actor?.role); }
 function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
 function canReadBudgets() { return ["budget_manager", "budget_approver", "controller", "requester"].includes(state.actor?.role); }
-function canReadFixedAssets() { return ["asset_registrar", "asset_manager"].includes(state.actor?.role); }
+function canReadFixedAssets() { return ["asset_registrar", "asset_manager", "accounting_manager"].includes(state.actor?.role); }
 function canReadGroup() { return ["group_controller", "group_reviewer"].includes(state.actor?.role); }
 function canReadBank() { return ["treasury", "controller"].includes(state.actor?.role); }
 function canReadFx() { return ["fx_maker", "fx_checker", "controller", "accounting_manager", "treasury"].includes(state.actor?.role); }
@@ -1243,7 +1243,7 @@ function renderAccounting(container) {
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação" }[entry.module] ?? entry.module,
+      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação" }[entry.module] ?? entry.module,
         entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
@@ -1584,8 +1584,10 @@ function renderSale(focus = false) {
         state.personas.find(person => person.id === match.unmatchedBy)?.name ?? match.unmatchedBy, match.unmatchReason])));
   if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
   body.append(records, renderTimeline(order, salesLabels));
-  if (order.shipments.length && ["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
-    body.append(renderShipmentPackaging(order, { actor: state.actor, api, element, field, makeTable, activityDate }));
+  if (["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
+    const options = { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
+    body.append(renderDispatchPacking(order, saleLines(order, "ship"), options));
+    if (order.shipments.length) body.append(renderShipmentPackaging(order, options));
   }
   const actions = element("div", undefined, "actions");
   actions.append(...saleActions(order).map((action) => button(salesLabels[action], () => openCommand(action, order, true))));

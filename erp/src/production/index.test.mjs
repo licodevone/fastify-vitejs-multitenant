@@ -5,9 +5,11 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
+import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
+import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from './lot-stock.mjs';
@@ -66,6 +68,11 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./068-sales-lot-returns.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./071-production-lot-quality.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./075-production-lot-expiry.sql', import.meta.url), 'utf8'));
+  await db.query('ALTER TABLE erp_sales_order ADD UNIQUE (company_id, branch_id, id)');
+  await db.query(await readFile(new URL('../sales/083-dispatch-packing.sql', import.meta.url), 'utf8'));
+  for (const migration of ['073-stock-transfers.sql', '076-stock-transfer-receipts.sql', '082-transferred-lot-custody.sql']) {
+    await db.query(await readFile(new URL(`../inventory/${migration}`, import.meta.url), 'utf8'));
+  }
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -455,9 +462,28 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(cancelled.releases[0].items[0].lotCode, lot.lotCode);
     assert.equal((await lotStock()).lotReserved, '1');
 
-    const shipped = await mutate(warehouse, released, 'ship', { shipmentId: 'S', items: [shipmentLine] });
+    const shipment = { shipmentId: 'S', items: [shipmentLine] };
+    const prepare = (reference, actor = warehouse) => transaction(db, client =>
+      createDispatchPacking(client, actor, released.id, { ...shipment, reason, reference }));
+    await assert.rejects(prepare('CONF-01', { ...warehouse, branchId: 'other' }), { code: 'DISPATCH_PACKING_SALE_NOT_FOUND' });
+    const concurrentPlans = await Promise.allSettled([prepare('CONF-01'), prepare('CONF-02')]);
+    assert.equal(concurrentPlans.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(concurrentPlans.find(result => result.status === 'rejected').reason.code, 'DISPATCH_PACKING_DUPLICATE');
+    const initialPlan = concurrentPlans.find(result => result.status === 'fulfilled').value;
+    assert.equal(initialPlan.items[0].lotCode, lot.lotCode);
+    await assert.rejects(matchDispatchPacking(db, warehouse, released.id, { id: 'S', items: [shipmentLine] }), { code: 'DISPATCH_PACKING_MISMATCH' });
+    await transaction(db, client => cancelDispatchPacking(client, warehouse, released.id, initialPlan.id, { reason }));
+    await assert.rejects(mutate(warehouse, released, 'ship', shipment), { code: 'DISPATCH_PACKING_REVERIFY_REQUIRED' });
+    const activePlan = await prepare('CONF-03');
+    const packingKey = randomUUID();
+    const shipped = await mutate(warehouse, released, 'ship', shipment, packingKey);
+    assert.deepEqual(await mutate(warehouse, released, 'ship', shipment, packingKey), shipped);
     assert.equal(shipped.status, 'PARTIALLY_SHIPPED');
+    assert.equal(shipped.shipments[0].dispatchPackingId, activePlan.id);
     assert.equal(shipped.shipments[0].items[0].lotCode, lot.lotCode);
+    await assert.rejects(transaction(db, client => cancelDispatchPacking(client, warehouse, released.id, activePlan.id, { reason })), { code: 'DISPATCH_PACKING_CLOSED' });
+    assert.deepEqual((await listDispatchPacking(db, warehouse, released.id)).plans.map(plan => plan.status), ['SHIPPED', 'CANCELLED']);
+    await assert.rejects(db.query('DELETE FROM erp_dispatch_packing WHERE id = $1', [activePlan.id]), { code: 'P8301' });
     const after = await lotStock();
     assert.equal(after.quantity, '1');
     assert.equal(after.lotReserved, '0');
@@ -528,5 +554,51 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(disposed.quantity, '0');
     assert.equal(disposed.expired, true);
     await assert.rejects(db.query('DELETE FROM erp_production_lot_expiry WHERE report_id = $1', [disposed.reportId]));
+  });
+
+  await t.test('transfere lote identificado com recepção parcial, sem liberar saldo genérico no destino', async () => {
+    const origin = { ...planner, id: 'warehouse-origin', role: 'warehouse' };
+    const receiver = { ...origin, branchId: 'other', id: 'warehouse-destination' };
+    const controller = { ...origin, id: 'controller', role: 'controller' };
+    const inspector = { ...origin, id: 'inspector', role: 'quality_inspector' };
+    const quality = { ...origin, id: 'quality-manager', role: 'quality_manager' };
+    const lot = { sku: 'AA', lotCode: 'LOTE-TRANSFERENCIA' };
+    const order = await open(2);
+    await act(manager, order.id, 'release');
+    await move('BB', 10);
+    await move('CC', 10);
+    await transaction(db, client => actOnProductionOrder(client, operator, order.id, 'complete', { ...lot, reason }));
+    const counted = await transaction(db, client => actOnProductionLotStock(client, controller, { ...lot, action: 'initialize', quantity: 2, reason }));
+    await transaction(db, client => recordProductionLotExpiry(client, controller, { ...lot, expiresOn: '2099-01-01', reason }));
+    const held = await transaction(db, client => actOnProductionLotQuality(client, inspector, { ...lot, action: 'hold', reason }));
+    const create = reference => transaction(db, client => createStockTransfer(client, origin, {
+      destinationBranchId: receiver.branchId, reference, reason, items: [{ ...lot, lotCode: lot.lotCode.toLowerCase(), quantity: 2 }],
+    }));
+    const command = (actor, id, action, fields = {}) => transaction(db, client => actOnStockTransfer(client, actor, id, { action, reason, ...fields }));
+    const first = await create('TRANSFERENCIA-LOTE-1');
+    await assert.rejects(command(origin, first.id, 'dispatch'), { code: 'PRODUCTION_LOT_QUALITY_HELD' });
+    await transaction(db, client => actOnProductionLotQuality(client, quality, { ...lot, action: 'release', holdId: held.lot.qualityHold.id, reason }));
+    const second = await create('TRANSFERENCIA-LOTE-2');
+    const contest = await Promise.allSettled([first, second].map(row => command(origin, row.id, 'dispatch')));
+    assert.equal(contest.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(contest.find(result => result.status === 'rejected').reason.code, 'STOCK_TRANSFER_LOT_UNAVAILABLE');
+    const transfer = contest.find(result => result.status === 'fulfilled').value;
+    const reduced = await getProductionLotStock(db, origin, lot);
+    assert.equal(reduced.quantity, '0');
+    assert.equal(reduced.events[0].transferId, transfer.id);
+    await assert.rejects(command(receiver, transfer.id, 'receive', { items: [{ sku: lot.sku, quantity: 1 }], receiptReference: 'R-INVALIDO' }),
+      { code: 'STOCK_TRANSFER_RECEIPT_EXCEEDS_REMAINDER' });
+    const partial = await command(receiver, transfer.id, 'receive', { items: [{ ...lot, quantity: 1 }], receiptReference: 'R-1' });
+    assert.deepEqual(partial.remainingItems, [{ ...lot, quantity: 1 }]);
+    assert.equal(partial.status, 'IN_TRANSIT');
+    const received = await command(receiver, transfer.id, 'receive');
+    assert.equal(received.status, 'RECEIVED');
+    assert.deepEqual(received.receivedItems, [{ ...lot, quantity: 2 }]);
+    assert.deepEqual((await listTransferredLotCustody(db, receiver)).lots,
+      [{ ...lot, originBranchId: origin.branchId, reportId: counted.reportId, quantity: '2', expiresOn: '2099-01-01' }]);
+    assert.deepEqual((await listTransferredLotCustody(db, origin)).lots, []);
+    assert.equal((await listStock(db, receiver, { includeLotStock: true })).find(row => row.sku === lot.sku).lotTracked, 2);
+    await assert.rejects(transaction(db, client => moveStock(client, receiver, 'fixture', randomUUID(),
+      new Map([[lot.sku, { onHand: -1, reserved: 0 }]]))), { code: 'TRACKED_LOT_STOCK_CONFLICT' });
   });
 });

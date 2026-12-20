@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { changePeriod, listLedger } from '../accounting/index.mjs';
+import { reconcileLedger } from '../accounting/reconcile.mjs';
+import { migrate, transaction } from '../platform/store.mjs';
+import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
+import { actOnAsset, createAsset } from './index.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+
+test('depreciação protege competência, revisão e partidas exatas com concorrência', { skip: !testUrl }, async t => {
+  const schema = `erp_dep_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await migrate(db);
+  const forRole = role => ({ id: role, role, companyId: 'horizonte', branchId: 'horizonte-sp' });
+  const manager = forRole('asset_manager');
+  const reviewer = forRole('accounting_manager');
+  await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, parent_code, postable) VALUES
+    ('horizonte','DEPRECIATION_EXPENSE','Depreciação','EXPENSE','5',true),
+    ('horizonte','ACCUMULATED_DEPRECIATION','Depreciação acumulada','ASSET','1',true)`);
+  const asset = await transaction(db, client => createAsset(client, forRole('asset_registrar'), {
+    assetTag: 'ASSET-DEP', name: 'Ativo de teste', acquisitionDate: '2026-01-01', acquisitionAmountMinor: 10001,
+    residualAmountMinor: 1000, usefulLifeMonths: 3,
+  }));
+  await transaction(db, client => actOnAsset(client, manager, asset.id, 'activate', { effectiveDate: '2026-01-23', reason: 'Ativação conferida' }));
+  const data = { period: '2026-01', debitAccount: 'DEPRECIATION_EXPENSE', creditAccount: 'ACCUMULATED_DEPRECIATION', reason: 'Depreciação de janeiro' };
+  const create = (payload = data) => transaction(db, client => createAssetDepreciation(client, manager, asset.id, payload));
+  await assert.rejects(create({ ...data, debitAccount: 'BANK' }), { code: 'INVALID_ASSET_DEPRECIATION_ACCOUNTS' });
+  const attempts = await Promise.allSettled([create(), create()]);
+  const accepted = attempts.find(result => result.status === 'fulfilled').value;
+  assert.equal(accepted.amountMinor, '3001');
+  assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'ASSET_DEPRECIATION_DUPLICATE');
+  await assert.rejects(listAssetDepreciation(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id), { code: 'ASSET_NOT_FOUND' });
+  const approve = (actor = reviewer) => transaction(db, client => reviewAssetDepreciation(client, actor, asset.id, accepted.id,
+    { decision: 'approve', reason: 'Contas e projeção conferidas' }));
+  await assert.rejects(approve({ ...reviewer, id: manager.id }), { code: 'ASSET_DEPRECIATION_SEGREGATION' });
+  await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'close', reason: 'Fechamento' }));
+  await assert.rejects(approve(), { code: 'ACCOUNTING_PERIOD_CLOSED' });
+  assert.equal((await listAssetDepreciation(db, reviewer, asset.id)).postings[0].status, 'PENDING');
+  await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'reopen', reason: 'Reaberto para teste' }));
+  const reviews = await Promise.allSettled([approve(), approve()]);
+  assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+  assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'ASSET_DEPRECIATION_ALREADY_REVIEWED');
+  const { entries } = await listLedger(db, reviewer, { period: data.period });
+  assert.deepEqual(entries[0].lines, [
+    { account: data.debitAccount, debitMinor: '3001', creditMinor: '0' },
+    { account: data.creditAccount, debitMinor: '0', creditMinor: '3001' },
+  ]);
+  assert.equal((await reconcileLedger(db, reviewer, { period: data.period })).balanced, true);
+  await assert.rejects(db.query('UPDATE erp_asset_depreciation SET reason = $2 WHERE id = $1', [accepted.id, 'alterada']), /immutable/);
+  await assert.rejects(transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose',
+    { effectiveDate: '2026-01-31', reason: 'Baixa retroativa' })), { code: 'ASSET_DISPOSAL_DEPRECIATION_CONFLICT' });
+  await transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose', { effectiveDate: '2026-02-01', reason: 'Baixa em fevereiro' }));
+  await assert.rejects(create({ ...data, period: '2026-02' }), { code: 'ASSET_DEPRECIATION_NOT_SCHEDULED' });
+});

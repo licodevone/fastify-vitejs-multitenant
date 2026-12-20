@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
-import { moveStock } from '../platform/stock.mjs';
+import { moveStock, stockPosition } from '../platform/stock.mjs';
 
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
@@ -39,17 +39,17 @@ const projection = `SELECT transfer.id, transfer.origin_branch_id AS "originBran
     ) AS history
   ) events ON true
   LEFT JOIN LATERAL (
-    SELECT COALESCE(jsonb_agg(jsonb_build_object('sku', sent.item->>'sku', 'quantity', qty.sent - qty.received) ORDER BY sent.position)
+    SELECT COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('sku', sent.item->>'sku', 'lotCode', sent.item->>'lotCode', 'quantity', qty.sent - qty.received)) ORDER BY sent.position)
         FILTER (WHERE qty.sent > qty.received), '[]'::jsonb) AS remaining,
-      COALESCE(jsonb_agg(jsonb_build_object('sku', sent.item->>'sku', 'quantity', qty.received) ORDER BY sent.position)
+      COALESCE(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('sku', sent.item->>'sku', 'lotCode', sent.item->>'lotCode', 'quantity', qty.received)) ORDER BY sent.position)
         FILTER (WHERE qty.received > 0), '[]'::jsonb) AS received
     FROM jsonb_array_elements(transfer.items) WITH ORDINALITY AS sent(item, position)
     LEFT JOIN (
-      SELECT item->>'sku' AS sku, sum((item->>'quantity')::bigint) AS quantity
+      SELECT item->>'sku' AS sku, item->>'lotCode' AS lot_code, sum((item->>'quantity')::bigint) AS quantity
       FROM jsonb_array_elements(COALESCE(events.history, '[]'::jsonb)) AS event
       CROSS JOIN LATERAL jsonb_array_elements(event->'items') AS item
-      GROUP BY item->>'sku'
-    ) AS quantities ON quantities.sku = sent.item->>'sku'
+      GROUP BY item->>'sku', item->>'lotCode'
+    ) AS quantities ON quantities.sku = sent.item->>'sku' AND quantities.lot_code IS NOT DISTINCT FROM sent.item->>'lotCode'
     CROSS JOIN LATERAL (SELECT (sent.item->>'quantity')::bigint AS sent, COALESCE(quantities.quantity, 0) AS received) AS qty
   ) balance ON true`;
 
@@ -83,21 +83,76 @@ export async function listStockTransfers(db, actor) {
   return { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize };
 }
 
+function itemKey({ sku, lotCode }) { return JSON.stringify([sku, lotCode ?? null]); }
+
 function transferItems(input) {
   if (!Array.isArray(input) || input.length < 1 || input.length > 50) {
     fail(400, 'Informe entre 1 e 50 itens para transferir.', 'INVALID_STOCK_TRANSFER_ITEMS');
   }
   const items = input.map(item => {
     const sku = typeof item?.sku === 'string' ? item.sku.trim().toUpperCase() : '';
-    if (!skuPattern.test(sku) || !Number.isSafeInteger(item.quantity) || item.quantity < 1) {
+    const lotCode = typeof item?.lotCode === 'string' ? item.lotCode.trim().toUpperCase() : '';
+    if (!skuPattern.test(sku) || (item.lotCode !== undefined && !skuPattern.test(lotCode))
+      || !Number.isSafeInteger(item.quantity) || item.quantity < 1) {
       fail(400, 'Informe SKU e quantidade inteira positiva para cada item.', 'INVALID_STOCK_TRANSFER_ITEMS');
     }
-    return { sku, quantity: item.quantity };
+    return { sku, quantity: item.quantity, ...(lotCode ? { lotCode } : {}) };
   });
-  if (new Set(items.map(item => item.sku)).size !== items.length) {
-    fail(400, 'Inclua cada SKU uma única vez na transferência.', 'INVALID_STOCK_TRANSFER_ITEMS');
+  if (new Set(items.map(itemKey)).size !== items.length) {
+    fail(400, 'Inclua cada combinação de SKU e lote uma única vez.', 'INVALID_STOCK_TRANSFER_ITEMS');
   }
   return items;
+}
+
+function stockChanges(items, direction) {
+  const changes = new Map();
+  for (const { sku, quantity } of items) {
+    const onHand = (changes.get(sku)?.onHand ?? 0) + direction * quantity;
+    if (!Number.isSafeInteger(onHand)) fail(400, 'A quantidade total de um SKU excede o limite do estoque.', 'INVALID_STOCK_TRANSFER_ITEMS');
+    changes.set(sku, { onHand, reserved: 0 });
+  }
+  return changes;
+}
+
+async function dispatchLots(client, actor, id, items, reason) {
+  if (!items.some(item => item.lotCode)) return;
+  for (const sku of [...new Set(items.map(item => item.sku))].sort((a, b) => a.localeCompare(b))) {
+    await stockPosition(client, actor, sku);
+  }
+  for (const { sku, lotCode, quantity } of items) {
+    if (!lotCode) continue;
+    const { rows: [lot] } = await client.query(`SELECT tag.report_id, tag.quantity - tag.reserved AS available,
+        expiry.expires_on < erp_lot_business_date(tag.company_id, tag.branch_id) AS expired,
+        EXISTS(SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = tag.report_id) AS held
+      FROM erp_production_lot_stock tag JOIN erp_production_report report ON report.id = tag.report_id
+      LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = tag.report_id
+      WHERE tag.company_id = $1 AND tag.branch_id = $2 AND tag.sku = $3 AND report.lot_code = $4`,
+    [actor.companyId, actor.branchId, sku, lotCode]);
+    if (lot?.held) fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
+    if (lot?.expired) fail(409, 'O lote está vencido.', 'PRODUCTION_LOT_EXPIRED');
+    if (!lot || BigInt(lot.available) < BigInt(quantity)) {
+      fail(409, 'O lote precisa ter saldo reconciliado suficiente na origem.', 'STOCK_TRANSFER_LOT_UNAVAILABLE');
+    }
+    await client.query('UPDATE erp_production_lot_stock SET quantity = quantity - $2 WHERE report_id = $1', [lot.report_id, quantity]);
+    await client.query(`INSERT INTO erp_transferred_lot_dispatch (transfer_id, report_id, sku, lot_code, quantity)
+      VALUES ($1,$2,$3,$4,$5)`, [id, lot.report_id, sku, lotCode, quantity]);
+    await client.query(`INSERT INTO erp_production_lot_stock_event (id, report_id, action, quantity, actor_id, reason, transfer_id)
+      VALUES ($1,$2,'transfer_out',$3,$4,$5,$6)`, [randomUUID(), lot.report_id, quantity, actor.id, reason, id]);
+  }
+}
+
+export async function listTransferredLotCustody(db, actor) {
+  const { rows } = await db.query(`SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
+      dispatch.report_id AS "reportId", sum(custody.quantity)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn"
+    FROM erp_transferred_lot_custody custody
+    JOIN erp_transferred_lot_dispatch dispatch USING (transfer_id, sku, lot_code)
+    JOIN erp_stock_transfer transfer ON transfer.id = custody.transfer_id
+    LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = dispatch.report_id
+    WHERE custody.company_id = $1 AND custody.branch_id = $2
+    GROUP BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id, expiry.expires_on
+    ORDER BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id LIMIT $3`,
+  [...scope(actor, ['warehouse', 'controller']), pageSize + 1]);
+  return { lots: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
 export async function createStockTransfer(client, actor, payload = {}) {
@@ -107,11 +162,13 @@ export async function createStockTransfer(client, actor, payload = {}) {
   const reason = requiredText(payload.reason, 'a justificativa', 400);
   if (destination === actor.branchId) fail(400, 'A origem e o destino devem ser filiais diferentes.', 'STOCK_TRANSFER_SAME_BRANCH');
   const items = transferItems(payload.items);
+  stockChanges(items, 1);
   const branch = await client.query('SELECT id FROM erp_branch WHERE company_id = $1 AND id = $2 FOR KEY SHARE', [actor.companyId, destination]);
   if (!branch.rowCount) fail(404, 'Filial de destino não encontrada nesta empresa.', 'STOCK_TRANSFER_DESTINATION_NOT_FOUND');
+  const skus = [...new Set(items.map(item => item.sku))];
   const products = await client.query('SELECT sku FROM erp_product WHERE company_id = $1 AND sku = ANY($2::text[]) AND active FOR SHARE',
-    [actor.companyId, items.map(item => item.sku)]);
-  if (products.rowCount !== items.length) fail(400, 'Todos os itens devem estar ativos no cadastro da empresa.', 'STOCK_TRANSFER_UNKNOWN_SKU');
+    [actor.companyId, skus]);
+  if (products.rowCount !== skus.length) fail(400, 'Todos os itens devem estar ativos no cadastro da empresa.', 'STOCK_TRANSFER_UNKNOWN_SKU');
   const id = randomUUID();
   const record = await client.query(`INSERT INTO erp_stock_transfer
     (id, company_id, origin_branch_id, destination_branch_id, reference, reason, items, created_by)
@@ -141,19 +198,26 @@ export async function actOnStockTransfer(client, actor, id, payload = {}) {
     if (transfer.history.some(event => event.action === 'dispatch' && event.actorId === actor.id)) {
       fail(403, 'O recebimento deve ser registrado por pessoa diferente de quem expediu.', 'STOCK_TRANSFER_SEGREGATION');
     }
-    const remaining = new Map(transfer.remainingItems.map(item => [item.sku, item.quantity]));
+    const remaining = new Map(transfer.remainingItems.map(item => [itemKey(item), item.quantity]));
     const items = receiptItems ?? transfer.remainingItems;
-    if (items.some(item => item.quantity > (remaining.get(item.sku) ?? 0))) {
+    if (items.some(item => item.quantity > (remaining.get(itemKey(item)) ?? 0))) {
       fail(409, 'A quantidade informada excede o saldo em trânsito do SKU.', 'STOCK_TRANSFER_RECEIPT_EXCEEDS_REMAINDER');
     }
     const record = await client.query(`INSERT INTO erp_stock_transfer_receipt (transfer_id, reference, items, reason, actor_id)
-      VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`, [id, reference, JSON.stringify(items), reason, actor.id]);
+      VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id`, [id, reference, JSON.stringify(items), reason, actor.id]);
     if (!record.rowCount) fail(409, 'Já existe um recebimento com esta referência na transferência.', 'STOCK_TRANSFER_DUPLICATE_RECEIPT_REFERENCE');
-    await moveStock(client, actor, 'transfer', id, new Map(items.map(item => [item.sku, { onHand: item.quantity, reserved: 0 }])));
+    await moveStock(client, actor, 'transfer', id, stockChanges(items, 1));
+    for (const { sku, lotCode, quantity } of items) {
+      if (!lotCode) continue;
+      await client.query(`INSERT INTO erp_transferred_lot_custody (receipt_id, transfer_id, company_id, branch_id, sku, lot_code, quantity)
+        VALUES ($1,$2,$3,$4,$5,$6,$7)`, [record.rows[0].id, id, ...params, sku, lotCode, quantity]);
+    }
     return getTransfer(client, params, id);
   }
-  if (next.delta) await moveStock(client, actor, 'transfer', id,
-    new Map(transfer.items.map(item => [item.sku, { onHand: next.delta * item.quantity, reserved: 0 }])));
+  if (next.delta) {
+    await dispatchLots(client, actor, id, transfer.items, reason);
+    await moveStock(client, actor, 'transfer', id, stockChanges(transfer.items, next.delta));
+  }
   await client.query(`INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id) VALUES ($1,$2,$3,$4)`,
     [id, action, reason, actor.id]);
   return getTransfer(client, params, id);

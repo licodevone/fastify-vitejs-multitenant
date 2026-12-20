@@ -57,7 +57,7 @@ function renderBudgetUsage(output, { budget, totals, allocations, truncated }, {
   if (truncated) output.append(element("p", "Os totais incluem todas as alocações. A tabela detalha as primeiras 100."));
 }
 
-export function renderFixedAssets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderFixedAssets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm, initialMonth }) {
   const base = "/api/assets";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Ativos patrimoniais"));
@@ -71,18 +71,52 @@ export function renderFixedAssets(container, { data, actor, api, element, button
   const detail = element("section", undefined, "accounting-section");
   detail.setAttribute("aria-live", "polite");
   const states = { DRAFT: "Rascunho", ACTIVE: "Ativo", DISPOSED: "Baixado" };
+  const postingStates = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  let selection = 0;
   const rows = data.assets.map(asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
     if (asset.status !== "DRAFT") controls.append(button("Ver projeção", async () => {
+      const current = ++selection;
       detail.textContent = "Carregando projeção…";
       try {
         const { schedule } = await api(`${path}/schedule`);
-        detail.replaceChildren(element("h3", `Projeção para ${asset.assetTag}`), element("p", "Depreciação mensal linear sem lançamento contábil."),
+        if (selection !== current) return;
+        detail.replaceChildren(element("h3", `Projeção para ${asset.assetTag}`),
           makeTable(["Período", "Depreciação", "Acumulada", "Valor projetado"], schedule.periods.map(period => [period.period,
             ...[period.depreciationMinor, period.accumulatedDepreciationMinor, period.projectedBookValueMinor].map(value => accountingMoney(value, schedule.currency)),
           ])));
-      } catch (error) { detail.textContent = error.message; }
+      } catch (error) { if (selection === current) detail.textContent = error.message; }
+    }));
+    if (asset.status !== "DRAFT" && ["asset_manager", "accounting_manager"].includes(actor.role)) controls.append(button("Contabilizações da depreciação", async () => {
+      const current = ++selection;
+      const depreciationPath = `${path}/depreciation`;
+      detail.textContent = "Consultando contabilizações…";
+      try {
+        const { postings, truncated } = await api(depreciationPath);
+        if (selection !== current) return;
+        detail.replaceChildren(element("h3", `Contabilizações de ${asset.assetTag}`));
+        if (actor.role === "asset_manager") detail.append(button("Solicitar depreciação do mês", () => openOperationalForm(
+          "Solicitar depreciação do mês", depreciationPath, [
+            { name: "period", label: "Competência", options: { type: "month", value: initialMonth } },
+            { name: "debitAccount", label: "Código da conta de despesa de depreciação" },
+            { name: "creditAccount", label: "Código da conta de depreciação acumulada" }, reason,
+          ], "A revisão usa o valor da projeção na competência indicada.")));
+        const rows = postings.map(posting => {
+          const actions = element("div", undefined, "filter");
+          if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
+            for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(label, () => openOperationalForm(
+              `${label} depreciação`, `${depreciationPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },
+            )));
+          }
+          return [posting.period, accountingMoney(posting.amountMinor, posting.currency), posting.debitAccount, posting.creditAccount,
+            postingStates[posting.status], posting.reviewReason ?? posting.reason, posting.postedEntryId ?? "—", actions];
+        });
+        detail.append(rows.length ? makeTable(["Competência", "Valor", "Débito", "Crédito", "Situação", "Justificativa", "Lançamento", "Ações"], rows)
+          : element("p", "Nenhuma solicitação de contabilização deste ativo."));
+        if (truncated) detail.append(element("p", "Exibindo as solicitações mais recentes."));
+      } catch (error) { if (selection === current) detail.textContent = error.message; }
     }));
     if (actor.role === "asset_manager" && asset.status !== "DISPOSED") {
       const action = asset.status === "DRAFT" ? "activate" : "dispose";

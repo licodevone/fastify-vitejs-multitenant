@@ -4,6 +4,12 @@ O responsável pelo cadastro registra o identificador, nome, data e valor de aqu
 
 O cálculo usa depreciação linear mensal. Inclui o mês da ativação e exclui o mês da baixa, sem rateio diário. Divide o custo menos o residual pela vida útil em meses. Se houver resto do quociente inteiro, cada uma das primeiras parcelas recebe uma unidade monetária mínima até distribuir o resto. Isso fecha no valor residual quando o ativo permanece em uso durante toda a vida útil. Em caso de baixa, o saldo projetado fica no valor alcançado em seu último mês elegível.
 
-O calendário é uma projeção interna. Reconhecimento contábil, escrituração fiscal, vínculos com Manutenção, reavaliações, transferências, conciliação com o razão e encerramento por competência requerem processos próprios. A projeção não grava lançamentos.
+O calendário mostra a projeção interna. A contabilização da depreciação segue o fluxo de revisão descrito abaixo. Escrituração fiscal, reavaliações e transferências requerem processos próprios.
 
 `createAsset` e `actOnAsset` devem receber um cliente PostgreSQL vinculado a uma transação. `getAsset` inclui a trilha, `listAssets` lista até 100 cadastros por filial, e `getAssetSchedule` devolve os períodos e valores projetados. A migração `021-fixed-assets.sql` depende da estrutura de empresas e filiais.
+
+## Contabilização mensal
+
+A gestão patrimonial pode encaminhar para revisão a depreciação positiva calculada pelo cronograma linear de um ativo para uma competência. A solicitação preserva o valor, as contas analíticas de despesa e de ativo e a justificativa. Um gestor contábil distinto avalia o registro. A aprovação revalida contas e cronograma, exige competência aberta e contabiliza as partidas no último dia do mês, no fuso contábil da empresa. Apenas um lançamento ativo é permitido por ativo e competência. A rejeição libera outra solicitação.
+
+O razão é conciliado contra a solicitação aprovada. Uma baixa retroativa que exclua depreciação já contabilizada é bloqueada. O processo registra despesa e depreciação acumulada, enquanto lançamentos de aquisição e baixa contábil seguem pendentes.

@@ -383,7 +383,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
   const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
     sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda",
-    sale_return: "Devolução de venda" };
+    sale_return: "Devolução de venda", transfer_out: "Transferência de lote" };
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
@@ -448,7 +448,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     details.dataset.loading = "true";
     output.textContent = "Consultando transferências…";
     try {
-      const { branches, transfers, truncated } = await api(path);
+      const [{ branches, transfers, truncated }, custody] = await Promise.all([api(path), api("/api/stock/transferred-lots")]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
         if (warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
@@ -470,11 +470,18 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
         : element("p", "Nenhuma transferência nesta filial."));
       if (truncated) output.append(element("p", "Exibindo as transferências mais recentes."));
+      if (custody.lots.length) output.append(element("h4", "Lotes em custódia nesta filial"),
+        element("p", "As unidades em custódia ficam separadas do saldo disponível para vendas e outras baixas."),
+        makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade"], custody.lots.map(lot => [
+          lot.sku, lot.lotCode, lot.originBranchId, lot.quantity, lot.expiresOn ?? "—",
+        ])));
+      if (custody.truncated) output.append(element("p", "Exibindo um recorte dos lotes em custódia."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   }
-  function formatItems(items) { return items?.map(item => `${item.sku} × ${item.quantity}`).join(" · ") || "—"; }
+  function itemName(item) { return [item.sku, item.lotCode].filter(Boolean).join(" · "); }
+  function formatItems(items) { return items?.map(item => `${itemName(item)} × ${item.quantity}`).join(" / ") || "—"; }
 
   function renderReceiptForm(transfer) {
     const panel = element("details");
@@ -484,14 +491,17 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     const error = element("p");
     error.setAttribute("role", "status");
     form.append(field("receiptReference", "Referência do comprovante", { maxLength: 120 }),
-      ...transfer.remainingItems.map(item => field("quantity", `${item.sku} · saldo em trânsito ${item.quantity}`,
+      ...transfer.remainingItems.map(item => field("quantity", `${itemName(item)} · saldo em trânsito ${item.quantity}`,
         { type: "number", min: 0, max: item.quantity, value: 0 })), field("reason", "Justificativa", { maxLength: 400 }), submit, error);
     panel.append(element("summary", "Receber itens"), form);
     const keys = new Map();
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const data = new FormData(form);
-      const items = data.getAll("quantity").map((quantity, index) => ({ sku: transfer.remainingItems[index].sku, quantity: Number(quantity) }))
+      const items = data.getAll("quantity").map((quantity, index) => {
+        const { sku, lotCode } = transfer.remainingItems[index];
+        return { sku, quantity: Number(quantity), ...(lotCode ? { lotCode } : {}) };
+      })
         .filter(item => item.quantity > 0);
       if (!items.length) { error.textContent = "Informe a quantidade recebida de pelo menos um item."; return; }
       const payload = { items, receiptReference: data.get("receiptReference").trim(), reason: data.get("reason").trim() };
@@ -514,7 +524,8 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     const add = button("Adicionar item", () => addItem(true));
     function addItem(removable) {
       const row = element("div", undefined, "filter");
-      row.append(field("sku", "SKU", { maxLength: 80 }), field("quantity", "Quantidade", { type: "number", min: 1 }));
+      row.append(field("sku", "SKU", { maxLength: 80 }), field("lotCode", "Lote, se identificado", { maxLength: 80, optional: true }),
+        field("quantity", "Quantidade", { type: "number", min: 1 }));
       if (removable) row.append(button("Remover item", () => { row.remove(); add.focus(); }));
       items.append(row);
       if (removable) row.querySelector("input").focus();
@@ -528,8 +539,12 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       event.preventDefault();
       const data = new FormData(form);
       const quantities = data.getAll("quantity");
+      const lotCodes = data.getAll("lotCode");
       const payload = { destinationBranchId: data.get("destinationBranchId"), reference: data.get("reference").trim(), reason: data.get("reason").trim(),
-        items: data.getAll("sku").map((sku, index) => ({ sku: sku.trim().toUpperCase(), quantity: Number(quantities[index]) })) };
+        items: data.getAll("sku").map((sku, index) => {
+          const lotCode = lotCodes[index].trim().toUpperCase();
+          return { sku: sku.trim().toUpperCase(), quantity: Number(quantities[index]), ...(lotCode ? { lotCode } : {}) };
+        }) };
       const signature = JSON.stringify(payload);
       if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
       submit.disabled = true;
@@ -936,6 +951,75 @@ function renderScheduleSuggestion(orders, resourceChoices, today, { actor, api, 
   details.append(element("summary", "Sugerir próximo horário livre"), form, output);
   return details;
 }
+export function renderDispatchPacking(order, lines, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const salePath = `/api/sales/${encodeURIComponent(order.id)}`;
+  const path = `${salePath}/dispatch-packing`;
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Conferência antes da expedição"), output);
+  const statuses = { VERIFIED: "Conferida", CANCELLED: "Cancelada", SHIPPED: "Expedida" };
+  const warehouse = actor.role === "warehouse";
+  async function refresh() {
+    if (details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando conferências…";
+    try {
+      const { plans, truncated } = await api(path);
+      const rows = plans.map(plan => {
+        const controls = element("div", undefined, "filter");
+        if (warehouse && plan.status === "VERIFIED" && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) {
+          const items = plan.items.map(({ allocationId, sku, positionId, quantity }) => ({ allocationId, sku, positionId, quantity }));
+          controls.append(button("Expedir itens conferidos", () => openOperationalForm("Expedir itens conferidos", `${salePath}/actions/ship`, [],
+            `Confirme a expedição ${plan.shipmentId} com a conferência ${plan.reference}.`, { shipmentId: plan.shipmentId, items })),
+          button("Cancelar conferência", () => openOperationalForm("Cancelar conferência", `${path}/${encodeURIComponent(plan.id)}/cancel`,
+            [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }])));
+        }
+        return [plan.shipmentId, plan.reference, statuses[plan.status], plan.items.map(({ sku, lotCode, quantity }) =>
+          `${[sku, lotCode].filter(Boolean).join(" · ")} × ${quantity}`).join(" / "), activityDate(plan.createdAt), plan.cancelReason ?? plan.reason, controls];
+      });
+      output.replaceChildren();
+      if (warehouse && lines.length && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) output.append(renderForm());
+      output.append(rows.length ? makeTable(["Expedição", "Referência", "Situação", "Itens", "Conferida em", "Justificativa", "Ações"], rows)
+        : element("p", "Nenhuma conferência registrada para este pedido."));
+      if (truncated) output.append(element("p", "Exibindo as conferências mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  }
+  function renderForm() {
+    const panel = element("details");
+    const form = element("form", undefined, "accounting-section");
+    const status = element("p");
+    status.setAttribute("role", "status");
+    const submit = element("button", "Registrar conferência", "secondary");
+    submit.type = "submit";
+    form.append(field("shipmentId", "Identificador da futura expedição", { maxLength: 120 }), field("reference", "Referência da conferência", { maxLength: 120 }),
+      ...lines.map(line => field("quantity", `${line.label} · saldo ${line.available}`, { type: "number", value: 0, min: 0, max: line.available })),
+      field("reason", "Justificativa", { maxLength: 400 }), submit, status);
+    panel.append(element("summary", "Conferir itens reservados"), form);
+    const keys = new Map();
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const items = data.getAll("quantity").map((quantity, index) => {
+        const { allocationId, sku, positionId } = lines[index];
+        return { allocationId, sku, positionId, quantity: Number(quantity) };
+      }).filter(item => item.quantity > 0);
+      if (!items.length) { status.textContent = "Informe a quantidade conferida de pelo menos um item."; return; }
+      const payload = { shipmentId: data.get("shipmentId").trim(), reference: data.get("reference").trim(), reason: data.get("reason").trim(), items };
+      const signature = JSON.stringify(payload);
+      if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
+      submit.disabled = true;
+      try { await api(path, payload, keys.get(signature)); await refresh(); }
+      catch (error) { status.textContent = error.message; submit.disabled = false; }
+    });
+    return panel;
+  }
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
+  return details;
+}
+
 export function renderShipmentPackaging(order, { actor, api, element, field, makeTable, activityDate }) {
   const section = element("section");
   section.append(element("h3", "Embalagens por expedição"));

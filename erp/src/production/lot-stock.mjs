@@ -38,7 +38,7 @@ async function snapshot(db, actor, sku, lotCode) {
             (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0) - COALESCE(protected.quantity, 0))::text AS "unassignedAvailable",
             ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object('id', event.id, 'action', event.action, 'quantity', event.quantity::text,
                  'actorId', event.actor_id, 'reason', event.reason, 'occurredAt', event.occurred_at,
-                 'saleOrderId', event.sale_order_id, 'saleStockEffectId', event.sale_stock_effect_id))
+                 'saleOrderId', event.sale_order_id, 'saleStockEffectId', event.sale_stock_effect_id, 'transferId', event.transfer_id))
               FROM erp_production_lot_stock_event event WHERE event.report_id = report.id
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
@@ -51,7 +51,7 @@ async function snapshot(db, actor, sku, lotCode) {
        LEFT JOIN erp_stock_position stock ON stock.company_id = report.company_id
          AND stock.branch_id = report.lot_branch_id AND stock.sku = report.lot_sku
        LEFT JOIN LATERAL (
-         SELECT sum(other.quantity - other.reserved) AS quantity FROM erp_production_lot_stock other
+         SELECT sum(other.quantity) AS quantity FROM erp_lot_protected_stock other
          WHERE other.company_id = report.company_id AND other.branch_id = report.lot_branch_id AND other.sku = report.lot_sku
            AND other.quantity > 0
        ) protected ON true
@@ -203,7 +203,7 @@ export async function salesStockAvailability(client, actor, sku, lotCode, positi
     return Number(lot.available);
   }
   const { rows: [stock] } = await client.query(
-    `SELECT coalesce(sum(quantity - reserved), 0) AS protected FROM erp_production_lot_stock
+    `SELECT coalesce(sum(quantity), 0) AS protected FROM erp_lot_protected_stock
      WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND quantity > 0`, scope,
   );
   return position.onHand - position.reserved - Number(stock.protected);

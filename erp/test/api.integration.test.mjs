@@ -713,6 +713,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(schedule.statusCode, 200, schedule.payload);
   assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
   assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
+  const localAccountingManager = await login('horizonte-sp-accounting_manager');
+  for (const [code, name, type] of [['6.45', 'Despesa de depreciação', 'EXPENSE'], ['1.45', 'Depreciação acumulada', 'ASSET']]) {
+    const account = await post(localAccountingManager, accountsUrl, { code, name, type, postable: true, reason: 'Contas de depreciação do piloto' });
+    assert.equal(account.statusCode, 201, account.payload);
+  }
+  const depreciationMonth = schedule.json().schedule.periods[0].period;
+  const depreciationPath = `${assetUrl}/depreciation`;
+  const requestedDepreciation = await post(assetManager, depreciationPath, {
+    period: depreciationMonth, debitAccount: '6.45', creditAccount: '1.45', reason: 'Depreciação da primeira competência',
+  });
+  assert.equal(requestedDepreciation.statusCode, 201, requestedDepreciation.payload);
+  const approvedDepreciation = await post(localAccountingManager, `${depreciationPath}/${requestedDepreciation.json().posting.id}/review`, {
+    decision: 'approve', reason: 'Valor e contas conferidos',
+  });
+  assert.equal(approvedDepreciation.statusCode, 200, approvedDepreciation.payload);
+  assert.equal(approvedDepreciation.json().posting.amountMinor, '3001');
+  const depreciationLedger = await get(`/api/accounting/ledger?period=${depreciationMonth}`, controller);
+  assert.equal(depreciationLedger.entries.find(row => row.module === 'depreciation').lines.find(line => line.account === '1.45').creditMinor, '3001');
+  assert.equal((await get(`/api/accounting/reconciliation?period=${depreciationMonth}`, controller)).balanced, true);
   const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
   const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
@@ -1072,7 +1091,6 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accountingOpening.statusCode, 201, accountingOpening.payload);
   const openingApplyUrl = accountingOpeningUrl + '/' + accountingOpening.json().batch.id + '/actions/apply';
   assert.equal((await post(accountingManager, openingApplyUrl, { reason: 'Tentativa de aplicação em outra filial' })).statusCode, 404);
-  const localAccountingManager = await login('horizonte-sp-accounting_manager');
   const appliedOpening = await post(localAccountingManager, openingApplyUrl,
     { reason: 'Conferência independente de abertura' });
   assert.equal(appliedOpening.statusCode, 200, appliedOpening.payload);
@@ -1469,9 +1487,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(qualityRelease.statusCode, 200, qualityRelease.payload);
   assert.equal(qualityRelease.json().lot.qualityHold, null);
   assert.equal((await get(`${lotQualityPath}?${new URLSearchParams(lotSelection)}`, inspector)).holds[0].id, holdId);
+  const dispatchPackingPath = `/api/sales/${lotSale.json().order.id}/dispatch-packing`;
+  const verifiedPacking = await post(warehouse, dispatchPackingPath, {
+    ...shipment, reference: 'CHECK-KIT-01', reason: 'Volumes e lote conferidos antes da saída',
+  });
+  assert.equal(verifiedPacking.statusCode, 201, verifiedPacking.payload);
+  assert.equal(verifiedPacking.json().plan.items[0].lotCode, lotSelection.lotCode);
   const shippedLot = await post(warehouse, `${lotSalePath}/ship`, shipment);
   assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
   assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
+  assert.equal(shippedLot.json().order.shipments[0].dispatchPackingId, verifiedPacking.json().plan.id);
+  assert.equal((await get(dispatchPackingPath, warehouse)).plans[0].status, 'SHIPPED');
   const lotPackagesPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/packages`;
   const packagedItem = { sku: 'KIT', lotCode: lotSelection.lotCode, quantity: 1 };
   assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, [packagedItem]);
@@ -1499,14 +1525,30 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const restoredLot = (await get(lotQuery, warehouse)).lot;
   assert.equal(restoredLot.lotAvailable, '1');
   assert.ok(restoredLot.events.some(event => event.action === 'sale_return'));
+  const transferPath = '/api/stock/transfers';
+  const receivingWarehouse = await login('horizonte-mg-warehouse');
+  const trackedTransferItem = { ...lotSelection, quantity: 1 };
+  const trackedTransfer = await post(warehouse, transferPath, {
+    destinationBranchId: 'horizonte-mg', reference: 'MT-LOTE-01', reason: 'Transferência de unidade identificada', items: [trackedTransferItem],
+  });
+  assert.equal(trackedTransfer.statusCode, 201, trackedTransfer.payload);
+  const trackedTransferPath = `${transferPath}/${trackedTransfer.json().transfer.id}/actions`;
+  const trackedDispatch = await post(warehouse, `${trackedTransferPath}/dispatch`, { reason: 'Unidade despachada com identificação' });
+  assert.equal(trackedDispatch.statusCode, 200, trackedDispatch.payload);
+  assert.equal((await get(lotQuery, warehouse)).lot.quantity, '0');
+  const trackedReceipt = await post(receivingWarehouse, `${trackedTransferPath}/receive`, {
+    receiptReference: 'CONF-LOTE-01', reason: 'Recebimento de unidade identificada', items: [trackedTransferItem],
+  });
+  assert.equal(trackedReceipt.statusCode, 200, trackedReceipt.payload);
+  const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
+  assert.equal(custody.lots.find(row => row.lotCode === lotSelection.lotCode).quantity, '1');
+  assert.equal((await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT').lotTracked, 1);
   const expiration = await post(controller, `${lotStockBase}/expiry`, {
     ...lotSelection, expiresOn: '2000-01-01', reason: 'Validade registrada conforme identificação física',
   });
   assert.equal(expiration.statusCode, 200, expiration.payload);
   assert.equal(expiration.json().lot.expired, true);
   assert.equal(expiration.json().lot.lotAvailable, '0');
-  const transferPath = '/api/stock/transfers';
-  const receivingWarehouse = await login('horizonte-mg-warehouse');
   const originBefore = (await stock()).onHand;
   const quantityAtDestination = async () => (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'CAIXA')?.onHand ?? 0;
   const destinationBefore = await quantityAtDestination();

@@ -7,9 +7,10 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
-import { actOnStockTransfer, createStockTransfer, listStockTransfers } from '../inventory/transfers.mjs';
+import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
@@ -37,6 +38,27 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+  const dispatchPackingPath = '/api/sales/:saleId/dispatch-packing';
+  app.get(dispatchPackingPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listDispatchPacking(client, actor, request.params.saleId), { consistentSnapshot: true });
+  });
+  app.post(dispatchPackingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId } = request.params;
+    const payload = bodyObject(request);
+    const plan = await mutate(request, actor, { module: 'dispatch-packing', action: 'create', saleId, payload },
+      client => createDispatchPacking(client, actor, saleId, payload));
+    return reply.code(201).send({ plan });
+  });
+  app.post(`${dispatchPackingPath}/:planId/cancel`, async request => {
+    const actor = requireActor(request);
+    const { saleId, planId } = request.params;
+    const payload = bodyObject(request);
+    const plan = await mutate(request, actor, { module: 'dispatch-packing', action: 'cancel', saleId, planId, payload },
+      client => cancelDispatchPacking(client, actor, saleId, planId, payload));
+    return { plan };
+  });
   const packagingPath = '/api/sales/:saleId/shipments/:shipmentId/packages';
   app.get(packagingPath, async request => {
     const actor = requireActor(request);
@@ -91,6 +113,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const stockTransferPath = '/api/stock/transfers';
   app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
+  app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
   app.post(stockTransferPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
