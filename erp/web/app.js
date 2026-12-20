@@ -8,6 +8,9 @@ import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
+import { renderTransferredLotTrace } from './transferred-lot-trace.js';
+import { renderProjectMilestoneDeadlines } from './project-milestone-deadlines.js';
+import { renderSalesReturnsReview } from './sales-returns-review.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
@@ -465,7 +468,11 @@ function renderAlternate() {
   if (["extratos", "cambio", "regulatorio"].includes(state.view)) {
     const options = { actor: state.actor, data: state.reviewData, api, element, field, button, makeTable, activityDate,
       openOperationalForm, accountingMoney, openBankMatch };
-    if (state.view === "extratos") return renderBank(container, options);
+    if (state.view === "extratos") {
+      renderBank(container, options);
+      container.append(renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }));
+      return;
+    }
     if (state.view === "cambio") return renderFx(container, options);
     return renderRegulatory(container, options);
   }
@@ -505,7 +512,7 @@ function renderAlternate() {
       api, element, field, button, makeTable, activityDate,
     }), renderStockTransfers({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
-    }), renderStockLocations({
+    }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -527,6 +534,9 @@ function renderAlternate() {
   if (state.quotationOrders) container.append(renderQuotationsForSale(state.quotationOrders, {
     element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber,
   }));
+  if (["controller", "treasury", "sales_manager"].includes(state.actor.role)) {
+    container.append(renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }));
+  }
   renderSale();
 }
 
@@ -987,6 +997,9 @@ function renderProjects(container) {
     { name: "dueDate", label: "Prazo", options: { type: "date" } },
   ])));
   container.replaceChildren(header);
+  if (["project_manager", "controller"].includes(state.actor.role)) {
+    container.append(renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate }));
+  }
   for (const project of state.projects) {
     const path = `${base}/${encodeURIComponent(project.id)}`;
     const section = element("section", undefined, "accounting-section");

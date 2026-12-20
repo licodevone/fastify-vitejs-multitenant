@@ -52,7 +52,7 @@ function metrics({ results, elapsedMs }) {
   const percentile = percentile => rounded(times[Math.ceil((percentile / 100) * times.length) - 1]);
   const errors = results.flatMap(result => result.error ? [result.error] : []);
   return {
-    requests: results.length, p50Ms: percentile(50), p95Ms: percentile(95), maxMs: percentile(100),
+    requests: results.length, p50Ms: percentile(50), p95Ms: percentile(95), p99Ms: percentile(99), maxMs: percentile(100),
     elapsedMs: rounded(elapsedMs), requestsPerSecond: rounded(results.length / (elapsedMs / 1000)),
     errors: errors.length, errorTypes: [...new Set(errors)],
   };

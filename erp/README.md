@@ -32,6 +32,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/stock/production-lots/expiry` registra uma única data de validade por lote contado com trilha de autoria e motivo. Depois dessa data no fuso da filial, novas reservas e expedições são bloqueadas. A baixa identificada permanece disponível com justificativa.
 - `/api/stock/transfers` controla a movimentação de estoque disponível entre filiais da mesma empresa. O despacho baixa a origem e o recebimento por outra pessoa credita o destino. Cada parcela recebida registra comprovante e itens; o saldo da transferência fica em trânsito até a conferência integral.
 - `/api/stock/transferred-lots` consulta a custódia protegida no destino para lotes transferidos. O saldo preserva a origem, a identificação e a validade, e fica separado da disponibilidade de venda.
+- `/api/stock/transferred-lots/trace` consulta por SKU e código do lote os despachos, recebimentos e liberações da filial de destino, inclusive com saldo protegido zerado.
 - `/api/stock/transferred-lots/releases` permite liberar para saldo genérico quantidades conferidas de lotes sem validade registrada e sem bloqueio de qualidade. A revisão independente preserva a evidência e os recebimentos de origem.
 - `/api/stock/serials` registra a evidência de identificação física por SKU e série. O encerramento por outro responsável preserva a trilha de auditoria, e o saldo operacional continua agregado por SKU.
 - `/api/stock/serials/:id/issues` solicita saída de uma unidade fisicamente identificada. A revisão independente baixa apenas saldo genérico disponível e encerra a série na mesma transação.
@@ -44,6 +45,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
 - `/api/stock/inventory-adjustments` confere o ajuste esperado com os movimentos da contagem aprovada e sinaliza as diferenças sem base de custo.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
+- `/api/sales/returns-review` reúne devoluções, itens por SKU e lote, créditos e situação da conciliação dos reembolsos por moeda.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
 - `/api/fiscal/nfe/incoming` para guardar somente os dados estruturados da pré-entrada de homologação e compará-los ao pedido. A conferência não altera o pedido nem suas posições de estoque ou financeiro.
@@ -69,6 +71,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/orders/:id/parts` lista ou reserva peças. O técnico pode consumir uma reserva durante a execução. A conclusão ou o cancelamento libera as reservas remanescentes na mesma transação da ordem.
 - `/api/maintenance/asset-links` registra solicitações de vínculo ou desvínculo entre ativos de manutenção e bens patrimoniais da filial. A gerência patrimonial decide em etapa separada. O vínculo preserva a referência mesmo após a baixa do bem, e a depreciação segue no módulo patrimonial.
 - `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
+- `/api/projects/milestone-deadlines` apresenta os prazos dos marcos pela data local da filial e a evidência das medições. A evidência é exibida junto ao prazo sem indicar conclusão do marco.
 - `/api/crm/opportunities` para registrar e evoluir oportunidades até perda ou ganho e vincular pedidos da mesma filial. Para o vínculo ficar disponível, crie a venda selecionando o cliente cadastrado, que grava `customerPartner.id` no pedido.
 - `/api/crm/contacts` registra contatos profissionais vinculados ao cliente, com revisão concorrente protegida por versão e ações de desativar ou reativar pela gerência comercial.
 - `/api/crm/quotations` versiona as cotações de uma oportunidade, preserva itens e preços e registra a decisão comercial em etapa independente.

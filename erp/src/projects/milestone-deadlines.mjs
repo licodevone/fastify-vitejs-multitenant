@@ -1,0 +1,65 @@
+import { fail } from '../platform/errors.mjs';
+
+const pageSize = 100;
+const roles = new Set(['project_manager', 'controller']);
+const deadlineStatuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING']);
+
+export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL' } = {}) {
+  if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
+    fail(403, 'Perfil sem acesso aos prazos do portfólio.', 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED');
+  }
+  const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status)) {
+    fail(400, 'Escolha uma situação de prazo e uma janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
+  }
+  const { rows: [result] } = await db.query(`WITH zone AS (
+      SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+        ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+          THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS time_zone
+      FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+      WHERE branch.company_id = $1 AND branch.id = $2
+    ), local_clock AS (
+      SELECT time_zone, (statement_timestamp() AT TIME ZONE time_zone)::date AS as_of FROM zone
+    ), candidates AS (
+      SELECT mark.id, mark.name, mark.project_id AS "projectId", project.name AS "projectName", mark.due_date,
+             mark.due_date - clock.as_of AS "daysUntilDue",
+             CASE WHEN mark.due_date < clock.as_of THEN 'OVERDUE' WHEN mark.due_date = clock.as_of THEN 'DUE_TODAY'
+               ELSE 'UPCOMING' END AS "deadlineStatus"
+      FROM erp_project_milestone mark JOIN erp_project project ON project.company_id = mark.company_id
+        AND project.branch_id = mark.branch_id AND project.id = mark.project_id
+      CROSS JOIN local_clock clock
+      WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
+    ), page AS (
+      SELECT * FROM candidates WHERE $4 = 'ALL' OR "deadlineStatus" = $4
+      ORDER BY due_date, id LIMIT $5
+    ), details AS (
+      SELECT page.id, page.name, page."projectId", page."projectName", to_char(page.due_date, 'YYYY-MM-DD') AS "dueOn",
+             page."daysUntilDue", page."deadlineStatus", evidence.counts AS "measurementCounts",
+             evidence.latest AS "latestEvidence", evidence.approved AS "latestApprovedEvidence"
+      FROM page CROSS JOIN LATERAL (
+        WITH measurements AS MATERIALIZED (
+          SELECT measurement.id, measurement.status, measurement.reference, measurement.evidence_reference AS "evidenceReference",
+                 to_char(measurement.measured_on, 'YYYY-MM-DD') AS "measuredOn", measurement.created_at AS "createdAt",
+                 measurement.reviewed_at AS "reviewedAt", measurement.reviewed_by AS "reviewedBy",
+                 measurement.review_reason AS "reviewReason"
+          FROM erp_project_contract contract JOIN erp_project_measurement measurement ON measurement.contract_id = contract.id
+          WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = page."projectId"
+            AND measurement.milestone_id = page.id
+        )
+        SELECT jsonb_build_object('pending', count(*) FILTER (WHERE status = 'PENDING')::text,
+          'approved', count(*) FILTER (WHERE status = 'APPROVED')::text,
+          'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text) AS counts,
+          (SELECT to_jsonb(item) FROM measurements item ORDER BY "createdAt" DESC, id DESC LIMIT 1) AS latest,
+          (SELECT to_jsonb(item) FROM measurements item WHERE status = 'APPROVED'
+           ORDER BY "reviewedAt" DESC, id DESC LIMIT 1) AS approved
+        FROM measurements
+      ) evidence
+    )
+    SELECT time_zone AS "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
+      to_char(as_of + $3::integer, 'YYYY-MM-DD') AS through,
+      coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
+    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1]);
+  if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
+  const { milestones, ...window } = result;
+  return { ...window, days: horizon, status, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };
+}

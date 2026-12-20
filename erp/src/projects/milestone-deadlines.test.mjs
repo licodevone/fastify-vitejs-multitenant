@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
+import { addProjectMilestone, createProject } from './index.mjs';
+import { listProjectMilestoneDeadlines } from './milestone-deadlines.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+
+test('protege a fila e valida o recorte antes de consultar o banco', async () => {
+  await assert.rejects(listProjectMilestoneDeadlines(null, { ...manager, role: 'project_member' }),
+    { code: 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED' });
+  await assert.rejects(listProjectMilestoneDeadlines(null, manager, { days: '181' }),
+    { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  await assert.rejects(listProjectMilestoneDeadlines(null, manager, { status: 'APPROVED' }),
+    { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+});
+
+test('reúne prazos locais e evidências por filial sem inferir conclusão do marco', { skip: !url }, async t => {
+  const schema = `erp_milestone_deadlines_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    './014-projects.sql', './104-project-contracts.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','PT');
+    INSERT INTO erp_accounting_policy (company_id,time_zone) VALUES ('co','Pacific/Honolulu');`);
+  const { rows: [dates] } = await db.query(`SELECT to_char(local_day - 1,'YYYY-MM-DD') AS yesterday,
+    to_char(local_day,'YYYY-MM-DD') AS today, to_char(local_day + 1,'YYYY-MM-DD') AS tomorrow,
+    to_char(local_day + 20,'YYYY-MM-DD') AS later
+    FROM (SELECT (statement_timestamp() AT TIME ZONE 'Pacific/Honolulu')::date AS local_day) clock`);
+  const reviewer = { ...manager, id: 'reviewer', role: 'controller' };
+  const other = { ...manager, branchId: 'other' };
+  const buildProject = (actor, name) => transaction(db, client => createProject(client, actor, { name, budgetMinor: 1000, dueDate: dates.later }));
+  const add = (actor, project, name, dueDate) => transaction(db, client => addProjectMilestone(client, actor, project.id, { name, dueDate }));
+  const project = await buildProject(manager, 'Execução');
+  const past = await add(manager, project, 'Ontem', dates.yesterday);
+  const current = await add(manager, project, 'Hoje', dates.today);
+  const next = await add(manager, project, 'Amanhã', dates.tomorrow);
+  await add(manager, project, 'Fora da janela', dates.later);
+  const outside = await buildProject(other, 'Outra filial');
+  const foreignMark = await add(other, outside, 'Marco externo', dates.today);
+  await transaction(db, client => createProjectContract(client, manager, project.id,
+    { reference: 'ACORDO-01', agreedMinor: '1000', reason: 'Escopo' }));
+  const measure = reference => transaction(db, client => createProjectMeasurement(client, manager, project.id, {
+    milestoneId: past.id, reference, measuredOn: dates.yesterday, amountMinor: '100', evidenceReference: `DOC-${reference}`, reason: 'Entrega parcial',
+  }));
+  const approved = await measure('MED-01');
+  await transaction(db, client => reviewProjectMeasurement(client, reviewer, project.id, approved.id,
+    { decision: 'approve', reason: 'Evidência conferida' }));
+  const pending = await measure('MED-02');
+
+  const queue = await listProjectMilestoneDeadlines(db, reviewer, { days: '1' });
+  assert.equal(queue.timeZone, 'Pacific/Honolulu');
+  assert.equal(queue.asOf, dates.today);
+  assert.equal(queue.through, dates.tomorrow);
+  assert.deepEqual(queue.milestones.map(row => [row.id, row.deadlineStatus, row.daysUntilDue]), [
+    [past.id, 'OVERDUE', -1], [current.id, 'DUE_TODAY', 0], [next.id, 'UPCOMING', 1],
+  ]);
+  const first = queue.milestones[0];
+  assert.equal(first.projectName, 'Execução');
+  assert.deepEqual(first.measurementCounts, { pending: '1', approved: '1', rejected: '0' });
+  assert.equal(first.latestEvidence.id, pending.id);
+  assert.equal(first.latestApprovedEvidence.id, approved.id);
+  assert.equal(first.latestApprovedEvidence.evidenceReference, 'DOC-MED-01');
+  assert.equal(first.latestApprovedEvidence.reviewReason, 'Evidência conferida');
+  assert.equal(queue.milestones[1].latestEvidence, null);
+  assert.equal(queue.truncated, false);
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, manager, { status: 'UPCOMING', days: 1 })).milestones.map(row => row.id), [next.id]);
+  const external = await listProjectMilestoneDeadlines(db, other);
+  assert.equal(external.timeZone, 'Europe/Lisbon');
+  assert.deepEqual(external.milestones.map(row => row.id), [foreignMark.id]);
+});

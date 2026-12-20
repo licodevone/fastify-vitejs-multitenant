@@ -34,6 +34,8 @@ import { createOperationalMetricsHistory, listOperationalMetricsHistory } from '
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
+import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
+import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
@@ -63,6 +65,9 @@ const assets = {
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
+  '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],
+  '/project-milestone-deadlines.js': ['project-milestone-deadlines.js', 'text/javascript; charset=utf-8'],
+  '/sales-returns-review.js': ['sales-returns-review.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
@@ -256,6 +261,7 @@ export function buildApp({ pool, logger = false }) {
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  app.get('/api/projects/milestone-deadlines', async request => listProjectMilestoneDeadlines(pool, requireActor(request), request.query));
   const contractPath = '/api/projects/:id/contract';
   app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));
   app.post(contractPath, async (request, reply) => {
@@ -475,6 +481,7 @@ export function buildApp({ pool, logger = false }) {
   }));
 
   app.get('/api/sales', async request => ({ orders: await sales.list(requireActor(request)) }));
+  app.get('/api/sales/returns-review', async request => listSalesReturnsReview(pool, requireActor(request), request.query));
   app.get('/api/sales/:id', async request => ({ order: await sales.get(requireActor(request), purchaseId(request)) }));
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });

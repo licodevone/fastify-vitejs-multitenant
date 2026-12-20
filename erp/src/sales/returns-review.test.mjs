@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { listSalesReturnsReview } from './returns-review.mjs';
+
+const actor = { companyId: 'a', branchId: 'sp', id: 'controller', role: 'controller' };
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('conferência de devoluções valida perfil e filtros antes da leitura', async () => {
+  await assert.rejects(listSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { currency: 'brl' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { from: '2026-12-20', to: '2026-12-19' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+});
+
+test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
+  const schema = `erp_returns_review_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql', '../bank/109-sale-refund-bank-reconciliation.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('a','Empresa'), ('b','Outra empresa');
+    INSERT INTO erp_branch VALUES ('a','sp','Matriz','BR-SP'), ('a','mg','Filial','BR-MG'), ('b','sp','Matriz','BR-SP')`);
+  const document = { id: 'DEV-1', occurredAt: '2026-12-20T01:30:00Z', invoiceId: 'FAT-1', reason: 'Devolução conferida',
+    lotInspectionReference: 'CONF-1', items: [{ sku: 'A', shipmentId: 'EXP-1', positionId: 'principal', lotCode: 'LOTE-1', quantity: 2 },
+      { sku: 'B', shipmentId: 'EXP-1', positionId: 'principal', quantity: 1 }], amountMinor: Number.MAX_SAFE_INTEGER };
+  const bankId = randomUUID();
+  const refund = { returnId: document.id, id: 'REEMB-1', occurredAt: '2026-12-21T10:00:00Z', amountMinor: 100 };
+  async function addSale(scope, currency, returns, refunds = []) {
+    const id = randomUUID();
+    await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+      [id, scope.companyId, scope.branchId, { currency, returns, refunds }]);
+    return id;
+  }
+  const originalOrder = await addSale(actor, 'BRL', [document], [
+    { ...refund, reconciliation: { statementEntryId: bankId } }, { ...refund, id: 'REEMB-2', amountMinor: 75 },
+    { ...refund, id: 'REEMB-3', amountMinor: 50, reconciliation: { statementEntryId: randomUUID() } },
+  ]);
+  await addSale(actor, 'BRL', [{ ...document, amountMinor: 10, occurredAt: '2026-12-19T23:00:00Z' }]);
+  await addSale(actor, 'USD', [{ ...document, amountMinor: 250 }]);
+  await addSale({ ...actor, branchId: 'mg' }, 'BRL', [document]);
+  await addSale({ ...actor, companyId: 'b' }, 'BRL', [document]);
+  const account = randomUUID();
+  await db.query(`INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
+    VALUES ($1,'a','sp','C1','Conta','treasury')`, [account]);
+  await db.query(`INSERT INTO erp_bank_statement_entry (id, company_id, branch_id, account_id, reference, posted_on,
+    currency, direction, amount_minor, imported_by, matched_sale_id, matched_refund_id, sale_matched_by, sale_matched_at)
+    VALUES ($1,'a','sp',$2,'EXTRATO-1','2026-12-21','BRL','DEBIT',100,'treasury',$3,'REEMB-1','controller',now())`, [bankId, account, originalOrder]);
+
+  const report = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19', limit: 1, currency: 'BRL' });
+  assert.equal(report.timeZone, 'America/Sao_Paulo');
+  assert.equal(report.truncated, true);
+  assert.deepEqual(report.summary, [{ currency: 'BRL', returnCount: '2', creditMinor: '9007199254741001', pendingRefundMinor: '125', reconciledRefundMinor: '100' }]);
+  assert.equal(report.returns[0].orderId, originalOrder);
+  assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
+  assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
+  assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
+  const all = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19' });
+  assert.deepEqual(all.summary.map(row => row.currency), ['BRL', 'USD']);
+  assert.deepEqual((await listSalesReturnsReview(db, actor, { from: '2026-12-20', to: '2026-12-20' })).returns, []);
+});

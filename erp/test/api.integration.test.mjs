@@ -40,7 +40,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
-    'project-indirect-costs.js', 'service-escalation-queue.js']) {
+    'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
+    'project-milestone-deadlines.js', 'sales-returns-review.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -668,6 +669,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectContractRegistry.contract.availableMinor, '7500');
   const projectBillingPath = `${projectUrl}/billing`;
   const billingMeasurementId = requestedMeasurement.json().measurement.id;
+  const projectDeadlinesPath = '/api/projects/milestone-deadlines?days=90';
+  await get(projectDeadlinesPath, projectMember, 403);
+  const portfolioDeadline = (await get(projectDeadlinesPath, controller)).milestones.find(row => row.id === milestone.json().milestone.id);
+  assert.equal(portfolioDeadline.dueOn, '2026-12-29');
+  assert.equal(String(portfolioDeadline.measurementCounts.approved), '1');
   assert.ok((await get(projectBillingPath, projectManager)).eligibleMeasurements.some(row => row.id === billingMeasurementId));
   const preparedBilling = await post(projectManager, projectBillingPath, {
     measurementId: billingMeasurementId, reference: 'COBRANCA-PILOTO-01', reason: 'Preparação a partir da medição aprovada',
@@ -1021,6 +1027,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(releasedRefund.journal, settledRefund.journal);
   const relinkedRefund = await saleAction(controller, 'reconcile', refundLink);
   assert.equal(relinkedRefund.refunds[0].reconciliation.version, settledRefund.refunds[0].reconciliation.version + 1);
+  const returnsReviewPath = '/api/sales/returns-review?currency=BRL';
+  await get(returnsReviewPath, warehouse, 403);
+  const returnsReview = await get(returnsReviewPath, treasury);
+  const reviewedReturn = returnsReview.returns.find(row => row.orderId === refunded.id && row.returnId === 'DEV-1');
+  assert.ok(reviewedReturn, 'A devolução de teste deve constar na conferência de vendas');
+  assert.equal(reviewedReturn.refunds.length, 1);
+  assert.equal(returnsReview.summary.find(row => row.currency === 'BRL').reconciledRefundMinor,
+    String(relinkedRefund.refunds[0].amountMinor));
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
@@ -1835,6 +1849,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(custodyApproval.statusCode, 200, custodyApproval.payload);
   assert.equal(custodyApproval.json().release.status, 'APPROVED');
   assert.equal((await get('/api/stock/transferred-lots', receivingWarehouse)).lots.length, 0);
+  const custodyTracePath = `/api/stock/transferred-lots/trace?${new URLSearchParams(lotSelection)}`;
+  await get(custodyTracePath, requester, 403);
+  assert.equal((await get(custodyTracePath, warehouse)).lots.length, 0);
+  const retainedCustodyTrace = (await get(custodyTracePath, receivingWarehouse)).lots.find(row => row.reportId === custodyLot.reportId);
+  assert.ok(retainedCustodyTrace, 'O histórico deve permanecer consultável após liberação integral');
+  assert.equal(retainedCustodyTrace.originBranchId, 'horizonte-sp');
+  assert.deepEqual([retainedCustodyTrace.receivedQuantity, retainedCustodyTrace.releasedQuantity, retainedCustodyTrace.protectedQuantity], ['1', '1', '0']);
   const releasedCustodyPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT');
   assert.equal(releasedCustodyPosition.onHand, 1);
   assert.equal(releasedCustodyPosition.lotTracked ?? 0, 0);

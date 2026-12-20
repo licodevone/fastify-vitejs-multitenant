@@ -7,6 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
@@ -593,6 +594,14 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const partial = await command(receiver, transfer.id, 'receive', { items: [{ ...lot, quantity: 1 }], receiptReference: 'R-1' });
     assert.deepEqual(partial.remainingItems, [{ ...lot, quantity: 1 }]);
     assert.equal(partial.status, 'IN_TRANSIT');
+    const { lots: [partialTrace] } = await getTransferredLotTrace(db, receiver, lot);
+    assert.equal(partialTrace.reportId, counted.reportId);
+    assert.equal(partialTrace.productionOrderId, order.id);
+    assert.deepEqual([partialTrace.dispatchedQuantity, partialTrace.inTransitQuantity, partialTrace.receivedQuantity, partialTrace.protectedQuantity],
+      ['2', '1', '1', '1']);
+    assert.equal(partialTrace.receipts[0].receiptReference, 'R-1');
+    assert.equal(partialTrace.receipts[0].transferId, transfer.id);
+    assert.equal(partialTrace.expiresOn, '2099-01-01');
     const received = await command(receiver, transfer.id, 'receive');
     assert.equal(received.status, 'RECEIVED');
     assert.deepEqual(received.receivedItems, [{ ...lot, quantity: 2 }]);
@@ -653,6 +662,18 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(await onHand(), { ...before, lotTracked: before.lotTracked - 2 });
     assert.ok(!(await listTransferredLotCustody(db, receiver)).lots.some(row => row.reportId === counted.reportId));
     assert.equal((await listCustodyReleases(db, receiver)).releases[0].status, 'APPROVED');
+    const lookup = await getTransferredLotTrace(db, receiver, { sku: 'aa', lotCode: lot.lotCode.toLowerCase() });
+    assert.equal(lookup.lots.length, 1);
+    const [trace] = lookup.lots;
+    assert.equal(trace.originBranchId, origin.branchId);
+    assert.deepEqual([trace.receivedQuantity, trace.releasedQuantity, trace.protectedQuantity], ['2', '2', '0']);
+    assert.deepEqual(trace.receipts.map(row => row.receiptReference).sort(), ['CONFERENCIA-1', 'CONFERENCIA-2']);
+    assert.deepEqual(trace.receipts.map(row => row.protectedQuantity), ['0', '0']);
+    assert.deepEqual(trace.releases.map(row => [row.id, row.status, row.reviewedBy]), [[record.id, 'APPROVED', reviewer.id]]);
+    assert.deepEqual((await getTransferredLotTrace(db, origin, lot)).lots, []);
+    assert.deepEqual((await getTransferredLotTrace(db, { ...receiver, companyId: 'external' }, lot)).lots, []);
+    await assert.rejects(getTransferredLotTrace(db, inspector, lot), { code: 'CUSTODY_TRACE_ACCESS_DENIED' });
+    await assert.rejects(getTransferredLotTrace(db, receiver, { sku: 'AA' }), { code: 'INVALID_CUSTODY_TRACE_FILTER' });
     const traces = await db.query('SELECT quantity::text FROM erp_transferred_lot_release_allocation WHERE release_id = $1', [record.id]);
     assert.deepEqual(traces.rows, [{ quantity: '1' }, { quantity: '1' }]);
     await assert.rejects(db.query('DELETE FROM erp_transferred_lot_release WHERE id = $1', [record.id]));

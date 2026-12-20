@@ -12,6 +12,8 @@ O controle concilia um recebimento ou reembolso registrado pelo endpoint `POST /
 
 Use `POST /api/sales/:id/actions/unreconcile` com `receiptId` ou `refundId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera a linha do extrato para nova conciliação.
 
+`GET /api/sales/returns-review` consulta devoluções aprovadas no fluxo de vendas por data local, moeda e filial. Os totais de crédito e reembolsos usam unidades monetárias mínimas e cobrem todo o recorte consultado. A data filtra a devolução. Os reembolsos vinculados e suas conciliações refletem o estado atual, inclusive quando registrados posteriormente. O crédito registrado mede a devolução comercial. Um reembolso entra como conciliado somente quando o vínculo do pedido corresponde ao débito do extrato. A consulta também apresenta o lote e a referência de conferência física quando registrados.
+
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 
 ### Conferência antes da expedição

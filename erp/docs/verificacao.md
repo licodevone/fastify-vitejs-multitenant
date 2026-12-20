@@ -51,3 +51,16 @@ Resultado de uma execução local em 20 de dezembro de 2026, em Windows x64, Int
 | Consultar detalhe | 100 | 14,63 ms | 50,19 ms | 70,35 ms | 378,40 | 0 |
 
 O banco registrou 100 compras e 100 ações de criação. A consulta posterior confirmou a remoção do esquema do ensaio. A latência é medida depois que o trabalhador admite a requisição, e a vazão usa o tempo total da fase. Os números refletem um único teste com dados sintéticos, um usuário, uma filial e banco recém-migrado. O Fastify executa as requisições em processo. Capacidade corporativa exige testes com volume acumulado, tráfego de rede real, usuários e filiais simultâneos, disputa de estoque, fechamento e integrações externas.
+
+### Segundo ensaio com percentil 99
+
+Em 20 de dezembro de 2026, o mesmo ambiente executou `node scripts/bench-purchases.mjs 100 8` e `node scripts/bench-purchases.mjs 600 24` em sequência. Os esquemas foram isolados por execução e o pool permaneceu limitado a oito conexões.
+
+| Fase | Requisições | Concorrência | p50 | p95 | p99 | Requisições por segundo | Erros |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Criar pedido | 100 | 8 | 17,48 ms | 68,92 ms | 72,83 ms | 365,67 | 0 |
+| Consultar detalhe | 100 | 8 | 4,59 ms | 5,88 ms | 6,83 ms | 1.632,72 | 0 |
+| Criar pedido | 600 | 24 | 45,46 ms | 56,98 ms | 107,34 ms | 498,72 | 0 |
+| Consultar detalhe | 600 | 24 | 14,55 ms | 21,64 ms | 30,80 ms | 1.565,55 | 0 |
+
+Os dois recortes confirmaram uma compra persistida e uma ação auditada para cada criação solicitada. As medições representam amostras locais do fluxo de compras em processo, com dados sintéticos de um usuário e uma filial.

@@ -28,3 +28,9 @@ A gestão pode preparar um registro comercial a partir de uma medição aprovada
 A gestão registra a competência, a moeda declarada, o valor inteiro em unidades monetárias mínimas, a justificativa e a referência do documento ou da linha de evidência. Uma referência admite um custo pendente ou aprovado por projeto, inclusive entre competências. A controladoria revisa o custo com identidade distinta e registra a justificativa. A rejeição permite reapresentar a mesma referência e preserva o registro anterior.
 
 `GET /api/projects/:id/indirect-costs` aceita o filtro opcional `period` no formato `AAAA-MM`, retorna até 100 registros e soma todos os custos aprovados do recorte por moeda. A API retorna os valores como texto decimal e mantém cada moeda separada. O fluxo registra custos documentados para acompanhamento interno. Rateios automatizados, conversão cambial e lançamentos no razão seguem pendentes.
+
+## Prazos dos marcos do portfólio
+
+`GET /api/projects/milestone-deadlines` consulta os marcos da filial para planejamento e controladoria. O horizonte vai de 1 a 180 dias, com padrão de 30, e o filtro `status` seleciona `ALL`, `OVERDUE`, `DUE_TODAY` ou `UPCOMING`. A referência é a data local da filial. A consulta prioriza os prazos mais antigos e sinaliza o limite de 100 marcos.
+
+Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. As aprovações registram o aceite de medições individuais. A classificação do prazo se baseia na data pactuada e segue independente das medições.

@@ -1,0 +1,43 @@
+export function renderTransferredLotTrace({ api, element, field, makeTable, activityDate }) {
+  const section = element('section', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar origem do lote', 'secondary');
+  submit.type = 'submit';
+  form.append(field('sku', 'SKU', { maxLength: 80 }), field('lotCode', 'Código do lote', { maxLength: 80 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const statuses = { APPROVED: 'Aprovada', REJECTED: 'Rejeitada', PENDING: 'Pendente' };
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = 'Consultando a custódia do lote…';
+    try {
+      const { lots, truncated } = await api(`/api/stock/transferred-lots/trace?${new URLSearchParams(new FormData(form))}`);
+      output.replaceChildren();
+      if (!lots.length) output.append(element('p', 'Nenhum lote com esse SKU e código foi expedido para esta filial.'));
+      for (const lot of lots) {
+        const history = element('details');
+        history.append(element('summary', `${lot.originBranchName} · apontamento ${lot.reportId} · ${lot.protectedQuantity} em custódia`),
+          element('p', `Ordem ${lot.productionOrderId} · fabricação ${activityDate(lot.producedAt)}`),
+          makeTable(['Despachado', 'Em trânsito', 'Recebido', 'Liberado da custódia', 'Saldo protegido'], [[lot.dispatchedQuantity,
+            lot.inTransitQuantity, lot.receivedQuantity, lot.releasedQuantity, lot.protectedQuantity]]));
+        if (lot.expiresOn) history.append(element('p', `Validade registrada na origem até ${lot.expiresOn}.`));
+        if (lot.qualityHeld) history.append(element('p', 'Lote com bloqueio de qualidade ativo.'));
+        history.append(element('h4', 'Despachos'), makeTable(['Transferência', 'Quantidade', 'Data', 'Responsável'],
+          lot.dispatches.map(row => [row.reference, row.quantity, activityDate(row.dispatchedAt), row.dispatchedBy])));
+        if (lot.receipts.length) history.append(element('h4', 'Recebimentos'), makeTable(['Transferência', 'Comprovante', 'Quantidade', 'Saldo protegido', 'Data', 'Responsável'],
+          lot.receipts.map(row => [row.transferReference, row.receiptReference ?? row.receiptId, row.quantity, row.protectedQuantity, activityDate(row.receivedAt), row.receivedBy])));
+        if (lot.releases.length) history.append(element('h4', 'Liberações de custódia'), makeTable(['Evidência', 'Quantidade', 'Estado', 'Solicitação', 'Revisão'],
+          lot.releases.map(row => [row.evidenceReference, row.quantity, statuses[row.status], `${activityDate(row.createdAt)} · ${row.createdBy}`,
+            row.reviewedAt ? `${activityDate(row.reviewedAt)} · ${row.reviewedBy}` : '—'])));
+        if (lot.historyTruncated) history.append(element('p', 'Cada tabela exibe até 50 registros recentes. Os totais cobrem todo o histórico.'));
+        output.append(history);
+      }
+      if (truncated) output.append(element('p', 'Exibindo as primeiras 25 origens encontradas.'));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element('h3', 'Rastreabilidade de lotes recebidos por transferência'), form, output);
+  return section;
+}
