@@ -76,7 +76,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const registry = await api(`/api/stock/movements?${params}`);
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
-        opening_stock: "Saldo inicial", inventory_count: "Contagem",
+        opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_order_close: "Encerramento da manutenção" };
       const rows = registry.movements.map(movement => [
@@ -397,17 +397,30 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
           lot.onHand, lot.reserved, lot.unassignedAvailable,
         ]]));
       if (lot.qualityHold) result.append(element("p", `Bloqueado pela qualidade · ${lot.qualityHold.reason}`));
+      if (lot.expiresOn) result.append(element("p", [lot.expired ? "Lote vencido" : "Válido até", lot.expiresOn,
+        lot.expiryEvidence?.reason].filter(Boolean).join(" · ")));
       const actions = [];
       if (actor.role === "controller" && !tracked) actions.push("initialize");
-      if (tracked && BigInt(lot.lotAvailable ?? lot.quantity) > 0n) actions.push(actor.role === "controller" ? "release" : "issue");
+      if (tracked && !lot.qualityHold && BigInt(lot.quantity) > BigInt(lot.lotReserved ?? 0)) {
+        if (actor.role === "warehouse") actions.push("issue");
+        if (actor.role === "controller" && !lot.expired) actions.push("release");
+      }
       const controls = element("div", undefined, "filter");
-      for (const action of actions) controls.append(button(labels[action], () => openOperationalForm(labels[action], path, [
+      if (tracked && actor.role === "controller" && !lot.expiresOn) controls.append(button("Registrar validade", () => openOperationalForm(
+        "Registrar validade do lote", `${path}/expiry`, [
+          { name: "expiresOn", label: "Último dia de validade", options: { type: "date" } },
+          { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+        ], "A data é inclusiva no fuso da filial e fica registrada no histórico do lote.", { sku: lot.sku, lotCode: lot.lotCode })));
+      for (const action of actions) {
+        const label = action === "issue" && lot.expired ? "Registrar baixa do lote vencido" : labels[action];
+        controls.append(button(label, () => openOperationalForm(label, path, [
         { name: "quantity", label: "Quantidade", options: { type: "number", min: action === "initialize" ? 0 : 1 } },
         { name: "reason", label: "Justificativa" },
       ], action === "initialize" ? "Informe a quantidade verificada fisicamente no lote."
         : action === "release" ? "A quantidade deixa de ser identificada por lote e continua no saldo físico do SKU."
-          : "A baixa reduz o saldo do lote e o saldo físico do SKU.",
-      { sku: lot.sku, lotCode: lot.lotCode, action })));
+          : lot.expired ? "Informe a justificativa do descarte físico do lote vencido." : "A baixa reduz o saldo do lote e o saldo físico do SKU.",
+        { sku: lot.sku, lotCode: lot.lotCode, action })));
+      }
       result.append(controls);
       if (lot.events.length) result.append(makeTable(["Evento", "Quantidade", "Data", "Justificativa"], lot.events.map(item => [
         labels[item.action] ?? item.action, item.quantity, activityDate(item.occurredAt), item.reason,
@@ -418,6 +431,86 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   });
   section.append(element("h3", "Saldos por lote de fabricação"), form, result);
   return section;
+}
+
+export function renderStockTransfers({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/stock/transfers";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Transferências entre filiais"), output);
+  const statuses = { DRAFT: "Rascunho", IN_TRANSIT: "Em trânsito", RECEIVED: "Recebida", CANCELLED: "Cancelada" };
+  const labels = { create: "Criação", dispatch: "Despachar", receive: "Receber", cancel: "Cancelar" };
+  const warehouse = actor.role === "warehouse";
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  async function refresh() {
+    if (details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando transferências…";
+    try {
+      const { branches, transfers, truncated } = await api(path);
+      const rows = transfers.map(transfer => {
+        const controls = element("div", undefined, "filter");
+        if (warehouse) {
+          const actions = transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId ? ["dispatch", "cancel"]
+            : transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId ? ["receive"] : [];
+          for (const action of actions) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
+            `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));
+        }
+        const history = element("details");
+        const events = [[labels.create, activityDate(transfer.createdAt), transfer.createdBy, transfer.reason], ...transfer.history.map(event => [
+          labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason,
+        ])];
+        history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa"], events));
+        return [transfer.reference, transfer.originBranchName, transfer.destinationBranchName, statuses[transfer.status],
+          transfer.items.map(item => `${item.sku} × ${item.quantity}`).join(" · "), history, controls];
+      });
+      output.replaceChildren();
+      if (warehouse && branches.length) output.append(renderTransferForm(branches));
+      output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Histórico", "Ações"], rows)
+        : element("p", "Nenhuma transferência nesta filial."));
+      if (truncated) output.append(element("p", "Exibindo as transferências mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  }
+  function renderTransferForm(branches) {
+    const panel = element("details");
+    const form = element("form", undefined, "accounting-section");
+    const items = element("div");
+    const error = element("p");
+    error.setAttribute("role", "status");
+    const submit = element("button", "Registrar transferência", "secondary");
+    submit.type = "submit";
+    const add = button("Adicionar item", () => addItem(true));
+    function addItem(removable) {
+      const row = element("div", undefined, "filter");
+      row.append(field("sku", "SKU", { maxLength: 80 }), field("quantity", "Quantidade", { type: "number", min: 1 }));
+      if (removable) row.append(button("Remover item", () => { row.remove(); add.focus(); }));
+      items.append(row);
+      if (removable) row.querySelector("input").focus();
+    }
+    addItem(false);
+    form.append(field("destinationBranchId", "Filial de destino", { choices: branches.map(branch => [branch.id, branch.name]) }),
+      field("reference", "Referência", { maxLength: 120 }), field("reason", "Justificativa", { maxLength: 400 }), items, add, submit, error);
+    panel.append(element("summary", "Nova transferência"), form);
+    const keys = new Map();
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const quantities = data.getAll("quantity");
+      const payload = { destinationBranchId: data.get("destinationBranchId"), reference: data.get("reference").trim(), reason: data.get("reason").trim(),
+        items: data.getAll("sku").map((sku, index) => ({ sku: sku.trim().toUpperCase(), quantity: Number(quantities[index]) })) };
+      const signature = JSON.stringify(payload);
+      if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
+      submit.disabled = true;
+      try { await api(path, payload, keys.get(signature)); await refresh(); }
+      catch (failure) { error.textContent = failure.message; submit.disabled = false; }
+    });
+    return panel;
+  }
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
+  return details;
 }
 
 export function renderProductionLotQuality(inspections, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

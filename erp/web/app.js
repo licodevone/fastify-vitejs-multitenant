@@ -1,12 +1,13 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
-import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
+import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
-  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
+  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements,
+  renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
@@ -484,6 +485,8 @@ function renderAlternate() {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockMovements({
       api, element, field, button, makeTable, activityDate,
+    }), renderStockTransfers({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
     return;
   }
@@ -1238,7 +1241,7 @@ function renderAccounting(container) {
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura" }[entry.module] ?? entry.module,
+      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação" }[entry.module] ?? entry.module,
         entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
@@ -1255,6 +1258,9 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
+  if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
+    actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,
+  }));
 }
 
 function renderOpeningBalances(batches) {

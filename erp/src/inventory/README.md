@@ -11,3 +11,8 @@ O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quant
 `GET /api/stock/movements?sku=ABC-01&from=2026-12-01&to=2026-12-31` consulta os movimentos de um SKU na filial do perfil. Estoque e controle podem consultar. As datas são inclusivas e usam o fuso do estabelecimento, conforme a localização e a configuração contábil. O filtro usa a data em que o movimento foi registrado no estoque. Na carga de compras legadas, essa data é a do registro da migração.
 
 Cada linha preserva a origem, a referência interna, a variação física e a variação da reserva. Os saldos após o movimento são calculados na ordem crescente dos identificadores, incluindo os registros anteriores ao recorte. Quantidades e identificadores são devolvidos como texto decimal para manter a precisão. A tela pode consultar até 100 linhas por página em ordem decrescente. Use `nextCursor` como `cursor` para continuar com os mesmos filtros.
+# Transferências entre filiais
+
+Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência única na filial de origem. A expedição baixa o saldo disponível para movimentos genéricos na origem e torna a transferência visível ao destino. O recebimento integral, registrado por outra pessoa na filial de destino, credita os mesmos itens. Cada etapa grava um movimento vinculado à transferência na filial responsável.
+
+O estoque em trânsito permanece identificado na transferência. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. O fluxo registra quantidades e evidências internas. Documentos fiscais e devoluções de trânsito seguem processos próprios.

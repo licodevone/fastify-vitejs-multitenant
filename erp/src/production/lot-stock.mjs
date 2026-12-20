@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock, stockPosition } from '../platform/stock.mjs';
 
@@ -25,7 +26,11 @@ async function snapshot(db, actor, sku, lotCode) {
     `SELECT report.id AS "reportId", report.order_id AS "productionOrderId", report.lot_sku AS sku, report.lot_code AS "lotCode",
             report.quantity::text AS "producedQuantity", tag.quantity::text,
             tag.reserved::text AS "lotReserved",
-            (CASE WHEN hold.id IS NULL THEN tag.quantity - tag.reserved ELSE 0 END)::text AS "lotAvailable",
+            (CASE WHEN hold.id IS NULL AND NOT validity.expired THEN tag.quantity - tag.reserved ELSE 0 END)::text AS "lotAvailable",
+            to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn", validity.expired,
+            to_char(branch_day.business_date, 'YYYY-MM-DD') AS "businessDate",
+            CASE WHEN expiry.report_id IS NOT NULL THEN jsonb_build_object('recordedBy', expiry.recorded_by,
+              'recordedAt', expiry.recorded_at, 'reason', expiry.reason) END AS "expiryEvidence",
             CASE WHEN hold.id IS NOT NULL THEN jsonb_build_object('id', hold.id, 'inspectionId', hold.inspection_id,
               'reason', hold.reason, 'heldBy', hold.held_by, 'heldAt', hold.held_at) END AS "qualityHold",
             COALESCE(stock.on_hand, 0)::text AS "onHand",
@@ -38,6 +43,9 @@ async function snapshot(db, actor, sku, lotCode) {
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
        LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
+       LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = tag.report_id
+       CROSS JOIN LATERAL (SELECT erp_lot_business_date(report.company_id, report.lot_branch_id) AS business_date) branch_day
+       CROSS JOIN LATERAL (SELECT coalesce(expiry.expires_on < branch_day.business_date, false) AS expired) validity
        LEFT JOIN LATERAL (SELECT * FROM erp_production_lot_active_quality_hold WHERE report_id = report.id
          ORDER BY held_at DESC, id DESC LIMIT 1) hold ON true
        LEFT JOIN erp_stock_position stock ON stock.company_id = report.company_id
@@ -60,6 +68,23 @@ export async function getProductionLotStock(db, actor, filter = {}) {
   authorize(actor, readers);
   const { sku, lotCode } = identity(filter);
   return snapshot(db, actor, sku, lotCode);
+}
+
+export async function recordProductionLotExpiry(client, actor, input = {}) {
+  authorize(actor, ['controller']);
+  const { sku, lotCode } = identity(input);
+  const { expiresOn, reason } = input;
+  if (Object.keys(input).some(key => !['sku', 'lotCode', 'expiresOn', 'reason'].includes(key)) || !isBusinessDate(expiresOn)
+    || typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || reason.includes('\0')) {
+    fail(400, 'Informe uma data de validade e a justificativa do registro.', 'INVALID_PRODUCTION_LOT_EXPIRY');
+  }
+  await stockPosition(client, actor, sku);
+  const lot = await snapshot(client, actor, sku, lotCode);
+  if (lot.status !== 'TRACKED') fail(409, 'Registre a contagem física antes de definir a validade.', 'PRODUCTION_LOT_EXPIRY_UNTRACKED');
+  if (lot.expiresOn !== null) fail(409, 'A validade deste lote já foi registrada.', 'PRODUCTION_LOT_EXPIRY_RECORDED');
+  await client.query(`INSERT INTO erp_production_lot_expiry (report_id, expires_on, reason, recorded_by) VALUES ($1,$2,$3,$4)`,
+    [lot.reportId, expiresOn, reason.trim(), actor.id]);
+  return snapshot(client, actor, sku, lotCode);
 }
 
 export async function getProductionLotQuality(db, actor, filter = {}) {
@@ -142,7 +167,8 @@ export async function actOnProductionLotStock(client, actor, input = {}) {
     );
   } else {
     if (lot.qualityHold) fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
-    if (lot.status !== 'TRACKED' || BigInt(quantity) > BigInt(lot.lotAvailable)) {
+    if (lot.expired && action === 'release') fail(409, 'O lote vencido deve ser baixado de forma identificada.', 'PRODUCTION_LOT_EXPIRED');
+    if (lot.status !== 'TRACKED' || BigInt(quantity) > BigInt(lot.quantity) - BigInt(lot.lotReserved)) {
       fail(409, 'O lote precisa ter saldo reconciliado e suficiente.', 'PRODUCTION_LOT_STOCK_INSUFFICIENT');
     }
     await client.query('UPDATE erp_production_lot_stock SET quantity = quantity - $2 WHERE report_id = $1', [lot.reportId, quantity]);
@@ -164,13 +190,16 @@ export async function salesStockAvailability(client, actor, sku, lotCode, positi
   if (lotCode) {
     const { rows: [lot] } = await client.query(
       `SELECT tag.quantity - tag.reserved AS available,
+        expiry.expires_on < erp_lot_business_date(tag.company_id, tag.branch_id) AS expired,
         EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = tag.report_id) AS held
        FROM erp_production_report report JOIN erp_production_lot_stock tag ON tag.report_id = report.id
+       LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = tag.report_id
        WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_sku = $3 AND report.lot_code = $4`,
       [...scope, lotCode],
     );
     if (!lot) fail(409, 'Informe um lote com estoque reconciliado nesta filial.', 'SALES_LOT_STOCK_UNAVAILABLE');
     if (lot.held) fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
+    if (lot.expired) fail(409, 'O lote está vencido.', 'PRODUCTION_LOT_EXPIRED');
     return Number(lot.available);
   }
   const { rows: [stock] } = await client.query(
@@ -204,6 +233,7 @@ export async function recordSalesLotEffects(client, actor, orderId, effects) {
       [actor.companyId, actor.branchId, sku, lotCode, change.onHand * quantity, change.reserved * quantity],
     ).catch(error => {
       if (error.code === 'P7101') fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
+      if (error.code === 'P7501') fail(409, 'O lote está vencido.', 'PRODUCTION_LOT_EXPIRED');
       throw error;
     });
     if (!lot) fail(409, 'Saldo ou reserva insuficiente no lote de produção.', 'SALES_LOT_STOCK_CONFLICT');

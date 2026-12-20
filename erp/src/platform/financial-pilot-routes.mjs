@@ -1,4 +1,5 @@
 import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
@@ -8,6 +9,24 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+  const correctionPath = '/api/accounting/corrections';
+  app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request)));
+  app.get(`${correctionPath}/sources`, async request => listCorrectionSources(pool, requireActor(request)));
+  app.post(correctionPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const correction = await mutate(request, actor, { module: 'accounting-corrections', action: 'create', payload },
+      client => createAccountingCorrection(client, actor, payload));
+    return reply.code(201).send({ correction });
+  });
+  app.post(`${correctionPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const correction = await mutate(request, actor, { module: 'accounting-corrections', action: 'review', id, payload },
+      client => reviewAccountingCorrection(client, actor, id, payload));
+    return { correction };
+  });
 
   app.get('/api/consolidation/groups', async request => listConsolidationGroups(pool, requireActor(request, { group: true })));
   app.get('/api/consolidation/groups/:id/trial-balance', async request => ({

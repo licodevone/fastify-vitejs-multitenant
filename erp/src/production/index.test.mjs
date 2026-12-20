@@ -10,7 +10,7 @@ import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock } from './lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('ordens congelam a estrutura e concluem com consumo atômico, saldo disponível e segregação', { skip: !url }, async t => {
@@ -65,6 +65,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./065-sales-production-lots.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./068-sales-lot-returns.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./071-production-lot-quality.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./075-production-lot-expiry.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -319,6 +320,10 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const unknown = await getProductionLotStock(db, warehouse, lot);
     assert.equal(unknown.status, 'UNVERIFIED');
     assert.equal(unknown.quantity, null);
+    const record = (actor, item, expiresOn) => transaction(db, client => recordProductionLotExpiry(client, actor, { ...item, expiresOn, reason }));
+    await assert.rejects(record(warehouse, lot, unknown.businessDate), { statusCode: 403 });
+    await assert.rejects(record(controller, lot, unknown.businessDate), { code: 'PRODUCTION_LOT_EXPIRY_UNTRACKED' });
+    await assert.rejects(record(controller, lot, '2027-02-29'), { statusCode: 400 });
     await assert.rejects(getProductionLotStock(db, { ...warehouse, branchId: 'other' }, lot), { code: 'PRODUCTION_LOT_NOT_FOUND' });
     await assert.rejects(apply(warehouse, 'initialize', 1), { code: 'PRODUCTION_LOT_STOCK_ACCESS_DENIED' });
     await assert.rejects(apply(controller, 'initialize', 2), { code: 'PRODUCTION_LOT_STOCK_LIMIT' });
@@ -341,6 +346,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
       ['production_lot_issue', afterIssue.events[0].id])).rows[0].count, 1);
     await assert.rejects(db.query('DELETE FROM erp_production_lot_stock_event WHERE id = $1', [afterIssue.events[0].id]));
     await apply(controller, 'initialize', 1, second);
+    const currentDate = (await getProductionLotStock(db, controller, second)).businessDate;
+    const inclusive = await record(controller, second, currentDate);
+    assert.equal(inclusive.expired, false);
+    assert.equal(inclusive.expiresOn, currentDate);
+    assert.equal(inclusive.lotAvailable, '1');
+    assert.equal(inclusive.expiryEvidence.recordedBy, controller.id);
     const afterRelease = await apply(controller, 'release', 1, second);
     assert.equal(afterRelease.quantity, '0');
     assert.equal(afterRelease.onHand, afterIssue.onHand);
@@ -477,6 +488,19 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual(await lotStock(), after);
     assert.deepEqual((await store.get(warehouse, billed.id)).returns, []);
 
+    const expiring = await reserve(await confirmedSale(1), 'A', 1);
+    const { rows: [{ yesterday }] } = await db.query(`SELECT to_char(erp_lot_business_date('co','main') - 1, 'YYYY-MM-DD') AS yesterday`);
+    const setExpired = () => transaction(db, client => recordProductionLotExpiry(client, controller, { ...lot, expiresOn: yesterday, reason }));
+    const expiry = await Promise.allSettled([setExpired(), setExpired()]);
+    assert.equal(expiry.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(expiry.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_LOT_EXPIRY_RECORDED');
+    assert.equal((await lotStock()).expired, true);
+    assert.equal((await lotStock()).lotAvailable, '0');
+    await assert.rejects(mutate(warehouse, expiring, 'ship', { shipmentId: 'VENCIDO', items: [shipmentLine] }), { code: 'PRODUCTION_LOT_EXPIRED' });
+    await mutate(warehouse, expiring, 'release', { releaseId: 'VENCIDO', reason, items: [shipmentLine] });
+    await assert.rejects(reserve(await confirmedSale(1), 'A', 1), { code: 'PRODUCTION_LOT_EXPIRED' });
+    await assert.rejects(warehouseAction(controller, 'release', 1), { code: 'PRODUCTION_LOT_EXPIRED' });
+
     const returnKey = randomUUID();
     const competingKey = randomUUID();
     const competingReturn = { ...inspected, returnId: 'D-REPETIDA' };
@@ -500,5 +524,9 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const [retriedPayload, retriedKey] = returnRecord.id === inspected.returnId ? [inspected, returnKey] : [competingReturn, competingKey];
     assert.deepEqual(await mutate(warehouse, billed, 'return', retriedPayload, retriedKey), returned);
     assert.deepEqual(await lotStock(), restored);
+    const disposed = await warehouseAction(warehouse, 'issue', 2);
+    assert.equal(disposed.quantity, '0');
+    assert.equal(disposed.expired, true);
+    await assert.rejects(db.query('DELETE FROM erp_production_lot_expiry WHERE report_id = $1', [disposed.reportId]));
   });
 });

@@ -1068,6 +1068,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
   assert.equal(februaryInventory.previousMinor, januaryInventory.closingMinor);
+  const correctionPath = '/api/accounting/corrections';
+  const { sources: correctionSources } = await get(`${correctionPath}/sources`, controller);
+  const correctionSource = correctionSources.find(source => source.reference === 'ABERTURA-PILOTO');
+  assert.ok(correctionSource);
+  const correctionDraft = await post(controller, correctionPath, {
+    entryId: correctionSource.entryId, period: '2027-03', reason: 'Correção integral da abertura no piloto',
+  });
+  assert.equal(correctionDraft.statusCode, 201, correctionDraft.payload);
+  const correctionReview = await post(localAccountingManager, `${correctionPath}/${correctionDraft.json().correction.id}/review`, {
+    decision: 'approve', reason: 'Conferência independente do estorno',
+  });
+  assert.equal(correctionReview.statusCode, 200, correctionReview.payload);
+  assert.equal(correctionReview.json().correction.status, 'APPROVED');
+  const correctionLedger = await get('/api/accounting/ledger?period=2027-03', controller);
+  assert.equal(correctionLedger.entries.find(entry => entry.module === 'correction').lines.find(line => line.account === 'INVENTORY').creditMinor, '2000');
+  assert.equal((await get('/api/accounting/reconciliation?period=2027-03', controller)).balanced, true);
 
   const proposalsUrl = '/api/planning/proposals';
   const scenario = { reference: 'REPOSICAO-01', reason: 'Cobrir demanda piloto', asOf: '2026-12-20',
@@ -1435,4 +1451,30 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const restoredLot = (await get(lotQuery, warehouse)).lot;
   assert.equal(restoredLot.lotAvailable, '1');
   assert.ok(restoredLot.events.some(event => event.action === 'sale_return'));
+  const expiration = await post(controller, `${lotStockBase}/expiry`, {
+    ...lotSelection, expiresOn: '2000-01-01', reason: 'Validade registrada conforme identificação física',
+  });
+  assert.equal(expiration.statusCode, 200, expiration.payload);
+  assert.equal(expiration.json().lot.expired, true);
+  assert.equal(expiration.json().lot.lotAvailable, '0');
+  const transferPath = '/api/stock/transfers';
+  const receivingWarehouse = await login('horizonte-mg-warehouse');
+  const originBefore = (await stock()).onHand;
+  const quantityAtDestination = async () => (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'CAIXA')?.onHand ?? 0;
+  const destinationBefore = await quantityAtDestination();
+  const transferCreated = await post(warehouse, transferPath, {
+    destinationBranchId: 'horizonte-mg', reference: 'MT-001', reason: 'Reposição da filial', items: [{ sku: 'CAIXA', quantity: 1 }],
+  });
+  assert.equal(transferCreated.statusCode, 201, transferCreated.payload);
+  const transferId = transferCreated.json().transfer.id;
+  assert.ok(!(await get(transferPath, receivingWarehouse)).transfers.some(item => item.id === transferId));
+  const dispatchedTransfer = await post(warehouse, `${transferPath}/${transferId}/actions/dispatch`, { reason: 'Separado e despachado' });
+  assert.equal(dispatchedTransfer.statusCode, 200, dispatchedTransfer.payload);
+  assert.equal(dispatchedTransfer.json().transfer.status, 'IN_TRANSIT');
+  assert.equal((await stock()).onHand, originBefore - 1);
+  assert.equal(await quantityAtDestination(), destinationBefore);
+  const receivedTransfer = await post(receivingWarehouse, `${transferPath}/${transferId}/actions/receive`, { reason: 'Volume conferido' });
+  assert.equal(receivedTransfer.statusCode, 200, receivedTransfer.payload);
+  assert.equal(receivedTransfer.json().transfer.status, 'RECEIVED');
+  assert.equal(await quantityAtDestination(), destinationBefore + 1);
 });

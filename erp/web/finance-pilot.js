@@ -234,3 +234,51 @@ function renderReconciliations(base, period, { actor, api, element, button, make
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
   return { details, refresh };
 }
+export function renderAccountingCorrections({ actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+  const path = "/api/accounting/corrections";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Retificações de saldos de abertura"), output);
+  const statuses = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando retificações…";
+    try {
+      const maker = actor.role === "controller";
+      const [{ corrections, truncated }, sourceData] = await Promise.all([
+        api(path), maker ? api(`${path}/sources`) : null,
+      ]);
+      const rows = corrections.map(record => {
+        const lines = element("details");
+        lines.append(element("summary", "Ver contrapartidas"), makeTable(["Conta", "Débito", "Crédito"], record.lines.map(line => [
+          line.account, accountingMoney(line.debitMinor, record.currency), accountingMoney(line.creditMinor, record.currency),
+        ])));
+        const controls = element("div", undefined, "filter");
+        if (actor.role === "accounting_manager" && record.status === "PENDING" && record.createdBy !== actor.id) {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
+            () => openOperationalForm(`${label} retificação`, `${path}/${encodeURIComponent(record.id)}/review`,
+              [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
+        }
+        return [record.sourceReference, record.sourcePeriod, record.period, statuses[record.status], lines,
+          record.reason, record.reviewReason ?? "—", record.postedEntryId ?? "—", controls];
+      });
+      output.replaceChildren();
+      if (maker && sourceData.sources.length) output.append(button("Solicitar estorno de abertura", () => openOperationalForm(
+        "Solicitar estorno de abertura", path, [
+          { name: "entryId", label: "Lançamento de abertura", options: { choices: sourceData.sources.map(row => [row.entryId,
+            `${row.reference} · ${row.period} · ${row.currency}`]) } },
+          { name: "period", label: "Competência do estorno", options: { type: "month", value: month } },
+          { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+        ], "A aprovação registra o estorno integral em uma competência aberta.")));
+      else if (maker) output.append(element("p", "Nenhum lançamento de abertura elegível para estorno."));
+      output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
+        "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação registrada."));
+      if (truncated || sourceData?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}

@@ -7,11 +7,12 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { actOnStockTransfer, createStockTransfer, listStockTransfers } from '../inventory/transfers.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock } from '../production/lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -65,6 +66,31 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/stock/production-lots', async request => ({
     lot: await getProductionLotStock(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
   }));
+  app.post('/api/stock/production-lots/expiry', async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const lot = await mutate(request, actor, { module: 'production-lot-expiry', payload },
+      client => recordProductionLotExpiry(client, actor, payload));
+    return { lot };
+  });
+  const stockTransferPath = '/api/stock/transfers';
+  app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
+  app.post(stockTransferPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const transfer = await mutate(request, actor, { module: 'stock-transfers', action: 'create', payload },
+      client => createStockTransfer(client, actor, payload));
+    return reply.code(201).send({ transfer });
+  });
+  app.post(`${stockTransferPath}/:id/actions/:action`, async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason } = bodyObject(request);
+    const payload = { action, reason };
+    const transfer = await mutate(request, actor, { module: 'stock-transfers', id, payload },
+      client => actOnStockTransfer(client, actor, id, payload));
+    return { transfer };
+  });
   app.post('/api/stock/production-lots', async request => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
