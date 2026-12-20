@@ -1,0 +1,19 @@
+name: erp-corporativo
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: erp_local
+      POSTGRES_PASSWORD: erp_local
+      POSTGRES_DB: erp_local
+    ports:
+      - "127.0.0.1:5442:5432"
+    volumes:
+      - erp_local_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "erp_local", "-d", "erp_local"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+volumes:
+  erp_local_data:

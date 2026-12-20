@@ -1,0 +1,382 @@
+const actionRoles = new Map([
+  ['create', 'requester'], ['amend', 'requester'], ['submit', 'requester'],
+  ['approve', 'approver'], ['reject', 'approver'],
+  ['receive', 'warehouse'], ['invoice', 'accounts'], ['resolve', 'controller'],
+  ['pay', 'treasury'], ['reconcile', 'controller'], ['reverse', 'controller'],
+  ['cancel', 'requester'],
+]);
+
+function requireThat(condition, message, statusCode = 400) {
+  if (!condition) {
+    throw Object.assign(new Error(message), { statusCode });
+  }
+}
+
+function label(value, field, limit = 120) {
+  requireThat(typeof value === 'string' && value.trim().length > 0 && value.trim().length <= limit, `${field} inválido.`);
+  return value.trim();
+}
+
+function positive(value, field) {
+  requireThat(Number.isSafeInteger(value) && value > 0, `${field} deve ser um inteiro positivo.`);
+  return value;
+}
+
+function money(value) {
+  requireThat(Number.isSafeInteger(value) && value >= 0, 'Valor monetário fora do intervalo suportado.');
+  return value;
+}
+
+function sum(values) {
+  return values.reduce((total, value) => money(total + value), 0);
+}
+
+function lines(rawItems, priced) {
+  requireThat(Array.isArray(rawItems) && rawItems.length > 0 && rawItems.length <= 100, 'Informe entre 1 e 100 itens.');
+  const result = rawItems.map((raw) => {
+    requireThat(raw && typeof raw === 'object' && !Array.isArray(raw), 'Item inválido.');
+    const item = { sku: label(raw.sku, 'SKU'), quantity: positive(raw.quantity, 'Quantidade') };
+    if (priced) {
+      item.unitPriceMinor = positive(raw.unitPriceMinor, 'Preço unitário em centavos');
+      item.totalMinor = money(item.quantity * item.unitPriceMinor);
+    }
+    return item;
+  });
+  requireThat(new Set(result.map(({ sku }) => sku)).size === result.length, 'SKU repetido no documento.');
+  return result;
+}
+
+function purchaseItem(purchase, sku) {
+  const item = purchase.items.find((entry) => entry.sku === sku);
+  requireThat(item, `O SKU ${sku} não pertence ao pedido.`, 409);
+  return item;
+}
+
+function entryById(entries, id, field) {
+  const entry = entries.find((candidate) => candidate.id === label(id, field));
+  requireThat(entry, `${field} não encontrado.`, 404);
+  return entry;
+}
+
+function unusedId(entries, value, field) {
+  const id = label(value, field);
+  requireThat(!entries.some((entry) => entry.id === id), `${field} já registrado.`, 409);
+  return id;
+}
+
+function quantityFor(entries, sku) {
+  return sum(entries.flatMap((entry) => entry.items.filter((line) => line.sku === sku).map((line) => line.quantity)));
+}
+
+function activeReceipts(purchase) {
+  return purchase.receipts.filter((receipt) => receipt.status === 'RECORDED');
+}
+
+function postedInvoices(purchase) {
+  return purchase.invoices.filter((invoice) => ['OPEN', 'PARTIALLY_PAID', 'PAID'].includes(invoice.status));
+}
+
+function activePayments(purchase, invoiceId) {
+  return purchase.payments.filter((payment) => payment.invoiceId === invoiceId && payment.status !== 'REVERSED');
+}
+
+function refreshPurchaseStatus(purchase) {
+  let hasReceipts = false;
+  let fullyReceived = true;
+  const receipts = activeReceipts(purchase);
+  for (const item of purchase.items) {
+    item.receivedQuantity = quantityFor(receipts, item.sku);
+    hasReceipts ||= item.receivedQuantity > 0;
+    fullyReceived &&= item.receivedQuantity === item.quantity;
+  }
+  purchase.status = fullyReceived ? 'RECEIVED' : hasReceipts ? 'PARTIALLY_RECEIVED' : 'APPROVED';
+}
+
+function refreshInvoiceStatus(purchase, invoice) {
+  invoice.paidMinor = sum(activePayments(purchase, invoice.id).map((payment) => payment.amountMinor));
+  invoice.status = invoice.paidMinor === invoice.totalMinor ? 'PAID' : invoice.paidMinor ? 'PARTIALLY_PAID' : 'OPEN';
+}
+
+function journalLine(account, debitMinor, creditMinor) {
+  return { account, debitMinor: money(debitMinor), creditMinor: money(creditMinor) };
+}
+
+function postJournal(purchase, sourceType, sourceId, rawLines, occurredAt, reversalOf = null) {
+  const lines = rawLines.filter(({ debitMinor, creditMinor }) => debitMinor > 0 || creditMinor > 0);
+  requireThat(lines.length >= 2 && sum(lines.map((line) => line.debitMinor)) === sum(lines.map((line) => line.creditMinor)),
+    'Lançamento contábil desbalanceado.', 500);
+  const entry = { id: `J-${purchase.journal.length + 1}`, sourceType, sourceId, currency: purchase.currency, occurredAt, reversalOf, lines };
+  purchase.journal.push(entry);
+  return entry.id;
+}
+
+function reverseJournal(purchase, journalId, occurredAt) {
+  const original = purchase.journal.find(({ id }) => id === journalId);
+  requireThat(original, 'Lançamento original não encontrado.', 500);
+  return postJournal(purchase, original.sourceType, original.sourceId, original.lines.map(
+    ({ account, debitMinor, creditMinor }) => journalLine(account, creditMinor, debitMinor),
+  ), occurredAt, original.id);
+}
+
+function recordTimeline(purchase, action, actor, occurredAt, details) {
+  purchase.timeline.push({ id: `T-${purchase.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, ...details });
+}
+
+function createPurchase(payload, actor) {
+  const currency = payload.currency ?? 'BRL';
+  requireThat(typeof currency === 'string' && /^[A-Z]{3}$/.test(currency), 'Moeda deve conter três letras maiúsculas.');
+  const items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
+  return {
+    id: label(payload.id, 'Identificador do pedido'),
+    companyId: label(actor.companyId, 'Empresa'),
+    branchId: label(actor.branchId, 'Filial'),
+    supplier: label(payload.supplier, 'Fornecedor'),
+    requesterId: actor.id,
+    currency, items,
+    status: 'DRAFT', revision: 1,
+    totalMinor: sum(items.map((item) => item.totalMinor)),
+    receipts: [], invoices: [], payments: [], journal: [], timeline: [],
+  };
+}
+
+function requireApproved(purchase) {
+  requireThat(['APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(purchase.status), 'O pedido requer aprovação.', 409);
+}
+
+function receive(purchase, payload, occurredAt) {
+  requireApproved(purchase);
+  const id = unusedId(purchase.receipts, payload.receiptId, 'Identificador do recebimento');
+  const items = lines(payload.items, false);
+  const receipts = activeReceipts(purchase);
+  for (const item of items) {
+    const ordered = purchaseItem(purchase, item.sku);
+    requireThat(item.quantity <= ordered.quantity - quantityFor(receipts, item.sku), `Quantidade recebida excede o saldo de ${item.sku}.`, 409);
+    item.unitPriceMinor = ordered.unitPriceMinor;
+    item.totalMinor = money(item.quantity * ordered.unitPriceMinor);
+  }
+  const totalMinor = sum(items.map((item) => item.totalMinor));
+  const journalId = postJournal(purchase, 'receipt', id, [
+    journalLine('INVENTORY', totalMinor, 0), journalLine('RECEIPT_CLEARING', 0, totalMinor),
+  ], occurredAt);
+  purchase.receipts.push({ id, items, totalMinor, status: 'RECORDED', journalId, occurredAt });
+  refreshPurchaseStatus(purchase);
+  return { targetId: id };
+}
+
+function matchInvoice(purchase, invoice) {
+  const receipts = activeReceipts(purchase);
+  const invoices = postedInvoices(purchase);
+  return invoice.items.flatMap((item) => {
+    const ordered = purchaseItem(purchase, item.sku);
+    const available = quantityFor(receipts, item.sku) - quantityFor(invoices, item.sku);
+    const issues = [];
+    if (item.quantity > available) {
+      issues.push({ code: 'QUANTITY', sku: item.sku, expected: available, actual: item.quantity });
+    }
+    if (item.unitPriceMinor !== ordered.unitPriceMinor) {
+      issues.push({ code: 'PRICE', sku: item.sku, expected: ordered.unitPriceMinor, actual: item.unitPriceMinor });
+    }
+    return issues;
+  });
+}
+
+function postInvoice(purchase, invoice, occurredAt) {
+  const receiptValue = sum(invoice.items.map(({ sku, quantity }) => money(quantity * purchaseItem(purchase, sku).unitPriceMinor)));
+  const variance = invoice.totalMinor - receiptValue;
+  invoice.journalId = postJournal(purchase, 'invoice', invoice.id, [
+    journalLine('RECEIPT_CLEARING', receiptValue, 0),
+    journalLine('PURCHASE_PRICE_VARIANCE', Math.max(variance, 0), Math.max(-variance, 0)),
+    journalLine('ACCOUNTS_PAYABLE', 0, invoice.totalMinor),
+  ], occurredAt);
+  invoice.status = 'OPEN';
+  invoice.postedAt = occurredAt;
+}
+
+function invoicePurchase(purchase, payload, occurredAt) {
+  requireApproved(purchase);
+  const id = unusedId(purchase.invoices, payload.invoiceId, 'Identificador da nota');
+  const items = lines(payload.items, true);
+  const invoice = { id, items, totalMinor: sum(items.map((item) => item.totalMinor)), paidMinor: 0, occurredAt, status: 'BLOCKED' };
+  invoice.issues = matchInvoice(purchase, invoice);
+  if (invoice.issues.length === 0) {
+    postInvoice(purchase, invoice, occurredAt);
+  }
+  purchase.invoices.push(invoice);
+  return { targetId: id, status: invoice.status };
+}
+
+function resolveInvoice(purchase, payload, actor, occurredAt) {
+  requireApproved(purchase);
+  const invoice = entryById(purchase.invoices, payload.invoiceId, 'Nota');
+  const reason = label(payload.reason, 'Justificativa', 400);
+  requireThat(invoice.status === 'BLOCKED', 'A nota não tem divergência pendente.', 409);
+  const issues = matchInvoice(purchase, invoice);
+  requireThat(!issues.some(({ code }) => code === 'QUANTITY'), 'Saldo físico insuficiente para liberar a nota.', 409);
+  invoice.resolution = { reason, actorId: actor.id, occurredAt, acceptedIssues: issues };
+  postInvoice(purchase, invoice, occurredAt);
+  return { targetId: invoice.id, reason };
+}
+
+function pay(purchase, payload, occurredAt) {
+  const invoice = entryById(purchase.invoices, payload.invoiceId, 'Nota');
+  requireThat(invoice.status === 'OPEN' || invoice.status === 'PARTIALLY_PAID', 'A nota não está liberada para pagamento.', 409);
+  const id = unusedId(purchase.payments, payload.paymentId, 'Identificador do pagamento');
+  const outstanding = invoice.totalMinor - invoice.paidMinor;
+  const amountMinor = payload.amountMinor === undefined ? outstanding : positive(payload.amountMinor, 'Valor do pagamento');
+  requireThat(amountMinor <= outstanding, 'Pagamento excede o saldo da nota.', 409);
+  const journalId = postJournal(purchase, 'payment', id, [
+    journalLine('ACCOUNTS_PAYABLE', amountMinor, 0), journalLine('BANK', 0, amountMinor),
+  ], occurredAt);
+  purchase.payments.push({ id, invoiceId: invoice.id, amountMinor, status: 'RECORDED', journalId, occurredAt });
+  refreshInvoiceStatus(purchase, invoice);
+  return { targetId: id };
+}
+
+function reconcile(purchase, payload, actor, occurredAt) {
+  const payment = entryById(purchase.payments, payload.paymentId, 'Pagamento');
+  const reference = label(payload.reference, 'Referência do extrato');
+  requireThat(payment.status === 'RECORDED', 'O pagamento não está pendente de conciliação.', 409);
+  requireThat(!purchase.payments.some((entry) => entry.reconciliation?.reference === reference || entry.reversal?.reference === reference),
+    'A referência do extrato já foi utilizada.', 409);
+  if (payload.amountMinor !== undefined) {
+    requireThat(positive(payload.amountMinor, 'Valor do extrato') === payment.amountMinor, 'O extrato diverge do pagamento.', 409);
+  }
+  payment.status = 'RECONCILED';
+  payment.reconciliation = { reference, amountMinor: payment.amountMinor, actorId: actor.id, occurredAt };
+  return { targetId: payment.id };
+}
+
+function reverse(purchase, payload, actor, occurredAt) {
+  const reason = label(payload.reason, 'Justificativa', 400);
+  let record;
+  if (payload.type === 'receipt') {
+    record = entryById(purchase.receipts, payload.id, 'Recebimento');
+    requireThat(record.status === 'RECORDED', 'O recebimento já foi estornado.', 409);
+    const remaining = activeReceipts(purchase).filter(({ id }) => id !== record.id);
+    for (const { sku } of record.items) {
+      requireThat(quantityFor(remaining, sku) >= quantityFor(postedInvoices(purchase), sku),
+        'Há nota contabilizada que depende do recebimento.', 409);
+    }
+  } else if (payload.type === 'invoice') {
+    record = entryById(purchase.invoices, payload.id, 'Nota');
+    requireThat(record.status !== 'REVERSED' && activePayments(purchase, record.id).length === 0,
+      'Estorne os pagamentos vinculados antes de estornar a nota.', 409);
+  } else if (payload.type === 'payment') {
+    record = entryById(purchase.payments, payload.id, 'Pagamento');
+    requireThat(record.status !== 'REVERSED', 'O pagamento já foi estornado.', 409);
+    if (record.status === 'RECONCILED') {
+      requireThat(typeof payload.reference === 'string' && payload.reference.trim() !== record.reconciliation.reference,
+        'Informe a referência do contralançamento bancário.', 409);
+    }
+  } else {
+    requireThat(false, 'Tipo de documento para estorno inválido.');
+  }
+
+  const reference = payload.reference === undefined ? undefined : label(payload.reference, 'Referência do contralançamento');
+  if (reference) {
+    requireThat(!purchase.payments.some((payment) => payment.reconciliation?.reference === reference || payment.reversal?.reference === reference),
+      'A referência do extrato já foi utilizada.', 409);
+  }
+  record.reversal = { actorId: actor.id, reason, reference, occurredAt };
+  if (record.journalId) {
+    record.reversal.journalId = reverseJournal(purchase, record.journalId, occurredAt);
+  }
+  record.status = 'REVERSED';
+  if (payload.type === 'receipt') {
+    refreshPurchaseStatus(purchase);
+  }
+  if (payload.type === 'payment') {
+    refreshInvoiceStatus(purchase, entryById(purchase.invoices, record.invoiceId, 'Nota'));
+  }
+  return { targetId: record.id, targetType: payload.type, reason };
+}
+
+function transition(purchase, action, payload, actor, occurredAt) {
+  switch (action) {
+    case 'amend': {
+      const reason = label(payload.reason, 'Justificativa', 400);
+      requireThat(purchase.requesterId === actor.id, 'Somente o autor pode alterar o pedido.', 403);
+      requireThat(['DRAFT', 'SUBMITTED', 'REJECTED', 'APPROVED'].includes(purchase.status)
+        && purchase.receipts.length === 0 && purchase.invoices.length === 0,
+      'A alteração do pedido exige ausência de registros de recebimento e de documentos fiscais.', 409);
+      const previous = {
+        revision: purchase.revision ?? 1,
+        supplier: purchase.supplier,
+        items: purchase.items,
+        totalMinor: purchase.totalMinor,
+        status: purchase.status,
+        approverId: purchase.approverId,
+      };
+      purchase.supplier = payload.supplier === undefined ? purchase.supplier : label(payload.supplier, 'Fornecedor');
+      purchase.items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
+      purchase.totalMinor = sum(purchase.items.map((item) => item.totalMinor));
+      purchase.revision = previous.revision + 1;
+      purchase.status = 'DRAFT';
+      delete purchase.approverId;
+      return { reason, previous };
+    }
+    case 'submit':
+      requireThat(purchase.requesterId === actor.id, 'Somente o autor pode enviar o pedido.', 403);
+      requireThat(purchase.status === 'DRAFT', 'O pedido precisa estar em rascunho para envio.', 409);
+      purchase.status = 'SUBMITTED';
+      return {};
+    case 'approve':
+      requireThat(purchase.status === 'SUBMITTED', 'Pedido fora da fila de aprovação.', 409);
+      requireThat(purchase.requesterId !== actor.id, 'O solicitante não pode aprovar o próprio pedido.', 403);
+      if (actor.approvalLimitMinor !== undefined) {
+        requireThat(purchase.totalMinor <= money(actor.approvalLimitMinor), 'O valor excede a alçada do aprovador.', 403);
+      }
+      purchase.status = 'APPROVED';
+      purchase.approverId = actor.id;
+      return {};
+    case 'reject': {
+      requireThat(purchase.status === 'SUBMITTED', 'Pedido fora da fila de aprovação.', 409);
+      requireThat(purchase.requesterId !== actor.id, 'O solicitante não pode revisar o próprio pedido.', 403);
+      const reason = label(payload.reason, 'Justificativa', 400);
+      purchase.status = 'REJECTED';
+      return { reason };
+    }
+    case 'receive':
+      return receive(purchase, payload, occurredAt);
+    case 'invoice':
+      return invoicePurchase(purchase, payload, occurredAt);
+    case 'resolve':
+      return resolveInvoice(purchase, payload, actor, occurredAt);
+    case 'pay':
+      return pay(purchase, payload, occurredAt);
+    case 'reconcile':
+      return reconcile(purchase, payload, actor, occurredAt);
+    case 'reverse':
+      return reverse(purchase, payload, actor, occurredAt);
+    case 'cancel': {
+      const reason = label(payload.reason, 'Justificativa', 400);
+      requireThat(purchase.requesterId === actor.id, 'Somente o autor pode cancelar o pedido.', 403);
+      requireThat(!activeReceipts(purchase).length && !purchase.invoices.some(({ status }) => status !== 'REVERSED'),
+        'Estorne os documentos vinculados antes de cancelar.', 409);
+      purchase.status = 'CANCELLED';
+      return { reason };
+    }
+    default:
+      throw new Error('Ação interna desconhecida.');
+  }
+}
+
+export function applyPurchaseAction(purchase, action, payload, actor) {
+  requireThat(actionRoles.has(action), 'Ação desconhecida.');
+  requireThat(actor && actor.role === actionRoles.get(action), 'Perfil sem autorização para esta ação.', 403);
+  label(actor.id, 'Usuário');
+  requireThat(payload && typeof payload === 'object' && !Array.isArray(payload), 'Dados da ação inválidos.');
+  const occurredAt = new Date().toISOString();
+  if (action === 'create') {
+    requireThat(!purchase, 'Pedido já existente.', 409);
+    const created = createPurchase(payload, actor);
+    recordTimeline(created, action, actor, occurredAt);
+    return created;
+  }
+  requireThat(purchase && purchase.companyId === actor.companyId && purchase.branchId === actor.branchId, 'Pedido não encontrado.', 404);
+  requireThat(purchase.status !== 'CANCELLED', 'Pedido cancelado.', 409);
+  const next = structuredClone(purchase);
+  const details = transition(next, action, payload, actor, occurredAt);
+  recordTimeline(next, action, actor, occurredAt, details);
+  return next;
+}

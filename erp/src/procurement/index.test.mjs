@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { applyPurchaseAction } from './index.mjs';
+
+const branch = { companyId: 'company-1', branchId: 'branch-1' };
+const actor = (role, scope = branch) => ({ id: role, role, ...scope });
+const apply = (purchase, action, role, payload = {}) => applyPurchaseAction(purchase, action, payload, actor(role));
+const items = (quantity, unitPriceMinor) => [{ sku: 'BLOCO', quantity, unitPriceMinor }];
+const createPayload = { id: 'PO-1', supplier: 'Fornecedor', items: items(100, 1_000) };
+
+function submitted() {
+  return apply(apply(null, 'create', 'requester', createPayload), 'submit', 'requester');
+}
+
+function approved() {
+  return apply(submitted(), 'approve', 'approver');
+}
+
+function receipt(purchase, id, quantity) {
+  return apply(purchase, 'receive', 'warehouse', { receiptId: id, items: items(quantity) });
+}
+
+function invoice(purchase, quantity = 100, unitPriceMinor = 1_000) {
+  return apply(purchase, 'invoice', 'accounts', { invoiceId: 'NF-1', items: items(quantity, unitPriceMinor) });
+}
+
+function netAccounts(purchase) {
+  const amounts = {};
+  for (const entry of purchase.journal) {
+    let net = 0;
+    for (const line of entry.lines) {
+      const balance = line.debitMinor - line.creditMinor;
+      net += balance;
+      amounts[line.account] = (amounts[line.account] ?? 0) + balance;
+    }
+    assert.equal(net, 0, entry.id);
+  }
+  return amounts;
+}
+
+test('concilia recebimento parcial, divergência justificada, pagamentos e estornos', () => {
+  let purchase = receipt(approved(), 'REC-80', 80);
+  assert.equal(purchase.status, 'PARTIALLY_RECEIVED');
+  purchase = invoice(purchase, 100, 1_100);
+  assert.equal(purchase.invoices[0].status, 'BLOCKED');
+  assert.deepEqual(purchase.invoices[0].issues.map(({ code }) => code), ['QUANTITY', 'PRICE']);
+  assert.throws(() => apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' }),
+    { statusCode: 409 });
+  assert.throws(() => apply(purchase, 'pay', 'treasury', { invoiceId: 'NF-1', paymentId: 'P1' }), { statusCode: 409 });
+
+  purchase = receipt(purchase, 'REC-20', 20);
+  assert.equal(purchase.status, 'RECEIVED');
+  purchase = apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' });
+  assert.equal(purchase.invoices[0].status, 'OPEN');
+  assert.equal(purchase.invoices[0].resolution.acceptedIssues[0].code, 'PRICE');
+
+  purchase = apply(purchase, 'pay', 'treasury', { invoiceId: 'NF-1', paymentId: 'P1', amountMinor: 10_000 });
+  assert.equal(purchase.invoices[0].status, 'PARTIALLY_PAID');
+  purchase = apply(purchase, 'pay', 'treasury', { invoiceId: 'NF-1', paymentId: 'P2' });
+  assert.equal(purchase.invoices[0].status, 'PAID');
+  assert.throws(() => apply(purchase, 'reconcile', 'controller', { paymentId: 'P2', reference: 'BANCO-2', amountMinor: 1 }),
+    { statusCode: 409 });
+  purchase = apply(purchase, 'reconcile', 'controller', { paymentId: 'P2', reference: 'BANCO-2', amountMinor: 100_000 });
+  assert.equal(purchase.payments[1].status, 'RECONCILED');
+  assert.deepEqual(netAccounts(purchase), {
+    INVENTORY: 100_000, RECEIPT_CLEARING: 0, PURCHASE_PRICE_VARIANCE: 10_000, ACCOUNTS_PAYABLE: 0, BANK: -110_000,
+  });
+
+  const reversal = (type, id) => ({ type, id, reason: 'Estorno de aceite' });
+  assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('invoice', 'NF-1')), { statusCode: 409 });
+  assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-20')), { statusCode: 409 });
+  assert.throws(() => apply(purchase, 'reverse', 'controller', reversal('payment', 'P2')), { statusCode: 409 });
+  purchase = apply(purchase, 'reverse', 'controller', { ...reversal('payment', 'P2'), reference: 'BANCO-2-ESTORNO' });
+  purchase = apply(purchase, 'reverse', 'controller', reversal('payment', 'P1'));
+  purchase = apply(purchase, 'reverse', 'controller', reversal('invoice', 'NF-1'));
+  purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-20'));
+  purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-80'));
+  assert.equal(purchase.status, 'APPROVED');
+  assert.equal(purchase.items[0].receivedQuantity, 0);
+  assert.ok(Object.values(netAccounts(purchase)).every((balance) => balance === 0));
+  purchase = apply(purchase, 'cancel', 'requester', { reason: 'Compra cancelada' });
+  assert.equal(purchase.status, 'CANCELLED');
+});
+
+test('trava adulterações de escopo, alçada, repetição documental e quantidade', () => {
+  const purchase = submitted();
+  assert.throws(() => applyPurchaseAction(purchase, 'approve', {}, { ...actor('approver'), id: 'requester' }), { statusCode: 403 });
+  assert.throws(() => applyPurchaseAction(purchase, 'approve', {}, { ...actor('approver'), approvalLimitMinor: 99_999 }), { statusCode: 403 });
+  assert.throws(() => applyPurchaseAction(purchase, 'approve', {}, actor('approver', { ...branch, branchId: 'branch-2' })), { statusCode: 404 });
+  assert.throws(() => applyPurchaseAction(purchase, 'approve', {}, actor('approver', { ...branch, companyId: 'company-2' })), { statusCode: 404 });
+  assert.throws(() => apply(purchase, 'approve', 'warehouse'), { statusCode: 403 });
+  const received = receipt(approved(), 'REC-80', 80);
+  assert.throws(() => receipt(received, 'REC-21', 21), { statusCode: 409 });
+  assert.throws(() => receipt(received, 'REC-80', 20), { statusCode: 409 });
+  const posted = invoice(received, 80);
+  assert.throws(() => invoice(posted, 80), { statusCode: 409 });
+  assert.equal(received.invoices.length, 0);
+  assert.equal(posted.journal.length, 2);
+});
+
+test('separa saldos por SKU e reserva saldo físico apenas para notas contabilizadas', () => {
+  const payload = { ...createPayload, items: [{ sku: 'A', quantity: 5, unitPriceMinor: 200 }, { sku: 'B', quantity: 4, unitPriceMinor: 300 }] };
+  let purchase = apply(null, 'create', 'requester', payload);
+  purchase = apply(apply(purchase, 'submit', 'requester'), 'approve', 'approver');
+  purchase = apply(purchase, 'receive', 'warehouse', { receiptId: 'R1', items: [{ sku: 'A', quantity: 5 }, { sku: 'B', quantity: 2 }] });
+  purchase = apply(purchase, 'invoice', 'accounts', { invoiceId: 'N1', items: [{ sku: 'A', quantity: 1, unitPriceMinor: 200 }] });
+  purchase = apply(purchase, 'invoice', 'accounts', { invoiceId: 'N2', items: [{ sku: 'A', quantity: 5, unitPriceMinor: 200 }] });
+  assert.equal(purchase.invoices[1].issues[0].expected, 4);
+  assert.throws(() => apply(purchase, 'invoice', 'accounts', { invoiceId: 'N3', items: [{ sku: 'C', quantity: 1, unitPriceMinor: 100 }] }),
+    { statusCode: 409 });
+  purchase = apply(purchase, 'invoice', 'accounts', { invoiceId: 'N3', items: [{ sku: 'B', quantity: 2, unitPriceMinor: 300 }] });
+  assert.equal(purchase.invoices[2].status, 'OPEN');
+  assert.equal(netAccounts(purchase).RECEIPT_CLEARING, -800);
+});
+
+test('preserva as revisões e exige nova aprovação depois de uma alteração', () => {
+  let purchase = apply(submitted(), 'reject', 'approver', { reason: 'Rever quantidade' });
+  assert.equal(purchase.status, 'REJECTED');
+  assert.throws(() => apply(purchase, 'submit', 'requester'), { statusCode: 409 });
+  purchase = apply(purchase, 'amend', 'requester', { items: items(80, 1_000), reason: 'Quantia corrigida' });
+  assert.equal(purchase.totalMinor, 80_000);
+  assert.equal(purchase.revision, 2);
+  assert.equal(purchase.timeline.at(-1).previous.totalMinor, 100_000);
+  purchase = apply(apply(purchase, 'submit', 'requester'), 'approve', 'approver');
+  purchase = apply(purchase, 'amend', 'requester', { items: items(81, 1_000), reason: 'Pedido atualizado' });
+  assert.equal(purchase.status, 'DRAFT');
+  assert.equal(purchase.approverId, undefined);
+  assert.throws(() => receipt(purchase, 'R1', 80), { statusCode: 409 });
+});
