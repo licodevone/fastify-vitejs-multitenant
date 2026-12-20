@@ -6,6 +6,7 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
+const queueStatuses = new Set(['OPEN', 'PENDING', 'CHANGES_REQUESTED', 'APPROVED', 'ALL']);
 const projection = `SELECT item.id, item.risk_id AS "riskId", item.control_code AS "controlCode",
     to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
     CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
@@ -15,12 +16,17 @@ const projection = `SELECT item.id, item.risk_id AS "riskId", item.control_code 
   FROM erp_control_check item LEFT JOIN erp_control_check_review review ON review.check_id = item.id
   WHERE item.company_id = $1 AND item.branch_id = $2 AND item.risk_id = $3`;
 
-function scoped(actor, riskId, roles = readers) {
+function branchScope(actor, roles = readers) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
     fail(403, 'Perfil sem acesso à verificação de controles.', 'CONTROL_CHECK_ACCESS_DENIED');
   }
+  return [actor.companyId, actor.branchId];
+}
+
+function scoped(actor, riskId, roles = readers) {
+  const scope = branchScope(actor, roles);
   if (typeof riskId !== 'string' || !uuid.test(riskId)) fail(404, 'Risco não encontrado.', 'RISK_NOT_FOUND');
-  return [actor.companyId, actor.branchId, riskId];
+  return [...scope, riskId];
 }
 
 function periodDate(period) {
@@ -55,6 +61,34 @@ export async function listControlChecks(db, actor, riskId, { period } = {}) {
   const { rows } = await db.query(`${projection} AND ($4::date IS NULL OR item.period = $4)
     ORDER BY item.period DESC, item.created_at DESC, item.id DESC LIMIT $5`, [...keys, date, pageSize + 1]);
   return { checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listControlCheckQueue(db, actor, { period, status = 'OPEN' } = {}) {
+  const scope = branchScope(actor);
+  const date = period === undefined ? null : periodDate(period);
+  if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_STATUS');
+  const { rows } = await db.query(`WITH latest AS (
+      SELECT DISTINCT ON (item.risk_id, item.control_code, item.period) item.*
+      FROM erp_control_check item
+      WHERE item.company_id = $1 AND item.branch_id = $2 AND ($3::date IS NULL OR item.period = $3)
+      ORDER BY item.risk_id, item.control_code, item.period, item.revision DESC
+    ), queue AS (
+      SELECT item.id, item.risk_id AS "riskId", risk.title AS "riskTitle", risk.status AS "riskStatus",
+        risk.owner_id AS "ownerId", risk.reviewer_id AS "reviewerId", item.control_code AS "controlCode",
+        to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
+        CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
+        item.method, item.evidence_reference AS "evidenceReference", item.created_by AS "createdBy", item.created_at AS "createdAt",
+        CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END AS status,
+        review.note AS "reviewNote"
+      FROM latest item
+      JOIN erp_risk_register risk ON risk.company_id = item.company_id AND risk.branch_id = item.branch_id AND risk.id = item.risk_id
+      LEFT JOIN erp_control_check_review review ON review.check_id = item.id
+    )
+    SELECT * FROM queue
+    WHERE $4 = 'ALL' OR status = $4 OR ($4 = 'OPEN' AND status IN ('PENDING', 'CHANGES_REQUESTED'))
+    ORDER BY period DESC, CASE status WHEN 'PENDING' THEN 1 WHEN 'CHANGES_REQUESTED' THEN 2 ELSE 3 END,
+      "createdAt" ASC, id LIMIT $5`, [...scope, date, status, pageSize + 1]);
+  return { period: period ?? null, status, checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
 export async function createControlCheck(client, actor, riskId, input = {}) {

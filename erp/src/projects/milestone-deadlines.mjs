@@ -3,14 +3,15 @@ import { fail } from '../platform/errors.mjs';
 const pageSize = 100;
 const roles = new Set(['project_manager', 'controller']);
 const deadlineStatuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING']);
+const acceptanceStatuses = new Set(['ALL', 'OPEN', 'PENDING', 'APPROVED']);
 
-export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL' } = {}) {
+export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL' } = {}) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso aos prazos do portfólio.', 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED');
   }
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
-  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status)) {
-    fail(400, 'Escolha uma situação de prazo e uma janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)) {
+    fail(400, 'Escolha filtros válidos de prazo, aceite e janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
   }
   const { rows: [result] } = await db.query(`WITH zone AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -22,19 +23,23 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       SELECT time_zone, (statement_timestamp() AT TIME ZONE time_zone)::date AS as_of FROM zone
     ), candidates AS (
       SELECT mark.id, mark.name, mark.project_id AS "projectId", project.name AS "projectName", mark.due_date,
+             coalesce(request.status, 'OPEN') AS "acceptanceStatus", request.id AS "acceptanceId",
+             request.reviewed_at AS "acceptedAt",
              mark.due_date - clock.as_of AS "daysUntilDue",
              CASE WHEN mark.due_date < clock.as_of THEN 'OVERDUE' WHEN mark.due_date = clock.as_of THEN 'DUE_TODAY'
                ELSE 'UPCOMING' END AS "deadlineStatus"
       FROM erp_project_milestone mark JOIN erp_project project ON project.company_id = mark.company_id
         AND project.branch_id = mark.branch_id AND project.id = mark.project_id
+      LEFT JOIN erp_project_milestone_acceptance request ON request.milestone_id = mark.id AND request.status <> 'REJECTED'
       CROSS JOIN local_clock clock
       WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
     ), page AS (
-      SELECT * FROM candidates WHERE $4 = 'ALL' OR "deadlineStatus" = $4
+      SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
       ORDER BY due_date, id LIMIT $5
     ), details AS (
       SELECT page.id, page.name, page."projectId", page."projectName", to_char(page.due_date, 'YYYY-MM-DD') AS "dueOn",
-             page."daysUntilDue", page."deadlineStatus", evidence.counts AS "measurementCounts",
+             page."daysUntilDue", page."deadlineStatus", page."acceptanceStatus", page."acceptanceId", page."acceptedAt",
+             evidence.counts AS "measurementCounts",
              evidence.latest AS "latestEvidence", evidence.approved AS "latestApprovedEvidence"
       FROM page CROSS JOIN LATERAL (
         WITH measurements AS MATERIALIZED (
@@ -58,8 +63,8 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
     SELECT time_zone AS "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
       to_char(as_of + $3::integer, 'YYYY-MM-DD') AS through,
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
-    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1]);
+    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
   const { milestones, ...window } = result;
-  return { ...window, days: horizon, status, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };
+  return { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };
 }

@@ -41,7 +41,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
-    'project-milestone-deadlines.js', 'sales-returns-review.js']) {
+    'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -674,6 +674,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const portfolioDeadline = (await get(projectDeadlinesPath, controller)).milestones.find(row => row.id === milestone.json().milestone.id);
   assert.equal(portfolioDeadline.dueOn, '2026-12-29');
   assert.equal(String(portfolioDeadline.measurementCounts.approved), '1');
+  assert.equal(portfolioDeadline.acceptanceStatus, 'OPEN');
+  const milestoneAcceptancePath = `${projectUrl}/milestones/${milestone.json().milestone.id}/acceptances`;
+  await get(milestoneAcceptancePath, projectMember, 403);
+  const availableAcceptance = await get(milestoneAcceptancePath, projectManager);
+  assert.ok(availableAcceptance.eligibleMeasurements.some(row => row.id === billingMeasurementId));
+  const requestedAcceptance = await post(projectManager, milestoneAcceptancePath, { measurementId: billingMeasurementId,
+    evidenceReference: 'ACEITE-FORMAL-01', reason: 'Solicitar aceite formal da entrega documentada' });
+  assert.equal(requestedAcceptance.statusCode, 201, requestedAcceptance.payload);
+  const acceptanceId = requestedAcceptance.json().acceptance.id;
+  const approvalPath = `${milestoneAcceptancePath}/${acceptanceId}/review`;
+  const approveMilestone = { decision: 'approve', reason: 'Entrega e evidência verificadas pelo revisor' };
+  assert.equal((await post(projectManager, approvalPath, approveMilestone)).statusCode, 403);
+  const approvedAcceptance = await post(controller, approvalPath, approveMilestone);
+  assert.equal(approvedAcceptance.statusCode, 200, approvedAcceptance.payload);
+  assert.equal((await get(milestoneAcceptancePath, projectManager)).status, 'APPROVED');
+  const acceptedPortfolio = await get(`${projectDeadlinesPath}&acceptance=APPROVED`, controller);
+  assert.ok(acceptedPortfolio.milestones.some(row => row.id === milestone.json().milestone.id && row.acceptanceStatus === 'APPROVED'));
   assert.ok((await get(projectBillingPath, projectManager)).eligibleMeasurements.some(row => row.id === billingMeasurementId));
   const preparedBilling = await post(projectManager, projectBillingPath, {
     measurementId: billingMeasurementId, reference: 'COBRANCA-PILOTO-01', reason: 'Preparação a partir da medição aprovada',
@@ -816,12 +833,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     method: 'Conferência de coletas da amostra', evidenceReference: 'AMOSTRA-COLETA-12',
   });
   assert.equal(checkDraft.statusCode, 201, checkDraft.payload);
+  const controlQueuePath = '/api/governance/control-check-queue?period=2026-12';
+  await get(controlQueuePath, requester, 403);
+  assert.ok((await get(controlQueuePath, riskReviewer)).checks.some(row => row.id === checkDraft.json().check.id && row.status === 'PENDING'));
   const checkReview = await post(riskReviewer, `${controlChecksPath}/${checkDraft.json().check.id}/review`, {
     decision: 'approve', note: 'Conferidos os resultados e a exceção registrada',
   });
   assert.equal(checkReview.statusCode, 200, checkReview.payload);
   assert.equal(checkReview.json().check.outcome, 'INEFFECTIVE');
   assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
+  assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
+  assert.ok((await get(`${controlQueuePath}&status=APPROVED`, controller)).checks.some(row => row.id === checkDraft.json().check.id));
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
   assert.equal(closedRisk.json().risk.status, 'CLOSED');
 

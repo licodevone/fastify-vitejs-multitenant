@@ -33,4 +33,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 `GET /api/projects/milestone-deadlines` consulta os marcos da filial para planejamento e controladoria. O horizonte vai de 1 a 180 dias, com padrão de 30, e o filtro `status` seleciona `ALL`, `OVERDUE`, `DUE_TODAY` ou `UPCOMING`. A referência é a data local da filial. A consulta prioriza os prazos mais antigos e sinaliza o limite de 100 marcos.
 
-Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. As aprovações registram o aceite de medições individuais. A classificação do prazo se baseia na data pactuada e segue independente das medições.
+Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. O filtro `acceptance` permite selecionar `ALL`, `OPEN`, `PENDING` ou `APPROVED`. A classificação do prazo se baseia na data pactuada. O estado do aceite formal vem da solicitação ativa.
+
+## Aceite formal de marcos
+
+`GET /api/projects/:id/milestones/:milestoneId/acceptances` apresenta o estado atual, o histórico das solicitações e as medições aprovadas do marco. O gerente solicita o aceite pelo `POST` na mesma rota, com evidência e justificativa. Se informar uma medição, ela precisa estar aprovada e pertencer ao marco. A controladoria revisa em `POST .../:acceptanceId/review` com aprovação ou rejeição justificada por outra identidade. Uma rejeição permite nova solicitação e preserva a anterior. Um marco legado sem solicitação aparece como aberto. Medições e preparações de cobrança continuam com suas próprias decisões.

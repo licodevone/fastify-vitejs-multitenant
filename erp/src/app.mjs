@@ -35,6 +35,7 @@ import { createProjectContract, createProjectMeasurement, listProjectContracts, 
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
+import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
@@ -67,6 +68,8 @@ const assets = {
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],
   '/project-milestone-deadlines.js': ['project-milestone-deadlines.js', 'text/javascript; charset=utf-8'],
+  '/milestone-acceptance.js': ['milestone-acceptance.js', 'text/javascript; charset=utf-8'],
+  '/control-check-queue.js': ['control-check-queue.js', 'text/javascript; charset=utf-8'],
   '/sales-returns-review.js': ['sales-returns-review.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -381,6 +384,28 @@ export function buildApp({ pool, logger = false }) {
       return reply.code(201).send({ [field]: item });
     });
   }
+  const acceptancePath = '/api/projects/:id/milestones/:milestoneId/acceptances';
+  app.get(acceptancePath, async request => {
+    const actor = requireActor(request);
+    const { id, milestoneId } = request.params;
+    return transaction(pool, client => listMilestoneAcceptances(client, actor, id, milestoneId), { consistentSnapshot: true });
+  });
+  app.post(acceptancePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, milestoneId } = request.params;
+    const payload = bodyObject(request);
+    const acceptance = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-milestone-acceptance', action: 'request', id, milestoneId, payload },
+      client => requestMilestoneAcceptance(client, actor, id, milestoneId, payload));
+    return reply.code(201).send({ acceptance });
+  });
+  app.post(`${acceptancePath}/:acceptanceId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, milestoneId, acceptanceId } = request.params;
+    const payload = bodyObject(request);
+    const acceptance = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-milestone-acceptance', action: 'review', id, milestoneId, acceptanceId, payload },
+      client => reviewMilestoneAcceptance(client, actor, id, milestoneId, acceptanceId, payload));
+    return { acceptance };
+  });
   app.post('/api/projects/:id/time/:timeId/actions/:action', async request => {
     const actor = requireActor(request);
     const { id, timeId, action } = request.params;

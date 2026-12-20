@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
-import { createControlCheck, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
+import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const owner = { id: 'owner', companyId: 'a', branchId: 'sp', role: 'risk_owner' };
@@ -103,6 +103,12 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.equal(check.revision, 1);
     assert.equal(check.controlCode, 'PRAZO-01');
     assert.equal(check.outcome, 'INEFFECTIVE');
+    const awaiting = await listControlCheckQueue(db, reviewer);
+    assert.deepEqual(awaiting.checks.map(row => [row.id, row.reviewerId, row.status]), [[check.id, reviewer.id, 'PENDING']]);
+    await assert.rejects(listControlCheckQueue(null, reviewer, { status: 'MISSING' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_STATUS' });
+    await assert.rejects(listControlCheckQueue(null, { ...reviewer, role: 'warehouse' }), { code: 'CONTROL_CHECK_ACCESS_DENIED' });
+    assert.deepEqual((await listControlCheckQueue(db, outsider)).checks, []);
+    assert.deepEqual((await listControlCheckQueue(db, { ...reviewer, companyId: 'b' })).checks, []);
     await assert.rejects(review({ ...reviewer, id: 'other' }, check.id, 'approve'), { code: 'CONTROL_CHECK_ASSIGNMENT_REQUIRED' });
     await assert.rejects(review({ ...owner, role: 'risk_reviewer' }, check.id, 'approve'), { code: 'CONTROL_CHECK_ASSIGNMENT_REQUIRED' });
     await assert.rejects(listControlChecks(db, outsider, risk.id), { code: 'RISK_NOT_FOUND' });
@@ -110,11 +116,16 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const decisions = await Promise.allSettled([review(reviewer, check.id, 'changes_requested'), review(reviewer, check.id, 'changes_requested')]);
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'CONTROL_CHECK_ALREADY_REVIEWED');
+    assert.deepEqual((await listControlCheckQueue(db, owner, { status: 'CHANGES_REQUESTED' })).checks.map(row => row.id), [check.id]);
     const revised = await record(owner, { ...checkInput, passedCount: 4, evidenceReference: 'EVID-002' });
     assert.equal(revised.revision, 2);
     assert.equal((await review(reviewer, revised.id, 'approve')).status, 'APPROVED');
     const otherMonth = await record(owner, { ...checkInput, period: '2026-12' });
     assert.equal(otherMonth.revision, 1);
+    assert.deepEqual((await listControlCheckQueue(db, reviewer, { period: '2026-11' })).checks, []);
+    assert.deepEqual((await listControlCheckQueue(db, reviewer, { status: 'ALL' })).checks.map(row => [row.id, row.status]),
+      [[otherMonth.id, 'PENDING'], [revised.id, 'APPROVED']]);
+    assert.deepEqual((await listControlCheckQueue(db, reviewer, { period: '2027-01', status: 'ALL' })).checks, []);
     const { checks, truncated } = await listControlChecks(db, { ...owner, role: 'controller' }, risk.id, { period: '2026-11' });
     assert.equal(truncated, false);
     assert.deepEqual(checks.map(row => [row.revision, row.outcome, row.status, row.evidenceReference]), [

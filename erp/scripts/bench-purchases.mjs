@@ -20,6 +20,10 @@ function integer(value, option, maximum) {
 
 const requests = integer(process.argv[2] ?? '100', 'Quantidade por fase', 1000);
 const concurrency = integer(process.argv[3] ?? '8', 'Concorrência', 32);
+const scenario = process.argv[4] ?? 'reference';
+if (!['reference', 'mixed'].includes(scenario) || (scenario === 'mixed' && (requests < 12 || requests % 4))) {
+  throw new Error('Use reference ou mixed. No modo mixed, informe pelo menos 12 operações em múltiplos de quatro.');
+}
 const poolSize = 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
 const setup = new pg.Pool({ connectionString: url.href, max: 1 });
@@ -58,48 +62,118 @@ function metrics({ results, elapsedMs }) {
   };
 }
 
+const createPayload = { supplier: 'Fornecedor sintético', items: [{ sku: 'FILTRO-001', quantity: 10, unitPriceMinor: 2500 }] };
+
+async function requesterCookie(personaId) {
+  const session = await app.inject({ method: 'POST', url: '/api/session', payload: { personaId } });
+  if (session.statusCode !== 200) throw new Error(`Sessão do piloto indisponível (HTTP ${session.statusCode}).`);
+  return session.headers['set-cookie'].split(';')[0];
+}
+
+async function createPurchase(cookie, key) {
+  const response = await app.inject({
+    method: 'POST', url: '/api/purchases', headers: { cookie, 'idempotency-key': key }, payload: createPayload,
+  });
+  return response.statusCode === 201 ? { id: response.json().purchase.id } : { error: `HTTP ${response.statusCode}` };
+}
+
+async function readPurchase(cookie, id, expectedStatus) {
+  const response = await app.inject({ method: 'GET', url: `/api/purchases/${id}`, headers: { cookie } });
+  if (response.statusCode !== expectedStatus) return { error: `HTTP ${response.statusCode}` };
+  if (expectedStatus === 200 && response.json().purchase.id !== id) return { error: 'identificador inesperado' };
+  return {};
+}
+
+async function mixedScenario(environment) {
+  const branches = await Promise.all([
+    ['horizonte', 'horizonte-sp'], ['horizonte', 'horizonte-mg'], ['vertice', 'vertice-pr'],
+  ].map(async ([companyId, branchId]) => {
+    const cookie = await requesterCookie(`${branchId}-requester`);
+    const seed = await createPurchase(cookie, 'benchmark-seed');
+    if (!seed.id) throw new Error(`Massa inicial indisponível para ${branchId} (${seed.error}).`);
+    return { companyId, branchId, cookie, seedId: seed.id, expectedPurchases: 1 };
+  }));
+  const groupSize = 4;
+  const groups = requests / groupSize;
+  const operations = ['create', 'create', 'read', 'crossScope'];
+  const benchmark = await phase(requests, async index => {
+    const group = Math.floor(index / groupSize);
+    const branchIndex = group % branches.length;
+    const branch = branches[branchIndex];
+    const operation = operations[index % groupSize];
+    if (operation === 'create') return createPurchase(branch.cookie, `benchmark-mixed-${Math.floor(group / branches.length)}`);
+    if (operation === 'read') return readPurchase(branch.cookie, branch.seedId, 200);
+    const peerOffset = 1 + Math.floor(group / branches.length) % (branches.length - 1);
+    return readPurchase(branch.cookie, branches[(branchIndex + peerOffset) % branches.length].seedId, 404);
+  });
+
+  const createdIds = new Set(branches.map(branch => branch.seedId));
+  let checkedPairs = 0;
+  let invalidPairs = 0;
+  for (let group = 0; group < groups; group++) {
+    branches[group % branches.length].expectedPurchases++;
+    const [first, repeated] = benchmark.results.slice(group * groupSize, group * groupSize + 2);
+    if (!first.id || first.id !== repeated.id || createdIds.has(first.id)) invalidPairs++;
+    else {
+      checkedPairs++;
+      createdIds.add(first.id);
+    }
+  }
+
+  const { rows } = await pool.query(`SELECT purchase.company_id AS "companyId", purchase.branch_id AS "branchId",
+      count(*)::int AS purchases, sum(audit.entries)::int AS "auditCreateActions",
+      count(*) FILTER (WHERE audit.entries <> 1)::int AS "ordersWithIncorrectAudit"
+    FROM erp_purchase purchase CROSS JOIN LATERAL (
+      SELECT count(*) AS entries FROM erp_purchase_action WHERE purchase_id = purchase.id AND action = 'create'
+    ) audit GROUP BY purchase.company_id, purchase.branch_id`);
+  const branchResults = branches.map(({ companyId, branchId, expectedPurchases }) => ({
+    expectedPurchases,
+    ...rows.find(row => row.companyId === companyId && row.branchId === branchId),
+    companyId, branchId,
+  }));
+  const byOperation = Object.fromEntries([...new Set(operations)].map(operation => [operation, metrics({
+    results: benchmark.results.filter((_, index) => operations[index % groupSize] === operation),
+    elapsedMs: benchmark.elapsedMs,
+  })]));
+  const result = {
+    scenario, environment, mixed: metrics(benchmark), byOperation, seededPurchases: branches.length,
+    idempotency: { checkedPairs, invalidPairs }, branches: branchResults,
+  };
+  console.log(JSON.stringify(result, null, 2));
+  if (result.mixed.errors || invalidPairs || rows.length !== branches.length || branchResults.some(branch =>
+    branch.purchases !== branch.expectedPurchases || branch.auditCreateActions !== branch.expectedPurchases
+    || branch.ordersWithIncorrectAudit !== 0)) process.exitCode = 1;
+}
+
+async function referenceScenario(environment) {
+  const cookie = await requesterCookie('horizonte-sp-requester');
+  const creation = await phase(requests, index => createPurchase(cookie, `benchmark-${index}`));
+  const ids = creation.results.flatMap(result => result.id ? [result.id] : []);
+  const reading = ids.length ? await phase(requests, index => readPurchase(cookie, ids[index % ids.length], 200)) : null;
+  const { rows: [{ purchases, audit }] } = await pool.query(
+    `SELECT (SELECT count(*) FROM erp_purchase)::int AS purchases,
+            (SELECT count(*) FROM erp_purchase_action WHERE action = 'create')::int AS audit`,
+  );
+  const result = {
+    environment, create: metrics(creation), read: reading ? metrics(reading) : null,
+    persistedPurchases: purchases, auditCreateActions: audit,
+  };
+  console.log(JSON.stringify(result, null, 2));
+  if (result.create.errors || !result.read || result.read.errors || purchases !== requests || audit !== requests) {
+    process.exitCode = 1;
+  }
+}
+
 try {
   await setup.query(`CREATE SCHEMA ${schema}`);
   createdSchema = true;
   await migrate(pool);
   const { rows: [{ server_version: postgres }] } = await pool.query('SHOW server_version');
   app = buildApp({ pool });
-  const session = await app.inject({ method: 'POST', url: '/api/session', payload: { personaId: 'horizonte-sp-requester' } });
-  if (session.statusCode !== 200) throw new Error(`Sessão do piloto indisponível (HTTP ${session.statusCode}).`);
-  const cookie = session.headers['set-cookie'].split(';')[0];
-
-  const creation = await phase(requests, async index => {
-    const response = await app.inject({
-      method: 'POST', url: '/api/purchases',
-      headers: { cookie, 'idempotency-key': `benchmark-${index}` },
-      payload: { supplier: 'Fornecedor sintético', items: [{ sku: 'FILTRO-001', quantity: 10, unitPriceMinor: 2500 }] },
-    });
-    return response.statusCode === 201 ? { id: response.json().purchase.id } : { error: `HTTP ${response.statusCode}` };
-  });
-  const ids = creation.results.flatMap(result => result.id ? [result.id] : []);
-  const reading = ids.length ? await phase(requests, async index => {
-    const id = ids[index % ids.length];
-    const response = await app.inject({ method: 'GET', url: `/api/purchases/${id}`, headers: { cookie } });
-    return response.statusCode !== 200 ? { error: `HTTP ${response.statusCode}` }
-      : response.json().purchase.id !== id ? { error: 'identificador inesperado' } : {};
-  }) : null;
-
-  const { rows: [{ purchases, audit }] } = await pool.query(
-    `SELECT (SELECT count(*) FROM erp_purchase)::int AS purchases,
-            (SELECT count(*) FROM erp_purchase_action WHERE action = 'create')::int AS audit`,
-  );
-  const result = {
-    environment: { platform: platform(), arch: arch(), logicalCpus: cpus().length, cpu: cpus()[0]?.model,
-      node: process.versions.node, postgres, concurrency, poolSize },
-    create: metrics(creation),
-    read: reading ? metrics(reading) : null,
-    persistedPurchases: purchases,
-    auditCreateActions: audit,
-  };
-  console.log(JSON.stringify(result, null, 2));
-  if (result.create.errors || !result.read || result.read.errors || purchases !== requests || audit !== requests) {
-    process.exitCode = 1;
-  }
+  const environment = { platform: platform(), arch: arch(), logicalCpus: cpus().length, cpu: cpus()[0]?.model,
+    node: process.versions.node, postgres, concurrency, poolSize };
+  if (scenario === 'mixed') await mixedScenario(environment);
+  else await referenceScenario(environment);
 } finally {
   try {
     if (app) await app.close();

@@ -10,6 +10,8 @@ import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderTransferredLotTrace } from './transferred-lot-trace.js';
 import { renderProjectMilestoneDeadlines } from './project-milestone-deadlines.js';
+import { renderMilestoneAcceptance } from './milestone-acceptance.js';
+import { renderControlCheckQueue } from './control-check-queue.js';
 import { renderSalesReturnsReview } from './sales-returns-review.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
@@ -452,7 +454,9 @@ function renderAlternate() {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
     if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
-    return renderGovernance(container, { ...options, data: state.governance });
+    renderGovernance(container, { ...options, data: state.governance });
+    container.append(renderControlCheckQueue(options));
+    return;
   }
   if (["orcamentos", "patrimonio", "grupo"].includes(state.view)) {
     const options = { actor: state.actor, data: state.financialView, api, element, field, button, makeTable,
@@ -1016,7 +1020,17 @@ function renderProjects(container) {
       ])));
     section.append(heading, element("p", `Prazo ${project.dueDate} · Orçamento ${accountingMoney(project.budgetMinor, project.currency)} · ${project.approvedMinutes} min aprovados`));
     if (project.description) section.append(element("p", project.description));
-    if (project.milestones.length) section.append(makeTable(["Marco", "Prazo"], project.milestones.map(item => [item.name, item.dueDate])));
+    if (project.milestones.length) {
+      const canReview = manager || state.actor.role === "controller";
+      const columns = canReview ? ["Marco", "Prazo", "Aceite"] : ["Marco", "Prazo"];
+      section.append(makeTable(columns, project.milestones.map(item => {
+        const row = [item.name, item.dueDate];
+        if (canReview) row.push(renderMilestoneAcceptance(project, item, {
+          actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+        }));
+        return row;
+      })));
+    }
     const labels = { SUBMITTED: "Em análise", PENDING: "Em análise", APPROVED: "Aprovado", REJECTED: "Rejeitado" };
     const rows = project.timeEntries.map(entry => {
       const actions = element("div", undefined, "filter");

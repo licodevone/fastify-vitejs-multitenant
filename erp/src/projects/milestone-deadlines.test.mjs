@@ -7,6 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 import { listProjectMilestoneDeadlines } from './milestone-deadlines.mjs';
+import { requestMilestoneAcceptance, reviewMilestoneAcceptance } from './milestone-acceptance.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
@@ -31,7 +32,7 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    './014-projects.sql', './104-project-contracts.sql']) {
+    './014-projects.sql', './104-project-contracts.sql', './106-project-billing.sql', './114-project-milestone-acceptance.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
@@ -76,10 +77,20 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(first.latestApprovedEvidence.id, approved.id);
   assert.equal(first.latestApprovedEvidence.evidenceReference, 'DOC-MED-01');
   assert.equal(first.latestApprovedEvidence.reviewReason, 'Evidência conferida');
+  assert.equal(first.acceptanceStatus, 'OPEN');
   assert.equal(queue.milestones[1].latestEvidence, null);
   assert.equal(queue.truncated, false);
   assert.deepEqual((await listProjectMilestoneDeadlines(db, manager, { status: 'UPCOMING', days: 1 })).milestones.map(row => row.id), [next.id]);
   const external = await listProjectMilestoneDeadlines(db, other);
   assert.equal(external.timeZone, 'Europe/Lisbon');
   assert.deepEqual(external.milestones.map(row => row.id), [foreignMark.id]);
+  const acceptance = await transaction(db, client => requestMilestoneAcceptance(client, manager, project.id, past.id,
+    { measurementId: approved.id, evidenceReference: 'TERMO-01', reason: 'Solicitar aceite formal' }));
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'PENDING' })).milestones.map(row => row.id), [past.id]);
+  await transaction(db, client => reviewMilestoneAcceptance(client, reviewer, project.id, past.id, acceptance.id,
+    { decision: 'approve', reason: 'Termo conferido' }));
+  const accepted = (await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'APPROVED' })).milestones;
+  assert.deepEqual(accepted.map(row => [row.id, row.deadlineStatus, row.acceptanceStatus, row.acceptanceId]),
+    [[past.id, 'OVERDUE', 'APPROVED', acceptance.id]]);
+  assert.ok(accepted[0].acceptedAt);
 });

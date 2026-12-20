@@ -4,9 +4,11 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   const submit = element('button', 'Consultar marcos', 'secondary');
   submit.type = 'submit';
   const statuses = { OVERDUE: 'Prazo vencido', DUE_TODAY: 'Prazo de hoje', UPCOMING: 'Prazo futuro' };
+  const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
   const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   filters.append(field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
-    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }), submit);
+    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
+    field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -34,11 +36,12 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
         if (row.latestApprovedEvidence && row.latestApprovedEvidence.id !== row.latestEvidence?.id) {
           evidence.append(evidenceDetail('Última aprovação', row.latestApprovedEvidence));
         }
-        return [row.projectName, row.name, row.dueOn, statuses[row.deadlineStatus], pending, approved, rejected,
+        const acceptance = [acceptanceStatuses[row.acceptanceStatus], row.acceptedAt ? activityDate(row.acceptedAt) : null].filter(Boolean).join(' · ');
+        return [row.projectName, row.name, row.dueOn, statuses[row.deadlineStatus], acceptance, pending, approved, rejected,
           evidence.childElementCount ? evidence : 'Sem medições'];
       });
       result.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`),
-        rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
+        rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
           : element('p', 'Nenhum marco no recorte.'));
       if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use o filtro de prazo para refinar a consulta.`));
       loaded = true;
@@ -49,6 +52,6 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   filters.addEventListener('submit', event => { event.preventDefault(); void load(); });
   section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
   section.append(element('summary', 'Prazos dos marcos do portfólio'),
-    element('p', 'O prazo é calculado pela data local da filial. As aprovações se aplicam às medições registradas.'), filters, result);
+    element('p', 'O prazo segue a data local da filial. O aceite formal e as decisões sobre as medições aparecem em colunas próprias.'), filters, result);
   return section;
 }

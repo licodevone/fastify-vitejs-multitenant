@@ -64,3 +64,22 @@ Em 20 de dezembro de 2026, o mesmo ambiente executou `node scripts/bench-purchas
 | Consultar detalhe | 600 | 24 | 14,55 ms | 21,64 ms | 30,80 ms | 1.565,55 | 0 |
 
 Os dois recortes confirmaram uma compra persistida e uma ação auditada para cada criação solicitada. As medições representam amostras locais do fluxo de compras em processo, com dados sintéticos de um usuário e uma filial.
+
+### Ensaio misto com três filiais
+
+```powershell
+node scripts/bench-purchases.mjs 600 24 mixed
+```
+
+O terceiro argumento ativa uma fase com criações concorrentes, consultas de pedidos da própria filial e tentativas de consulta entre filiais e empresas. Cada grupo de quatro requisições envia duas criações com a mesma chave, consulta um pedido da própria filial e tenta consultar um pedido de outra filial. Os grupos são distribuídos por três solicitantes de duas empresas. As filiais reutilizam as mesmas chaves dentro dos seus escopos. Para execuções alternativas, informe pelo menos 12 requisições em múltiplos de quatro.
+
+Resultado de 20 de dezembro de 2026 no mesmo ambiente local, com concorrência 24 e pool de oito conexões. As taxas por operação usam a duração da fase mista inteira.
+
+| Operação | Requisições | p50 | p95 | p99 | Requisições por segundo | Erros |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fase mista | 600 | 29,63 ms | 45,10 ms | 71,59 ms | 786,58 | 0 |
+| Criar ou repetir compra | 300 | 36,43 ms | 50,51 ms | 74,17 ms | 393,29 | 0 |
+| Consultar pedido da própria filial | 150 | 20,54 ms | 25,42 ms | 52,50 ms | 196,65 | 0 |
+| Verificar bloqueio de consulta entre escopos | 150 | 21,12 ms | 26,76 ms | 52,35 ms | 196,65 | 0 |
+
+Os 150 pares de criação devolveram um único identificador por chave e escopo. As 150 sondas entre escopos receberam o HTTP 404 esperado. Cada filial terminou com 51 compras e 51 ações de criação auditadas, contando o pedido de preparação de cada filial. A amostra local mede o fluxo em processo em um esquema recém-migrado. Capacidade corporativa ainda exige duração e volumes representativos, tráfego de rede e fluxos concorrentes além de compras.
