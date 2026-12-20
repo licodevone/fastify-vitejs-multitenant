@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
+import { buildEcdPreflight, summarizeLedgerMovements } from './index.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const actor = { id: 'controlador', role: 'controller', companyId: 'a', branchId: 'sp' };
+const period = '2026-04';
+
+test('totaliza débitos e créditos por moeda com aritmética inteira', () => {
+  assert.deepEqual(summarizeLedgerMovements([
+    { currency: 'USD', debitMinor: '1', creditMinor: '2' },
+    { currency: 'BRL', debitMinor: '9007199254740991', creditMinor: '0' },
+    { currency: 'BRL', debitMinor: '10', creditMinor: '9007199254741001' },
+  ]), [
+    { currency: 'BRL', debitMinor: '9007199254741001', creditMinor: '9007199254741001', netMinor: '0', balanced: true },
+    { currency: 'USD', debitMinor: '1', creditMinor: '2', netMinor: '-1', balanced: false },
+  ]);
+});
+
+test('bloqueia acesso e mês inválido antes de consultar a base', async () => {
+  await assert.rejects(buildEcdPreflight(null, { ...actor, role: 'requester' }, { period }), { code: 'ECD_PREFLIGHT_ACCESS_DENIED' });
+  await assert.rejects(buildEcdPreflight(null, actor, { period: '2026-00' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+});
+
+test('conferência determinística do razão por filial detecta divergências e mantém saldos iniciais desconhecidos', { skip: !testUrl }, async t => {
+  const schema = `erp_ecd_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await transaction(db, async client => {
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql']) {
+      await client.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    }
+    await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
+    await client.query("INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'), ('a','mg','Minas Gerais','BR-MG'), ('b','sp','Filial externa','BR-SP')");
+    await client.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  });
+
+  async function record(scope, currency, amount, occurredAt = '2026-05-01T01:00:00.000Z') {
+    const documentId = randomUUID();
+    const entry = { id: 'J-1', currency, occurredAt, sourceType: 'receipt', sourceId: 'A1',
+      lines: [{ account: 'INVENTORY', debitMinor: amount, creditMinor: 0 },
+        { account: 'RECEIPT_CLEARING', debitMinor: 0, creditMinor: amount }] };
+    await transaction(db, async client => {
+      await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+        [documentId, scope.companyId, scope.branchId, { journal: [entry] }]);
+      await postJournalDelta(client, scope, { module: 'purchase', documentId, entries: [entry] });
+    });
+    return documentId;
+  }
+  const id = await record(actor, 'BRL', Number.MAX_SAFE_INTEGER);
+  await record(actor, 'BRL', 2);
+  await record(actor, 'USD', 17);
+  await record(actor, 'BRL', 40, '2026-05-01T12:00:00.000Z');
+  await record({ ...actor, branchId: 'mg' }, 'BRL', 30);
+  await record({ ...actor, companyId: 'b' }, 'BRL', 80);
+  const open = await buildEcdPreflight(db, actor, { period });
+  assert.equal(open.periodStatus, 'OPEN');
+  assert.equal(open.status, 'BLOCKED');
+  assert.equal(open.readyForSubmission, false);
+  assert.equal(open.reconciliation.balanced, true);
+  assert.equal(open.entries.length, 3);
+  assert.equal(open.currencyTotals[0].debitMinor, '9007199254740993');
+  assert.equal(open.currencyTotals[1].debitMinor, '17');
+  assert.deepEqual(open.openingBalances, { status: 'NOT_AVAILABLE', balances: null });
+  assert.ok(open.missingOfficialData.some(item => item.code === 'SIGNATURE_AND_OFFICIAL_VALIDATION'));
+  await transaction(db, client => changePeriod(client, { ...actor, role: 'accounting_manager' },
+    { period, action: 'close', reason: 'Encerramento de ensaio' }));
+  const readyForReview = await buildEcdPreflight(db, actor, { period });
+  assert.equal(readyForReview.status, 'INTERNAL_REVIEW');
+  assert.equal(readyForReview.readyForSubmission, false);
+  assert.equal(readyForReview.checks.every(item => item.status === 'PASS'), true);
+  assert.deepEqual(await buildEcdPreflight(db, actor, { period }), readyForReview);
+
+  await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+    SELECT id, 3, 'INVENTORY', 1, 0 FROM erp_ledger_entry WHERE document_id = $1`, [id]);
+  const divergence = await buildEcdPreflight(db, actor, { period });
+  assert.equal(divergence.status, 'BLOCKED');
+  assert.equal(divergence.reconciliation.summary.mismatched, 1);
+  assert.equal(divergence.checks.find(item => item.code === 'ENTRY_TOTALS').status, 'BLOCKED');
+  assert.equal(divergence.checks.find(item => item.code === 'SOURCE_RECONCILIATION').status, 'BLOCKED');
+  assert.equal(divergence.currencyTotals[0].netMinor, '1');
+  const undisclosed = await buildEcdPreflight(db, actor, { period: '2026-03' });
+  assert.equal(undisclosed.periodStatus, 'UNREGISTERED');
+  assert.equal(undisclosed.status, 'BLOCKED');
+  assert.deepEqual(undisclosed.currencyTotals, []);
+});

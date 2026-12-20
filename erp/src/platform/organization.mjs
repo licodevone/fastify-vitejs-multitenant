@@ -57,6 +57,8 @@ const assignments = [
   { role: 'privacy_officer', name: 'Davi Moura' },
   { role: 'privacy_decider', name: 'Elisa Barros' },
   { role: 'privacy_closer', name: 'Fábio Costa' },
+  { role: 'rollout_planner', name: 'Miguel Barbosa' },
+  { role: 'rollout_approver', name: 'Sofia Ribeiro' },
 ];
 
 export const personas = branches.flatMap(branch => assignments.filter(assignment => !assignment.branchId || assignment.branchId === branch.id).map(assignment => ({

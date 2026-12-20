@@ -3,6 +3,9 @@ import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/ind
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from '../regulatory/index.mjs';
+import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
+import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
+import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { fail } from './errors.mjs';
 import { idempotentMutation } from './store.mjs';
@@ -118,5 +121,47 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const payload = privacyPayload(bodyObject(request), ['effectiveDate', 'evidenceReference', 'verificationOutcome', 'decision']);
     const record = await mutate(request, actor, { module: 'privacy', id, action, payload }, client => actOnPrivacyRequest(client, actor, id, action, payload));
     return { request: record };
+  });
+
+  app.get('/api/sped/ecd/preflight', async (request, reply) => {
+    const report = await buildEcdPreflight(pool, requireActor(request), { period: request.query.period });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', `attachment; filename="conferencia-contabil-${report.period}.json"`);
+    }
+    return { report };
+  });
+
+  app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request)));
+  for (const [segment, label, create] of [['profiles', 'profile', createServiceFiscalProfile], ['drafts', 'draft', createServiceFiscalDraft]]) {
+    app.post(`/api/fiscal/services/${segment}`, async (request, reply) => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const record = await mutate(request, actor, { module: 'service-fiscal', segment, payload }, client => create(client, actor, payload));
+      return reply.code(201).send({ [label]: record });
+    });
+  }
+  app.post('/api/fiscal/services/drafts/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason } = bodyObject(request);
+    const draft = await mutate(request, actor, { module: 'service-fiscal', id, action, reason },
+      client => actOnServiceFiscalDraft(client, actor, id, action, { reason }));
+    return { draft };
+  });
+
+  app.get('/api/rollout/waves', async request => ({ waves: await listRolloutWaves(pool, requireActor(request)) }));
+  app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
+  app.post('/api/rollout/waves', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const wave = await mutate(request, actor, { module: 'rollout', action: 'create', payload }, client => createRolloutWave(client, actor, payload));
+    return reply.code(201).send({ wave });
+  });
+  app.post('/api/rollout/waves/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const wave = await mutate(request, actor, { module: 'rollout', id, action, payload }, client => actOnRolloutWave(client, actor, id, action, payload));
+    return { wave };
   });
 }

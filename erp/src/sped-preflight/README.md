@@ -1,0 +1,11 @@
+# Conferência interna para preparação da ECD
+
+O pacote reúne movimentos do razão normalizado de uma filial e de um mês contábil e os compara com os lançamentos de origem de Compras e Vendas. A consulta é somente leitura, exige perfil de controle ou gestão contábil e usa uma visão consistente do PostgreSQL para todas as verificações. O resultado reproduz o mesmo conteúdo enquanto os registros de origem permanecerem iguais.
+
+O pacote apresenta lançamentos, movimentos acumulados por conta e moeda, totais de débitos e créditos e divergências da conciliação. Valores monetários são inteiros textuais em unidades mínimas, sem conversão entre moedas. `INTERNAL_REVIEW` indica que as verificações internas passaram. `BLOCKED` chama atenção para período aberto, ausência de movimentos, lançamentos inconsistentes ou divergências. Ausência de movimentos exige conferência do escopo e pode ser legítima.
+
+Os saldos de abertura aparecem como indisponíveis. Os totais de movimento não representam saldo de encerramento. O piloto mantém explícitas as lacunas de identificação do declarante e do livro, continuidade dos saldos, mapeamento de registros e contas, demonstrações contábeis, assinatura e validação. `readyForSubmission` é sempre falso. Este artefato é JSON de conferência e não gera arquivo do leiaute SPED nem comprova validação ou transmissão.
+
+- O portal oficial apresenta os manuais e o leiaute da ECD. O responsável contábil deve selecionar a versão e os dados aplicáveis ao caso concreto antes de preparar o arquivo. [ECD no portal SPED](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd) · [Manuais e documentos técnicos](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd/manuais-e-documentos-tecnicos/)
+- A Receita Federal descreve a recuperação da escrituração imediatamente anterior pelo programa oficial quando aplicável. O piloto deixa essa etapa e seus saldos para conferência. [Recuperação da ECD anterior](https://www.gov.br/receitafederal/pt-br/acesso-a-informacao/perguntas-frequentes/sped/ecd/ecd/como-e-realizada-a-recuperacao)
+- A validação oficial usa os programas disponibilizados pela Receita Federal. A saída deste módulo não incorpora verificação por esses programas. [Programas do SPED](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/download/sped/)

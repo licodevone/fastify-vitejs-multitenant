@@ -2,6 +2,7 @@ import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
 import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
+import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -32,6 +33,7 @@ const roleLabels = {
   tax_rule_maker: "Cadastro de regra fiscal", tax_rule_checker: "Revisão de regra fiscal", fiscal_reviewer: "Revisão fiscal de saída",
   privacy_intake: "Recepção de privacidade", privacy_officer: "Verificação de privacidade",
   privacy_decider: "Decisão de privacidade", privacy_closer: "Encerramento de privacidade",
+  rollout_planner: "Planejamento de implantação", rollout_approver: "Revisão de implantação",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -71,6 +73,9 @@ const views = {
   "regras-fiscais": ["Regras fiscais", "Cadastre versões sintéticas e compare cenários."],
   "saida-fiscal": ["Saída fiscal", "Prepare dados de saída com base em faturas comerciais."],
   privacidade: ["Privacidade", "Acompanhe a tramitação interna por referência opaca."],
+  escrituracao: ["Escrituração", "Confira os movimentos contábeis por período."],
+  "servicos-fiscais": ["Serviços fiscais", "Prepare e revise dados de serviços para cenários internos."],
+  implantacao: ["Implantação", "Registre critérios e evidências para cada onda."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -148,6 +153,9 @@ function applySession(session) {
   select("nav-regras-fiscais").hidden = !canReadTaxRules();
   select("nav-saida-fiscal").hidden = !canReadFiscalOutbound();
   select("nav-privacidade").hidden = !canReadPrivacy();
+  select("nav-escrituracao").hidden = !canReadAccounting();
+  select("nav-servicos-fiscais").hidden = !canReadFiscalOutbound();
+  select("nav-implantacao").hidden = !canReadRollout();
   for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy();
   updateCreate();
 }
@@ -166,7 +174,8 @@ async function loadView() {
     projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks,
     orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup,
     extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory,
-    "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy };
+    "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
+    escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -268,13 +277,17 @@ async function loadView() {
     const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests");
     if (version !== state.selectionVersion) return;
     state.complianceData = data;
+  } else if (["servicos-fiscais", "implantacao"].includes(view)) {
+    const data = await api(view === "servicos-fiscais" ? "/api/fiscal/services" : "/api/rollout/waves");
+    if (version !== state.selectionVersion) return;
+    state.rolloutPilotData = data;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
     if (version !== state.selectionVersion) return;
     state.stock = stock.positions;
     state.inventoryCounts = inventory.counts;
-  } else {
+  } else if (view === "vendas") {
     const { orders } = await api("/api/sales");
     if (version !== state.selectionVersion) return;
     state.sales = orders;
@@ -338,6 +351,13 @@ function renderAlternate() {
     if (state.view === "saida-fiscal") return renderFiscalOutbound(container, options);
     return renderPrivacy(container, options);
   }
+  if (["escrituracao", "servicos-fiscais", "implantacao"].includes(state.view)) {
+    const options = { actor: state.actor, data: state.rolloutPilotData, api, element, field, button, makeTable, openOperationalForm,
+      accountingMoney, activityDate, initialMonth: currentAccountingMonth() };
+    if (state.view === "escrituracao") return renderEcdPreflight(container, options);
+    if (state.view === "servicos-fiscais") return renderServiceFiscal(container, options);
+    return renderRollout(container, options);
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -383,6 +403,7 @@ function canReadRegulatory() { return ["regulatory_analyst", "regulatory_reviewe
 function canReadTaxRules() { return ["tax_rule_maker", "tax_rule_checker", "controller", "accounting_manager"].includes(state.actor?.role); }
 function canReadFiscalOutbound() { return ["billing", "fiscal_reviewer"].includes(state.actor?.role); }
 function canReadPrivacy() { return ["privacy_intake", "privacy_officer", "privacy_decider", "privacy_closer"].includes(state.actor?.role); }
+function canReadRollout() { return ["rollout_planner", "rollout_approver"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
@@ -450,7 +471,7 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   state.command = { operationalForm: true, path, fields, initial };
   select("command-title").textContent = title;
   select("command-error").textContent = "";
-  const inputs = fields.map(({ name, label, options, customer }) => customer ? customerPicker(name) : field(name, label, options));
+  const inputs = fields.map(({ name, label, options, customer, country }) => customer ? customerPicker(name, false, country) : field(name, label, options));
   if (note) inputs.unshift(element("p", note));
   select("command-fields").replaceChildren(...inputs);
   select("command-dialog").showModal();
@@ -637,7 +658,7 @@ function renderProjects(container) {
   if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
 }
 
-function customerPicker(name, optional = false) {
+function customerPicker(name, optional = false, country) {
   const group = element("div", undefined, "accounting-section");
   const search = field("customerSearch", "Buscar cliente pelo nome", { optional: true });
   const input = search.querySelector("input");
@@ -648,7 +669,9 @@ function customerPicker(name, optional = false) {
   const refresh = button("Buscar", async () => {
     refresh.disabled = true;
     try {
-      const { customers } = await api(`/api/catalog/customers?search=${encodeURIComponent(input.value)}`);
+      const params = new URLSearchParams({ search: input.value });
+      if (country) params.set("country", country);
+      const { customers } = await api(`/api/catalog/customers?${params}`);
       const choices = [["", "Selecione um cliente"], ...customers.map(customer => [customer.id, customer.name])];
       const selected = control.value;
       control.replaceChildren(...choices.map(([value, label]) => {

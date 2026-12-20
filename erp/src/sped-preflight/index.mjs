@@ -1,0 +1,105 @@
+import { listLedger } from '../accounting/index.mjs';
+import { reconcileLedger } from '../accounting/reconcile.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const readers = new Set(['controller', 'accounting_manager']);
+const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const officialGaps = Object.freeze([
+  { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
+  { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Saldos iniciais e finais, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
+  { code: 'BOOK_AND_CHART_MAPPING', description: 'Vínculos entre plano de contas, livros e leiaute oficial aplicável, incluindo mapeamentos referenciais quando exigidos.' },
+  { code: 'FINANCIAL_STATEMENTS', description: 'Demonstrações contábeis e registros complementares conforme o enquadramento.' },
+  { code: 'SIGNATURE_AND_OFFICIAL_VALIDATION', description: 'Arquivo no leiaute vigente, validação no programa oficial, assinaturas exigidas e confirmação da transmissão.' },
+].map(Object.freeze));
+
+function sumLines(lines) {
+  return lines.reduce((totals, line) => {
+    totals.debit += BigInt(line.debitMinor);
+    totals.credit += BigInt(line.creditMinor);
+    return totals;
+  }, { debit: 0n, credit: 0n });
+}
+
+export function summarizeLedgerMovements(accountBalances) {
+  const groups = new Map();
+  for (const line of accountBalances) {
+    const totals = groups.get(line.currency) ?? { debit: 0n, credit: 0n };
+    totals.debit += BigInt(line.debitMinor);
+    totals.credit += BigInt(line.creditMinor);
+    groups.set(line.currency, totals);
+  }
+  return [...groups.keys()].sort().map(currency => {
+    const { debit, credit } = groups.get(currency);
+    return { currency, debitMinor: debit.toString(), creditMinor: credit.toString(),
+      netMinor: (debit - credit).toString(), balanced: debit === credit };
+  });
+}
+
+function check(code, passed, passMessage, blockedMessage) {
+  return { code, status: passed ? 'PASS' : 'BLOCKED', message: passed ? passMessage : blockedMessage };
+}
+
+async function assemble(client, actor, period) {
+  const { rows: [scope] } = await client.query(
+    `SELECT company.name AS "companyName", branch.name AS "branchName",
+       coalesce(period.status, 'UNREGISTERED') AS "periodStatus",
+       (SELECT count(*) FROM erp_ledger_entry ledger
+        WHERE ledger.company_id = $1 AND ledger.branch_id = $2 AND ledger.period = $3)::text AS "entryCount"
+     FROM erp_branch branch JOIN erp_company company ON company.id = branch.company_id
+     LEFT JOIN erp_accounting_period period ON period.company_id = branch.company_id AND period.period = $3
+     WHERE branch.company_id = $1 AND branch.id = $2`, [actor.companyId, actor.branchId, `${period}-01`],
+  );
+  if (!scope) fail(404, 'Filial contábil não encontrada.', 'ECD_PREFLIGHT_SCOPE_NOT_FOUND');
+
+  const ledger = await listLedger(client, actor, { period });
+  const reconciliation = await reconcileLedger(client, actor, { period });
+  const currencyTotals = summarizeLedgerMovements(ledger.balances);
+  const entriesComplete = BigInt(scope.entryCount) === BigInt(ledger.entries.length);
+  const entryBalanced = ledger.entries.every(entry => {
+    const { debit, credit } = sumLines(entry.lines);
+    return entry.lines.length >= 2 && debit > 0n && debit === credit;
+  });
+  const checks = [
+    check('PERIOD_CLOSED', scope.periodStatus === 'CLOSED',
+      'O período contábil está fechado.', 'Feche o período contábil depois da conferência interna.'),
+    check('MOVEMENT_EXISTS', ledger.entries.length > 0,
+      'Foram encontrados movimentos da filial no período.', 'A amostra está vazia. Confira o escopo e documente a ausência de movimentos.'),
+    check('ENTRY_TOTALS', entriesComplete && entryBalanced && currencyTotals.every(total => total.balanced),
+      'Os débitos e créditos dos movimentos retornados conferem, por lançamento e por moeda.',
+      'Revise lançamentos com linhas ausentes ou valores desbalanceados.'),
+    check('SOURCE_RECONCILIATION', reconciliation.balanced,
+      'Os movimentos de Compras e Vendas conferem com o razão normalizado no escopo.',
+      'Revise as divergências entre Compras, Vendas e o razão antes de continuar a conferência.'),
+  ];
+
+  return {
+    kind: 'ECD_INTERNAL_PREFLIGHT', schemaVersion: 1,
+    company: { id: actor.companyId, name: scope.companyName }, branch: { id: actor.branchId, name: scope.branchName },
+    period, periodStatus: scope.periodStatus,
+    status: checks.every(item => item.status === 'PASS') ? 'INTERNAL_REVIEW' : 'BLOCKED',
+    readyForSubmission: false,
+    openingBalances: { status: 'NOT_AVAILABLE', balances: null },
+    currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, checks,
+    missingOfficialData: officialGaps,
+  };
+}
+
+export async function buildEcdPreflight(pool, actor, { period } = {}) {
+  if (!readers.has(actor.role)) fail(403, 'Perfil sem acesso à conferência da escrituração.', 'ECD_PREFLIGHT_ACCESS_DENIED');
+  if (typeof period !== 'string' || !validPeriod.test(period)) {
+    fail(400, 'Informe o mês contábil no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  const client = await pool.connect();
+  let discardClient;
+  try {
+    await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const result = await assemble(client, actor, period);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (rollbackError) { discardClient = rollbackError; }
+    throw error;
+  } finally {
+    client.release(discardClient);
+  }
+}

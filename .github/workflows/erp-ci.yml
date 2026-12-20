@@ -61,3 +61,4 @@ jobs:
           node --check web/finance-pilot.js
           node --check web/review-pilot.js
           node --check web/compliance.js
+          node --check web/rollout-pilot.js

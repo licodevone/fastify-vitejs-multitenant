@@ -41,6 +41,7 @@ const assets = {
   '/finance-pilot.js': ['finance-pilot.js', 'text/javascript; charset=utf-8'],
   '/review-pilot.js': ['review-pilot.js', 'text/javascript; charset=utf-8'],
   '/compliance.js': ['compliance.js', 'text/javascript; charset=utf-8'],
+  '/rollout-pilot.js': ['rollout-pilot.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -158,7 +159,7 @@ export function buildApp({ pool, logger = false }) {
   app.get('/api/purchases', async request => ({ purchases: await purchases.list(requireActor(request)) }));
 
   app.get('/api/catalog/customers', async request => ({
-    customers: await listActiveCustomers(pool, requireActor(request), request.query.search),
+    customers: await listActiveCustomers(pool, requireActor(request), request.query.search, request.query.country),
   }));
 
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));

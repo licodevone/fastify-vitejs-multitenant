@@ -38,6 +38,7 @@ export async function migrate(pool) {
     '../consolidation/019-consolidation-groups.sql', '../budget/020-purchase-budgets.sql', '../assets/021-fixed-assets.sql',
     '../bank/022-bank-statement.sql', '../fx/023-fx-quotes.sql', '../regulatory/024-regulatory-changes.sql',
     '../tax-rules/025-tax-rule-versions.sql', '../fiscal-out/026-outbound-fiscal-drafts.sql', '../privacy/027-privacy-requests.sql',
+    '../service-fiscal/028-service-fiscal-drafts.sql', '../rollout/029-rollout-waves.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

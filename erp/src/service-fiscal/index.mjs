@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { isValidBrazilianCnpj, normalizeBrazilianCnpj } from '../localization/brasil.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const models = ['NATIONAL_SANDBOX', 'MUNICIPAL_SANDBOX'];
+
+function authorize(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação fiscal de serviços.', 'SERVICE_FISCAL_ACCESS_DENIED');
+}
+
+function only(payload, keys) {
+  if (Object.keys(payload).some(key => !keys.includes(key))) {
+    fail(400, 'Use somente os campos previstos na simulação fiscal de serviços.', 'INVALID_SERVICE_FISCAL_FIELDS');
+  }
+}
+
+function label(value, max, field) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_SERVICE_FISCAL_FIELD');
+  }
+  return value.trim().normalize('NFC');
+}
+
+function id(value, code) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro fiscal de serviços não encontrado.', code);
+  return value;
+}
+
+function profileRow(row) {
+  return { id: row.id, municipalityCode: row.municipality_code, municipalityName: row.municipality_name,
+    authorityLabel: row.authority_label, integrationModel: row.integration_model, version: row.version,
+    createdBy: row.created_by, createdAt: new Date(row.created_at).toISOString(), ...(row.current === undefined ? {} : { current: row.current }) };
+}
+
+function draftRow(row, profile) {
+  return { id: row.id, reference: row.reference, description: row.description, performedOn: row.performed_text,
+    amountMinor: Number(row.amount_minor), profile, customer: row.customer_snapshot, currency: row.currency,
+    environment: row.environment, verification: row.verification, status: row.status,
+    createdBy: row.created_by, createdAt: row.created_at, reviewedBy: row.reviewed_by, reviewedAt: row.reviewed_at,
+    reviewReason: row.review_reason, cancelledBy: row.cancelled_by, cancelledAt: row.cancelled_at, cancellationReason: row.cancellation_reason };
+}
+
+const profiles = `SELECT profile.*, NOT EXISTS (SELECT 1 FROM erp_service_fiscal_profile newer
+  WHERE newer.company_id = profile.company_id AND newer.branch_id = profile.branch_id
+    AND newer.municipality_code = profile.municipality_code AND newer.version > profile.version
+) AS current FROM erp_service_fiscal_profile profile`;
+const drafts = `SELECT draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile
+  FROM erp_service_fiscal_draft draft JOIN erp_service_fiscal_profile profile
+  ON profile.company_id = draft.company_id AND profile.branch_id = draft.branch_id AND profile.id = draft.profile_id`;
+
+async function lockMunicipality(client, actor, municipalityCode) {
+  await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))',
+    [`service-fiscal:${actor.companyId}:${actor.branchId}:${municipalityCode}`]);
+}
+
+async function currentProfile(client, actor, profileId) {
+  const scope = [actor.companyId, actor.branchId, id(profileId, 'SERVICE_FISCAL_PROFILE_NOT_FOUND')];
+  const { rows: [initial] } = await client.query(
+    'SELECT municipality_code FROM erp_service_fiscal_profile WHERE company_id = $1 AND branch_id = $2 AND id = $3', scope,
+  );
+  if (!initial) fail(404, 'Perfil municipal não encontrado na filial.', 'SERVICE_FISCAL_PROFILE_NOT_FOUND');
+  await lockMunicipality(client, actor, initial.municipality_code);
+  const { rows: [profile] } = await client.query(
+    `${profiles} WHERE profile.company_id = $1 AND profile.branch_id = $2 AND profile.id = $3`, scope,
+  );
+  if (!profile.current) fail(409, 'Existe outra versão de perfil municipal. Use o perfil mais recente.', 'SERVICE_FISCAL_PROFILE_STALE');
+  return profile;
+}
+
+async function readCustomer(client, actor, customerId) {
+  const { rows: [customer] } = await client.query(
+    `SELECT id, name, tax_id, version FROM erp_partner WHERE company_id = $1 AND id = $2 AND active
+       AND kind IN ('customer', 'both') FOR SHARE`, [actor.companyId, id(customerId, 'SERVICE_FISCAL_CUSTOMER_NOT_FOUND')],
+  );
+  if (!customer || !isValidBrazilianCnpj(customer.tax_id)) {
+    fail(409, 'Selecione um cliente empresarial ativo com CNPJ válido no cadastro da empresa.', 'SERVICE_FISCAL_CUSTOMER_UNAVAILABLE');
+  }
+  return { id: customer.id, name: customer.name, taxId: normalizeBrazilianCnpj(customer.tax_id), version: customer.version };
+}
+
+export async function listServiceFiscalRegistry(db, actor) {
+  authorize(actor, ['billing', 'fiscal_reviewer']);
+  const args = [actor.companyId, actor.branchId];
+  const available = await db.query(
+    `${profiles} WHERE profile.company_id = $1 AND profile.branch_id = $2
+     ORDER BY profile.municipality_code, profile.version DESC LIMIT 100`, args,
+  );
+  const registry = await db.query(
+    `${drafts} WHERE draft.company_id = $1 AND draft.branch_id = $2 ORDER BY draft.created_at DESC, draft.id DESC LIMIT 100`, args,
+  );
+  return { profiles: available.rows.map(profileRow), drafts: registry.rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+}
+
+export async function createServiceFiscalProfile(client, actor, payload) {
+  authorize(actor, ['fiscal_reviewer']);
+  only(payload, ['municipalityCode', 'municipalityName', 'authorityLabel', 'integrationModel']);
+  const { municipalityCode, municipalityName, authorityLabel, integrationModel } = payload;
+  if (typeof municipalityCode !== 'string' || !/^[0-9]{7}$/.test(municipalityCode) || !models.includes(integrationModel)) {
+    fail(400, 'Informe um código municipal de sete dígitos e um modelo de simulação válido.', 'INVALID_SERVICE_FISCAL_PROFILE');
+  }
+  await lockMunicipality(client, actor, municipalityCode);
+  const { rows: [profile] } = await client.query(
+    `INSERT INTO erp_service_fiscal_profile (id, company_id, branch_id, municipality_code, municipality_name,
+       authority_label, integration_model, version, created_by)
+     SELECT $4, $1, $2, $3, $5, $6, $7, COALESCE(MAX(version), 0) + 1, $8
+     FROM erp_service_fiscal_profile WHERE company_id = $1 AND branch_id = $2 AND municipality_code = $3 RETURNING *`,
+    [actor.companyId, actor.branchId, municipalityCode, randomUUID(), label(municipalityName, 120, 'o nome do município'),
+      label(authorityLabel, 120, 'o rótulo da autoridade de referência'), integrationModel, actor.id],
+  );
+  return profileRow({ ...profile, current: true });
+}
+
+export async function createServiceFiscalDraft(client, actor, payload) {
+  authorize(actor, ['billing']);
+  only(payload, ['profileId', 'customerId', 'reference', 'description', 'performedOn', 'amountMinor']);
+  const { profileId, customerId, performedOn, amountMinor } = payload;
+  const reference = label(payload.reference, 80, 'a referência interna');
+  const description = label(payload.description, 400, 'a descrição do serviço simulado');
+  if (!isBusinessDate(performedOn) || !Number.isSafeInteger(amountMinor) || amountMinor < 1) {
+    fail(400, 'Informe a data e o valor positivo do serviço em unidades monetárias mínimas.', 'INVALID_SERVICE_FISCAL_AMOUNT_OR_DATE');
+  }
+  const profile = await currentProfile(client, actor, profileId);
+  const customer = await readCustomer(client, actor, customerId);
+  const { rows: [draft] } = await client.query(
+    `INSERT INTO erp_service_fiscal_draft (id, company_id, branch_id, profile_id, customer_snapshot, reference, description,
+       performed_on, amount_minor, currency, environment, verification, status, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'BRL', 'sandbox', 'unverified', 'DRAFT', $10)
+     ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING
+     RETURNING *, to_char(performed_on, 'YYYY-MM-DD') AS performed_text`,
+    [randomUUID(), actor.companyId, actor.branchId, profile.id, customer, reference, description, performedOn, amountMinor, actor.id],
+  );
+  if (!draft) fail(409, 'Já existe uma preparação de serviços com essa referência na filial.', 'SERVICE_FISCAL_DUPLICATE_REFERENCE');
+  const { current: _current, ...frozenProfile } = profile;
+  return draftRow(draft, profileRow(frozenProfile));
+}
+
+export async function actOnServiceFiscalDraft(client, actor, draftId, action, payload) {
+  authorize(actor, ['fiscal_reviewer']);
+  only(payload, ['reason']);
+  if (!['ready', 'cancel'].includes(action)) fail(400, 'Ação fiscal de serviços inválida.', 'INVALID_SERVICE_FISCAL_ACTION');
+  const reason = label(payload.reason, 400, 'a justificativa');
+  const scope = [actor.companyId, actor.branchId, id(draftId, 'SERVICE_FISCAL_DRAFT_NOT_FOUND')];
+  if (action === 'ready') {
+    const { rows: [source] } = await client.query(
+      'SELECT profile_id FROM erp_service_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $3', scope,
+    );
+    if (!source) fail(404, 'Preparação fiscal de serviços não encontrada na filial.', 'SERVICE_FISCAL_DRAFT_NOT_FOUND');
+    await currentProfile(client, actor, source.profile_id);
+  }
+  const { rows: [draft] } = await client.query(
+    `${drafts} WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.id = $3 FOR UPDATE OF draft`, scope,
+  );
+  if (!draft) fail(404, 'Preparação fiscal de serviços não encontrada na filial.', 'SERVICE_FISCAL_DRAFT_NOT_FOUND');
+  if (draft.created_by === actor.id) fail(403, 'Quem preparou o serviço não pode decidir sobre ele.', 'SERVICE_FISCAL_SEGREGATION');
+  if (action === 'cancel') {
+    if (draft.status === 'CANCELLED') fail(409, 'A preparação de serviços já foi arquivada.', 'SERVICE_FISCAL_INVALID_STATE');
+    const { rows: [cancelled] } = await client.query(
+      `UPDATE erp_service_fiscal_draft SET status = 'CANCELLED', cancelled_by = $4, cancelled_at = clock_timestamp(),
+       cancellation_reason = $5 WHERE company_id = $1 AND branch_id = $2 AND id = $3
+       RETURNING *, to_char(performed_on, 'YYYY-MM-DD') AS performed_text`, [...scope, actor.id, reason],
+    );
+    return draftRow(cancelled, profileRow(draft.source_profile));
+  }
+
+  if (draft.status !== 'DRAFT') fail(409, 'Apenas rascunhos podem ser conferidos.', 'SERVICE_FISCAL_INVALID_STATE');
+  const customer = await readCustomer(client, actor, draft.customer_snapshot.id);
+  if (!isDeepStrictEqual(customer, draft.customer_snapshot)) {
+    fail(409, 'O cadastro do cliente mudou. Arquive o rascunho e faça outra preparação.', 'SERVICE_FISCAL_CUSTOMER_STALE');
+  }
+  const { rows: [ready] } = await client.query(
+    `UPDATE erp_service_fiscal_draft SET status = 'READY', reviewed_by = $4, reviewed_at = clock_timestamp(), review_reason = $5
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *, to_char(performed_on, 'YYYY-MM-DD') AS performed_text`,
+    [...scope, actor.id, reason],
+  );
+  return draftRow(ready, profileRow(draft.source_profile));
+}

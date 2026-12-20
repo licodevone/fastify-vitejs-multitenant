@@ -657,4 +657,48 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(closure.json().request.status, 'CLOSED');
   assert.equal((await app.inject({ url: requestPath, headers: { cookie: controller } })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: privacyCloser } })).statusCode, 403);
+
+  const preflight = `/api/sped/ecd/preflight?period=${date}&download=1`;
+  const packageResponse = await app.inject({ url: preflight, headers: { cookie: controller } });
+  assert.equal(packageResponse.statusCode, 200, packageResponse.payload);
+  assert.match(packageResponse.headers['content-disposition'], /attachment; filename="conferencia-contabil-[0-9-]+\.json"/);
+  const { report: ecdReport } = packageResponse.json();
+  assert.equal(ecdReport.kind, 'ECD_INTERNAL_PREFLIGHT');
+  assert.equal(ecdReport.readyForSubmission, false);
+  assert.equal(ecdReport.openingBalances.status, 'NOT_AVAILABLE');
+  assert.equal(ecdReport.periodStatus, 'OPEN');
+  assert.ok(ecdReport.currencyTotals.some(row => row.currency === 'BRL' && row.balanced));
+  assert.equal((await app.inject({ url: preflight, headers: { cookie: requester } })).statusCode, 403);
+
+  const serviceUrl = '/api/fiscal/services';
+  const serviceProfile = await post(fiscalReviewer, `${serviceUrl}/profiles`, { municipalityCode: '3550308', municipalityName: 'São Paulo',
+    authorityLabel: 'Emissor declarado para teste', integrationModel: 'NATIONAL_SANDBOX' });
+  assert.equal(serviceProfile.statusCode, 201, serviceProfile.payload);
+  const stagedService = await post(billing, `${serviceUrl}/drafts`, { profileId: serviceProfile.json().profile.id, customerId: partner.id,
+    reference: 'SV-PILOTO-1', description: 'Serviço sintético de teste', performedOn: '2026-12-20', amountMinor: 10000 });
+  assert.equal(stagedService.statusCode, 201, stagedService.payload);
+  const serviceDraft = stagedService.json().draft;
+  assert.equal(serviceDraft.profile.version, 1);
+  const serviceApproved = await post(fiscalReviewer, `${serviceUrl}/drafts/${serviceDraft.id}/actions/ready`, { reason: 'Dados internos revisados' });
+  assert.equal(serviceApproved.statusCode, 200, serviceApproved.payload);
+  assert.equal(serviceApproved.json().draft.verification, 'unverified');
+
+  const [rolloutPlanner, rolloutApprover] = await Promise.all(['rollout_planner', 'rollout_approver'].map(role => login(`horizonte-sp-${role}`)));
+  const rolloutUrl = '/api/rollout/waves';
+  const wave = await post(rolloutPlanner, rolloutUrl, { name: 'Onda piloto de São Paulo', plannedStartDate: '2027-01-10' });
+  assert.equal(wave.statusCode, 201, wave.payload);
+  const wavePath = `${rolloutUrl}/${wave.json().wave.id}`;
+  const earlyWave = await post(rolloutApprover, `${wavePath}/actions/approve`, { reason: 'Verificar checklist incompleto' });
+  assert.equal(earlyWave.statusCode, 409, earlyWave.payload);
+  for (const criterion of ['TRAINING', 'MIGRATION', 'RECONCILIATION', 'ROLLBACK']) {
+    const evidence = await post(rolloutPlanner, `${wavePath}/actions/record_evidence`, { criterion, evidenceReference: `PILOTO-${criterion}`, reason: 'Evidência de ensaio' });
+    assert.equal(evidence.statusCode, 200, evidence.payload);
+  }
+  for (const action of ['approve', 'start', 'pause', 'resume', 'conclude']) {
+    const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Validação do ensaio interno' });
+    assert.equal(progressed.statusCode, 200, progressed.payload);
+  }
+  const completedWave = await app.inject({ url: wavePath, headers: { cookie: rolloutPlanner } });
+  assert.equal(completedWave.json().wave.status, 'CONCLUDED');
+  assert.ok(completedWave.json().wave.history.some(event => event.action === 'pause'));
 });
