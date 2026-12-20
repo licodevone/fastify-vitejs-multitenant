@@ -385,4 +385,57 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
   assert.equal(maintenanceHistory.json().order.history.length, 3);
+
+  const [projectManager, projectMember, crmAgent, crmManager] = await Promise.all(
+    ['project_manager', 'project_member', 'crm_agent', 'crm_manager'].map(role => login(`horizonte-sp-${role}`)),
+  );
+  const projectRes = await post(projectManager, '/api/projects', { name: 'Implantação piloto', budgetMinor: 50000, dueDate: '2026-12-30' });
+  assert.equal(projectRes.statusCode, 201, projectRes.payload);
+  const projectUrl = `/api/projects/${projectRes.json().project.id}`;
+  const milestone = await post(projectManager, `${projectUrl}/milestones`, { name: 'Aceite', dueDate: '2026-12-29' });
+  assert.equal(milestone.statusCode, 201, milestone.payload);
+  const time = await post(projectMember, `${projectUrl}/time`, { milestoneId: milestone.json().milestone.id,
+    workDate: '2026-12-18', minutes: 95, description: 'Revisão de vendas' });
+  assert.equal(time.statusCode, 201, time.payload);
+  const approvedTime = await post(projectManager, `${projectUrl}/time/${time.json().entry.id}/actions/approve`, { reason: 'Atividade conferida' });
+  assert.equal(approvedTime.statusCode, 200, approvedTime.payload);
+  const projectList = await app.inject({ url: '/api/projects', headers: { cookie: projectMember } });
+  assert.equal(projectList.json().projects[0].approvedMinutes, '95');
+
+  const customerResponse = await post(masterData, '/api/catalog/partners', {
+    name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
+  });
+  assert.equal(customerResponse.statusCode, 201, customerResponse.payload);
+  const customerId = customerResponse.json().partner.id;
+  const found = await app.inject({ url: '/api/catalog/customers?search=CRM', headers: { cookie: crmAgent } });
+  assert.equal(found.statusCode, 200, found.payload);
+  assert.equal(found.json().customers[0].id, customerId);
+  const linkedSale = await post(seller, '/api/sales', { items: saleInput.items, customerId,
+    customer: 'Nome livre divergente', customerPartner: { id: randomUUID() } });
+  assert.equal(linkedSale.statusCode, 201, linkedSale.payload);
+  assert.equal(linkedSale.json().order.customerPartner.id, customerId);
+  assert.equal(linkedSale.json().order.customer, 'Cliente de teste para CRM');
+  const crmBase = '/api/crm/opportunities';
+  const createdOpportunity = await post(crmAgent, crmBase, { partnerId: customerId, title: 'Venda do piloto' });
+  assert.equal(createdOpportunity.statusCode, 201, createdOpportunity.payload);
+  const opportunity = `${crmBase}/${createdOpportunity.json().opportunity.id}`;
+  for (const action of ['qualify', 'propose']) {
+    const advanced = await post(crmAgent, `${opportunity}/actions/${action}`, { reason: 'Registro comercial' });
+    assert.equal(advanced.statusCode, 200, advanced.payload);
+  }
+  const won = await post(crmManager, `${opportunity}/actions/win`, { reason: 'Cliente confirmou a proposta' });
+  assert.equal(won.statusCode, 200, won.payload);
+  const eligible = await app.inject({ url: `${opportunity}/eligible-sales`, headers: { cookie: crmManager } });
+  assert.deepEqual(eligible.json().orders.map(order => order.id), [linkedSale.json().order.id]);
+  const attached = await post(crmManager, `${opportunity}/actions/link`, { reason: 'Conferência da identidade do cliente', salesOrderId: linkedSale.json().order.id });
+  assert.equal(attached.statusCode, 200, attached.payload);
+  assert.equal(attached.json().opportunity.salesOrderId, linkedSale.json().order.id);
+
+  const analyticsUrl = '/api/analytics/operations';
+  const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
+  assert.equal(analytics.statusCode, 200, analytics.payload);
+  assert.equal(analytics.json().analytics.production.byStatus.COMPLETED, 1);
+  assert.equal(analytics.json().analytics.quality.byResult.FAIL, 1);
+  assert.equal(analytics.json().analytics.maintenance.activeDowntimes, 0);
+  assert.equal((await app.inject({ url: analyticsUrl, headers: { cookie: crmAgent } })).statusCode, 403);
 });

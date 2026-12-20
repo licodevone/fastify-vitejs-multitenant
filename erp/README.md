@@ -39,6 +39,9 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
+- `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
+- `/api/crm/opportunities` para registrar e evoluir oportunidades até perda ou ganho e vincular pedidos da mesma filial. Para o vínculo ficar disponível, crie a venda selecionando o cliente cadastrado, que grava `customerPartner.id` no pedido.
+- `/api/analytics/operations` para indicadores por filial sobre documentos e operações atuais. Os valores comerciais são separados por moeda e não substituem o razão contábil.
 - `/api/planning/materials` estima as necessidades por data a partir da demanda informada, das estruturas ativas e do estoque disponível da filial. Pode receber políticas e recebimentos previstos para o cenário e gera sugestões sem efetuar compras ou abrir ordens.
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 - `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.

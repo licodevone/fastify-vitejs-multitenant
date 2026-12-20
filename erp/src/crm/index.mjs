@@ -1,0 +1,173 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const readRoles = new Set(['crm_agent', 'crm_manager']);
+const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const transitions = new Map([
+  ['qualify', { role: 'crm_agent', from: ['OPEN'], to: 'QUALIFIED' }],
+  ['propose', { role: 'crm_agent', from: ['QUALIFIED'], to: 'PROPOSAL' }],
+  ['win', { role: 'crm_manager', from: ['PROPOSAL'], to: 'WON' }],
+  ['lose', { role: 'crm_manager', from: ['OPEN', 'QUALIFIED', 'PROPOSAL'], to: 'LOST' }],
+  ['link', { role: 'crm_manager', from: ['WON'], to: 'WON' }],
+]);
+
+function authorize(actor, role) {
+  if (!readRoles.has(actor?.role) || (role && actor.role !== role) || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'O perfil não está autorizado a executar esta ação no CRM.', 'CRM_ACCESS_DENIED');
+  }
+}
+
+function identifier(value, name) {
+  if (typeof value !== 'string' || !uuidPattern.test(value)) fail(400, `Informe ${name} válido.`, 'INVALID_CRM_IDENTIFIER');
+  return value;
+}
+
+function text(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_CRM_INPUT');
+  }
+  return value.trim();
+}
+
+function amount(value) {
+  if (value === null || value === undefined) return null;
+  if (!Number.isSafeInteger(value) || value < 0) fail(400, 'Informe uma estimativa inteira em unidades monetárias mínimas.', 'INVALID_CRM_AMOUNT');
+  return value;
+}
+
+function scope(actor) {
+  return [actor.companyId, actor.branchId];
+}
+
+function opportunity(row) {
+  return {
+    id: row.id, companyId: row.company_id, branchId: row.branch_id, partnerId: row.partner_id,
+    partnerName: row.partner_name, partnerVersion: row.partner_version, title: row.title,
+    estimatedAmountMinor: row.estimated_amount_minor === null ? null : Number(row.estimated_amount_minor),
+    currency: row.currency, status: row.status, salesOrderId: row.sales_order_id,
+    createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
+  };
+}
+
+async function activeCustomer(client, actor, id) {
+  const { rows: [partner] } = await client.query(
+    'SELECT id, name, version, active, kind FROM erp_partner WHERE id = $1 AND company_id = $2 FOR SHARE',
+    [identifier(id, 'um parceiro'), actor.companyId],
+  );
+  if (!partner) fail(404, 'Parceiro não encontrado nesta empresa.', 'CRM_PARTNER_NOT_FOUND');
+  if (!partner.active || !['customer', 'both'].includes(partner.kind)) {
+    fail(409, 'O parceiro precisa estar ativo e habilitado como cliente.', 'CRM_CUSTOMER_INELIGIBLE');
+  }
+  return partner;
+}
+
+async function insertEvent(client, opportunityId, action, actor, previous, next, reason = null, salesOrderId = null) {
+  await client.query(
+    `INSERT INTO erp_crm_opportunity_event (opportunity_id, action, actor_id, previous_status, next_status, reason, sales_order_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`, [opportunityId, action, actor.id, previous, next, reason, salesOrderId],
+  );
+}
+
+export async function listOpportunities(db, actor) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT * FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, scope(actor),
+  );
+  return rows.map(opportunity);
+}
+
+export async function getOpportunity(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT o.*, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+      'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
+      'salesOrderId', e.sales_order_id, 'occurredAt', e.occurred_at) ORDER BY e.id)
+      FROM erp_crm_opportunity_event e WHERE e.opportunity_id = o.id), '[]'::jsonb) AS history
+     FROM erp_crm_opportunity o WHERE o.company_id = $1 AND o.branch_id = $2 AND o.id = $3`,
+    [...scope(actor), identifier(id, 'uma oportunidade')],
+  );
+  if (!row) fail(404, 'Oportunidade não encontrada nesta filial.', 'CRM_OPPORTUNITY_NOT_FOUND');
+  return { ...opportunity(row), history: row.history };
+}
+
+export async function createOpportunity(client, actor, { partnerId, title, estimatedAmountMinor, currency = 'BRL' }) {
+  authorize(actor, 'crm_agent');
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_CRM_CURRENCY');
+  const partner = await activeCustomer(client, actor, partnerId);
+  const id = randomUUID();
+  await client.query(
+    `INSERT INTO erp_crm_opportunity (id, company_id, branch_id, partner_id, partner_name, partner_version,
+      title, estimated_amount_minor, currency, status, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'OPEN', $10)`,
+    [id, ...scope(actor), partner.id, partner.name, partner.version, text(title, 'o título', 160), amount(estimatedAmountMinor), currency, actor.id],
+  );
+  await insertEvent(client, id, 'create', actor, null, 'OPEN');
+  return getOpportunity(client, actor, id);
+}
+
+async function eligibleOrder(client, actor, partnerId, orderId) {
+  const { rows: [order] } = await client.query(
+    `SELECT id, snapshot->'customerPartner'->>'id' AS customer_id, snapshot->>'status' AS status
+     FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE`,
+    [...scope(actor), identifier(orderId, 'um pedido de venda')],
+  );
+  if (!order) fail(404, 'Pedido de venda não encontrado nesta filial.', 'CRM_SALE_NOT_FOUND');
+  if (order.customer_id !== partnerId || !order.status || order.status === 'CANCELLED') {
+    fail(409, 'O pedido precisa estar associado ao mesmo cliente cadastrado e disponível para vínculo.', 'CRM_SALE_INELIGIBLE');
+  }
+  return order.id;
+}
+
+export async function listEligibleSalesOrders(db, actor, opportunityId) {
+  const current = await getOpportunity(db, actor, opportunityId);
+  if (!['PROPOSAL', 'WON'].includes(current.status) || current.salesOrderId) return [];
+  const { rows } = await db.query(
+    `SELECT sale.id, sale.snapshot->>'customer' AS customer, sale.snapshot->>'status' AS status,
+      sale.snapshot->>'totalMinor' AS total_minor, sale.snapshot->>'currency' AS currency
+     FROM erp_sales_order sale
+     WHERE sale.company_id = $1 AND sale.branch_id = $2 AND sale.snapshot->'customerPartner'->>'id' = $3::text
+       AND sale.snapshot->>'status' <> 'CANCELLED'
+       AND EXISTS (SELECT 1 FROM erp_partner partner WHERE partner.id = $3::uuid AND partner.company_id = $1
+         AND partner.active AND partner.kind IN ('customer', 'both'))
+       AND NOT EXISTS (SELECT 1 FROM erp_crm_opportunity linked WHERE linked.sales_order_id = sale.id)
+     ORDER BY sale.updated_at DESC, sale.id DESC LIMIT 100`, [...scope(actor), current.partnerId],
+  );
+  return rows.map(row => ({ id: row.id, customer: row.customer, status: row.status,
+    totalMinor: row.total_minor === null ? null : Number(row.total_minor), currency: row.currency }));
+}
+
+export async function actOnOpportunity(client, actor, id, action, { reason, salesOrderId }) {
+  const transition = transitions.get(action);
+  if (!transition) fail(400, 'Ação de CRM inválida.', 'INVALID_CRM_ACTION');
+  authorize(actor, transition.role);
+  const actionReason = text(reason, 'o motivo da ação', 400);
+  const { rows: [row] } = await client.query(
+    'SELECT * FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE',
+    [...scope(actor), identifier(id, 'uma oportunidade')],
+  );
+  if (!row) fail(404, 'Oportunidade não encontrada nesta filial.', 'CRM_OPPORTUNITY_NOT_FOUND');
+  if (!transition.from.includes(row.status) || row.sales_order_id) {
+    fail(409, 'A oportunidade não está no estado necessário para esta ação.', 'CRM_STATE_CONFLICT');
+  }
+  if (transition.role === 'crm_manager' && row.created_by === actor.id) {
+    fail(403, 'O encerramento e o vínculo exigem um responsável diferente de quem criou a oportunidade.', 'CRM_SEGREGATION_REQUIRED');
+  }
+  if (action !== 'lose') await activeCustomer(client, actor, row.partner_id);
+  if (salesOrderId !== undefined && !['win', 'link'].includes(action)) fail(400, 'Esta ação não aceita um pedido.', 'INVALID_CRM_INPUT');
+  let link = null;
+  if (action === 'link' || salesOrderId !== undefined) link = await eligibleOrder(client, actor, row.partner_id, salesOrderId);
+  try {
+    await client.query(
+      'UPDATE erp_crm_opportunity SET status = $2, sales_order_id = $3, updated_at = clock_timestamp() WHERE id = $1',
+      [id, transition.to, link],
+    );
+  } catch (error) {
+    if (error.code === '23505' && error.constraint === 'erp_crm_unique_linked_sales_order') {
+      fail(409, 'O pedido já está vinculado a outra oportunidade.', 'CRM_SALE_ALREADY_LINKED');
+    }
+    throw error;
+  }
+  await insertEvent(client, id, action, actor, row.status, transition.to, actionReason, link);
+  return getOpportunity(client, actor, id);
+}

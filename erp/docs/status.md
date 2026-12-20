@@ -24,7 +24,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | F04 | Parcial | Estruturas versionadas, ativação segregada e ordens com revisão congelada. O piloto conclui a ordem em uma transação que consome insumos disponíveis e registra o produto fabricado. Faltam apontamentos parciais, roteiros, perdas, lotes, custeio e estorno. |
 | F05 | Parcial | Inspeção de ordem concluída, registro de defeitos e tratamento corretivo com responsável e histórico. Faltam especificações versionadas, regras de amostragem e bloqueio ou liberação física de lotes. |
 | F06 | Parcial | Ativos e ordens preventivas e corretivas por filial, com indisponibilidade controlada e histórico de execução. Faltam recorrência preventiva, peças, custos e vínculo patrimonial. |
-| F07–F10 | Aberto | Projetos, serviços, RH, CRM, riscos e dados analíticos. |
+| F07 | Parcial | Projetos por filial com orçamento, prazo, marcos e apontamentos revisados. Faltam alocação individual, contratos, custos, faturamento, atendimento e níveis de serviço. |
+| F08 | Aberto | Pessoas, posições, organograma, recrutamento, desempenho, benefícios, privacidade e folha. |
+| F09 | Parcial | Oportunidades com histórico, segregação de etapas e vínculo com pedido da mesma filial e do mesmo cliente mestre. Faltam contatos, cotações, atendimento e canais de venda integrados. |
+| F10 | Parcial | Indicadores atuais por filial de compras, vendas, produção, qualidade e manutenção, com valores separados por moeda e definições de origem. Faltam séries históricas, conciliação com fontes oficiais, gestão de riscos e controles corporativos. |
 | G01 | Desenho | Portugal continental escolhido para piloto B2B de mercadorias. Escopo, requisitos, fontes oficiais e casos de aceite documentados. [Localização portuguesa](localizacao-portugal.md) |
 | G02–G03 | Parcial | Cadastro de parceiro português e verificação estrutural de NIF, com preservação do país na compra. Faltam verificação cadastral oficial, regras e conectores portugueses, validação com emissor e teste transfronteiriço. |
 | H01 | Parcial | Importação transacional de parceiros e produtos com prévia, diagnóstico por linha, detecção de duplicidade, auditoria e repetição segura. Faltam migração de saldos, documentos e vínculos do legado e reconciliação de corte. |

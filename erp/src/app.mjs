@@ -4,6 +4,8 @@ import Fastify from 'fastify';
 import { changePeriod, listLedger, listPeriods } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { reconcileLedger } from './accounting/reconcile.mjs';
+import { getOperationalAnalytics } from './analytics/index.mjs';
+import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
@@ -11,10 +13,11 @@ import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnp
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './maintenance/index.mjs';
-import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
+import { createPartner, createProduct, listActiveCustomers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './production/index.mjs';
+import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { createMetrics } from './platform/metrics.mjs';
@@ -144,6 +147,59 @@ export function buildApp({ pool, logger = false }) {
   });
 
   app.get('/api/purchases', async request => ({ purchases: await purchases.list(requireActor(request)) }));
+
+  app.get('/api/catalog/customers', async request => ({
+    customers: await listActiveCustomers(pool, requireActor(request), request.query.search),
+  }));
+
+  app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
+  app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  app.post('/api/projects', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const project = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'projects', action: 'create', payload },
+      client => createProject(client, actor, payload));
+    return reply.code(201).send({ project });
+  });
+  for (const [segment, field, insert] of [['milestones', 'milestone', addProjectMilestone], ['time', 'entry', submitProjectTime]]) {
+    app.post(`/api/projects/:id/${segment}`, async (request, reply) => {
+      const actor = requireActor(request);
+      const { id } = request.params;
+      const payload = bodyObject(request);
+      const item = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'projects', action: segment, id, payload },
+        client => insert(client, actor, id, payload));
+      return reply.code(201).send({ [field]: item });
+    });
+  }
+  app.post('/api/projects/:id/time/:timeId/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, timeId, action } = request.params;
+    const { reason } = bodyObject(request);
+    const entry = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'projects', id, timeId, action, reason },
+      client => reviewProjectTime(client, actor, id, timeId, action, { reason }));
+    return { entry };
+  });
+
+  app.get('/api/crm/opportunities', async request => ({ opportunities: await listOpportunities(pool, requireActor(request)) }));
+  app.get('/api/crm/opportunities/:id', async request => ({ opportunity: await getOpportunity(pool, requireActor(request), request.params.id) }));
+  app.get('/api/crm/opportunities/:id/eligible-sales', async request => ({
+    orders: await listEligibleSalesOrders(pool, requireActor(request), request.params.id),
+  }));
+  app.post('/api/crm/opportunities', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const opportunity = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'crm', action: 'create', payload },
+      client => createOpportunity(client, actor, payload));
+    return reply.code(201).send({ opportunity });
+  });
+  app.post('/api/crm/opportunities/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason, salesOrderId } = bodyObject(request);
+    const opportunity = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'crm', id, action, reason, salesOrderId },
+      client => actOnOpportunity(client, actor, id, action, { reason, salesOrderId }));
+    return { opportunity };
+  });
 
   for (const [collection, resource, list, create, revise] of [
     ['partners', 'partner', listPartners, createPartner, revisePartner],

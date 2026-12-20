@@ -17,6 +17,7 @@ const roleLabels = {
   manufacturing_planner: "Planejamento de produção", manufacturing_manager: "Gestão da produção",
   production_operator: "Produção", quality_inspector: "Inspeção", quality_manager: "Gestão da qualidade",
   quality_operator: "Tratamento de qualidade", maintenance_planner: "Planejamento de manutenção", maintenance_technician: "Manutenção técnica",
+  project_manager: "Gestão de projetos", project_member: "Equipe de projeto", crm_agent: "Atendimento comercial", crm_manager: "Gestão de relacionamento",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -41,6 +42,9 @@ const views = {
   manufatura: ["Manufatura", "Revise estruturas de produto e calcule necessidades de materiais."],
   qualidade: ["Qualidade", "Registre inspeções e acompanhe ações corretivas."],
   manutencao: ["Manutenção", "Acompanhe ativos, ordens de serviço e indisponibilidade."],
+  projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
+  crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
+  indicadores: ["Indicadores", "Consulte a situação operacional da filial."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -103,6 +107,9 @@ function applySession(session) {
   select("nav-manufatura").hidden = !canReadManufacturing();
   select("nav-qualidade").hidden = !canReadQuality();
   select("nav-manutencao").hidden = !canReadMaintenance();
+  select("nav-projetos").hidden = !canReadProjects();
+  select("nav-crm").hidden = !canReadCrm();
+  select("nav-indicadores").hidden = !canReadAccounting();
   updateCreate();
 }
 
@@ -116,7 +123,8 @@ function updateCreate() {
 async function loadView() {
   const hash = location.hash.slice(1);
   const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog,
-    manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance };
+    manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance,
+    projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -165,6 +173,18 @@ async function loadView() {
     const [assets, orders] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders")]);
     if (version !== state.selectionVersion) return;
     state.maintenance = { assets, orders };
+  } else if (view === "projetos") {
+    const { projects } = await api("/api/projects");
+    if (version !== state.selectionVersion) return;
+    state.projects = projects;
+  } else if (view === "crm") {
+    const { opportunities } = await api("/api/crm/opportunities");
+    if (version !== state.selectionVersion) return;
+    state.opportunities = opportunities;
+  } else if (view === "indicadores") {
+    const { analytics } = await api("/api/analytics/operations");
+    if (version !== state.selectionVersion) return;
+    state.analytics = analytics;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -206,6 +226,9 @@ function renderAlternate() {
     renderMaintenance(container);
     return;
   }
+  if (state.view === "projetos") return renderProjects(container);
+  if (state.view === "crm") return renderCrm(container);
+  if (state.view === "indicadores") return renderAnalytics(container);
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -237,6 +260,8 @@ function canReadManufacturing() {
 
 function canReadQuality() { return ["quality_inspector", "quality_manager", "quality_operator"].includes(state.actor?.role); }
 function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
+function canReadProjects() { return ["project_manager", "project_member", "controller"].includes(state.actor?.role); }
+function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
@@ -304,7 +329,7 @@ function openOperationalForm(title, path, fields, note = "") {
   state.command = { operationalForm: true, path, fields };
   select("command-title").textContent = title;
   select("command-error").textContent = "";
-  const inputs = fields.map(({ name, label, options }) => field(name, label, options));
+  const inputs = fields.map(({ name, label, options, customer }) => customer ? customerPicker(name) : field(name, label, options));
   if (note) inputs.unshift(element("p", note));
   select("command-fields").replaceChildren(...inputs);
   select("command-dialog").showModal();
@@ -441,6 +466,141 @@ function renderMaintenance(container) {
   container.replaceChildren(...sections, work, history);
 }
 
+function renderProjects(container) {
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Projetos da filial"));
+  const base = "/api/projects";
+  const manager = state.actor.role === "project_manager";
+  if (manager) header.append(button("Criar projeto", () => openOperationalForm("Criar projeto", base, [
+    { name: "name", label: "Nome" }, { name: "description", label: "Descrição", options: { optional: true } },
+    { name: "budgetMinor", label: "Orçamento (R$)", minor: true, options: { inputMode: "decimal" } },
+    { name: "dueDate", label: "Prazo", options: { type: "date" } },
+  ])));
+  container.replaceChildren(header);
+  for (const project of state.projects) {
+    const path = `${base}/${encodeURIComponent(project.id)}`;
+    const section = element("section", undefined, "accounting-section");
+    const heading = element("div", undefined, "panel-head");
+    heading.append(element("h3", project.name));
+    if (manager) heading.append(button("Adicionar marco", () => openOperationalForm("Adicionar marco", `${path}/milestones`, [
+      { name: "name", label: "Marco" }, { name: "dueDate", label: "Prazo", options: { type: "date", max: project.dueDate } },
+    ])));
+    if (state.actor.role === "project_member" && project.milestones.length) heading.append(button("Apontar tempo",
+      () => openOperationalForm("Apontar tempo trabalhado", `${path}/time`, [
+        { name: "milestoneId", label: "Marco", options: { choices: project.milestones.map(item => [item.id, item.name]) } },
+        { name: "workDate", label: "Data do trabalho", options: { type: "date" } },
+        { name: "minutes", label: "Minutos trabalhados", options: { type: "number", min: 1 } }, { name: "description", label: "Atividade" },
+      ])));
+    section.append(heading, element("p", `Prazo ${project.dueDate} · Orçamento ${accountingMoney(project.budgetMinor, project.currency)} · ${project.approvedMinutes} min aprovados`));
+    if (project.description) section.append(element("p", project.description));
+    if (project.milestones.length) section.append(makeTable(["Marco", "Prazo"], project.milestones.map(item => [item.name, item.dueDate])));
+    const labels = { SUBMITTED: "Em análise", PENDING: "Em análise", APPROVED: "Aprovado", REJECTED: "Rejeitado" };
+    const rows = project.timeEntries.map(entry => {
+      const actions = element("div", undefined, "filter");
+      if (manager && ["SUBMITTED", "PENDING"].includes(entry.status)) {
+        for (const [action, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+          actions.append(button(title, () => openOperationalForm(`${title} apontamento`,
+            `${path}/time/${encodeURIComponent(entry.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
+        }
+      }
+      const milestone = project.milestones.find(item => item.id === entry.milestoneId);
+      return [entry.workDate, milestone?.name ?? "—", entry.description, entry.minutes, labels[entry.status] ?? entry.status, entry.reviewReason || "—", actions];
+    });
+    if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
+    container.append(section);
+  }
+  if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
+}
+
+function customerPicker(name, optional = false) {
+  const group = element("div", undefined, "accounting-section");
+  const search = field("customerSearch", "Buscar cliente pelo nome", { optional: true });
+  const input = search.querySelector("input");
+  const picker = field(name, "Cliente cadastrado", { choices: [["", "Selecione um cliente"]], optional });
+  const control = picker.querySelector("select");
+  const message = element("p");
+  message.setAttribute("aria-live", "polite");
+  const refresh = button("Buscar", async () => {
+    refresh.disabled = true;
+    try {
+      const { customers } = await api(`/api/catalog/customers?search=${encodeURIComponent(input.value)}`);
+      const choices = [["", "Selecione um cliente"], ...customers.map(customer => [customer.id, customer.name])];
+      const selected = control.value;
+      control.replaceChildren(...choices.map(([value, label]) => {
+        const option = element("option", label);
+        option.value = value;
+        return option;
+      }));
+      control.value = choices.some(([value]) => value === selected) ? selected : "";
+      message.textContent = !customers.length ? "Nenhum cliente encontrado." : customers.length === 100 ? "Refine a busca para ver outros clientes." : "";
+    } catch (error) { message.textContent = error.message; }
+    finally { refresh.disabled = false; }
+  });
+  input.addEventListener("keydown", event => {
+    if (event.key === "Enter") { event.preventDefault(); refresh.click(); }
+  });
+  group.append(search, refresh, message, picker);
+  refresh.click();
+  return group;
+}
+
+function renderCrm(container) {
+  const base = "/api/crm/opportunities";
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Oportunidades comerciais"));
+  if (state.actor.role === "crm_agent") header.append(button("Nova oportunidade", () => openOperationalForm("Nova oportunidade", base, [
+    { name: "partnerId", customer: true }, { name: "title", label: "Oportunidade" },
+    { name: "estimatedAmountMinor", label: "Valor estimado (R$)", minor: true, options: { optional: true, inputMode: "decimal" } },
+  ])));
+  const statuses = { OPEN: "Aberta", QUALIFIED: "Qualificada", PROPOSAL: "Proposta", WON: "Ganha", LOST: "Perdida" };
+  const states = { qualify: "Qualificar", propose: "Avançar para proposta", win: "Marcar como ganha", lose: "Encerrar como perdida", link: "Vincular venda" };
+  const rows = state.opportunities.map(opportunity => {
+    const path = `${base}/${encodeURIComponent(opportunity.id)}`;
+    const actions = element("div", undefined, "filter");
+    const history = element("details");
+    history.append(element("summary", "Histórico"));
+    history.addEventListener("toggle", async () => {
+      if (!history.open || history.dataset.loaded) return;
+      const body = element("p", "Carregando histórico…");
+      history.replaceChildren(history.firstChild, body);
+      try {
+        const { opportunity: detail } = await api(path);
+        const list = element("ol");
+        for (const event of detail.history) {
+          const author = state.personas.find(person => person.id === event.actorId)?.name ?? event.actorId;
+          list.append(element("li", `${activityDate(event.occurredAt)} · ${author} · ${states[event.action] ?? "Abertura"}${event.reason ? ` · ${event.reason}` : ""}`));
+        }
+        body.replaceWith(list);
+        history.dataset.loaded = "true";
+      } catch (error) { body.textContent = error.message; }
+    });
+    actions.append(history);
+    const keys = [];
+    if (state.actor.role === "crm_agent" && opportunity.status === "OPEN") keys.push("qualify");
+    if (state.actor.role === "crm_agent" && opportunity.status === "QUALIFIED") keys.push("propose");
+    if (state.actor.role === "crm_manager" && opportunity.status === "PROPOSAL") keys.push("win");
+    if (state.actor.role === "crm_manager" && ["OPEN", "QUALIFIED", "PROPOSAL"].includes(opportunity.status)) keys.push("lose");
+    if (state.actor.role === "crm_manager" && opportunity.status === "WON" && !opportunity.salesOrderId) keys.push("link");
+    for (const action of keys) actions.append(button(states[action], async () => {
+      const fields = [{ name: "reason", label: "Justificativa" }];
+      if (action === "link") {
+        try {
+          const { orders } = await api(`${path}/eligible-sales`);
+          if (!orders.length) { feedback("Nenhum pedido elegível para este cliente e filial.", true); return; }
+          fields.unshift({ name: "salesOrderId", label: "Pedido do cliente", options: { choices: orders.map(order => [order.id,
+            `${purchaseNumber(order)} · ${statusText(order.status)}`]) } });
+        } catch (error) { feedback(error.message, true); return; }
+      }
+      openOperationalForm(states[action], `${path}/actions/${action}`, fields);
+    }));
+    return [opportunity.title, opportunity.partnerName, statuses[opportunity.status],
+      opportunity.estimatedAmountMinor == null ? "—" : accountingMoney(opportunity.estimatedAmountMinor, opportunity.currency),
+      opportunity.salesOrderId ? purchaseNumber({ id: opportunity.salesOrderId }) : "—", actions];
+  });
+  container.replaceChildren(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], rows)
+    : element("p", "Nenhuma oportunidade nesta filial.", "empty"));
+}
+
 function canReadInventoryCounts() {
   return ["warehouse", "controller"].includes(state.actor?.role);
 }
@@ -509,6 +669,40 @@ function accountingMoney(minor, code) {
   const cents = String(absolute % 100n).padStart(2, "0");
   return new Intl.NumberFormat("pt-BR", { style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2 })
     .formatToParts(signed).map(({ type, value }) => type === "fraction" ? cents : value).join("");
+}
+
+function renderAnalytics(container) {
+  const { updatedAt, definitions, purchases, sales, production, quality, maintenance } = state.analytics;
+  const counts = [["Compras", purchases.total, purchases.byStatus], ["Vendas", sales.total, sales.byStatus],
+    ["Produção", production.total, production.byStatus], ["Qualidade", quality.total, quality.byResult],
+    ["Manutenção", maintenance.total, maintenance.byStatus]];
+  const statusName = code => ({ PASS: "Aprovada", FAIL: "Reprovada", RELEASED: "Liberada", COMPLETED: "Concluída",
+    REQUESTED: "Solicitada", IN_PROGRESS: "Em execução" })[code] ?? statusText(code);
+  container.replaceChildren(element("h2", "Operação da filial"), element("p", `Consulta em ${activityDate(updatedAt)}`),
+    makeTable(["Área", "Registros", "Distribuição por situação"], counts.map(([name, total, breakdown]) => [
+      name, total, Object.entries(breakdown).map(([code, count]) => `${statusName(code)} ${count}`).join(" · ") || "—",
+    ])), element("p", `Qualidade: ${quality.inspectedQuantity} unidades inspecionadas e ${quality.defectiveQuantity} com defeito. Ativos em indisponibilidade: ${maintenance.activeDowntimes}.`));
+  const amounts = [
+    ["Compras", purchases.byCurrency, [["Valor dos pedidos", "orderValueMinor"], ["A pagar", "payableMinor"],
+      ["Bloqueado", "blockedInvoiceMinor"], ["Pagamento conciliado", "reconciledPaymentMinor"]]],
+    ["Vendas", sales.byCurrency, [["Valor dos pedidos", "orderValueMinor"], ["A receber", "receivableMinor"],
+      ["A reembolsar", "refundableMinor"], ["Recebido bruto", "collectedMinor"]]],
+  ];
+  for (const [module, totals, columns] of amounts) {
+    const section = element("section", undefined, "accounting-section");
+    section.append(element("h3", `${module} por moeda`));
+    section.append(totals.length ? makeTable(["Moeda", ...columns.map(([label]) => label)], totals.map(row => [row.currency,
+      ...columns.map(([, key]) => accountingMoney(row[key], row.currency)),
+    ])) : element("p", "Nenhum movimento com valor neste recorte.", "empty"));
+    container.append(section);
+  }
+  if (production.bySku.length) container.append(element("h3", "Produção por SKU"),
+    makeTable(["SKU", "Quantidade solicitada", "Quantidade produzida"], production.bySku.map(row => [row.sku, row.requestedQuantity, row.producedQuantity])));
+  const sources = element("details", undefined, "accounting-section");
+  const list = element("ul");
+  for (const definition of Object.values(definitions)) list.append(element("li", definition));
+  sources.append(element("summary", "Origem e critérios dos indicadores"), list);
+  container.append(sources);
 }
 
 function renderAccounting(container) {
@@ -1381,7 +1575,8 @@ function saleActions(order) {
 function saleFields(action, order) {
   const reference = (name, label) => field(name, label, { maxLength: 120 });
   const reason = () => field("reason", "Justificativa", { maxLength: 400 });
-  if (action === "create") return [reference("customer", "Cliente"), lineEditor(action, null)];
+  if (action === "create") return [customerPicker("customerId", true),
+    field("customer", "Nome do cliente para pedido avulso", { maxLength: 160, optional: true }), lineEditor(action, null)];
   if (action === "confirm") return [element("p", `Confirme o pedido ${purchaseNumber(order)}.`)];
   if (action === "cancel") return [element("p", "O cancelamento libera as reservas restantes."), reason()];
   if (action === "collect") {
@@ -1414,7 +1609,7 @@ function saleFields(action, order) {
 function salePayload(action, form) {
   const values = new FormData(form);
   const payload = commandPayload(action, form);
-  for (const name of ["customer", "allocationId", "shipmentId", "returnId", "refundId", "releaseId"]) {
+  for (const name of ["customer", "customerId", "allocationId", "shipmentId", "returnId", "refundId", "releaseId"]) {
     const value = values.get(name)?.trim();
     if (value) payload[name] = value;
   }
@@ -1616,7 +1811,7 @@ async function submitCommand(event) {
       for (const field of command.fields) {
         const value = form.get(field.name);
         if (field.options?.optional && !value) continue;
-        payload[field.name] = field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
+        payload[field.name] = field.minor ? asMinor(value) : field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
       }
       await api(command.path, payload, stableKey(command, payload));
       select("command-dialog").close();

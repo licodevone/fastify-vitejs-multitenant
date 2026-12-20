@@ -148,3 +148,22 @@ export async function findActiveSupplier(client, actor, id) {
   if (!partner.active || partner.kind === 'customer') fail(409, 'O parceiro não está disponível como fornecedor.', 'INVALID_SUPPLIER');
   return { id: partner.id, name: partner.name, taxId: partner.taxId, taxCountry: partner.taxCountry, version: partner.version };
 }
+
+export async function findActiveCustomer(client, actor, id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um cliente cadastrado válido.', 'INVALID_CUSTOMER_ID');
+  const { rows: [customer] } = await client.query(
+    'SELECT id, name, version, active, kind FROM erp_partner WHERE company_id = $1 AND id = $2 FOR SHARE', [actor.companyId, id]);
+  if (!customer) fail(404, 'Cliente não encontrado.', 'CUSTOMER_NOT_FOUND');
+  if (!customer.active || customer.kind === 'supplier') fail(409, 'O parceiro não está ativo como cliente.', 'INVALID_CUSTOMER');
+  return { id: customer.id, name: customer.name, version: customer.version };
+}
+
+export async function listActiveCustomers(db, actor, search = '') {
+  if (!['sales', 'crm_agent', 'crm_manager'].includes(actor.role)) fail(403, 'Perfil sem acesso à seleção de clientes.', 'CUSTOMER_ACCESS_DENIED');
+  if (typeof search !== 'string' || search.length > 160) fail(400, 'Informe uma busca de até 160 caracteres.', 'INVALID_CUSTOMER_SEARCH');
+  const { rows } = await db.query(
+    `SELECT id, name FROM erp_partner WHERE company_id = $1 AND active AND kind IN ('customer', 'both')
+     AND ($2 = '' OR position(lower($2) IN lower(name)) > 0) ORDER BY name, id LIMIT 100`, [actor.companyId, search.trim()],
+  );
+  return rows;
+}

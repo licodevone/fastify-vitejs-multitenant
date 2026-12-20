@@ -30,6 +30,10 @@ const assignments = [
   { role: 'quality_operator', name: 'Rita Marques' },
   { role: 'maintenance_planner', name: 'Sílvia Araújo' },
   { role: 'maintenance_technician', name: 'Tiago Morais' },
+  { role: 'project_manager', name: 'Júlia Campos' },
+  { role: 'project_member', name: 'Leonardo Lima' },
+  { role: 'crm_agent', name: 'Natália Farias' },
+  { role: 'crm_manager', name: 'Rodrigo Pinheiro' },
 ];
 
 export const personas = branches.flatMap(branch => assignments.map(assignment => ({

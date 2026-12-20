@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('oportunidades preservam identidade, escopo, segregação e histórico de vínculo', { skip: !url }, async t => {
+  const schema = `erp_crm_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
+    '../master-data/005-master-data.sql', './015-crm.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
+      ('external','main','Externa','BR-SP');`);
+  const partner = async (company, kind, taxId, active = true) => {
+    const id = randomUUID();
+    await db.query('INSERT INTO erp_partner (id,company_id,name,tax_id,kind,active) VALUES ($1,$2,$3,$4,$5,$6)',
+      [id, company, 'Cliente de teste', taxId, kind, active]);
+    return id;
+  };
+  const customer = await partner('co', 'customer', '00000000000001');
+  const differentCustomer = await partner('co', 'both', '00000000000002');
+  const supplier = await partner('co', 'supplier', '00000000000003');
+  const inactive = await partner('co', 'customer', '00000000000004', false);
+  const external = await partner('external', 'customer', '00000000000001');
+  const sale = async (branchId, partnerId, status = 'DRAFT') => {
+    const id = randomUUID();
+    const snapshot = { id, customer: 'Cliente de teste', status, totalMinor: 1000, currency: 'BRL',
+      ...(partnerId ? { customerPartner: { id: partnerId } } : {}) };
+    await db.query("INSERT INTO erp_sales_order (id,company_id,branch_id,snapshot) VALUES ($1,'co',$2,$3)", [id, branchId, snapshot]);
+    return id;
+  };
+  const wrongPartySale = await sale('main', differentCustomer);
+  const cancelledSale = await sale('main', customer, 'CANCELLED');
+  const legacySale = await sale('main');
+  const wrongBranchSale = await sale('other', customer);
+  const eligibleSale = await sale('main', customer);
+  const concurrentSale = await sale('main', customer, 'CONFIRMED');
+  const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
+  const manager = { ...agent, id: 'manager', role: 'crm_manager' };
+  const other = { ...agent, branchId: 'other' };
+  const create = (actor, partnerId = customer) => transaction(db, client =>
+    createOpportunity(client, actor, { partnerId, title: 'Venda de teste', estimatedAmountMinor: 2300 }));
+  const act = (actor, id, action, salesOrderId) => transaction(db, client =>
+    actOnOpportunity(client, actor, id, action, { reason: 'Evidência do piloto', salesOrderId }));
+
+  await assert.rejects(create(manager), { code: 'CRM_ACCESS_DENIED' });
+  await assert.rejects(create(agent, supplier), { code: 'CRM_CUSTOMER_INELIGIBLE' });
+  await assert.rejects(create(agent, inactive), { code: 'CRM_CUSTOMER_INELIGIBLE' });
+  await assert.rejects(create(agent, external), { code: 'CRM_PARTNER_NOT_FOUND' });
+  const first = await create(agent);
+  assert.deepEqual(await listOpportunities(db, other), []);
+  await assert.rejects(getOpportunity(db, other, first.id), { code: 'CRM_OPPORTUNITY_NOT_FOUND' });
+  await assert.rejects(act(agent, first.id, 'propose'), { code: 'CRM_STATE_CONFLICT' });
+  await act(agent, first.id, 'qualify');
+  await act(agent, first.id, 'propose');
+  await assert.rejects(act(agent, first.id, 'win'), { code: 'CRM_ACCESS_DENIED' });
+  await assert.rejects(act({ ...manager, id: agent.id }, first.id, 'win'), { code: 'CRM_SEGREGATION_REQUIRED' });
+  assert.deepEqual(new Set((await listEligibleSalesOrders(db, manager, first.id)).map(({ id }) => id)), new Set([eligibleSale, concurrentSale]));
+  for (const rejectedSale of [wrongPartySale, cancelledSale, legacySale]) {
+    await assert.rejects(act(manager, first.id, 'win', rejectedSale), { code: 'CRM_SALE_INELIGIBLE' });
+  }
+  await assert.rejects(act(manager, first.id, 'win', wrongBranchSale), { code: 'CRM_SALE_NOT_FOUND' });
+  const won = await act(manager, first.id, 'win', eligibleSale);
+  assert.equal(won.status, 'WON');
+  assert.equal(won.salesOrderId, eligibleSale);
+  assert.deepEqual(won.history.map(event => event.action), ['create', 'qualify', 'propose', 'win']);
+  assert.equal(won.history.at(-1).salesOrderId, eligibleSale);
+  await assert.rejects(act(manager, first.id, 'lose'), { code: 'CRM_STATE_CONFLICT' });
+  await assert.rejects(act(manager, first.id, 'link', concurrentSale), { code: 'CRM_STATE_CONFLICT' });
+
+  const separatelyWon = await Promise.all([1, 2].map(async () => {
+    const open = await create(agent);
+    await act(agent, open.id, 'qualify');
+    await act(agent, open.id, 'propose');
+    return act(manager, open.id, 'win');
+  }));
+  const links = await Promise.allSettled(separatelyWon.map(({ id }) => act(manager, id, 'link', concurrentSale)));
+  assert.equal(links.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(links.find(result => result.status === 'rejected').reason.code, 'CRM_SALE_ALREADY_LINKED');
+  assert.equal((await getOpportunity(db, agent, links.find(result => result.status === 'fulfilled').value.id)).history.at(-1).action, 'link');
+
+  const pending = await create(agent);
+  await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [customer]);
+  await assert.rejects(act(agent, pending.id, 'qualify'), { code: 'CRM_CUSTOMER_INELIGIBLE' });
+  const lost = await act(manager, pending.id, 'lose');
+  assert.equal(lost.status, 'LOST');
+  assert.equal(lost.partnerName, 'Cliente de teste');
+});

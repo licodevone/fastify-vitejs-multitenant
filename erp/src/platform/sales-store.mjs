@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { applySalesAction } from '../sales/index.mjs';
+import { findActiveCustomer } from '../master-data/index.mjs';
 import { fail } from './errors.mjs';
 import { moveStock, stockPosition } from './stock.mjs';
 import { idempotentMutation } from './store.mjs';
@@ -75,7 +76,12 @@ export function createSalesStore(pool) {
       return idempotentMutation(pool, actor, key, { module: 'sales', id, action, payload }, async client => {
         const previous = id ? await get(actor, id, client, true) : null;
         if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
-        const input = action === 'allocate' ? await allocationInput(client, actor, payload) : payload;
+        const input = { ...(action === 'allocate' ? await allocationInput(client, actor, payload) : payload) };
+        delete input.customerPartner;
+        if (action === 'create' && actor.role === 'sales' && payload.customerId !== undefined) {
+          input.customerPartner = await findActiveCustomer(client, actor, payload.customerId);
+          input.customer = input.customerPartner.name;
+        }
         const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
         await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
         await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
