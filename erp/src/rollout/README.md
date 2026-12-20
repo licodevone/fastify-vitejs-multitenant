@@ -14,3 +14,11 @@ A gerência de aprovação precisa ter identidade distinta de quem criou a onda 
 As referências são fornecidas pelos operadores. O registro não verifica o conteúdo dos documentos, não executa implantação e não aplica o plano de retorno. O piloto controla o procedimento interno de uma filial, enquanto dependências entre ondas e execução externa exigem coordenação própria.
 
 `createRolloutWave` e `actOnRolloutWave` precisam de um cliente PostgreSQL vinculado a uma transação. `getRolloutWave` inclui a trilha. `listRolloutWaves` mostra as últimas 100 ondas da filial e seus checklists. A migração `029-rollout-waves.sql` depende de empresas e filiais.
+
+## Operação paralela e autorização de virada
+
+O planejamento registra revisões por data local da filial em uma onda em andamento ou pausada. Cada revisão identifica as evidências do legado e do ERP e compara entre 1 e 30 métricas declaradas em unidades equivalentes, como quantidade de documentos, saldo físico por SKU ou total monetário em unidades mínimas de uma única moeda. A diferença é calculada como ERP menos legado, com aritmética inteira exata. As referências e os valores constituem declarações do operador.
+
+Uma observação pendente deve ser revisada antes de registrar outra revisão para a mesma data. Um perfil aprovador independente registra a decisão. Uma aprovação atesta a conferência dos dados apresentados. Divergências permanecem visíveis e bloqueiam a virada até uma nova revisão reconciliada. A operação conserva observações e decisões anteriores em histórico imutável.
+
+A autorização exige onda em andamento, checklist completo e pelo menos duas datas distintas cujas últimas revisões estejam aprovadas e reconciliadas. Todas as últimas revisões do ensaio devem atender às mesmas condições. O registro preserva a justificativa e os identificadores das observações consideradas e encerra a coleta de evidência paralela dessa onda. A autorização documenta a decisão no piloto. O estado da onda segue o fluxo existente de implantação e a administração da virada permanece externa à aplicação.

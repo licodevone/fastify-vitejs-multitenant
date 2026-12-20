@@ -1,0 +1,101 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { buildCrossBorderPreflight } from './cross-border.mjs';
+
+const roles = ['controller', 'accounting_manager'];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const evidenceFields = `evidence.id, evidence.snapshot, evidence.created_by AS "createdBy",
+  evidence.created_at AS "createdAt", evidence.reason,
+  COALESCE(review.status, 'DRAFT') AS status, review.reviewed_by AS "reviewedBy",
+  review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"`;
+const scopedRecords = `FROM erp_cross_border_evidence evidence
+  LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
+  WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
+
+function scope(actor, allowed = roles) {
+  if (!allowed.includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso à evidência transfronteiriça.', 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function recordId(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) {
+    fail(404, 'Evidência não encontrada nesta filial.', 'CROSS_BORDER_EVIDENCE_NOT_FOUND');
+  }
+  return id;
+}
+
+function readReason(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 400) {
+    fail(400, 'Informe justificativa de até 400 caracteres.', 'INVALID_CROSS_BORDER_EVIDENCE_REASON');
+  }
+  return value.trim();
+}
+
+async function getScopedRecord(db, keys) {
+  const { rows: [record] } = await db.query(
+    `SELECT ${evidenceFields} ${scopedRecords} AND evidence.id = $3`, keys,
+  );
+  if (!record) fail(404, 'Evidência não encontrada nesta filial.', 'CROSS_BORDER_EVIDENCE_NOT_FOUND');
+  return record;
+}
+
+export async function listCrossBorderEvidence(db, actor) {
+  const { rows } = await db.query(
+    `SELECT ${evidenceFields} ${scopedRecords}
+     ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`, scope(actor),
+  );
+  return { records: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function getCrossBorderEvidence(db, actor, id) {
+  return getScopedRecord(db, [...scope(actor), recordId(id)]);
+}
+
+export async function createCrossBorderEvidence(client, actor, payload) {
+  const keys = [...scope(actor, ['controller']), randomUUID()];
+  const { reason, ...input } = payload ?? {};
+  const justification = readReason(reason);
+  const snapshot = await buildCrossBorderPreflight(client, actor, input);
+  await client.query(
+    `INSERT INTO erp_cross_border_evidence (company_id, branch_id, id, snapshot, created_by, reason)
+     VALUES ($1, $2, $3, $4, $5, $6)`, [...keys, snapshot, actor.id, justification],
+  );
+  return getScopedRecord(client, keys);
+}
+
+export async function reviewCrossBorderEvidence(client, actor, id, payload) {
+  const keys = [...scope(actor, ['accounting_manager']), recordId(id)];
+  const { decision, reason } = payload ?? {};
+  if (!['approve', 'return'].includes(decision) || Object.keys(payload).some(key => !['decision', 'reason'].includes(key))) {
+    fail(400, 'Informe a decisão de revisão.', 'INVALID_CROSS_BORDER_EVIDENCE_DECISION');
+  }
+  const justification = readReason(reason);
+  await client.query('SELECT id FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', keys);
+  const record = await getScopedRecord(client, keys);
+  if (record.createdBy === actor.id) fail(403, 'A revisão deve ser independente.', 'CROSS_BORDER_EVIDENCE_SEGREGATION');
+  if (record.status !== 'DRAFT') fail(409, 'A evidência já foi revisada.', 'CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED');
+
+  if (decision === 'approve') {
+    const { source, businessDate, ready } = record.snapshot;
+    if (!ready) fail(409, 'Resolva as pendências e capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_NOT_READY');
+    const current = await buildCrossBorderPreflight(client, actor, { sourceKind: source.kind, sourceId: source.id, businessDate });
+    const { rows: [check] } = await client.query(
+      'SELECT snapshot = $4::jsonb AS unchanged FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+      [...keys, current],
+    );
+    if (!check.unchanged) fail(409, 'Os dados da conferência mudaram. Capture uma nova evidência.', 'CROSS_BORDER_EVIDENCE_STALE');
+  }
+  await client.query(
+    `INSERT INTO erp_cross_border_evidence_review (evidence_id, status, reviewed_by, reason)
+     VALUES ($1, $2, $3, $4)`, [id, decision === 'approve' ? 'APPROVED' : 'RETURNED', actor.id, justification],
+  );
+  return getScopedRecord(client, keys);
+}
+
+export async function exportCrossBorderEvidence(db, actor, id) {
+  const record = await getCrossBorderEvidence(db, actor, id);
+  if (record.status === 'DRAFT') fail(409, 'Revise a evidência antes de exportar.', 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED');
+  return { kind: 'INTERNAL_BR_PT_REVIEW_EVIDENCE', formatVersion: 1, record };
+}

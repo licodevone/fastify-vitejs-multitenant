@@ -5,7 +5,7 @@ import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './complianc
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionLots, renderProductionSchedule,
-  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
+  renderProductionLotStock, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
@@ -298,9 +298,9 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.customerPortal = data;
   } else if (view === "operacoes-internacionais") {
-    const data = await api("/api/localization/cross-border/sources");
+    const [data, evidence] = await Promise.all([api("/api/localization/cross-border/sources"), api("/api/localization/cross-border/evidence")]);
     if (version !== state.selectionVersion) return;
-    state.crossBorderSources = data;
+    state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -419,7 +419,7 @@ function renderAlternate() {
     element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText,
   });
   if (state.view === "operacoes-internacionais") return renderCrossBorderPreflight(container, state.crossBorderSources, {
-    api, element, field, makeTable, accountingMoney, statusText, purchaseNumber,
+    actor: state.actor, api, element, field, button, makeTable, accountingMoney, statusText, purchaseNumber, openOperationalForm, activityDate,
   });
   if (state.view === "revisao-acessos") return renderAccessReviews(container, {
     actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
@@ -477,9 +477,11 @@ function renderAlternate() {
   container.replaceChildren(heading);
   if (stock) {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
-    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Disponível"], state.stock.map((position) =>
-      [position.sku, position.onHand, position.reserved, position.onHand - position.reserved])));
-    if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderStockMovements({
+    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Em lotes controlados", "Disponível sem lote"], state.stock.map((position) =>
+      [position.sku, position.onHand, position.reserved, position.lotTracked ?? 0, position.onHand - position.reserved - (position.lotTracked ?? 0)])));
+    if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderProductionLotStock({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+    }), renderStockMovements({
       api, element, field, button, makeTable, activityDate,
     }));
     return;

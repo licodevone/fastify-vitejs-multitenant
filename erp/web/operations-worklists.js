@@ -75,14 +75,15 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       if (append) params.set("cursor", cursor);
       const registry = await api(`/api/stock/movements?${params}`);
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
-        production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", opening_stock: "Saldo inicial", inventory_count: "Contagem",
+        production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
+        opening_stock: "Saldo inicial", inventory_count: "Contagem",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_order_close: "Encerramento da manutenção" };
       const rows = registry.movements.map(movement => [
         activityDate(movement.occurredAt), sourceLabels[movement.sourceType] ?? movement.sourceType, movement.sourceId,
         movement.onHandDelta, movement.reservedDelta, movement.onHandAfter, movement.reservedAfter, movement.availableAfter,
       ]);
-      const table = rows.length ? makeTable(["Data", "Origem", "Referência", "Variação física", "Variação reservada", "Saldo físico", "Reservado", "Disponível"], rows)
+      const table = rows.length ? makeTable(["Data", "Origem", "Referência", "Variação física", "Variação reservada", "Saldo físico", "Reservado", "Físico menos reservado"], rows)
         : element("p", "Nenhum movimento para o SKU e o período selecionados.");
       if (append) output.append(table);
       else output.replaceChildren(table);
@@ -369,6 +370,50 @@ export function renderProductionLots({ api, element, field, makeTable, activityD
   });
   details.append(element("summary", "Rastrear lote de fabricação"), form, result);
   return details;
+}
+
+export function renderProductionLotStock({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/stock/production-lots";
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir saldo por lote", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
+  const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote" };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    result.textContent = "Consultando saldo do lote…";
+    try {
+      const { lot } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
+      const tracked = lot.status === "TRACKED";
+      result.replaceChildren(element("h4", `${lot.sku} · ${lot.lotCode}`),
+        makeTable(["Saldo identificado", "Físico do SKU", "Reservado do SKU", "Disponível sem lote"], [[
+          tracked ? lot.quantity : "Aguardando contagem física", lot.onHand, lot.reserved, lot.unassignedAvailable,
+        ]]));
+      const actions = [];
+      if (actor.role === "controller" && !tracked) actions.push("initialize");
+      if (tracked && BigInt(lot.quantity) > 0n) actions.push(actor.role === "controller" ? "release" : "issue");
+      const controls = element("div", undefined, "filter");
+      for (const action of actions) controls.append(button(labels[action], () => openOperationalForm(labels[action], path, [
+        { name: "quantity", label: "Quantidade", options: { type: "number", min: action === "initialize" ? 0 : 1 } },
+        { name: "reason", label: "Justificativa" },
+      ], action === "initialize" ? "Informe a quantidade verificada fisicamente no lote."
+        : action === "release" ? "A quantidade deixa de ser identificada por lote e continua no saldo físico do SKU."
+          : "A baixa reduz o saldo do lote e o saldo físico do SKU.",
+      { sku: lot.sku, lotCode: lot.lotCode, action })));
+      result.append(controls);
+      if (lot.events.length) result.append(makeTable(["Evento", "Quantidade", "Data", "Justificativa"], lot.events.map(item => [
+        labels[item.action] ?? item.action, item.quantity, activityDate(item.occurredAt), item.reason,
+      ])));
+      if (lot.truncated) result.append(element("p", "Exibindo os movimentos mais recentes deste lote."));
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("h3", "Saldos por lote de fabricação"), form, result);
+  return section;
 }
 
 export function renderManufacturingCapacity(orders, { api, element, button, field, makeTable }) {

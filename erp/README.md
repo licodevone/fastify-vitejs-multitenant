@@ -28,6 +28,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
 - `/api/stock/movements?sku=SKU&from=AAAA-MM-DD&to=AAAA-MM-DD` lista movimentos por SKU e filial, com datas locais, deltas e saldos após cada lançamento. A consulta aceita `cursor` para buscar movimentos anteriores.
+- `/api/stock/production-lots` consulta e ajusta o controle operacional de lotes de fabricação. O controle começa mediante contagem física expressa. As quantidades identificadas ficam protegidas de baixas e reservas genéricas até a baixa do lote ou a liberação ao estoque genérico.
 - `/api/stock/opening-batches` para conferir, registrar e aprovar saldos iniciais quantitativos por SKU. A aplicação exige uma posição sem movimentos e registra toda a carga em uma transação.
 - `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
@@ -88,6 +89,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/sped/ecd/preflight?period=AAAA-MM` reúne a conferência interna de movimentos mensais por filial. Use `download=1` para obter o pacote JSON. A entrega oficial da ECD depende de arquivo próprio, validação e assinatura.
 - `/api/fiscal/services` lista perfis de teste por município e documentos de serviço em preparação. Perfis versionados e revisão segregada são usados apenas no piloto, sem emissão ou conexão com o município.
 - `/api/rollout/waves` registra ondas por filial e exige evidências de treinamento, migração, conciliação e retorno antes de avançar. A aplicação não executa ações de implantação.
+- `/api/rollout/waves/:id/parallel-run` reúne comparações diárias entre ERP e legado. A autorização interna de corte exige checklist preenchido e pelo menos dois dias com comparações revisadas e sem divergências.
 - `/api/planning/materials` estima as necessidades por data a partir da demanda informada, das estruturas ativas e do estoque disponível da filial. Pode receber políticas e recebimentos previstos para o cenário e gera sugestões sem efetuar compras ou abrir ordens.
 - `/api/planning/policies` lista ou versiona estoque de segurança e prazo de reposição por SKU e filial. A simulação devolve as versões vigentes dos SKUs do cenário e dos seus componentes.
 - `/api/planning/capacity` simula a distribuição dos minutos restantes de ordens selecionadas pelos dias de capacidade informados. A consulta usa os roteiros congelados e seus tempos já apontados, sem agendar ordens.
@@ -101,6 +103,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 - `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.
 - `/api/localization/cross-border/sources` e `/api/localization/cross-border/preflight` conferem documentos de compras ou vendas da filial com parceiro cadastrado no outro país do recorte Brasil–Portugal. A conferência apresenta origem, destino, moeda, data local e pendências cadastrais.
+- `/api/localization/cross-border/evidence` registra o resultado da conferência com revisão independente. O recurso `/:id/export` devolve o JSON da evidência decidida, preservando a captura original.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.
 - `/api/health` verifica a disponibilidade do banco. `/api/ops/metrics` exige o perfil técnico de demonstração, por exemplo `horizonte-sp-operations`, e expõe somente métricas em memória por padrão de rota desde o início do processo.
 - `/api/access-review/grants` e `/api/access-review/reviews` exibem concessões de demonstração por filial e registram decisões independentes sobre o papel e a alçada capturados. O parecer documenta a revisão. O acesso efetivo continua sob o mecanismo de demonstração.

@@ -9,6 +9,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
+import { actOnProductionLotStock, getProductionLotStock } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('ordens congelam a estrutura e concluem com consumo atômico, saldo disponível e segregação', { skip: !url }, async t => {
@@ -59,6 +60,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('../manufacturing/050-manufacturing-routings.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./052-route-execution.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./061-production-output-lots.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./062-production-lot-stock.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -301,5 +303,44 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await assert.rejects(findProductionLot(db, other, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_LOT_NOT_FOUND' });
     await assert.rejects(findProductionLot(db, { ...planner, role: 'sales' }, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_ACCESS_DENIED' });
     await assert.rejects(db.query('UPDATE erp_production_report SET lot_code = $1 WHERE id = $2', ['OUTRO', lot.reportId]));
+  });
+
+  await t.test('saldo de lote exige reconciliação física e protege unidades dos fluxos genéricos', async () => {
+    const controller = { ...planner, id: 'controller', role: 'controller' };
+    const warehouse = { ...planner, id: 'warehouse', role: 'warehouse' };
+    const lot = { sku: 'AA', lotCode: 'lote-42/a' };
+    const second = { ...lot, lotCode: 'lote-42/b' };
+    const apply = (actor, action, quantity, item = lot) => transaction(db, client =>
+      actOnProductionLotStock(client, actor, { ...item, action, quantity, reason }));
+    const unknown = await getProductionLotStock(db, warehouse, lot);
+    assert.equal(unknown.status, 'UNVERIFIED');
+    assert.equal(unknown.quantity, null);
+    await assert.rejects(getProductionLotStock(db, { ...warehouse, branchId: 'other' }, lot), { code: 'PRODUCTION_LOT_NOT_FOUND' });
+    await assert.rejects(apply(warehouse, 'initialize', 1), { code: 'PRODUCTION_LOT_STOCK_ACCESS_DENIED' });
+    await assert.rejects(apply(controller, 'initialize', 2), { code: 'PRODUCTION_LOT_STOCK_LIMIT' });
+    const tracked = await apply(controller, 'initialize', 1);
+    assert.equal(tracked.quantity, '1');
+    assert.equal(tracked.onHand, unknown.onHand);
+    assert.equal(BigInt(tracked.unassignedAvailable), BigInt(unknown.unassignedAvailable) - 1n);
+    await assert.rejects(move('AA', 0, Number(unknown.unassignedAvailable)), { code: 'TRACKED_LOT_STOCK_CONFLICT' });
+    await assert.rejects(move('AA', -Number(unknown.unassignedAvailable)), { code: 'TRACKED_LOT_STOCK_CONFLICT' });
+
+    const issued = await Promise.allSettled([apply(warehouse, 'issue', 1), apply(warehouse, 'issue', 1)]);
+    assert.equal(issued.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(issued.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_LOT_STOCK_INSUFFICIENT');
+    const afterIssue = await getProductionLotStock(db, controller, lot);
+    assert.equal(afterIssue.quantity, '0');
+    assert.equal(BigInt(afterIssue.onHand), BigInt(unknown.onHand) - 1n);
+    assert.equal(afterIssue.reserved, unknown.reserved);
+    assert.equal(afterIssue.events[0].action, 'issue');
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement WHERE source_type = $1 AND source_id = $2',
+      ['production_lot_issue', afterIssue.events[0].id])).rows[0].count, 1);
+    await assert.rejects(db.query('DELETE FROM erp_production_lot_stock_event WHERE id = $1', [afterIssue.events[0].id]));
+    await apply(controller, 'initialize', 1, second);
+    const afterRelease = await apply(controller, 'release', 1, second);
+    assert.equal(afterRelease.quantity, '0');
+    assert.equal(afterRelease.onHand, afterIssue.onHand);
+    assert.equal(afterRelease.unassignedAvailable, afterIssue.unassignedAvailable);
+    await assert.rejects(apply(controller, 'initialize', 1, second), { code: 'PRODUCTION_LOT_STOCK_ALREADY_TRACKED' });
   });
 });

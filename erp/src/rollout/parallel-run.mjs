@@ -1,0 +1,205 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const maximumCount = 9223372036854775807n;
+const requiredDays = 2;
+const observationFields = `o.id, to_char(o.business_date, 'YYYY-MM-DD') AS "businessDate", o.revision,
+  o.legacy_reference AS "legacyReference", o.erp_reference AS "erpReference", o.checks,
+  coalesce(r.status, 'PENDING') AS status, o.created_by AS "createdBy", o.created_at AS "createdAt",
+  o.reason, r.reviewed_by AS "reviewedBy", r.reviewed_at AS "reviewedAt", r.reason AS "reviewReason"`;
+const cutoverFields = `id, observation_ids AS "observationIds", reason, authorized_by AS "authorizedBy", authorized_at AS "authorizedAt"`;
+
+function scope(actor, role) {
+  if (!actor?.id || !actor.companyId || !actor.branchId ||
+      !(role ? actor.role === role : ['rollout_planner', 'rollout_approver'].includes(actor.role))) {
+    fail(403, 'O perfil não tem autorização para a operação paralela.', 'PARALLEL_RUN_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    fail(400, 'Informe um identificador válido da operação paralela.', 'INVALID_PARALLEL_RUN_IDENTIFIER');
+  }
+  return value;
+}
+
+function text(value, field, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_PARALLEL_RUN_INPUT');
+  }
+  return value.trim();
+}
+
+function exactCount(value) {
+  const raw = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(raw) || BigInt(raw) > maximumCount) {
+    fail(400, 'Informe totais inteiros não negativos em unidades equivalentes.', 'INVALID_PARALLEL_RUN_COUNT');
+  }
+  return BigInt(raw);
+}
+
+function formatChecks(checks) {
+  if (!Array.isArray(checks) || checks.length < 1 || checks.length > 30) {
+    fail(400, 'Informe de 1 a 30 comparações para a data declarada.', 'INVALID_PARALLEL_RUN_CHECKS');
+  }
+  const metrics = new Set();
+  return checks.map(item => {
+    const metric = text(item?.metric, 'a métrica e sua unidade', 120);
+    const key = metric.toLocaleLowerCase('pt-BR').normalize('NFC');
+    if (metrics.has(key)) fail(400, 'Cada métrica deve aparecer uma única vez por observação.', 'PARALLEL_RUN_DUPLICATE_METRIC');
+    metrics.add(key);
+    const legacyCount = exactCount(item.legacyCount);
+    const erpCount = exactCount(item.erpCount);
+    return { metric, legacyCount: String(legacyCount), erpCount: String(erpCount), difference: String(erpCount - legacyCount) };
+  });
+}
+
+const runSnapshot = `
+WITH wave AS (
+  SELECT id, status FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3
+), revisions AS (
+  SELECT ${observationFields}, o.has_difference,
+         row_number() OVER (PARTITION BY o.business_date ORDER BY o.revision DESC) AS priority
+    FROM wave JOIN erp_rollout_parallel_observation o ON o.wave_id = wave.id
+    LEFT JOIN erp_rollout_parallel_review r ON r.observation_id = o.id
+), daily AS (
+  SELECT * FROM revisions WHERE priority = 1
+), summary AS (
+  SELECT count(*) FILTER (WHERE status = 'APPROVED' AND NOT has_difference)::integer AS "reviewedDays",
+    coalesce(bool_or(status <> 'APPROVED'), false) AS unreviewed,
+    coalesce(bool_or(has_difference), false) AS differences,
+    coalesce(array_agg(id ORDER BY "businessDate") FILTER (WHERE status = 'APPROVED' AND NOT has_difference), '{}') AS "observationIds"
+  FROM daily
+), displayed AS (
+  SELECT * FROM revisions ORDER BY "businessDate" DESC, revision DESC LIMIT 101
+)
+SELECT wave.status AS "waveStatus", summary.*,
+  NOT EXISTS(SELECT 1 FROM erp_rollout_criterion WHERE wave_id = wave.id AND evidence_reference IS NULL)
+    AND (SELECT count(*) FROM erp_rollout_criterion WHERE wave_id = wave.id) = 4 AS "checklistComplete",
+  (SELECT to_jsonb(cutover) FROM (SELECT ${cutoverFields} FROM erp_rollout_parallel_cutover WHERE wave_id = $3) cutover) AS cutover,
+  ARRAY(SELECT to_jsonb(displayed) - 'priority' - 'has_difference' FROM displayed ORDER BY "businessDate" DESC, revision DESC) AS observations
+FROM wave CROSS JOIN summary
+`;
+
+function waveNotFound() {
+  fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+}
+
+async function snapshot(db, params) {
+  const { rows: [result] } = await db.query(runSnapshot, params);
+  if (!result) waveNotFound();
+  const blockingCodes = [];
+  if (result.waveStatus !== 'IN_PROGRESS') blockingCodes.push('WAVE_NOT_IN_PROGRESS');
+  if (!result.checklistComplete) blockingCodes.push('CHECKLIST_INCOMPLETE');
+  if (result.reviewedDays < requiredDays) blockingCodes.push('INSUFFICIENT_REVIEWED_DAYS');
+  if (result.unreviewed) blockingCodes.push('LATEST_REVISIONS_NOT_APPROVED');
+  if (result.differences) blockingCodes.push('UNRESOLVED_DIFFERENCES');
+  if (result.cutover) blockingCodes.push('CUTOVER_ALREADY_AUTHORIZED');
+  return {
+    observations: result.observations.slice(0, 100), truncated: result.observations.length > 100,
+    cutover: result.cutover, readiness: { ready: blockingCodes.length === 0, requiredDays, reviewedDays: result.reviewedDays, blockingCodes },
+    observationIds: result.observationIds,
+  };
+}
+
+export async function getParallelRun(db, actor, waveId) {
+  const { observationIds, ...result } = await snapshot(db, [...scope(actor), identifier(waveId)]);
+  return result;
+}
+
+async function lockWave(client, params) {
+  const { rows: [wave] } = await client.query(
+    'SELECT id, status, created_by FROM erp_rollout_wave WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE',
+    params,
+  );
+  if (!wave) waveNotFound();
+  return wave;
+}
+
+async function requireEditable(client, wave) {
+  if (!['IN_PROGRESS', 'PAUSED'].includes(wave.status)) {
+    fail(409, 'A onda deve estar em andamento ou pausada para registrar a operação paralela.', 'PARALLEL_RUN_WAVE_STATE');
+  }
+  const saved = await client.query('SELECT 1 FROM erp_rollout_parallel_cutover WHERE wave_id = $1', [wave.id]);
+  if (saved.rowCount) fail(409, 'A autorização de virada já foi registrada para esta onda.', 'PARALLEL_RUN_AUTHORIZED');
+}
+
+async function listObservation(client, waveId, id) {
+  const { rows: [observation] } = await client.query(
+    `SELECT ${observationFields} FROM erp_rollout_parallel_observation o
+     LEFT JOIN erp_rollout_parallel_review r ON r.observation_id = o.id
+     WHERE o.wave_id = $1 AND o.id = $2`, [waveId, id],
+  );
+  return observation;
+}
+
+export async function createParallelObservation(client, actor, waveId, payload) {
+  const params = [...scope(actor, 'rollout_planner'), identifier(waveId)];
+  const { businessDate, legacyReference, erpReference, checks, reason } = payload;
+  if (!isBusinessDate(businessDate)) fail(400, 'Informe a data observada no formato AAAA-MM-DD.', 'INVALID_PARALLEL_RUN_DATE');
+  const comparison = formatChecks(checks);
+  const values = [text(legacyReference, 'a referência do legado', 160), text(erpReference, 'a referência do ERP', 160),
+    JSON.stringify(comparison), comparison.some(item => item.difference !== '0'), text(reason, 'o motivo do registro', 400)];
+  const wave = await lockWave(client, params);
+  await requireEditable(client, wave);
+  const { rows: [calendar] } = await client.query(`SELECT $3::date <= (clock_timestamp() AT TIME ZONE
+    CASE WHEN jurisdiction = 'PT' OR jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+      ELSE coalesce(policy.time_zone, CASE WHEN jurisdiction = 'BR' OR jurisdiction LIKE 'BR-%' THEN 'America/Sao_Paulo' ELSE 'UTC' END) END
+    )::date AS "valid" FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+    WHERE branch.company_id = $1 AND branch.id = $2`, [...params.slice(0, 2), businessDate]);
+  if (!calendar?.valid) fail(400, 'A data observada não pode estar no futuro no calendário da filial.', 'INVALID_PARALLEL_RUN_DATE');
+  const { rows: [latest] } = await client.query(
+    `SELECT o.revision, r.status FROM erp_rollout_parallel_observation o
+     LEFT JOIN erp_rollout_parallel_review r ON r.observation_id = o.id
+     WHERE o.wave_id = $1 AND o.business_date = $2 ORDER BY o.revision DESC LIMIT 1`, [wave.id, businessDate],
+  );
+  if (latest && !latest.status) fail(409, 'Conclua a revisão pendente desta data antes de criar outra.', 'PARALLEL_RUN_REVIEW_PENDING');
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_rollout_parallel_observation
+    (id, wave_id, business_date, revision, legacy_reference, erp_reference, checks, has_difference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, wave.id, businessDate, (latest?.revision ?? 0) + 1, ...values, actor.id]);
+  return listObservation(client, wave.id, id);
+}
+
+export async function reviewParallelObservation(client, actor, waveId, observationId, { decision, reason }) {
+  const params = [...scope(actor, 'rollout_approver'), identifier(waveId)];
+  const id = identifier(observationId);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição da comparação.', 'INVALID_PARALLEL_RUN_DECISION');
+  const reviewReason = text(reason, 'a justificativa da revisão', 400);
+  const wave = await lockWave(client, params);
+  await requireEditable(client, wave);
+  const observation = await listObservation(client, wave.id, id);
+  if (!observation) fail(404, 'Observação da operação paralela não encontrada.', 'PARALLEL_RUN_OBSERVATION_NOT_FOUND');
+  if (observation.createdBy === actor.id || wave.created_by === actor.id) {
+    fail(403, 'A observação exige revisão independente.', 'PARALLEL_RUN_SEGREGATION_REQUIRED');
+  }
+  if (observation.status !== 'PENDING') fail(409, 'A observação já foi revisada.', 'PARALLEL_RUN_ALREADY_REVIEWED');
+  await client.query('INSERT INTO erp_rollout_parallel_review (observation_id, status, reason, reviewed_by) VALUES ($1,$2,$3,$4)',
+    [id, decision === 'approve' ? 'APPROVED' : 'REJECTED', reviewReason, actor.id]);
+  return listObservation(client, wave.id, id);
+}
+
+export async function authorizeParallelCutover(client, actor, waveId, { reason }) {
+  const params = [...scope(actor, 'rollout_approver'), identifier(waveId)];
+  const authorizationReason = text(reason, 'a justificativa da autorização', 400);
+  const wave = await lockWave(client, params);
+  const contributor = await client.query(`SELECT 1 FROM erp_rollout_parallel_observation WHERE wave_id = $1 AND created_by = $2
+    UNION ALL SELECT 1 FROM erp_rollout_event WHERE wave_id = $1 AND actor_id = $2 AND action IN ('create', 'record_evidence', 'clear_evidence')
+    LIMIT 1`, [wave.id, actor.id]);
+  if (contributor.rowCount || wave.created_by === actor.id) {
+    fail(403, 'A autorização deve ser independente de quem preparou as evidências.', 'PARALLEL_RUN_SEGREGATION_REQUIRED');
+  }
+  const current = await snapshot(client, params);
+  if (!current.readiness.ready) {
+    fail(409, 'A autorização exige onda ativa, checklist completo e as últimas observações reconciliadas e revisadas.', 'PARALLEL_RUN_CUTOVER_NOT_READY');
+  }
+  const { rows: [cutover] } = await client.query(
+    `INSERT INTO erp_rollout_parallel_cutover (id, wave_id, observation_ids, reason, authorized_by)
+     VALUES ($1,$2,$3,$4,$5) RETURNING ${cutoverFields}`,
+    [randomUUID(), wave.id, current.observationIds, authorizationReason, actor.id],
+  );
+  return cutover;
+}

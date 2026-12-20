@@ -14,4 +14,12 @@ O gerente pode usar `reverse-loss` com `reportId` e `reason` para estornar uma p
 
 O gerente pode cancelar a ordem quando não houver unidades boas ou perdas por estornar. A revisão da estrutura precisa estar ativa na liberação e no primeiro apontamento. Depois do início, a ordem usa a revisão congelada, inclusive após a ativação de outra revisão. A disponibilidade dos insumos e a atividade dos cadastros são verificadas a cada apontamento. A liberação da ordem não reserva material.
 
-A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes o saldo individual por lote e sua rastreabilidade a jusante, números de série, estorno de unidades boas, custo e contabilização da produção.
+A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes o vínculo de lotes com expedições e transferências, números de série, estorno de unidades boas, custo e contabilização da produção.
+
+## Saldo reconciliado por lote
+
+O apontamento identifica a fabricação original. O saldo do lote começa desconhecido, pois o histórico anterior pode conter saídas sem identificação. O controlador pode reconciliar uma contagem física com `initialize`, inclusive zero. A quantidade é limitada à produção do lote e ao saldo livre da posição principal que ainda não foi atribuído a outro lote.
+
+O estoquista registra a baixa identificada com `issue`. A mesma transação reduz o saldo do lote e o estoque físico da filial e grava o movimento `production_lot_issue`. O controlador pode retirar a atribuição com `release`, devolvendo as unidades ao saldo disponível sem identificação de lote, sem alterar a quantidade física. Cada operação guarda autor, quantidade e justificativa.
+
+O saldo atribuído a um lote fica protegido de reservas e baixas genéricas. A consulta da posição agregada inclui essas unidades no saldo físico. A consulta por lote informa o saldo `unassignedAvailable` que pode ser utilizado pelos fluxos genéricos. A baixa por lote pertence à trilha operacional de estoque.

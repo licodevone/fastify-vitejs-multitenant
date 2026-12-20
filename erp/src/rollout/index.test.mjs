@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
+import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -17,7 +18,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './029-rollout-waves.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    './029-rollout-waves.sql', './063-rollout-parallel-run.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -70,4 +72,49 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.equal(removed.evidenceReference, null);
   assert.equal(concluded.checklist.at(-1).evidenceReference, 'REF-ROLLBACK-2');
   await assert.rejects(act(approver, 'resume'), { code: 'ROLLOUT_STATE_CONFLICT' });
+
+  await t.test('autorização preserva revisões e exige duas datas reconciliadas antes da virada', async () => {
+    const { id } = await create(planner);
+    const waveAction = (actor, action, fields = {}) => transaction(db, client =>
+      actOnRolloutWave(client, actor, id, action, { reason: 'Registros do ensaio', ...fields }));
+    for (const criterion of ROLLOUT_CRITERIA) await waveAction(planner, 'record_evidence', { criterion, evidenceReference: `PAR-${criterion}` });
+    await waveAction(approver, 'approve');
+    await waveAction(approver, 'start');
+    const observe = (businessDate, erpCount, actor = planner) => transaction(db, client => createParallelObservation(client, actor, id, {
+      businessDate, legacyReference: 'LEG-001', erpReference: 'ERP-001', reason: 'Comparação de controles',
+      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount }],
+    }));
+    const review = (observationId, actor = approver) => transaction(db, client =>
+      reviewParallelObservation(client, actor, id, observationId, { decision: 'approve', reason: 'Conferência independente' }));
+    const authorizeCutover = (actor = approver) => transaction(db, client =>
+      authorizeParallelCutover(client, actor, id, { reason: 'Aceite da janela de virada' }));
+
+    await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
+    const mismatch = await observe('2025-11-14', '9007199254740994');
+    assert.equal(mismatch.checks[0].difference, '1');
+    await assert.rejects(observe('2025-11-14', '9007199254740993'), { code: 'PARALLEL_RUN_REVIEW_PENDING' });
+    await assert.rejects(review(mismatch.id, { ...approver, id: planner.id }), { code: 'PARALLEL_RUN_SEGREGATION_REQUIRED' });
+    await review(mismatch.id);
+    const second = await observe('2025-11-15', '9007199254740993');
+    await review(second.id);
+    const blocked = await getParallelRun(db, approver, id);
+    assert.ok(blocked.readiness.blockingCodes.includes('UNRESOLVED_DIFFERENCES'));
+    await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
+    const corrected = await observe('2025-11-14', '9007199254740993');
+    assert.equal(corrected.revision, 2);
+    const reviews = await Promise.allSettled([review(corrected.id), review(corrected.id)]);
+    assert.equal(reviews.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_ALREADY_REVIEWED');
+    assert.equal((await getParallelRun(db, approver, id)).readiness.ready, true);
+    const authorizations = await Promise.allSettled([authorizeCutover(), authorizeCutover()]);
+    const cutover = authorizations.find(result => result.status === 'fulfilled').value;
+    assert.deepEqual(cutover.observationIds, [corrected.id, second.id]);
+    assert.equal(authorizations.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_CUTOVER_NOT_READY');
+    assert.equal((await getRolloutWave(db, planner, id)).status, 'IN_PROGRESS');
+    assert.equal((await getParallelRun(db, planner, id)).observations.length, 3);
+    await assert.rejects(observe('2025-11-16', '9007199254740993'), { code: 'PARALLEL_RUN_AUTHORIZED' });
+    await assert.rejects(db.query('UPDATE erp_rollout_parallel_observation SET reason = $2 WHERE id = $1',
+      [mismatch.id, 'alteração direta']), { code: 'P0001' });
+  });
 });

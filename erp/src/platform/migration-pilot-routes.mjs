@@ -8,8 +8,10 @@ import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } fro
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
+import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
+import { actOnProductionLotStock, getProductionLotStock } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -36,6 +38,38 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.post('/api/localization/cross-border/preflight', async request => ({
     preflight: await buildCrossBorderPreflight(pool, requireActor(request), bodyObject(request)),
   }));
+  app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request)));
+  app.get('/api/localization/cross-border/evidence/:id', async request => ({
+    record: await getCrossBorderEvidence(pool, requireActor(request), request.params.id),
+  }));
+  app.get('/api/localization/cross-border/evidence/:id/export', async request => exportCrossBorderEvidence(
+    pool, requireActor(request), request.params.id,
+  ));
+  app.post('/api/localization/cross-border/evidence', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'cross-border-evidence', action: 'create', payload },
+      client => createCrossBorderEvidence(client, actor, payload));
+    return reply.code(201).send({ record });
+  });
+  app.post('/api/localization/cross-border/evidence/:id/review', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'cross-border-evidence', action: 'review', id, payload },
+      client => reviewCrossBorderEvidence(client, actor, id, payload));
+    return { record };
+  });
+  app.get('/api/stock/production-lots', async request => ({
+    lot: await getProductionLotStock(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
+  }));
+  app.post('/api/stock/production-lots', async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const lot = await mutate(request, actor, { module: 'production-lot-stock', payload },
+      client => actOnProductionLotStock(client, actor, payload));
+    return { lot };
+  });
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {
     const actor = requireActor(request);

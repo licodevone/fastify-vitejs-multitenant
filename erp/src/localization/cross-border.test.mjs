@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { buildCrossBorderPreflight, listCrossBorderSources } from './cross-border.mjs';
+import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from './cross-border-evidence.mjs';
+import { transaction } from '../platform/store.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { companyId: 'company', branchId: 'br', role: 'controller' };
@@ -28,7 +30,7 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql']) {
+    '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql', './064-cross-border-evidence.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('company','Empresa'), ('foreign','Outra empresa');
@@ -79,6 +81,43 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
   const inaccessiblePartner = await buildCrossBorderPreflight(db, actor, { ...payload, sourceId: wrongPartner });
   assert.equal(inaccessiblePartner.partner, null);
   assert.ok(inaccessiblePartner.issues.some(issue => issue.code === 'PARTNER_UNAVAILABLE'));
+
+  await t.test('preserva evidência imutável, revisão independente e exportação estável', async () => {
+    const creator = { ...actor, id: 'creator' };
+    const reviewer = { ...actor, id: 'reviewer', role: 'accounting_manager' };
+    const draft = input => transaction(db, client => createCrossBorderEvidence(client, creator, { ...input, reason: 'Ensaio BR–PT' }));
+    const review = (reviewActor, id, decision) => transaction(db, client => reviewCrossBorderEvidence(
+      client, reviewActor, id, { decision, reason: 'Conferência concluída' },
+    ));
+
+    const record = await draft(payload);
+    assert.equal(record.status, 'DRAFT');
+    assert.equal(record.snapshot.source.totalMinor, '9007199254740995');
+    await assert.rejects(exportCrossBorderEvidence(db, reviewer, record.id), { code: 'CROSS_BORDER_EVIDENCE_NOT_REVIEWED' });
+    await assert.rejects(review({ ...reviewer, id: creator.id }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_SEGREGATION' });
+    await assert.rejects(review({ ...reviewer, branchId: 'other' }, record.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_NOT_FOUND' });
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...creator, branchId: 'other' }), { records: [], truncated: false });
+    assert.equal((await getCrossBorderEvidence(db, reviewer, record.id)).status, 'DRAFT');
+    await assert.rejects(db.query("UPDATE erp_cross_border_evidence SET reason = 'alteração direta' WHERE id = $1", [record.id]), { code: 'P0001' });
+
+    const decisions = await Promise.allSettled([review(reviewer, record.id, 'approve'), review(reviewer, record.id, 'approve')]);
+    assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'CROSS_BORDER_EVIDENCE_ALREADY_REVIEWED');
+    const exported = await exportCrossBorderEvidence(db, creator, record.id);
+    assert.equal(exported.kind, 'INTERNAL_BR_PT_REVIEW_EVIDENCE');
+    assert.equal(exported.formatVersion, 1);
+    assert.equal(exported.record.status, 'APPROVED');
+    await assert.rejects(db.query('DELETE FROM erp_cross_border_evidence_review WHERE evidence_id = $1', [record.id]), { code: 'P0001' });
+
+    const incomplete = await draft({ ...payload, businessDate: '2026-12-18' });
+    await assert.rejects(review(reviewer, incomplete.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_NOT_READY' });
+    assert.equal((await review(reviewer, incomplete.id, 'return')).status, 'RETURNED');
+    const stale = await draft(payload);
+    await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [portuguesePartner]);
+    await assert.rejects(review(reviewer, stale.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_STALE' });
+    assert.deepEqual(await exportCrossBorderEvidence(db, creator, record.id), exported);
+    await db.query('UPDATE erp_partner SET version = 1 WHERE id = $1', [portuguesePartner]);
+  });
 
   const saved = await db.query('SELECT snapshot, updated_at FROM erp_sales_order WHERE id = $1', [payload.sourceId]);
   await db.query('UPDATE erp_partner SET version = 2, active = false WHERE id = $1', [portuguesePartner]);

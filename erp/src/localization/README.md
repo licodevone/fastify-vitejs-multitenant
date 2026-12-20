@@ -5,3 +5,11 @@ O controle e a gerência contábil podem consultar documentos reais de compra e 
 A conferência recebe o tipo e identificador do documento e uma data de referência. Ela verifica o vínculo comercial e sua versão, a estrutura do identificador fiscal cadastrado, a moeda BRL ou EUR e a presença de valor positivo. A data deve ser igual ou posterior à criação do documento no fuso da filial. Os valores monetários são retornados como texto decimal em unidades mínimas. Uma mudança posterior no parceiro é sinalizada para revisão. O recorte usa o cadastro vigente na consulta e a versão do vínculo armazenada no documento.
 
 O resultado indica se o cenário passou nas verificações internas. O sistema não altera pedidos, parceiros ou lançamentos. Apuração tributária, situação cadastral oficial, despacho aduaneiro e integrações externas exigem validação própria.
+
+## Evidência da conferência Brasil–Portugal
+
+O perfil de controle registra a captura com documento, data de referência e justificativa. A evidência armazena os lados da operação, o valor exato, a referência do cadastro e as pendências observadas na consulta. É possível registrar uma captura com pendências para documentar a devolução.
+
+A gerência contábil aprova ou devolve a captura com justificativa. Para aprovar, a captura precisa estar completa e corresponder aos dados que o servidor consulta novamente no momento da revisão. Uma mudança requer nova captura. O registro da evidência e o parecer ficam em tabelas imutáveis.
+
+O JSON de revisão usa `formatVersion: 1` e os dados congelados, inclusive quando o pedido ou o parceiro são alterados depois. O pacote documenta a conferência interna e pode ser consultado pelo controle ou pela gerência da mesma filial após aprovação ou devolução.

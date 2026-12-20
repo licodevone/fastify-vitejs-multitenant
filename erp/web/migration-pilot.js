@@ -187,24 +187,28 @@ function renderFiscalLoadPacket(registry, { api, element, field, button, makeTab
           issueText[issue.code] ?? issue.code,
         ])));
       }
-      output.append(button('Baixar JSON do dossiê', () => {
-        const link = element('a');
-        const url = URL.createObjectURL(new Blob([JSON.stringify(packet, null, 2)], { type: 'application/json' }));
-        link.href = url;
-        link.download = `dossie-carga-${packet.load.id}.json`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }));
+      output.append(button('Baixar JSON do dossiê', () => downloadJson(element, packet, `dossie-carga-${packet.load.id}.json`)));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
   return section;
 }
 
-export function renderCrossBorderPreflight(container, registry, { api, element, field, makeTable, accountingMoney, statusText, purchaseNumber }) {
+function downloadJson(element, document, filename) {
+  const link = element('a');
+  const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' }));
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function renderCrossBorderPreflight(container, registry, context) {
+  const { actor, api, element, field, button, makeTable, accountingMoney, statusText, purchaseNumber, openOperationalForm } = context;
   const heading = element('h2', 'Conferência Brasil–Portugal');
+  const evidence = renderCrossBorderEvidence(registry.evidence, context);
   if (!registry.sources.length) {
-    container.replaceChildren(heading, element('p', 'Nenhuma compra ou venda vinculada a um parceiro ativo do outro país.'));
+    container.replaceChildren(heading, element('p', 'Nenhuma compra ou venda vinculada a um parceiro ativo do outro país.'), evidence);
     return;
   }
   const form = element('form', undefined, 'filter');
@@ -236,9 +240,10 @@ export function renderCrossBorderPreflight(container, registry, { api, element, 
     submit.disabled = true;
     result.textContent = 'Conferindo os dados da operação…';
     try {
-      const { preflight } = await api('/api/localization/cross-border/preflight', {
+      const input = {
         ...JSON.parse(fields.get('source')), businessDate: fields.get('businessDate'),
-      });
+      };
+      const { preflight } = await api('/api/localization/cross-border/preflight', input);
       const { source, endpoints } = preflight;
       const amount = source.totalMinor != null && /^[A-Z]{3}$/.test(source.currency ?? '')
         ? accountingMoney(source.totalMinor, source.currency) : '—';
@@ -253,9 +258,49 @@ export function renderCrossBorderPreflight(container, registry, { api, element, 
         list.append(...preflight.issues.map(issue => element('li', labels[issue.code] ?? issue.code)));
         result.append(list);
       }
+      if (actor.role === 'controller') result.append(button('Registrar conferência para revisão', () => openOperationalForm(
+        'Registrar conferência Brasil–Portugal', '/api/localization/cross-border/evidence', [{ name: 'reason', label: 'Justificativa' }],
+        'A gravação captura os dados vigentes da operação para análise independente.', input,
+      )));
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  container.replaceChildren(heading, element('p', 'A consulta confronta os dados cadastrados nas duas pontas da operação. A verificação fiscal e aduaneira segue seu próprio processo.'), form, result);
+  container.replaceChildren(heading, element('p', 'A consulta confronta os dados cadastrados nas duas pontas da operação. A verificação fiscal e aduaneira segue seu próprio processo.'), form, result, evidence);
   if (registry.truncated) container.append(element('p', 'Exibindo os documentos mais recentes.'));
+}
+
+function renderCrossBorderEvidence({ records, truncated }, { actor, api, element, button, makeTable, openOperationalForm, purchaseNumber, activityDate }) {
+  const base = '/api/localization/cross-border/evidence';
+  const section = element('section', undefined, 'accounting-section');
+  section.append(element('h3', 'Conferências registradas'));
+  const status = { DRAFT: 'Em revisão', APPROVED: 'Aprovada internamente', RETURNED: 'Devolvida' };
+  const alerts = element('p');
+  alerts.setAttribute('role', 'status');
+  const rows = records.map(record => {
+    const controls = element('div', undefined, 'filter');
+    const path = `${base}/${encodeURIComponent(record.id)}`;
+    if (actor.role === 'accounting_manager' && record.status === 'DRAFT') {
+      const decisions = record.snapshot.ready ? [['approve', 'Aprovar'], ['return', 'Devolver']] : [['return', 'Devolver']];
+      for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`, `${path}/review`,
+        [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
+    }
+    if (record.status !== 'DRAFT') {
+      const download = button('Baixar evidência JSON', async () => {
+        download.disabled = true;
+        alerts.textContent = '';
+        try { downloadJson(element, await api(`${path}/export`), `conferencia-br-pt-${record.id}.json`); }
+        catch (error) { alerts.textContent = error.message; }
+        finally { download.disabled = false; }
+      });
+      controls.append(download);
+    }
+    const snapshot = record.snapshot;
+    return [purchaseNumber(snapshot.source), snapshot.businessDate, activityDate(record.createdAt),
+      snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
+      record.reviewReason ?? record.reason, controls];
+  });
+  section.append(rows.length ? makeTable(['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], rows)
+    : element('p', 'Nenhuma evidência registrada nesta filial.'), alerts);
+  if (truncated) section.append(element('p', 'Exibindo as conferências mais recentes.'));
+  return section;
 }

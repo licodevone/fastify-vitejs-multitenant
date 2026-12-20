@@ -126,7 +126,74 @@ export function renderRollout(container, { data, actor, api, element, button, ma
     section.append(element('h3', wave.name), element('p', `${statuses[wave.status] ?? wave.status}${wave.plannedStartDate ? ` · ${wave.plannedStartDate}` : ''}`),
       controls, makeTable(['Critério', 'Evidência'], Object.entries(criteria).map(([criterion, name]) => [
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
-      ])), history);
+      ])), history, renderParallelRun(wave, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     container.append(section);
   }
+}
+
+function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${wavePath}/parallel-run`;
+  const details = element('details');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  details.append(element('summary', 'Operação paralela e autorização de corte'), output);
+  details.addEventListener('toggle', async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = 'true';
+    output.textContent = 'Consultando comparações da onda…';
+    try {
+      const { observations, readiness, cutover, truncated } = await api(path);
+      const notices = element('div', undefined, 'filter');
+      const inProgress = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
+      const reason = { name: 'reason', label: 'Justificativa' };
+      if (actor.role === 'rollout_planner' && inProgress && !cutover) notices.append(button('Registrar comparação diária',
+        () => openOperationalForm('Registrar comparação da operação paralela', `${path}/observations`, [
+          { name: 'businessDate', label: 'Data da comparação', options: { type: 'date' } },
+          { name: 'legacyReference', label: 'Referência da evidência do legado' }, { name: 'erpReference', label: 'Referência da evidência do ERP' },
+          { name: 'checks', label: 'Comparações em JSON', jsonArray: true, options: { multiline: true, maxLength: 12000,
+            placeholder: '[{"metric":"Pedidos conferidos","legacyCount":100,"erpCount":100}]' } }, reason,
+        ], 'Informe cada métrica e a contagem declarada nos dois sistemas.')));
+      if (actor.role === 'rollout_approver' && readiness.ready && !cutover) notices.append(button('Autorizar corte',
+        () => openOperationalForm('Autorizar corte da onda', `${path}/authorize`, [reason], 'A autorização registra a decisão. A operação de corte segue seu processo externo.')));
+      const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+      const rows = observations.map(row => {
+        const controls = element('div', undefined, 'filter');
+        const evidence = element('details');
+        evidence.append(element('summary', 'Ver comparação'), makeTable(['Métrica', 'Legado', 'ERP', 'Diferença'], row.checks.map(check => [
+          check.metric, check.legacyCount, check.erpCount, check.difference,
+        ])));
+        if (actor.role === 'rollout_approver' && inProgress && row.status === 'PENDING' && !cutover) {
+          const decisions = row.checks.every(check => BigInt(check.difference) === 0n) ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']]
+            : [['reject', 'Rejeitar']];
+          for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
+            `${label} comparação`, `${path}/observations/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
+          )));
+        }
+        return [row.businessDate, row.revision, row.legacyReference, row.erpReference, labels[row.status], evidence, row.reviewReason ?? row.reason, controls];
+      });
+      const readinessText = cutover ? `Corte autorizado em ${activityDate(cutover.authorizedAt)} · ${cutover.reason}`
+        : readiness.ready ? 'Conferência da operação paralela concluída para autorização.'
+          : `${readiness.reviewedDays} dia(s) aprovados. São necessários pelo menos ${readiness.requiredDays} dias e a conformidade de todas as comparações registradas.`;
+      output.replaceChildren(element('p', readinessText), notices, rows.length
+        ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Comparação', 'Justificativa', 'Ações'], rows)
+        : element('p', 'Nenhuma comparação registrada nesta onda.'));
+      if (!cutover && readiness.blockingCodes.length) {
+        const blockers = {
+          WAVE_NOT_IN_PROGRESS: 'A onda precisa estar em execução.',
+          CHECKLIST_INCOMPLETE: 'O checklist da onda está incompleto.',
+          INSUFFICIENT_REVIEWED_DAYS: 'Faltam dias de operação paralela revisados.',
+          LATEST_REVISIONS_NOT_APPROVED: 'Há comparações mais recentes sem aprovação.',
+          UNRESOLVED_DIFFERENCES: 'Há diferenças entre as contagens do legado e do ERP.',
+          CUTOVER_ALREADY_AUTHORIZED: 'O corte já foi autorizado.',
+        };
+        const list = element('ul');
+        list.append(...readiness.blockingCodes.map(code => element('li', blockers[code] ?? code)));
+        output.append(list);
+      }
+      if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
+      details.dataset.loaded = 'true';
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }

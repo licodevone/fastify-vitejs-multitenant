@@ -883,8 +883,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const evidence = await post(rolloutPlanner, `${wavePath}/actions/record_evidence`, { criterion, evidenceReference: `PILOTO-${criterion}`, reason: 'Evidência de ensaio' });
     assert.equal(evidence.statusCode, 200, evidence.payload);
   }
-  for (const action of ['approve', 'start', 'pause', 'resume', 'conclude']) {
+  for (const action of ['approve', 'start']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Validação do ensaio interno' });
+    assert.equal(progressed.statusCode, 200, progressed.payload);
+  }
+  const parallelRunPath = wavePath + '/parallel-run';
+  const earlyCutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Validar pré-requisitos' });
+  assert.equal(earlyCutover.statusCode, 409, earlyCutover.payload);
+  for (const businessDate of ['2026-12-18', '2026-12-19']) {
+    const observation = await post(rolloutPlanner, parallelRunPath + '/observations', {
+      businessDate, legacyReference: 'LEG-' + businessDate, erpReference: 'ERP-' + businessDate,
+      checks: [{ metric: 'Pedidos conferidos', legacyCount: 120, erpCount: 120 }], reason: 'Comparação diária dos pedidos',
+    });
+    assert.equal(observation.statusCode, 201, observation.payload);
+    const observationPath = parallelRunPath + '/observations/' + observation.json().observation.id;
+    const reviewedObservation = await post(rolloutApprover, observationPath + '/review', { decision: 'approve', reason: 'Totais reconciliados' });
+    assert.equal(reviewedObservation.statusCode, 200, reviewedObservation.payload);
+  }
+  const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
+  assert.equal(cutover.statusCode, 200, cutover.payload);
+  assert.equal(cutover.json().cutover.observationIds.length, 2);
+  for (const action of ['pause', 'resume', 'conclude']) {
+    const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
   }
   const completedWave = await app.inject({ url: wavePath, headers: { cookie: rolloutPlanner } });
@@ -1268,4 +1288,32 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(crossBorder.json().preflight.endpoints.origin.country, 'BR');
   assert.equal(crossBorder.json().preflight.endpoints.destination.country, 'PT');
   assert.equal((await post(requester, corridorBase + '/preflight', corridorInput)).statusCode, 403);
+  const evidenceBase = corridorBase + '/evidence';
+  const capturedExchange = await post(controller, evidenceBase, { ...corridorInput, reason: 'Registrar conferência da venda transfronteiriça' });
+  assert.equal(capturedExchange.statusCode, 201, capturedExchange.payload);
+  const savedEvidencePath = evidenceBase + '/' + capturedExchange.json().record.id;
+  await get(savedEvidencePath + '/export', controller, 409);
+  const reviewedExchange = await post(localAccountingManager, savedEvidencePath + '/review', { decision: 'approve', reason: 'Cadastro e operação conferidos' });
+  assert.equal(reviewedExchange.statusCode, 200, reviewedExchange.payload);
+  assert.equal(reviewedExchange.json().record.status, 'APPROVED');
+  const exportedExchange = await get(savedEvidencePath + '/export', controller);
+  assert.equal(exportedExchange.kind, 'INTERNAL_BR_PT_REVIEW_EVIDENCE');
+  assert.equal(exportedExchange.record.snapshot.source.id, saleForLoad.id);
+
+  const lotStockBase = '/api/stock/production-lots';
+  const lotSelection = { sku: 'KIT', lotCode: 'LOTE-KIT-01' };
+  const lotQuery = lotStockBase + '?' + new URLSearchParams(lotSelection);
+  const beforeLotStock = (await get(lotQuery, warehouse)).lot;
+  assert.equal(beforeLotStock.status, 'UNVERIFIED');
+  assert.equal(beforeLotStock.quantity, null);
+  const countedLot = await post(controller, lotStockBase, { ...lotSelection, action: 'initialize', quantity: 1, reason: 'Uma unidade localizada na contagem' });
+  assert.equal(countedLot.statusCode, 200, countedLot.payload);
+  assert.equal(countedLot.json().lot.quantity, '1');
+  assert.equal(countedLot.json().lot.onHand, beforeLotStock.onHand);
+  const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
+  assert.equal(lotPosition.lotTracked, 1);
+  const issuedLot = await post(warehouse, lotStockBase, { ...lotSelection, action: 'issue', quantity: 1, reason: 'Baixa operacional da unidade identificada' });
+  assert.equal(issuedLot.statusCode, 200, issuedLot.payload);
+  assert.equal(issuedLot.json().lot.quantity, '0');
+  assert.equal(BigInt(issuedLot.json().lot.onHand), BigInt(beforeLotStock.onHand) - 1n);
 });

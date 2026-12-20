@@ -5,6 +5,7 @@ import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutbou
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
+import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -156,6 +157,31 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
 
   app.get('/api/rollout/waves', async request => ({ waves: await listRolloutWaves(pool, requireActor(request)) }));
   app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
+  app.get('/api/rollout/waves/:id/parallel-run', async request => getParallelRun(pool, requireActor(request), request.params.id));
+  app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const observation = await mutate(request, actor, { module: 'rollout-parallel', action: 'observe', id, payload },
+      client => createParallelObservation(client, actor, id, payload));
+    return reply.code(201).send({ observation });
+  });
+  app.post('/api/rollout/waves/:id/parallel-run/observations/:observationId/review', async request => {
+    const actor = requireActor(request);
+    const { id, observationId } = request.params;
+    const payload = bodyObject(request);
+    const observation = await mutate(request, actor, { module: 'rollout-parallel', action: 'review', id, observationId, payload },
+      client => reviewParallelObservation(client, actor, id, observationId, payload));
+    return { observation };
+  });
+  app.post('/api/rollout/waves/:id/parallel-run/authorize', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const cutover = await mutate(request, actor, { module: 'rollout-parallel', action: 'authorize', id, payload },
+      client => authorizeParallelCutover(client, actor, id, payload));
+    return { cutover };
+  });
   app.post('/api/rollout/waves', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

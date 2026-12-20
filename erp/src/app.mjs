@@ -93,7 +93,8 @@ async function calculateMaterialPlan(client, actor, scenario) {
   if (registered.rowCount !== relevant.size) {
     fail(400, 'A demanda e os componentes vinculados devem estar ativos no cadastro da empresa.', 'PLANNING_PRODUCT_UNAVAILABLE');
   }
-  const stock = (await listStock(client, actor)).filter(position => relevant.has(position.sku));
+  const stock = (await listStock(client, actor, { includeLotStock: true })).filter(position => relevant.has(position.sku))
+    .map(({ sku, onHand, reserved, lotTracked = 0 }) => ({ sku, onHand: onHand - lotTracked, reserved }));
   const resolved = await resolveMaterialPolicies(client, actor, { asOf, skus: [...relevant], policies });
   const plan = planMaterialRequirements({ asOf, demands, stock, boms, policies: resolved.policies, scheduledReceipts });
   return { ...plan, policyVersions: resolved.policyVersions };
@@ -288,7 +289,7 @@ export function buildApp({ pool, logger = false }) {
     return reply.code(201).send({ imported });
   });
 
-  app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request)) }));
+  app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request), { includeLotStock: true }) }));
 
   app.get('/api/inventory/counts', async request => ({ counts: await listInventoryCounts(pool, requireActor(request)) }));
   app.post('/api/inventory/counts', async (request, reply) => {
