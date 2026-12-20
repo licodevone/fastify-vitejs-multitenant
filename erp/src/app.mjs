@@ -19,7 +19,7 @@ const assets = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
-const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund']);
+const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel']);
 
 function bodyObject(request) {
   const value = request.body ?? {};

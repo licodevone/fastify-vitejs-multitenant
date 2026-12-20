@@ -12,7 +12,11 @@
     <a class="skip-link" href="#main">Ir para o conteúdo</a>
     <aside class="sidebar">
       <div class="brand"><span class="brand-mark" aria-hidden="true">N</span><span>Nexo <small>ERP</small></span></div>
-      <nav aria-label="Áreas do ERP"><a href="/" aria-current="page"><span aria-hidden="true">▤</span> Compras</a></nav>
+      <nav aria-label="Áreas do ERP">
+        <a href="#compras" id="nav-compras" aria-current="page">Compras</a>
+        <a href="#estoque" id="nav-estoque">Estoque</a>
+        <a href="#vendas" id="nav-vendas">Vendas</a>
+      </nav>
       <p class="sidebar-foot">Ambiente de demonstração</p>
     </aside>
     <div class="workspace">
@@ -25,12 +29,12 @@
       </header>
       <main id="main" tabindex="-1">
         <div class="heading">
-          <div><h1>Compras</h1><p>Acompanhe pedidos, recebimentos e pagamentos.</p></div>
+          <div><h1 id="workspace-title">Compras</h1><p id="workspace-subtitle">Acompanhe pedidos, recebimentos e pagamentos.</p></div>
           <button type="button" class="primary" id="create" hidden>Nova compra</button>
         </div>
         <p class="feedback" id="feedback" role="status" aria-live="polite"></p>
         <section class="summary" id="summary" aria-label="Resumo de compras" hidden></section>
-        <section class="panel" aria-labelledby="list-title">
+        <section class="panel" id="purchase-list" aria-labelledby="list-title">
           <div class="panel-head">
             <h2 id="list-title">Pedidos</h2>
             <label class="filter">Buscar pedido<input type="search" id="search" placeholder="Fornecedor ou número"></label>
@@ -44,6 +48,7 @@
           <p class="empty" id="empty" hidden></p>
         </section>
         <section class="panel detail" id="detail" aria-labelledby="detail-title" hidden></section>
+        <section class="panel" id="alternate-view" aria-labelledby="alternate-title" hidden></section>
       </main>
     </div>
     <dialog id="command-dialog" aria-labelledby="command-title">

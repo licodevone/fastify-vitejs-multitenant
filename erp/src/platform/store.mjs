@@ -22,7 +22,7 @@ export async function transaction(pool, execute) {
 }
 
 export async function migrate(pool) {
-  const migrationFiles = ['001-initial.sql', '002-stock-and-sales.sql'];
+  const migrationFiles = ['001-initial.sql', '002-stock-and-sales.sql', '003-sales-references.sql'];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
     await client.query('CREATE TABLE IF NOT EXISTS erp_migration (version integer PRIMARY KEY)');
@@ -84,6 +84,7 @@ async function reserveReference(client, purchase, action, payload) {
     invoice: [purchase.supplier, payload.invoiceId],
     pay: ['', payload.paymentId],
     reconcile: ['', payload.reference],
+    reverse: ['', payload.type === 'payment' ? payload.reference : undefined],
   };
   const reference = Object.hasOwn(references, action) ? references[action] : undefined;
   if (!reference || typeof reference[0] !== 'string' || typeof reference[1] !== 'string') return;
@@ -91,7 +92,7 @@ async function reserveReference(client, purchase, action, payload) {
   const reserved = await client.query(
     `INSERT INTO erp_external_reference (company_id, kind, issuer, external_id, purchase_id)
      VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
-    [purchase.companyId, action, issuer, externalId, purchase.id],
+    [purchase.companyId, action === 'reverse' ? 'reconcile' : action, issuer, externalId, purchase.id],
   );
   if (!reserved.rowCount) fail(409, 'Esta referência já foi utilizada nesta empresa.', 'DUPLICATE_REFERENCE');
 }

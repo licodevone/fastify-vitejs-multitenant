@@ -1,6 +1,7 @@
 const roles = new Map([
   ['create', 'sales'], ['confirm', 'sales_manager'],
-  ['allocate', 'warehouse'], ['ship', 'warehouse'], ['return', 'warehouse'],
+  ['cancel', 'sales_manager'], ['allocate', 'warehouse'], ['release', 'warehouse'],
+  ['ship', 'warehouse'], ['return', 'warehouse'],
   ['invoice', 'billing'], ['collect', 'treasury'], ['refund', 'treasury'],
 ]);
 
@@ -85,7 +86,7 @@ function createOrder(payload, actor) {
     customer: requiredText(payload.customer, 'Cliente'),
     creatorId: actor.id,
     currency, items, totalMinor: sum(items.map(({ totalMinor }) => totalMinor)), status: 'DRAFT',
-    allocations: [], shipments: [], invoices: [], receipts: [], returns: [], refunds: [], stockEffects: [], journal: [], timeline: [],
+    allocations: [], releases: [], shipments: [], invoices: [], receipts: [], returns: [], refunds: [], stockEffects: [], journal: [], timeline: [],
   };
 }
 
@@ -98,7 +99,8 @@ function allocate(order, payload, occurredAt) {
   for (const item of items) {
     const ordered = order.items.find(({ sku }) => sku === item.sku);
     requireThat(ordered, `SKU ${item.sku} ausente no pedido.`, 409);
-    const reserved = quantity(order.allocations, ({ sku }) => sku === item.sku);
+    const sameSku = ({ sku }) => sku === item.sku;
+    const reserved = quantity(order.allocations, sameSku) - quantity(order.releases, sameSku);
     const requested = quantity([{ items }], ({ sku }) => sku === item.sku);
     requireThat(requested <= ordered.quantity - reserved, 'Reserva excede a quantidade pendente do pedido.', 409);
     requireThat(item.quantity <= item.availableQuantity, 'Saldo insuficiente na posição.', 409);
@@ -114,18 +116,57 @@ function ship(order, payload, occurredAt) {
   const id = newId(order.shipments, payload.shipmentId, 'Expedição');
   const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
   for (const item of items) {
-    const allocated = recordById(order.allocations, item.allocationId, 'Reserva');
-    const reserved = allocated.items.find(({ sku, positionId }) => sku === item.sku && positionId === item.positionId);
-    requireThat(reserved, 'SKU ou posição não pertence à reserva.', 409);
-    const shipped = quantity(order.shipments, ({ allocationId, sku, positionId }) =>
-      allocationId === item.allocationId && sku === item.sku && positionId === item.positionId);
-    requireThat(item.quantity <= reserved.quantity - shipped, 'Expedição excede o saldo reservado.', 409);
+    requireThat(item.quantity <= remainingAllocation(order, item), 'Expedição excede o saldo reservado.', 409);
   }
   order.shipments.push({ id, items, occurredAt });
   for (const item of items) stock(order, 'SHIP_RESERVED', id, item, occurredAt);
   const complete = order.items.every((item) => quantity(order.shipments, ({ sku }) => sku === item.sku) === item.quantity);
   order.status = complete ? 'SHIPPED' : 'PARTIALLY_SHIPPED';
   return id;
+}
+
+function remainingAllocation(order, item) {
+  const allocated = recordById(order.allocations, item.allocationId, 'Reserva');
+  const reserved = allocated.items.find(({ sku, positionId }) => sku === item.sku && positionId === item.positionId);
+  requireThat(reserved, 'SKU ou posição não pertence à reserva.', 409);
+  const sameLine = ({ allocationId, sku, positionId }) =>
+    allocationId === item.allocationId && sku === item.sku && positionId === item.positionId;
+  return reserved.quantity - quantity(order.shipments, sameLine) - quantity(order.releases, sameLine);
+}
+
+function recordRelease(order, id, items, reason, occurredAt) {
+  order.releases.push({ id, items, reason, occurredAt });
+  for (const item of items) stock(order, 'RELEASE_RESERVED', id, item, occurredAt);
+}
+
+function release(order, payload, occurredAt) {
+  requireThat(['CONFIRMED', 'PARTIALLY_SHIPPED'].includes(order.status), 'A venda não está disponível para liberação de reserva.', 409);
+  const id = newId(order.releases, payload.releaseId, 'Liberação de reserva');
+  const reason = requiredText(payload.reason, 'Justificativa', 400);
+  const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
+  for (const item of items) {
+    requireThat(item.quantity <= remainingAllocation(order, item), 'Liberação excede o saldo reservado que ainda não foi expedido.', 409);
+  }
+  recordRelease(order, id, items, reason, occurredAt);
+  return id;
+}
+
+function cancel(order, payload, occurredAt) {
+  requireThat(['DRAFT', 'CONFIRMED'].includes(order.status) && order.shipments.length === 0,
+    'O cancelamento exige um pedido sem expedições.', 409);
+  const reason = requiredText(payload.reason, 'Justificativa', 400);
+  const items = order.allocations.flatMap((allocation) => allocation.items.map(({ sku, positionId }) => {
+    const item = { allocationId: allocation.id, sku, positionId };
+    return { ...item, quantity: remainingAllocation(order, item) };
+  })).filter(({ quantity }) => quantity > 0);
+  if (items.length) {
+    let sequence = order.releases.length + 1;
+    while (order.releases.some(({ id }) => id === `CANCEL-${sequence}`)) sequence += 1;
+    recordRelease(order, `CANCEL-${sequence}`, items, reason, occurredAt);
+  }
+  order.status = 'CANCELLED';
+  order.cancellation = { reason, occurredAt };
+  return order.id;
 }
 
 function invoice(order, payload, occurredAt) {
@@ -220,11 +261,13 @@ function transition(order, action, payload, actor, occurredAt) {
       order.status = 'CONFIRMED';
       return order.id;
     case 'allocate': return allocate(order, payload, occurredAt);
+    case 'release': return release(order, payload, occurredAt);
     case 'ship': return ship(order, payload, occurredAt);
     case 'invoice': return invoice(order, payload, occurredAt);
     case 'collect': return collect(order, payload, occurredAt);
     case 'return': return returnSale(order, payload, occurredAt);
     case 'refund': return refund(order, payload, occurredAt);
+    case 'cancel': return cancel(order, payload, occurredAt);
     default: throw new Error('Ação interna desconhecida.');
   }
 }
@@ -243,7 +286,9 @@ export function applySalesAction(order, action, payload, actor) {
     targetId = next.id;
   } else {
     requireThat(order && order.companyId === actor.companyId && order.branchId === actor.branchId, 'Pedido não encontrado.', 404);
+    requireThat(order.status !== 'CANCELLED', 'Pedido cancelado.', 409);
     next = structuredClone(order);
+    next.releases ??= [];
     targetId = transition(next, action, payload, actor, occurredAt);
   }
   next.timeline.push({ id: `T-${next.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, targetId });

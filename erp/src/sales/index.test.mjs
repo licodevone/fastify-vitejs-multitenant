@@ -82,3 +82,34 @@ test('isola venda por escopo e invalida papéis e referências duplicadas', () =
   const paid = apply(order, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C1', amountMinor: 1_000 });
   assert.throws(() => apply(paid, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C1', amountMinor: 1_000 }), { statusCode: 409 });
 });
+
+test('libera apenas itens não expedidos e permite realocar o saldo', () => {
+  let order = apply(confirmed(), 'allocate', 'warehouse', { allocationId: 'R1', items: [reserveLine('P1', 100)] });
+  order = apply(order, 'ship', 'warehouse', { shipmentId: 'S1', items: [shipLine('R1', 'P1', 60)] });
+  const release = { releaseId: 'L1', reason: 'Transferir separação' };
+  assert.throws(() => apply(order, 'release', 'warehouse', { ...release, items: [shipLine('R1', 'P1', 41)] }), { statusCode: 409 });
+  order = apply(order, 'release', 'warehouse', { ...release, items: [shipLine('R1', 'P1', 40)] });
+  assert.equal(order.stockEffects.at(-1).kind, 'RELEASE_RESERVED');
+  assert.equal(order.stockEffects.at(-1).quantity, 40);
+  assert.throws(() => apply(order, 'ship', 'warehouse', { shipmentId: 'S2', items: [shipLine('R1', 'P1', 1)] }), { statusCode: 409 });
+  assert.throws(() => apply(order, 'cancel', 'sales_manager', { reason: 'Cliente desistiu' }), { statusCode: 409 });
+  order = apply(order, 'allocate', 'warehouse', { allocationId: 'R2', items: [reserveLine('P2', 40)] });
+  order = apply(order, 'ship', 'warehouse', { shipmentId: 'S2', items: [shipLine('R2', 'P2', 40)] });
+  assert.equal(order.status, 'SHIPPED');
+});
+
+test('cancela venda não expedida e libera reservas restantes uma única vez', () => {
+  let order = apply(confirmed(), 'allocate', 'warehouse', { allocationId: 'R1', items: [reserveLine('P1', 25), reserveLine('P2', 50)] });
+  order = apply(order, 'release', 'warehouse', {
+    releaseId: 'L1', reason: 'Replanejamento', items: [shipLine('R1', 'P2', 10)],
+  });
+  assert.throws(() => apply(order, 'cancel', 'sales', { reason: 'Cliente desistiu' }), { statusCode: 403 });
+  const previousEffects = order.stockEffects.length;
+  order = apply(order, 'cancel', 'sales_manager', { reason: 'Cliente desistiu' });
+  assert.equal(order.status, 'CANCELLED');
+  assert.equal(order.cancellation.reason, 'Cliente desistiu');
+  assert.deepEqual(order.stockEffects.slice(previousEffects).map(({ kind, positionId, quantity }) => [kind, positionId, quantity]), [
+    ['RELEASE_RESERVED', 'P1', 25], ['RELEASE_RESERVED', 'P2', 40],
+  ]);
+  assert.throws(() => apply(order, 'cancel', 'sales_manager', { reason: 'Repetir' }), { statusCode: 409 });
+});

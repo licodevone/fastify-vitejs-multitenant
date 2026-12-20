@@ -1,5 +1,6 @@
 const select = (id) => document.getElementById(id);
-const state = { actor: null, personas: [], purchases: [], selected: null, command: null, loading: true };
+const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
+  view: "compras", sales: [], selectedSale: null, stock: [] };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
@@ -10,15 +11,29 @@ const roleLabels = {
   accounts: "Contas a pagar",
   treasury: "Tesouraria",
   controller: "Controladoria",
+  sales: "Vendas", sales_manager: "Gestão de vendas", billing: "Faturamento",
 };
 const statusLabels = {
-  draft: "Rascunho", submitted: "Em aprovação", approved: "Aprovada",
-  cancelled: "Cancelada", partially_received: "Recebida em parte", received: "Recebida",
-  invoiced: "Documento registrado", blocked: "Com divergência", paid: "Paga",
-  reconciled: "Conciliada", reversed: "Estornada",
+  DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
+  CANCELLED: "Cancelado", PARTIALLY_RECEIVED: "Recebido em parte", RECEIVED: "Recebido",
+  OPEN: "Em aberto", BLOCKED: "Com divergência", PAID: "Quitado", PARTIALLY_PAID: "Pago em parte",
+  RECORDED: "Registrado", RECONCILED: "Conciliado", REVERSED: "Estornado",
+  CONFIRMED: "Confirmado", PARTIALLY_SHIPPED: "Expedido em parte", SHIPPED: "Expedido",
+  SETTLED: "Liquidada", PARTIALLY_COLLECTED: "Recebida em parte", REFUND_DUE: "Com reembolso pendente", RETURNED: "Devolvida",
+};
+const salesLabels = {
+  create: "Nova venda", confirm: "Confirmar pedido", allocate: "Reservar estoque", ship: "Registrar expedição",
+  invoice: "Registrar fatura comercial", collect: "Registrar recebimento", return: "Registrar devolução",
+  refund: "Registrar reembolso",
+};
+const views = {
+  compras: ["Compras", "Acompanhe pedidos, recebimentos e pagamentos."],
+  estoque: ["Estoque", "Consulte os saldos físicos e as reservas da filial."],
+  vendas: ["Vendas", "Acompanhe pedidos, expedição e recebimentos comerciais."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
+  amend: "Revisar pedido", reject: "Rejeitar",
   receive: "Registrar recebimento", invoice: "Registrar nota", resolve: "Resolver divergência",
   pay: "Registrar pagamento", reconcile: "Conciliar pagamento",
   reverse: "Estornar registro", cancel: "Cancelar pedido",
@@ -53,16 +68,16 @@ async function api(path, body, key) {
     if (key) options.headers["Idempotency-Key"] = key;
   }
   const response = await fetch(path, options);
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "A operação não pôde ser concluída.");
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result) throw new Error(result?.error || "A operação não pôde ser concluída.");
   return result;
 }
 
 function applySession(session) {
   state.actor = session.actor;
-  state.personas = session.personas || [];
-  select("persona-area").hidden = !state.personas.length;
-  const profiles = state.personas.map((person) => {
+  const personas = session.personas || [];
+  select("persona-area").hidden = !personas.length;
+  const profiles = personas.map((person) => {
     const option = element("option", `${person.name} · ${roleLabels[person.role] ?? person.role} · ${person.branchName ?? person.branchId}`);
     option.value = person.id;
     return option;
@@ -70,7 +85,116 @@ function applySession(session) {
   select("persona").replaceChildren(...profiles);
   select("persona").value = state.actor.id;
   select("scope").textContent = [state.actor.companyName ?? state.actor.companyId, state.actor.branchName ?? state.actor.branchId].filter(Boolean).join(" / ");
-  select("create").hidden = state.actor.role !== "requester";
+  updateCreate();
+}
+
+function updateCreate() {
+  const action = select("create");
+  const sales = state.view === "vendas";
+  action.textContent = sales ? salesLabels.create : actionLabels.create;
+  action.hidden = !(sales && state.actor?.role === "sales" || state.view === "compras" && state.actor?.role === "requester");
+}
+
+async function loadView() {
+  const hash = location.hash.slice(1);
+  const view = Object.hasOwn(views, hash) ? hash : "compras";
+  const version = ++state.selectionVersion;
+  state.view = view;
+  const [title, subtitle] = views[view];
+  document.title = `${title} · Nexo ERP`;
+  select("workspace-title").textContent = title;
+  select("workspace-subtitle").textContent = subtitle;
+  for (const name of Object.keys(views)) {
+    const link = select(`nav-${name}`);
+    if (name === view) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  updateCreate();
+  const purchases = view === "compras";
+  select("purchase-list").hidden = !purchases;
+  select("summary").hidden = !purchases;
+  select("alternate-view").hidden = purchases;
+  if (purchases) {
+    renderDetail();
+    await reloadPurchases();
+    return;
+  }
+  select("detail").hidden = true;
+  select("alternate-view").replaceChildren(element("p", "Carregando…", "empty"));
+  if (view === "estoque") {
+    const { positions } = await api("/api/stock");
+    if (version !== state.selectionVersion) return;
+    state.stock = positions;
+  } else {
+    const { orders } = await api("/api/sales");
+    if (version !== state.selectionVersion) return;
+    state.sales = orders;
+  }
+  renderAlternate();
+}
+
+function renderAlternate() {
+  const container = select("alternate-view");
+  const heading = element("div", undefined, "panel-head");
+  const stock = state.view === "estoque";
+  const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
+  title.id = "alternate-title";
+  heading.append(title);
+  container.replaceChildren(heading);
+  if (stock) {
+    if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
+    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Disponível"], state.stock.map((position) =>
+      [position.sku, position.onHand, position.reserved, position.onHand - position.reserved])));
+    return;
+  }
+  if (!state.sales.length) container.append(element("p", "Nenhum pedido de venda nesta filial.", "empty"));
+  else container.append(makeTable(["Pedido", "Cliente", "Situação", "Valor"], state.sales.map((order) => [
+    button(purchaseNumber(order), () => openSale(order.id), "table-button"),
+    order.customer, statusText(order.status), money(order.totalMinor),
+  ])));
+  renderSale();
+}
+
+async function openSale(id) {
+  const version = ++state.selectionVersion;
+  try {
+    const { order } = await api(`/api/sales/${encodeURIComponent(id)}`);
+    if (version !== state.selectionVersion || state.view !== "vendas") return;
+    state.selectedSale = order;
+    renderSale(true);
+  } catch (error) {
+    if (version === state.selectionVersion) feedback(error.message, true);
+  }
+}
+
+function renderSale(focus = false) {
+  const detail = select("detail");
+  const order = state.selectedSale;
+  detail.hidden = !order;
+  if (!order) return;
+  const heading = element("div", undefined, "panel-head");
+  const title = element("h2", `Venda ${purchaseNumber(order)} · ${order.customer}`);
+  title.id = "detail-title";
+  title.tabIndex = -1;
+  heading.append(title, element("span", statusText(order.status), "status"));
+  const body = element("div", undefined, "detail-body");
+  const records = element("section");
+  records.append(element("h3", "Itens"), makeTable(["SKU", "Quantidade", "Valor unitário"],
+    order.items.map((item) => [item.sku, item.quantity, money(item.unitPriceMinor)])));
+  for (const [key, label] of [["allocations", "Reservas"], ["shipments", "Expedições"], ["invoices", "Faturas comerciais"],
+    ["receipts", "Recebimentos"], ["returns", "Devoluções"], ["refunds", "Reembolsos"]]) {
+    if (!order[key].length) continue;
+    records.append(element("h3", label), makeTable(["Registro", "Data", "Valor", "Situação"], order[key].map((record) => [
+      record.id, activityDate(record.occurredAt), record.totalMinor !== undefined || record.amountMinor !== undefined ?
+        money(record.totalMinor ?? record.amountMinor) : "—", statusText(record.status),
+    ])));
+  }
+  body.append(records, renderTimeline(order, salesLabels));
+  const actions = element("div", undefined, "actions");
+  actions.append(...saleActions(order).map((action) => button(salesLabels[action], () => openCommand(action, order, true))));
+  actions.hidden = !actions.children.length;
+  detail.replaceChildren(heading, body, actions);
+  if (focus) title.focus();
 }
 
 function statusText(status) {
@@ -92,8 +216,8 @@ function total(purchase) {
 function summary() {
   const cards = [
     ["Pedidos na filial", state.purchases.length],
-    ["Aguardando aprovação", state.purchases.filter(({ status }) => status === "submitted").length],
-    ["Valor dos pedidos ativos", money(state.purchases.filter(({ status }) => status !== "cancelled").reduce((sum, item) => sum + total(item), 0))],
+    ["Aguardando aprovação", state.purchases.filter(({ status }) => status === "SUBMITTED").length],
+    ["Valor dos pedidos ativos", money(state.purchases.filter(({ status }) => status !== "CANCELLED").reduce((sum, item) => sum + total(item), 0))],
   ];
   select("summary").replaceChildren(...cards.map(([label, value]) => {
     const card = element("div", undefined, "metric");
@@ -134,7 +258,7 @@ function activityDate(value) {
   return Number.isNaN(+date) ? "" : dateTime.format(date);
 }
 
-function renderTimeline(purchase) {
+function renderTimeline(purchase, labels = actionLabels) {
   const section = element("section");
   section.append(element("h3", "Histórico"));
   const entries = purchase.timeline ?? [];
@@ -146,9 +270,9 @@ function renderTimeline(purchase) {
   [...entries].reverse().forEach((entry) => {
     const event = element("li");
     const name = entry.actorName ?? entry.actorId ?? entry.actor?.name;
-    event.append(element("strong", actionLabels[entry.action] ?? entry.action ?? entry.type),
-      element("small", [activityDate(entry.at ?? entry.createdAt), name].filter(Boolean).join(" · ")));
-    if (entry.note) event.append(element("small", entry.note));
+    event.append(element("strong", labels[entry.action] ?? entry.action ?? entry.type),
+      element("small", [activityDate(entry.occurredAt), name, entry.targetId].filter(Boolean).join(" · ")));
+    if (entry.reason) event.append(element("small", entry.reason));
     timeline.append(event);
   });
   section.append(timeline);
@@ -168,7 +292,11 @@ function makeTable(headers, values) {
   const body = table.createTBody();
   for (const line of values) {
     const row = body.insertRow();
-    for (const value of line) row.append(element("td", value));
+    for (const value of line) {
+      const cell = element("td");
+      cell.append(value instanceof Node ? value : String(value));
+      row.append(cell);
+    }
   }
   frame.append(table);
   return frame;
@@ -191,8 +319,8 @@ function renderDetail(focus = false) {
 
   const body = element("div", undefined, "detail-body");
   const records = element("section");
-  records.append(element("h3", "Itens do pedido"), makeTable(["Item", "Quantidade", "Valor unitário"], purchase.items.map((item) => [
-    item.description ?? item.sku ?? item.id, item.quantity, money(item.unitPriceMinor),
+  records.append(element("h3", "Itens do pedido"), makeTable(["Item", "Pedido", "Recebido", "Valor unitário"], purchase.items.map((item) => [
+    item.description ?? item.sku ?? item.id, item.quantity, item.receivedQuantity, money(item.unitPriceMinor),
   ])));
   appendOperationalRecords(records, purchase);
   body.append(records, renderTimeline(purchase));
@@ -206,16 +334,16 @@ function renderDetail(focus = false) {
 }
 
 async function openPurchase(id) {
-  const actorId = state.actor.id;
+  const version = ++state.selectionVersion;
   try {
     const result = await api(`/api/purchases/${encodeURIComponent(id)}`);
-    if (actorId !== state.actor.id) return;
+    if (version !== state.selectionVersion) return;
     state.selected = result.purchase;
     feedback();
     renderList();
     renderDetail(true);
   } catch (error) {
-    if (actorId === state.actor.id) feedback(error.message, true);
+    if (version === state.selectionVersion) feedback(error.message, true);
   }
 }
 
@@ -229,8 +357,10 @@ async function reloadPurchases() {
   } finally {
     if (actorId === state.actor.id) {
       state.loading = false;
-      summary();
-      renderList();
+      if (state.view === "compras") {
+        summary();
+        renderList();
+      }
     }
   }
 }
@@ -244,11 +374,321 @@ function stableKey(command, payload) {
   return command.key;
 }
 
-function openCommand(action, purchase = null) {
-  state.command = { action, purchase };
-  select("command-title").textContent = actionLabels[action];
+function appendOperationalRecords(section, purchase) {
+  if (purchase.receipts.length) {
+    section.append(element("h3", "Recebimentos"), makeTable(["Recebimento", "Situação", "Valor"],
+      purchase.receipts.map((record) => [record.id, statusText(record.status), money(record.totalMinor)])));
+  }
+  if (purchase.invoices.length) {
+    section.append(element("h3", "Notas e divergências"), makeTable(["Nota", "Situação", "Valor", "A pagar"],
+      purchase.invoices.map((record) => [
+        record.id, statusText(record.status), money(record.totalMinor),
+        ["BLOCKED", "REVERSED"].includes(record.status) ? "—" : money(record.totalMinor - record.paidMinor),
+      ])));
+    for (const record of purchase.invoices.filter(({ status }) => status === "BLOCKED")) {
+      const issues = record.issues.map((issue) => {
+        const format = issue.code === "PRICE" ? money : String;
+        return `${issue.sku} · ${issue.code === "PRICE" ? "Preço" : "Quantidade"} · esperado ${format(issue.expected)}, informado ${format(issue.actual)}`;
+      });
+      const list = element("ul");
+      list.append(...issues.map((issue) => element("li", issue)));
+      section.append(element("p", `Nota ${record.id} pendente de conferência`), list);
+    }
+  }
+  if (purchase.payments.length) {
+    section.append(element("h3", "Pagamentos"), makeTable(["Pagamento", "Nota", "Situação", "Valor", "Extrato"],
+      purchase.payments.map((record) => [
+        record.id, record.invoiceId, statusText(record.status), money(record.amountMinor),
+        record.reconciliation?.reference ?? "—",
+      ])));
+  }
+  if (purchase.journal.length) {
+    const journal = element("details");
+    journal.append(element("summary", "Lançamentos contábeis"), makeTable(["Lançamento", "Origem", "Conta", "Débito", "Crédito"],
+      purchase.journal.flatMap((entry) => entry.lines.map((line) => [
+        entry.id, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : entry.sourceId,
+        line.account, money(line.debitMinor), money(line.creditMinor),
+      ]))));
+    section.append(journal);
+  }
+}
+
+function reversibleRecords(purchase) {
+  const activePaymentInvoices = new Set(purchase.payments.filter(({ status }) => status !== "REVERSED").map(({ invoiceId }) => invoiceId));
+  return [
+    ...purchase.receipts.filter(({ status }) => status === "RECORDED").map((record) => ["receipt", "Recebimento", record]),
+    ...purchase.invoices.filter(({ status, id }) => status !== "REVERSED" && !activePaymentInvoices.has(id)).map((record) => ["invoice", "Nota", record]),
+    ...purchase.payments.filter(({ status }) => status !== "REVERSED").map((record) => ["payment", "Pagamento", record]),
+  ];
+}
+
+function availableActions(purchase) {
+  const { role, id } = state.actor;
+  const { status, requesterId, items, receipts, invoices, payments } = purchase;
+  const actions = [];
+  if (status === "CANCELLED") return actions;
+  const approved = ["APPROVED", "PARTIALLY_RECEIVED", "RECEIVED"].includes(status);
+  if (role === "requester" && id === requesterId) {
+    if (status === "DRAFT") actions.push("submit");
+    if (["DRAFT", "SUBMITTED", "REJECTED", "APPROVED"].includes(status) && !receipts.length && !invoices.length) actions.push("amend");
+    if (![...receipts, ...invoices].some(({ status: recordStatus }) => recordStatus !== "REVERSED")) actions.push("cancel");
+  }
+  if (role === "approver" && status === "SUBMITTED" && id !== requesterId) actions.push("approve", "reject");
+  if (role === "warehouse" && approved && items.some((item) => item.receivedQuantity < item.quantity)) actions.push("receive");
+  if (role === "accounts" && approved) actions.push("invoice");
+  if (role === "treasury" && invoices.some(({ status: invoiceStatus }) => ["OPEN", "PARTIALLY_PAID"].includes(invoiceStatus))) actions.push("pay");
+  if (role === "controller") {
+    if (invoices.some(({ status: invoiceStatus }) => invoiceStatus === "BLOCKED")) actions.push("resolve");
+    if (payments.some(({ status: paymentStatus }) => paymentStatus === "RECORDED")) actions.push("reconcile");
+    if (reversibleRecords(purchase).length) actions.push("reverse");
+  }
+  return actions;
+}
+
+function field(name, label, options = {}) {
+  const wrapper = element("div", undefined, "field");
+  const id = `field-${name}-${crypto.randomUUID()}`;
+  const text = element("label", label);
+  text.htmlFor = id;
+  const input = options.choices ? element("select") : element("input");
+  input.id = id;
+  input.name = name;
+  input.required = !options.optional;
+  if (options.choices) {
+    input.append(...options.choices.map(([value, caption]) => {
+      const option = element("option", caption);
+      option.value = value;
+      return option;
+    }));
+  } else {
+    input.type = options.type ?? "text";
+    if (options.min !== undefined) input.min = options.min;
+    if (options.max !== undefined) input.max = options.max;
+    if (options.value !== undefined) input.value = options.value;
+    if (options.inputMode) input.inputMode = options.inputMode;
+    if (options.placeholder) input.placeholder = options.placeholder;
+    if (options.maxLength) input.maxLength = options.maxLength;
+  }
+  wrapper.append(text, input);
+  return wrapper;
+}
+
+function amountField(name, label, options = {}) {
+  return field(name, label, { inputMode: "decimal", placeholder: "0,00", ...options });
+}
+
+function lineEditor(action, purchase) {
+  const wrapper = element("div");
+  const groups = element("div");
+  const items = purchase?.items ?? [];
+  const offered = action === "receive" ? items.filter((item) => item.receivedQuantity < item.quantity) : items;
+  function addLine(existing) {
+    const group = element("fieldset", undefined, "line-group");
+    const fields = element("div", undefined, "line-fields");
+    const sku = offered.length && action !== "amend" ? field("sku", "Produto", {
+      choices: offered.map((item) => [
+        item.sku, action === "receive" ? `${item.sku} · pendente ${item.quantity - item.receivedQuantity}` : item.sku,
+      ]),
+    }) : field("sku", "Código do produto", { maxLength: 120, value: existing?.sku });
+    group.append(element("legend", "Item"), fields);
+    fields.append(sku, field("quantity", "Quantidade", { type: "number", min: 1, value: existing?.quantity }));
+    if (action !== "receive") {
+      const value = existing ? (existing.unitPriceMinor / 100).toFixed(2).replace(".", ",") : undefined;
+      fields.append(amountField("unitPrice", "Valor unitário (R$)", { value }));
+    }
+    group.append(button("Remover item", () => {
+      if (groups.children.length === 1) return;
+      group.remove();
+      updateButtons();
+      add.focus();
+    }, "secondary remove-line"));
+    groups.append(group);
+    updateButtons();
+    return group;
+  }
+  function updateButtons() {
+    groups.querySelectorAll(".remove-line").forEach((control) => { control.hidden = groups.children.length === 1; });
+  }
+  const add = button("Adicionar item", () => addLine().querySelector("input, select").focus());
+  wrapper.append(groups, add);
+  if (action === "amend") items.forEach(addLine);
+  else addLine();
+  return wrapper;
+}
+
+function recordField(name, label, records, display = ({ id }) => id) {
+  return field(name, label, { choices: records.map((record) => [record.id, display(record)]) });
+}
+
+function commandFields(action, purchase) {
+  const reason = () => field("reason", "Justificativa", { maxLength: 400 });
+  switch (action) {
+    case "create":
+      return [field("supplier", "Fornecedor", { maxLength: 120 }), lineEditor(action, purchase)];
+    case "amend":
+      return [field("supplier", "Fornecedor", { maxLength: 120, value: supplierName(purchase) }), lineEditor(action, purchase), reason()];
+    case "receive":
+      return [field("receiptId", "Identificador do recebimento", { maxLength: 120 }), lineEditor(action, purchase)];
+    case "invoice":
+      return [field("invoiceId", "Identificador da nota", { maxLength: 120 }), lineEditor(action, purchase)];
+    case "resolve":
+      return [recordField("invoiceId", "Nota com divergência", purchase.invoices.filter(({ status }) => status === "BLOCKED")), reason()];
+    case "pay":
+      return [recordField("invoiceId", "Nota", purchase.invoices.filter(({ status }) => ["OPEN", "PARTIALLY_PAID"].includes(status)),
+        (record) => `${record.id} · saldo de ${money(record.totalMinor - record.paidMinor)}`),
+      field("paymentId", "Identificador do pagamento", { maxLength: 120 }), amountField("amount", "Valor parcial, se houver (R$)", { optional: true })];
+    case "reconcile":
+      return [recordField("paymentId", "Pagamento", purchase.payments.filter(({ status }) => status === "RECORDED"),
+        (record) => `${record.id} · ${money(record.amountMinor)}`),
+      field("reference", "Referência do extrato", { maxLength: 120 }), amountField("amount", "Valor do extrato (R$)")];
+    case "reverse":
+      return [field("target", "Registro", { choices: reversibleRecords(purchase).map(([type, label, record]) => [
+        JSON.stringify({ type, id: record.id }), `${label} · ${record.id} · ${statusText(record.status)}`,
+      ]) }), reason(), field("reference", "Referência bancária para pagamento conciliado", { maxLength: 120, optional: true })];
+    case "reject":
+    case "cancel":
+      return [reason()];
+    default:
+      return [element("p", `Confirme a operação no pedido ${purchaseNumber(purchase)}.`)];
+  }
+}
+
+function asMinor(raw) {
+  const text = raw.trim();
+  const match = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(text);
+  if (!match) throw new Error("Informe o valor em reais com até dois centavos, como 125,50.");
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  if (!Number.isSafeInteger(minor)) throw new Error("Informe um valor dentro do limite suportado.");
+  return minor;
+}
+
+function commandPayload(action, form) {
+  const values = new FormData(form);
+  const payload = {};
+  for (const name of ["supplier", "receiptId", "invoiceId", "paymentId", "reason", "reference"]) {
+    const value = values.get(name)?.trim();
+    if (value) payload[name] = value;
+  }
+  if (values.get("target")) Object.assign(payload, JSON.parse(values.get("target")));
+  if (values.get("amount")?.trim()) payload.amountMinor = asMinor(values.get("amount"));
+  if (["create", "amend", "receive", "invoice"].includes(action)) {
+    payload.items = Array.from(form.querySelectorAll(".line-group"), (line) => {
+      const item = { sku: line.querySelector('[name="sku"]').value.trim(), quantity: Number(line.querySelector('[name="quantity"]').value) };
+      if (action !== "receive") item.unitPriceMinor = asMinor(line.querySelector('[name="unitPrice"]').value);
+      return item;
+    });
+  }
+  return payload;
+}
+
+function saleLines(order, action) {
+  const lines = [];
+  if (action === "allocate") {
+    for (const { sku, quantity } of order.items) {
+      const available = quantity - order.allocations.flatMap((entry) => entry.items).filter((item) => item.sku === sku)
+        .reduce((sum, item) => sum + item.quantity, 0);
+      lines.push({ label: sku, sku, positionId: "principal", available });
+    }
+  } else if (action === "ship") {
+    for (const allocation of order.allocations) {
+      for (const { sku, positionId, quantity } of allocation.items) {
+        const available = quantity - order.shipments.flatMap((entry) => entry.items)
+          .filter((item) => item.sku === sku && item.allocationId === allocation.id && item.positionId === positionId)
+          .reduce((sum, item) => sum + item.quantity, 0);
+        lines.push({ label: `${allocation.id} · ${sku}`, sku, positionId, allocationId: allocation.id, available });
+      }
+    }
+  } else if (action === "invoice") {
+    for (const shipment of order.shipments) {
+      for (const sku of new Set(shipment.items.map((item) => item.sku))) {
+        const shipped = shipment.items.filter((item) => item.sku === sku).reduce((sum, item) => sum + item.quantity, 0);
+        const billed = order.invoices.flatMap((entry) => entry.items).filter((item) => item.sku === sku && item.shipmentId === shipment.id)
+          .reduce((sum, item) => sum + item.quantity, 0);
+        lines.push({ label: `${shipment.id} · ${sku}`, sku, shipmentId: shipment.id, available: shipped - billed });
+      }
+    }
+  } else {
+    for (const invoice of order.invoices) {
+      for (const { sku, shipmentId, quantity } of invoice.items) {
+        const returned = order.returns.filter((entry) => entry.invoiceId === invoice.id).flatMap((entry) => entry.items)
+          .filter((item) => item.sku === sku && item.shipmentId === shipmentId).reduce((sum, item) => sum + item.quantity, 0);
+        lines.push({ label: `${invoice.id} · ${shipmentId} · ${sku}`, sku, shipmentId,
+          invoiceId: invoice.id, positionId: "principal", available: quantity - returned });
+      }
+    }
+  }
+  return lines.filter((line) => line.available > 0);
+}
+
+function refundableReturns(order) {
+  return order.returns.filter((record) => {
+    const refunded = order.refunds.filter((item) => item.returnId === record.id).reduce((sum, item) => sum + item.amountMinor, 0);
+    return record.amountMinor > refunded && order.invoices.some((item) => item.id === record.invoiceId && item.refundableMinor > 0);
+  });
+}
+
+function saleActions(order) {
+  const { role, id } = state.actor;
+  const actions = [];
+  if (role === "sales_manager" && order.status === "DRAFT" && id !== order.creatorId) actions.push("confirm");
+  if (role === "warehouse" && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) {
+    if (saleLines(order, "allocate").length) actions.push("allocate");
+    if (saleLines(order, "ship").length) actions.push("ship");
+  }
+  if (role === "warehouse" && saleLines(order, "return").length) actions.push("return");
+  if (role === "billing" && saleLines(order, "invoice").length) actions.push("invoice");
+  if (role === "treasury" && order.invoices.some(({ outstandingMinor }) => outstandingMinor > 0)) actions.push("collect");
+  if (role === "treasury" && refundableReturns(order).length) actions.push("refund");
+  return actions;
+}
+
+function saleFields(action, order) {
+  const reference = (name, label) => field(name, label, { maxLength: 120 });
+  if (action === "create") return [reference("customer", "Cliente"), lineEditor(action, null)];
+  if (action === "confirm") return [element("p", `Confirme o pedido ${purchaseNumber(order)}.`)];
+  if (action === "collect") {
+    return [recordField("invoiceId", "Fatura", order.invoices.filter((item) => item.outstandingMinor > 0),
+      (item) => `${item.id} · saldo de ${money(item.outstandingMinor)}`),
+    reference("receiptId", "Identificador do recebimento"), amountField("amount", "Valor parcial, se houver (R$)", { optional: true })];
+  }
+  if (action === "refund") {
+    return [recordField("returnId", "Devolução", refundableReturns(order)),
+      reference("refundId", "Identificador do reembolso"), amountField("amount", "Valor parcial, se houver (R$)", { optional: true })];
+  }
+  const references = {
+    allocate: ["allocationId", "Identificador da reserva"], ship: ["shipmentId", "Identificador da expedição"],
+    invoice: ["invoiceId", "Identificador da fatura comercial"], return: ["returnId", "Identificador da devolução"],
+  };
+  const choices = saleLines(order, action).map(({ label, available, ...value }) => [JSON.stringify(value), `${label} · saldo ${available}`]);
+  const result = [reference(...references[action]), field("saleLine", "Item", { choices }),
+    field("lineQuantity", "Quantidade", { type: "number", min: 1 })];
+  if (action === "return") result.push(field("reason", "Justificativa", { maxLength: 400 }));
+  return result;
+}
+
+function salePayload(action, form) {
+  const values = new FormData(form);
+  const payload = commandPayload(action, form);
+  for (const name of ["customer", "allocationId", "shipmentId", "returnId", "refundId"]) {
+    const value = values.get(name)?.trim();
+    if (value) payload[name] = value;
+  }
+  if (values.get("saleLine")) {
+    const line = JSON.parse(values.get("saleLine"));
+    if (action === "return") {
+      payload.invoiceId = line.invoiceId;
+      delete line.invoiceId;
+    }
+    payload.items = [{ ...line, quantity: Number(values.get("lineQuantity")) }];
+  }
+  return payload;
+}
+
+function openCommand(action, purchase = null, sales = false) {
+  state.command = { action, purchase, sales };
+  select("command-title").textContent = (sales ? salesLabels : actionLabels)[action];
   select("command-error").textContent = "";
-  select("command-fields").replaceChildren(...commandFields(action, purchase));
+  select("command-fields").replaceChildren(...(sales ? saleFields(action, purchase) : commandFields(action, purchase)));
   select("command-dialog").showModal();
 }
 
@@ -260,19 +700,28 @@ async function submitCommand(event) {
   controls.forEach((control) => { control.disabled = true; });
   try {
     errorNode.textContent = "";
-    const payload = commandPayload(command.action, select("command-form"));
+    const payload = (command.sales ? salePayload : commandPayload)(command.action, select("command-form"));
+    const endpoint = command.sales ? "/api/sales" : "/api/purchases";
     const path = command.purchase ?
-      `/api/purchases/${encodeURIComponent(command.purchase.id)}/actions/${command.action}` : "/api/purchases";
+      `${endpoint}/${encodeURIComponent(command.purchase.id)}/actions/${command.action}` : endpoint;
     const result = await api(path, payload, stableKey(command, payload));
-    state.selected = result.purchase;
-    const existing = state.purchases.findIndex((item) => item.id === result.purchase.id);
-    if (existing === -1) state.purchases.unshift(result.purchase);
-    else state.purchases[existing] = result.purchase;
+    const saved = command.sales ? result.order : result.purchase;
+    const collection = command.sales ? state.sales : state.purchases;
+    const existing = collection.findIndex((item) => item.id === saved.id);
+    if (existing === -1) collection.unshift(saved);
+    else collection[existing] = saved;
     select("command-dialog").close();
     feedback("Operação registrada.");
-    summary();
-    renderList();
-    renderDetail(true);
+    if (command.sales) {
+      state.selectedSale = saved;
+      renderAlternate();
+      select("detail-title").focus();
+    } else {
+      state.selected = saved;
+      summary();
+      renderList();
+      renderDetail(true);
+    }
   } catch (error) {
     errorNode.textContent = error.message;
   } finally {
@@ -281,7 +730,7 @@ async function submitCommand(event) {
 }
 
 select("search").addEventListener("input", renderList);
-select("create").addEventListener("click", () => openCommand("create"));
+select("create").addEventListener("click", () => openCommand("create", null, state.view === "vendas"));
 select("close-dialog").addEventListener("click", () => select("command-dialog").close());
 select("cancel-dialog").addEventListener("click", () => select("command-dialog").close());
 select("command-dialog").addEventListener("cancel", (event) => {
@@ -292,28 +741,46 @@ select("persona").addEventListener("change", async (event) => {
   const before = state.actor.id;
   const control = event.currentTarget;
   control.disabled = true;
+  state.selectionVersion += 1;
+  select("create").disabled = true;
+  select("detail").inert = true;
   try {
-    await api("/api/session", { personaId: control.value });
+    const switched = await api("/api/session", { personaId: control.value });
     state.selected = null;
+    state.selectedSale = null;
     state.purchases = [];
+    state.sales = [];
+    state.stock = [];
     renderDetail();
     renderList();
-    const session = await api("/api/session");
+    const session = switched.actor && switched.personas ? switched : await api("/api/session");
     applySession(session);
-    await reloadPurchases();
+    await loadView();
     feedback("Perfil alterado.");
   } catch (error) {
     control.value = state.actor?.id ?? before;
     feedback(error.message, true);
   } finally {
     control.disabled = false;
+    select("create").disabled = false;
+    select("detail").inert = false;
+  }
+});
+
+window.addEventListener("hashchange", async () => {
+  if (!state.actor || select("persona").disabled) return;
+  feedback();
+  try {
+    await loadView();
+  } catch (error) {
+    feedback(error.message, true);
   }
 });
 
 try {
   feedback("Carregando espaço de trabalho…");
   applySession(await api("/api/session"));
-  await reloadPurchases();
+  await loadView();
   feedback();
 } catch (error) {
   state.loading = false;

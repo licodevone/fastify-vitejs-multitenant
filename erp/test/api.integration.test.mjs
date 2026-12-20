@@ -135,6 +135,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const refunded = await saleAction(treasury, 'refund', { refundId: 'REEMB-1', returnId: 'DEV-1' });
   assert.equal(refunded.refunds.length, 1);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 100, reserved: 0 });
+  const otherSale = salesCommands[allocations.findIndex(response => response.statusCode === 409)];
+  assert.equal((await otherSale(warehouse, 'allocate', allocation)).statusCode, 200);
+  const released = await otherSale(warehouse, 'release', { releaseId: 'LIB-1', reason: 'Redução da reserva',
+    items: [{ allocationId: 'AL-1', sku: 'CAIXA', positionId: 'principal', quantity: 10 }] });
+  assert.equal(released.statusCode, 200, released.payload);
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 100, reserved: 50 });
+  const cancelled = await otherSale(salesManager, 'cancel', { reason: 'Cancelamento antes da expedição' });
+  assert.equal(cancelled.statusCode, 200, cancelled.payload);
+  assert.equal(cancelled.json().order.status, 'CANCELLED');
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 100, reserved: 0 });
 
   const staticPage = await app.inject('/');
   assert.equal(staticPage.statusCode, 200, staticPage.payload);

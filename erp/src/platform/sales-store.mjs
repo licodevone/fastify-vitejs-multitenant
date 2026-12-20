@@ -27,12 +27,27 @@ function stockDeltas(effects) {
   const changes = new Map();
   for (const { sku, kind, quantity } of effects) {
     const change = changes.get(sku) ?? { onHand: 0, reserved: 0 };
-    if (kind === 'RESERVE') change.reserved += quantity;
-    if (kind === 'SHIP_RESERVED') { change.onHand -= quantity; change.reserved -= quantity; }
-    if (kind === 'RETURN') change.onHand += quantity;
+    switch (kind) {
+      case 'RESERVE': change.reserved += quantity; break;
+      case 'SHIP_RESERVED': change.onHand -= quantity; change.reserved -= quantity; break;
+      case 'RELEASE_RESERVED': change.reserved -= quantity; break;
+      case 'RETURN': change.onHand += quantity; break;
+      default: throw new Error(`Efeito de estoque desconhecido: ${kind}`);
+    }
     changes.set(sku, change);
   }
   return changes;
+}
+
+async function registerReference(client, actor, orderId, action, payload) {
+  const fields = { invoice: 'invoiceId', collect: 'receiptId', refund: 'refundId' };
+  if (!Object.hasOwn(fields, action)) return;
+  const reference = payload[fields[action]].normalize('NFC').trim().toLowerCase();
+  const result = await client.query(
+    `INSERT INTO erp_sales_reference (company_id, kind, external_id, order_id) VALUES ($1, $2, $3, $4)
+     ON CONFLICT DO NOTHING`, [actor.companyId, action, reference, orderId],
+  );
+  if (!result.rowCount) fail(409, 'Esta referência já foi utilizada nesta empresa.', 'DUPLICATE_REFERENCE');
 }
 
 export function createSalesStore(pool) {
@@ -57,7 +72,7 @@ export function createSalesStore(pool) {
     async mutate({ actor, id, action, payload, key }) {
       return idempotentMutation(pool, actor, key, { module: 'sales', id, action, payload }, async client => {
         const previous = id ? await get(actor, id, client, true) : null;
-        if (['allocate', 'ship', 'return'].includes(action)) ensureStockItems(payload);
+        if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
         const input = action === 'allocate' ? await allocationInput(client, actor, payload) : payload;
         const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
         const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);
@@ -68,6 +83,7 @@ export function createSalesStore(pool) {
           await client.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
             [order.id, actor.companyId, actor.branchId, order]);
         }
+        await registerReference(client, actor, order.id, action, payload);
         return order;
       });
     },
