@@ -14,6 +14,8 @@ import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
+import { createMaintenancePartPostingDraft, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
+  reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -45,7 +47,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       '../accounting/009-chart-of-accounts.sql',
       '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
       './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql',
-      './126-maintenance-part-cost-basis.sql', './131-maintenance-part-account-mapping.sql']) {
+      './126-maintenance-part-cost-basis.sql', './131-maintenance-part-account-mapping.sql', './133-maintenance-part-posting-drafts.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -253,10 +255,55 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(mapped.candidateLines.map(line => [line.account, line.amountMinor]), [
       ['MAINTENANCE_EXPENSE', '27021597764222979'], ['INVENTORY', '27021597764222979'],
     ]);
+    const draftInput = { sku: item.sku, reason: 'Preparação contábil conferida' };
+    const proposeDraft = (actor = planner) => transaction(db, client => createMaintenancePartPostingDraft(client, actor, active.id, draftInput));
+    const reviewDraft = (actor, id, decision = 'approve') => transaction(db, client => reviewMaintenancePartPostingDraft(client, actor,
+      active.id, id, { decision, reason: 'Parecer sobre as partidas propostas' }));
+    const drafts = () => transaction(db, client => listMaintenancePartPostingDrafts(client, tech, active.id), { consistentSnapshot: true });
+    await assert.rejects(proposeDraft(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
+    await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
+    await db.query("INSERT INTO erp_accounting_policy VALUES ('a', 'America/Sao_Paulo')");
+    await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
+    const { accountingPeriod: period } = await getMaintenancePartPostingPreview(db, controller, active.id);
+    await db.query("INSERT INTO erp_accounting_period (company_id,period) VALUES ('a',$1)", [`${period.period}-01`]);
+    assert.deepEqual((await drafts()).eligibleRows, [{ sku: item.sku, netQuantity: '3', currency: 'BRL', costMinor: '27021597764222979' }]);
+    const draftRace = await Promise.allSettled([proposeDraft(), proposeDraft()]);
+    const firstDraft = draftRace.find(result => result.status === 'fulfilled').value;
+    assert.equal(draftRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT');
+    assert.deepEqual(firstDraft.snapshot.accountingPeriod, { ...period, status: 'OPEN' });
+    assert.deepEqual(firstDraft.snapshot.row.candidateLines, mapped.candidateLines);
+    assert.equal(firstDraft.snapshot.row.netQuantity, '3');
+    assert.equal((await listMaintenancePartPostingDraftQueue(db, controller)).drafts[0].id, firstDraft.id);
+    assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' })).drafts, []);
+    await assert.rejects(reviewDraft({ ...controller, id: planner.id }, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_SEGREGATION' });
+    await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
+    await assert.rejects(reviewDraft(controller, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
+    assert.equal((await drafts()).drafts[0].current, false);
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
+    assert.equal((await drafts()).drafts[0].current, true);
+    const replacement = await proposeMapping();
+    await reviewMapping(controller, replacement.id);
+    await assert.rejects(reviewDraft(controller, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_STALE' });
+    const rejectedDraft = await reviewDraft(controller, firstDraft.id, 'reject');
+    assert.equal(rejectedDraft.status, 'REJECTED');
+    assert.deepEqual(rejectedDraft.snapshot, firstDraft.snapshot);
+    const draft = await proposeDraft();
+    assert.equal(draft.snapshot.row.mapping.id, replacement.id);
     await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
     const invalidMapping = await postingPreview();
     assert.equal(invalidMapping.status, 'MAPPING_INVALID');
     assert.deepEqual(invalidMapping.candidateLines, []);
+    await assert.rejects(reviewDraft(controller, draft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_INELIGIBLE' });
+    await db.query("UPDATE erp_chart_account SET active = true WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
+    const reviewRace = await Promise.allSettled([reviewDraft(controller, draft.id), reviewDraft(controller, draft.id)]);
+    const approvedDraft = reviewRace.find(result => result.status === 'fulfilled').value;
+    assert.equal(reviewRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_POSTING_DRAFT_REVIEWED');
+    assert.equal(approvedDraft.status, 'APPROVED');
+    assert.deepEqual(approvedDraft.snapshot, draft.snapshot);
+    await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT' });
+    await assert.rejects(db.query('DELETE FROM erp_maintenance_part_posting_draft WHERE id = $1', [draft.id]), { code: '55000' });
+    await assert.rejects(db.query("UPDATE erp_maintenance_part_posting_draft SET reason = 'Alteração' WHERE id = $1", [draft.id]), { code: '55000' });
+    assert.equal((await db.query('SELECT count(*) FROM erp_ledger_entry')).rows[0].count, '0');
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_account_mapping WHERE id = $1', [mapping.id]), { code: '55000' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_cost_basis WHERE id = $1', [basis.id]), { code: '55000' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
@@ -274,6 +321,10 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(stalePreview.basis.netQuantity, '3');
     assert.equal(stalePreview.netQuantity, '1');
     assert.deepEqual(stalePreview.candidateLines, []);
+    const staleDraft = (await drafts()).drafts.find(entry => entry.id === draft.id);
+    assert.equal(staleDraft.status, 'APPROVED');
+    assert.equal(staleDraft.current, false);
+    assert.deepEqual(staleDraft.snapshot, draft.snapshot);
     const updatedBasis = await propose();
     assert.equal(updatedBasis.netQuantity, '1');
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
@@ -308,6 +359,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     }
     const { rows: [{ count }] } = await db.query('SELECT count(*) FROM erp_ledger_entry');
     assert.equal(count, '0');
+    await db.query("DELETE FROM erp_accounting_period WHERE company_id = 'a' AND period = $1", [`${period.period}-01`]);
+    await db.query("DELETE FROM erp_accounting_policy WHERE company_id = 'a'");
   });
 
   await t.test('prioriza prazos locais e mantém visíveis as ordens abertas de planos pausados', async () => {

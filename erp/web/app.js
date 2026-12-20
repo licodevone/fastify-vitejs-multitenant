@@ -8,8 +8,10 @@ import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
 import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
 import { renderMaintenancePartPostingPreview } from './maintenance-part-posting-preview.js';
+import { renderMaintenancePartPostingDrafts, renderMaintenancePartPostingDraftQueue } from './maintenance-part-posting-drafts.js';
 import { renderMaintenancePartAccountMappings } from './maintenance-part-account-mappings.js';
 import { renderSupplierCorrectiveActions } from './supplier-corrective-actions.js';
+import { renderSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
@@ -544,10 +546,12 @@ function renderAlternate() {
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
-    if (state.actor.role === "controller") container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
+    if (state.actor.role === "controller") container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }),
+      renderSupplierCorrectiveActionSummary({ api, element, field, makeTable }));
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-    }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+    }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }),
+    renderMaintenancePartPostingDraftQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }), renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
@@ -948,7 +952,7 @@ function renderQuality(container) {
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderPurchaseQuarantine({
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), renderPurchaseQuarantineSampling({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }),
-  renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
+  renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }), renderSupplierCorrectiveActionSummary({ api, element, field, makeTable }));
   container.append(renderSupplierCorrectiveActions({
     api, actor: state.actor, personas: state.personas, element, button, field, makeTable, openOperationalForm, activityDate,
   }));
@@ -988,6 +992,7 @@ function renderMaintenance(container) {
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartPostingPreview(order, { api, element, makeTable }));
+    controls.append(renderMaintenancePartPostingDrafts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(button("Histórico", async () => {
       history.textContent = "Carregando histórico…";
       try {

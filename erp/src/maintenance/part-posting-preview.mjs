@@ -32,7 +32,7 @@ function preview(row, basis, mapping) {
   return { ...row, basis: basis ?? null, mapping: mapping ?? null, status, candidateLines };
 }
 
-// The caller provides a repeatable-read transaction for the evidence and its approved basis.
+// Read endpoints use a repeatable-read transaction. Draft mutations lock the relevant sources.
 export async function getMaintenancePartPostingPreview(client, actor, orderId) {
   const { rows: evidence } = await getMaintenancePartCostEvidence(client, actor, orderId);
   const accountingPeriod = await getAccountingPeriod(client, actor, orderId);

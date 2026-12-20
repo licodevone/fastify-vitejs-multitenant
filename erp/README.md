@@ -75,6 +75,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/orders/:id/part-cost-evidence` confere consumos e estornos aprovados com os movimentos físicos. A consulta mostra o consumo líquido por SKU e identifica itens sem base de custo.
 - `/api/maintenance/orders/:id/part-cost-basis` registra a base de custo interna documentada de uma ordem concluída, com revisão independente. A consulta sinaliza a base desatualizada quando o consumo líquido muda.
 - `/api/maintenance/orders/:id/part-posting-preview` mostra partidas indicativas de bases vigentes, com a competência da conclusão no fuso contábil da empresa e a situação do período. A prévia é somente leitura.
+- `/api/maintenance/orders/:id/part-posting-drafts` guarda uma preparação de partidas com revisão independente. A preparação preserva a evidência usada e indica se o retrato ficou desatualizado.
 - `/api/maintenance/part-account-mappings` registra o mapeamento revisado de despesa e estoque por filial e moeda. A prévia usa as contas aprovadas que continuam postáveis no plano vigente.
 - `/api/maintenance/asset-links` registra solicitações de vínculo ou desvínculo entre ativos de manutenção e bens patrimoniais da filial. A gerência patrimonial decide em etapa separada. O vínculo preserva a referência mesmo após a baixa do bem, e a depreciação segue no módulo patrimonial.
 - `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
@@ -156,6 +157,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/quality/purchase-quarantine/sampling-report` agrega amostras por fornecedor e SKU. Os totais usam a última amostra revisada por retenção e mostram reinspeções em contagem separada.
 - `/api/quality/supplier-corrective-actions` acompanha ações corretivas vinculadas a amostras rejeitadas. Um operador designado registra a tratativa, e a gerência revisa a evidência.
 - `/api/quality/supplier-corrective-actions/:id/dossier` reúne amostra de origem, tratativas, revisão, prazo e situação atual da retenção. `download=1` exporta o dossiê JSON com o mesmo controle de acesso da consulta.
+- `/api/quality/supplier-corrective-actions/summary` agrega ocorrências, reinspeções rejeitadas e ações corretivas por fornecedor e SKU. A data local da filial orienta os indicadores de prazo.
 - A fila de ações corretivas admite prazo informado na atribuição e filtros por situação do prazo conforme a data local da filial.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.

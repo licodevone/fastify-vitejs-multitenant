@@ -53,3 +53,9 @@ Consumos divergentes, bases ausentes ou desatualizadas e custos iguais a zero ap
 A gerência contábil propõe os códigos por filial e moeda. O débito exige conta postável e ativa de despesa e o crédito exige conta postável e ativa de ativo. A controladoria revisa a proposta, com identidade distinta de quem a criou. A aprovação mais recente passa a compor a prévia vigente. Se uma conta ficar indisponível, a prévia sinaliza a invalidação e omite partidas até a regularização.
 
 A competência indicativa usa a data persistida de conclusão da ordem (`finished_at`) convertida pelo fuso da política contábil da empresa, como na apuração do razão. A prévia distingue competência aberta, fechada e sem registro, além de ordem sem conclusão ou política ausente. O período e o mapeamento são consultados na mesma leitura. As partidas permanecem indicativas e a efetivação no razão segue pendente.
+
+## Propostas contábeis de peças
+
+O planejamento de manutenção registra uma proposta por SKU em `POST /api/maintenance/orders/:id/part-posting-drafts`, com justificativa. A ordem precisa estar concluída, com consumo líquido positivo e conciliado, base de custo aprovada e vigente, contas válidas no mapeamento aprovado e competência cadastrada e aberta. O registro preserva a data, as quantidades, a evidência, a moeda, os valores exatos e as duas partidas.
+
+A controladoria consulta `GET /api/maintenance/part-posting-drafts` e decide em `POST /api/maintenance/orders/:id/part-posting-drafts/:draftId/review`. A decisão exige outra identidade e justificativa. A aprovação confere novamente a proposta contra os dados vigentes. A rejeição encerra propostas desatualizadas. A consulta por ordem sinaliza quando os dados mudaram, com o histórico da decisão preservado. O lançamento no razão ocorrerá em etapa própria.

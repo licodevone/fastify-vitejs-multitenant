@@ -14,6 +14,7 @@ import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQ
 import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
+import { listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
@@ -35,6 +36,8 @@ import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidenc
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
+import { createMaintenancePartPostingDraft, listMaintenancePartPostingDraftQueue,
+  listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -60,6 +63,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   }
   const quarantinePath = '/api/quality/purchase-quarantine';
   const correctivePath = '/api/quality/supplier-corrective-actions';
+  app.get(`${correctivePath}/summary`, async request => listSupplierCorrectiveActionSummary(pool, requireActor(request), request.query));
   app.get(correctivePath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
@@ -733,6 +737,31 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const preview = await transaction(pool, client => getMaintenancePartPostingPreview(client, actor, request.params.id), { consistentSnapshot: true });
     return preview;
+  });
+  const partPostingDraftPath = '/api/maintenance/orders/:id/part-posting-drafts';
+  app.get('/api/maintenance/part-posting-drafts', async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor), { consistentSnapshot: true });
+  });
+  app.get(partPostingDraftPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listMaintenancePartPostingDrafts(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.post(partPostingDraftPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const draft = await mutate(request, actor, { module: 'maintenance-part-posting-draft', action: 'create', id, payload },
+      client => createMaintenancePartPostingDraft(client, actor, id, payload));
+    return reply.code(201).send({ draft });
+  });
+  app.post(`${partPostingDraftPath}/:draftId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, draftId } = request.params;
+    const payload = bodyObject(request);
+    const draft = await mutate(request, actor, { module: 'maintenance-part-posting-draft', action: 'review', id, draftId, payload },
+      client => reviewMaintenancePartPostingDraft(client, actor, id, draftId, payload));
+    return { draft };
   });
   const partAccountMappingPath = '/api/maintenance/part-account-mappings';
   app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request)));

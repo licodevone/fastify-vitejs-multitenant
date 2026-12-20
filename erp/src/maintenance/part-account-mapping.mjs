@@ -24,13 +24,19 @@ function reasonText(value) {
   return reason;
 }
 
-async function validateAccounts(client, companyId, debit, credit) {
+export async function validateMaintenancePartAccounts(client, companyId, debit, credit) {
   const { rows } = await client.query(`SELECT code, type FROM erp_chart_account WHERE company_id = $1
     AND code = ANY($2::text[]) AND active AND postable ORDER BY code FOR SHARE`, [companyId, [debit, credit]]);
   const types = new Map(rows.map(row => [row.code, row.type]));
   if (types.get(debit) !== 'EXPENSE' || types.get(credit) !== 'ASSET') {
     fail(409, 'Use contas ativas e postáveis de despesa no débito e de ativo no crédito.', 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS');
   }
+}
+
+export async function lockMaintenancePartMappings(client, actor, { shared = false } = {}) {
+  const key = `maintenance-part-mapping:${JSON.stringify([actor.companyId, actor.branchId])}`;
+  const lock = shared ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock';
+  await client.query(`SELECT ${lock}(115180, hashtext($1))`, [key]);
 }
 
 export async function listMaintenancePartAccountMappings(db, actor) {
@@ -49,7 +55,7 @@ export async function createMaintenancePartAccountMapping(client, actor, input =
   if (!/^[A-Z]{3}$/.test(currency) || !accountCode.test(debit) || !accountCode.test(credit) || debit === credit) {
     fail(400, 'Informe moeda de três letras e códigos distintos para as contas de débito e crédito.', 'MAINTENANCE_PART_MAPPING_INVALID_INPUT');
   }
-  await validateAccounts(client, actor.companyId, debit, credit);
+  await validateMaintenancePartAccounts(client, actor.companyId, debit, credit);
   const { rows: [mapping] } = await client.query(`INSERT INTO erp_maintenance_part_account_mapping
       (id, company_id, branch_id, currency, debit_account, credit_account, reason, created_by)
     VALUES ($3,$1,$2,$4,$5,$6,$7,$8)
@@ -69,7 +75,10 @@ export async function reviewMaintenancePartAccountMapping(client, actor, id, inp
   if (!current) fail(404, 'Mapeamento não encontrado.', 'MAINTENANCE_PART_MAPPING_NOT_FOUND');
   if (current.createdBy === actor.id) fail(403, 'O mapeamento exige revisão independente.', 'MAINTENANCE_PART_MAPPING_SEGREGATION');
   if (current.status !== 'PENDING') fail(409, 'A proposta já recebeu uma decisão.', 'MAINTENANCE_PART_MAPPING_REVIEWED');
-  if (input.decision === 'approve') await validateAccounts(client, actor.companyId, current.debitAccount, current.creditAccount);
+  if (input.decision === 'approve') {
+    await lockMaintenancePartMappings(client, actor);
+    await validateMaintenancePartAccounts(client, actor.companyId, current.debitAccount, current.creditAccount);
+  }
   const { rows: [mapping] } = await client.query(`UPDATE erp_maintenance_part_account_mapping
     SET status = $4, review_reason = $5, reviewed_by = $6, reviewed_at = greatest(clock_timestamp(), created_at)
     WHERE ${scopeSql} AND id = $3 RETURNING ${columns}`,

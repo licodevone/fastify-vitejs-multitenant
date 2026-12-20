@@ -5,6 +5,7 @@ import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
+import { listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
@@ -180,4 +181,45 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
     oldestOpenAt: null, oldestOpenDays: null,
   }]);
   assert.deepEqual(await listStock(pool, warehouse, { includeLotStock: true }), [{ sku: 'CAIXA', onHand: 10, reserved: 0 }]);
+
+  const { id: nextPurchase } = await run('requester', 'create', { supplier: 'Fornecedor sintético', items: [
+    { sku: 'CAIXA', quantity: 4, unitPriceMinor: 500 }, { sku: 'ETIQUETA', quantity: 4, unitPriceMinor: 150 },
+  ] });
+  await run('requester', 'submit', {}, nextPurchase);
+  await run('approver', 'approve', {}, nextPurchase);
+  await run('warehouse', 'receive', { receiptId: 'REC-02', items: [{ sku: 'CAIXA', quantity: 4 }, { sku: 'ETIQUETA', quantity: 4 }] }, nextPurchase);
+  async function rejectSample(sku, latestHold, reference) {
+    const targetHold = latestHold ?? await transaction(pool, db => createPurchaseQuarantine(db, inspector, nextPurchase,
+      { ...input, receiptId: 'REC-02', sku, quantity: 4 }));
+    const rejected = await transaction(pool, db => createPurchaseQuarantineSample(db, inspector, nextPurchase, targetHold.id,
+      { ...evidence, evidenceReference: reference }));
+    await transaction(pool, db => reviewPurchaseQuarantineSample(db, manager, nextPurchase, targetHold.id, rejected.id,
+      { decision: 'reject', reason: 'Conferência independente da nova evidência' }));
+    return { targetHold, id: rejected.id };
+  }
+  const undated = await rejectSample('CAIXA', null, 'AMOSTRA-03');
+  await assign(manager, { ...proposedAction, sampleId: undated.id, dueOn: null });
+  await rejectSample('CAIXA', undated.targetHold, 'AMOSTRA-04');
+  const overdue = await rejectSample('ETIQUETA', null, 'AMOSTRA-05');
+  await assign(manager, { ...proposedAction, sampleId: overdue.id });
+
+  const summary = await listSupplierCorrectiveActionSummary(pool, inspector);
+  assert.equal(summary.businessDate, overdueActions.businessDate);
+  assert.equal(summary.truncated, false);
+  assert.deepEqual(summary.rows, [
+    { supplierId: null, supplierName: 'Fornecedor sintético', sku: 'ETIQUETA', rejectedHolds: '1', repeatRejections: '0',
+      rejectedSamples: '1', samplesWithoutAction: '0', openActions: '1', overdueActions: '1', dueTodayActions: '0',
+      noDeadlineActions: '0', closedActions: '0', nextDueOn: proposedAction.dueOn },
+    { supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA', rejectedHolds: '2', repeatRejections: '1',
+      rejectedSamples: '3', samplesWithoutAction: '1', openActions: '1', overdueActions: '0', dueTodayActions: '0',
+      noDeadlineActions: '1', closedActions: '1', nextDueOn: null },
+  ]);
+  assert.deepEqual(await listSupplierCorrectiveActionSummary(pool, actor('controller'), { limit: '1' }), {
+    businessDate: summary.businessDate, rows: [summary.rows[0]], truncated: true,
+  });
+  assert.deepEqual((await listSupplierCorrectiveActionSummary(pool, manager, { sku: ' CAIXA ' })).rows, [summary.rows[1]]);
+  assert.deepEqual((await listSupplierCorrectiveActionSummary(pool, outsider)).rows, []);
+  await assert.rejects(listSupplierCorrectiveActionSummary(pool, operator), { code: 'SUPPLIER_CORRECTIVE_ACCESS_DENIED' });
+  await assert.rejects(listSupplierCorrectiveActionSummary(pool, manager, { limit: '101' }),
+    { code: 'SUPPLIER_CORRECTIVE_INVALID_SUMMARY_FILTER' });
 });

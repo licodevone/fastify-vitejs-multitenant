@@ -3,8 +3,12 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $erpRoot = Split-Path -Parent $PSScriptRoot
-$baseSchema = Get-Content -LiteralPath (Join-Path $erpRoot 'src/platform/001-initial.sql') -Raw
-$stockSchema = Get-Content -LiteralPath (Join-Path $erpRoot 'src/platform/002-stock-and-sales.sql') -Raw
+$migrationFiles = Get-ChildItem -LiteralPath (Join-Path $erpRoot 'src') -Recurse -File -Filter '*.sql' |
+    Where-Object Name -Match '^\d{3}-.*\.sql$' | Sort-Object Name
+if (-not $migrationFiles -or $migrationFiles[0].Name -ne '001-initial.sql') {
+    throw 'As migrações esperadas do ERP não foram encontradas.'
+}
+$schema = ($migrationFiles | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
 
 $rehearsal = @'
 set -eu
@@ -36,13 +40,17 @@ archive_command = 'if test -f /tmp/pitr-wal/%f; then cmp /tmp/pitr-wal/%f %p; el
 CONFIG
 pg_ctl -D "$source" -l /tmp/pitr-source.log -w -t 60 start >/dev/null
 query 5443 <<'SCHEMA'
+BEGIN;
 __ERP_SCHEMA__
+COMMIT;
 SCHEMA
 
 query 5443 <<'BEFORE_BACKUP'
 BEGIN;
 INSERT INTO erp_company VALUES ('pitr', 'Empresa sintética');
 INSERT INTO erp_branch VALUES ('pitr', 'pitr-sp', 'Filial sintética', 'BR-SP');
+INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('pitr', 'America/Sao_Paulo');
+INSERT INTO erp_accounting_period (company_id, period) VALUES ('pitr', DATE '2026-12-01');
 INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
 VALUES ('a65cad3b-9031-4844-8bf7-321b5101b7ed', 'pitr', 'pitr-sp', '{"status":"APPROVED"}');
 INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES ('pitr', 'pitr-sp', 'PITR-001');
@@ -59,12 +67,27 @@ VALUES ('pitr', 'pitr-sp', 'PITR-001', 'purchase', 'a65cad3b-9031-4844-8bf7-321b
 INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key)
 VALUES ('a65cad3b-9031-4844-8bf7-321b5101b7ed', 'pitr-operator', 'receive', 'before-target');
 INSERT INTO erp_action_request VALUES ('pitr', 'pitr-sp', 'pitr-operator', 'before-target', 'synthetic-1', '{"onHand":5}');
+WITH posted AS (
+    INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
+        source_type, source_reference, currency, occurred_at)
+    VALUES ('pitr', 'pitr-sp', DATE '2026-12-01', 'purchase', 'a65cad3b-9031-4844-8bf7-321b5101b7ed',
+        'J-1', 'receipt', 'R-1', 'BRL', TIMESTAMPTZ '2026-12-15 10:00:00-03') RETURNING id
+)
+INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+SELECT id, 1, 'INVENTORY', 5000, 0 FROM posted
+UNION ALL SELECT id, 2, 'RECEIPT_CLEARING', 0, 5000 FROM posted;
+UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'pitr' AND period = DATE '2026-12-01';
+INSERT INTO erp_accounting_period_action (company_id, period, action, actor_id, reason)
+VALUES ('pitr', DATE '2026-12-01', 'close', 'pitr-accountant', 'Fechamento sintético');
 COMMIT;
 BEFORE_TARGET
 target_lsn=$(query 5443 -c "SELECT pg_create_restore_point('erp_pitr_target');")
 
 query 5443 <<'AFTER_TARGET'
 BEGIN;
+UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'pitr' AND period = DATE '2026-12-01';
+INSERT INTO erp_accounting_period_action (company_id, period, action, actor_id, reason)
+VALUES ('pitr', DATE '2026-12-01', 'reopen', 'pitr-accountant', 'Reabertura para estorno sintético');
 UPDATE erp_purchase SET snapshot = '{"status":"REVERSED"}';
 UPDATE erp_stock_position SET on_hand = 0;
 INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
@@ -72,6 +95,19 @@ VALUES ('pitr', 'pitr-sp', 'PITR-001', 'purchase', 'a65cad3b-9031-4844-8bf7-321b
 INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key)
 VALUES ('a65cad3b-9031-4844-8bf7-321b5101b7ed', 'pitr-operator', 'reverse', 'after-target');
 INSERT INTO erp_action_request VALUES ('pitr', 'pitr-sp', 'pitr-operator', 'after-target', 'synthetic-2', '{"onHand":0}');
+WITH posted AS (
+    INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
+        source_type, source_reference, reversal_of, currency, occurred_at)
+    SELECT company_id, branch_id, period, module, document_id, 'J-2', source_type, source_reference,
+        source_entry_id, currency, TIMESTAMPTZ '2026-12-15 11:00:00-03'
+    FROM erp_ledger_entry WHERE source_entry_id = 'J-1'
+    RETURNING id, reversal_of
+)
+INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+SELECT posted.id, line.line_number, line.account, line.credit_minor, line.debit_minor
+FROM posted
+JOIN erp_ledger_entry original ON original.source_entry_id = posted.reversal_of
+JOIN erp_ledger_line line ON line.entry_id = original.id;
 COMMIT;
 AFTER_TARGET
 archived_wal=$(query 5443 -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn());')
@@ -109,22 +145,61 @@ done
 state_sql="SELECT (SELECT snapshot->>'status' FROM erp_purchase) || '|' ||
     (SELECT on_hand FROM erp_stock_position) || '|' ||
     (SELECT count(*) FROM erp_stock_movement) || '|' ||
+    (SELECT sum(on_hand_delta) FROM erp_stock_movement) || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY id) FROM erp_purchase_action) || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY request_key) FROM erp_action_request)"
 source_state=$(query 5443 -c "$state_sql")
 restored_state=$(query 5444 -c "$state_sql")
-if [ "$source_state" != 'REVERSED|0|2|before-target,after-target|after-target,before-target' ] ||
-   [ "$restored_state" != 'RECEIVED|5|1|before-target|before-target' ]; then
+
+accounting_state() {
+    query "$1" <<'ACCOUNTING'
+SELECT period || '|' || status FROM erp_accounting_period ORDER BY period;
+SELECT string_agg(action, ',' ORDER BY id) FROM erp_accounting_period_action;
+SELECT entry.source_entry_id || '|' || entry.source_type || '|' || entry.source_reference || '|' ||
+    coalesce(entry.reversal_of, '-') || '|' || entry.currency || '|' || count(line.entry_id) || '|' ||
+    coalesce(sum(line.debit_minor), 0) || '|' || coalesce(sum(line.credit_minor), 0)
+FROM erp_ledger_entry entry
+JOIN erp_purchase purchase ON purchase.id = entry.document_id AND purchase.company_id = entry.company_id
+    AND purchase.branch_id = entry.branch_id
+LEFT JOIN erp_ledger_line line ON line.entry_id = entry.id
+WHERE entry.module = 'purchase' AND entry.period = DATE '2026-12-01'
+GROUP BY entry.id
+ORDER BY entry.id;
+SELECT account || '|' || sum(debit_minor - credit_minor)
+FROM erp_ledger_line GROUP BY account ORDER BY account;
+ACCOUNTING
+}
+source_accounting=$(accounting_state 5443)
+restored_accounting=$(accounting_state 5444)
+
+printf 'Origem (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$source_state"
+printf 'Recuperado (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$restored_state"
+printf 'Contabilidade na origem (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$source_accounting"
+printf 'Contabilidade recuperada (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$restored_accounting"
+
+if [ "$source_state" != 'REVERSED|0|2|0|before-target,after-target|after-target,before-target' ] ||
+   [ "$restored_state" != 'RECEIVED|5|1|5|before-target|before-target' ] ||
+   [ "$source_accounting" != '2026-12-01|OPEN
+close,reopen
+J-1|receipt|R-1|-|BRL|2|5000|5000
+J-2|receipt|R-1|J-1|BRL|2|5000|5000
+INVENTORY|0
+RECEIPT_CLEARING|0' ] ||
+   [ "$restored_accounting" != '2026-12-01|CLOSED
+close
+J-1|receipt|R-1|-|BRL|2|5000|5000
+INVENTORY|5000
+RECEIPT_CLEARING|-5000' ]; then
     printf 'O estado do ERP diverge do resultado esperado da recuperação.\n' >&2
     exit 1
 fi
 
 printf 'Estado: recuperado e conferido no alvo erp_pitr_target\n'
+printf 'Migrações SQL aplicadas: __ERP_MIGRATION_COUNT__\n'
 printf 'LSN do alvo: %s\nSegmento arquivado após o alvo: %s\n' "$target_lsn" "$archived_wal"
-printf 'Origem (compra|estoque|movimentos|auditoria|idempotência): %s\n' "$source_state"
-printf 'Recuperado (compra|estoque|movimentos|auditoria|idempotência): %s\n' "$restored_state"
 '@
 
-$rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', "$baseSchema`n$stockSchema").Replace("`r`n", "`n")
-$rehearsal | & docker run --rm --interactive --network none --user postgres --entrypoint sh postgres:17-alpine -s
+$rehearsal = $rehearsal.Replace('__ERP_SCHEMA__', $schema)
+$rehearsal = $rehearsal.Replace('__ERP_MIGRATION_COUNT__', [string]$migrationFiles.Count).Replace("`r`n", "`n")
+$rehearsal | & docker run --rm --interactive --pull never --network none --user postgres --entrypoint sh postgres:17-alpine -s
 if ($LASTEXITCODE -ne 0) { throw "O ensaio PITR retornou código $LASTEXITCODE." }

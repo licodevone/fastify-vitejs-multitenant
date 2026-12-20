@@ -46,7 +46,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
     'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js',
     'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js',
-    'maintenance-part-posting-preview.js', 'supplier-corrective-actions.js', 'maintenance-part-account-mappings.js', 'rollout-attestation-worklist.js']) {
+    'maintenance-part-posting-preview.js', 'supplier-corrective-actions.js', 'maintenance-part-account-mappings.js', 'rollout-attestation-worklist.js',
+    'maintenance-part-posting-drafts.js', 'supplier-corrective-action-summary.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -151,6 +152,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedSupplierAction.statusCode, 200, reviewedSupplierAction.payload);
   assert.ok((await get(`${supplierActionsPath}?deadline=CLOSED`, supplierOperator)).actions.some(row => row.id === supplierActionId && row.status === 'CLOSED'));
   assert.ok(!(await get(`${supplierActionsPath}?deadline=DUE_TODAY`, supplierOperator)).actions.some(row => row.id === supplierActionId));
+  const supplierSummaryPath = `${supplierActionsPath}/summary?sku=CAIXA`;
+  await get(supplierSummaryPath, supplierOperator, 403);
+  const supplierSummary = (await get(supplierSummaryPath, receivingQualityManager)).rows.find(row => row.sku === 'CAIXA');
+  assert.deepEqual([supplierSummary.rejectedHolds, supplierSummary.repeatRejections, supplierSummary.closedActions, supplierSummary.openActions], ['1', '0', '1', '0']);
   const correctiveDossierPath = `${supplierActionsPath}/${supplierActionId}/dossier`;
   await get(correctiveDossierPath, requester, 403);
   const dossierDownload = await app.inject({ url: `${correctiveDossierPath}?download=1`, headers: { cookie: supplierOperator } });
@@ -719,6 +724,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(mappedPosting.status, 'MAPPED');
   assert.deepEqual(mappedPosting.candidateLines.map(({ side, account }) => [side, account]),
     [['DEBIT', 'MAINTENANCE_EXPENSE'], ['CREDIT', 'INVENTORY']]);
+  const partPostingDraftPath = `${workOrder}/part-posting-drafts`;
+  const maintenanceLedgerCount = async () => (await pool.query(
+    "SELECT count(*)::text AS count FROM erp_ledger_entry WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp'",
+  )).rows[0].count;
+  const ledgerBeforeMaintenanceDraft = await maintenanceLedgerCount();
+  await get(partPostingDraftPath, requester, 403);
+  const draftPartPosting = await post(maintenancePlanner, partPostingDraftPath, { sku: 'CAIXA', reason: 'Preparar conferência da partida de manutenção' });
+  assert.equal(draftPartPosting.statusCode, 201, draftPartPosting.payload);
+  const draftPartPostingId = draftPartPosting.json().draft.id;
+  assert.equal(draftPartPosting.json().draft.snapshot.accountingPeriod.period, date);
+  assert.equal(draftPartPosting.json().draft.snapshot.row.netQuantity, '1');
+  assert.deepEqual(draftPartPosting.json().draft.snapshot.row.candidateLines, mappedPosting.candidateLines);
+  const postingDraftQueue = await get('/api/maintenance/part-posting-drafts', controller);
+  assert.ok(postingDraftQueue.drafts.some(row => row.id === draftPartPostingId && row.status === 'PENDING'));
+  const postingDraftHistory = await get(partPostingDraftPath, maintenancePlanner);
+  assert.equal(postingDraftHistory.drafts.find(row => row.id === draftPartPostingId).current, true);
+  const confirmedPartPosting = await post(controller, `${partPostingDraftPath}/${draftPartPostingId}/review`, {
+    decision: 'approve', reason: 'Competência, contas e valor conferidos de forma independente',
+  });
+  assert.equal(confirmedPartPosting.statusCode, 200, confirmedPartPosting.payload);
+  assert.equal(confirmedPartPosting.json().draft.status, 'APPROVED');
+  assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
@@ -2212,6 +2239,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const stalePostingCandidate = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
   assert.equal(stalePostingCandidate.status, 'BASIS_STALE');
   assert.deepEqual(stalePostingCandidate.candidateLines, []);
+  const obsoletePartPosting = (await get(partPostingDraftPath, technician)).drafts.find(row => row.id === draftPartPostingId);
+  assert.equal(obsoletePartPosting.status, 'APPROVED');
+  assert.equal(obsoletePartPosting.current, false);
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);
