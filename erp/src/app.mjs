@@ -45,6 +45,7 @@ const assets = {
   '/compliance.js': ['compliance.js', 'text/javascript; charset=utf-8'],
   '/rollout-pilot.js': ['rollout-pilot.js', 'text/javascript; charset=utf-8'],
   '/migration-pilot.js': ['migration-pilot.js', 'text/javascript; charset=utf-8'],
+  '/operations-worklists.js': ['operations-worklists.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -66,6 +67,35 @@ function idempotencyKey(request) {
   const key = request.headers['idempotency-key'];
   if (typeof key !== 'string' || !keyPattern.test(key)) fail(400, 'Informe uma chave de idempotência válida.', 'INVALID_IDEMPOTENCY_KEY');
   return key;
+}
+
+async function calculateMaterialPlan(client, actor, scenario) {
+  if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor.role)) {
+    fail(403, 'Perfil sem permissão para calcular necessidades de materiais.', 'PLANNING_ACCESS_DENIED');
+  }
+  const { asOf, demands, policies, scheduledReceipts } = scenario;
+  const combined = [demands, policies, scheduledReceipts].flatMap(group => Array.isArray(group) ? group : []);
+  if (combined.length > 1000) fail(400, 'O cenário aceita até 1.000 linhas de entrada.', 'PLANNING_INPUT_LIMIT');
+  const requested = [...new Set(combined.filter(row => typeof row?.sku === 'string').map(row => row.sku.trim()))];
+  const active = new Map((await listActiveBillsOfMaterials(client, actor)).map(bill => [bill.sku, bill]));
+  const relevant = new Set(requested);
+  const boms = [];
+  // Iteration also covers components inserted into the set during the walk.
+  for (const sku of relevant) {
+    const bill = active.get(sku);
+    if (!bill) continue;
+    boms.push({ sku, components: bill.components, outputQuantity: 1 });
+    for (const component of bill.components) relevant.add(component.sku);
+  }
+  const registered = await client.query('SELECT sku FROM erp_product WHERE company_id = $1 AND active AND sku = ANY($2::text[])',
+    [actor.companyId, [...relevant]]);
+  if (registered.rowCount !== relevant.size) {
+    fail(400, 'A demanda e os componentes vinculados devem estar ativos no cadastro da empresa.', 'PLANNING_PRODUCT_UNAVAILABLE');
+  }
+  const stock = (await listStock(client, actor)).filter(position => relevant.has(position.sku));
+  const resolved = await resolveMaterialPolicies(client, actor, { asOf, skus: [...relevant], policies });
+  const plan = planMaterialRequirements({ asOf, demands, stock, boms, policies: resolved.policies, scheduledReceipts });
+  return { ...plan, policyVersions: resolved.policyVersions };
 }
 
 export function buildApp({ pool, logger = false }) {
@@ -428,35 +458,8 @@ export function buildApp({ pool, logger = false }) {
   });
   app.post('/api/planning/materials', async request => {
     const actor = requireActor(request);
-    if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor.role)) {
-      fail(403, 'Perfil sem permissão para calcular necessidades de materiais.', 'PLANNING_ACCESS_DENIED');
-    }
-    const { asOf, demands, policies, scheduledReceipts } = bodyObject(request);
-    const combined = [demands, policies, scheduledReceipts].flatMap(group => Array.isArray(group) ? group : []);
-    if (combined.length > 1000) fail(400, 'O cenário aceita até 1.000 linhas de entrada.', 'PLANNING_INPUT_LIMIT');
-    const requested = [...new Set(combined.filter(row => typeof row?.sku === 'string').map(row => row.sku.trim()))];
-    return transaction(pool, async client => {
-      await client.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const active = new Map((await listActiveBillsOfMaterials(client, actor)).map(bill => [bill.sku, bill]));
-      const relevant = new Set(requested);
-      const boms = [];
-      // Iteration also covers components inserted into the set during the walk.
-      for (const sku of relevant) {
-        const bill = active.get(sku);
-        if (!bill) continue;
-        boms.push({ sku, components: bill.components, outputQuantity: 1 });
-        for (const component of bill.components) relevant.add(component.sku);
-      }
-      const registered = await client.query('SELECT sku FROM erp_product WHERE company_id = $1 AND active AND sku = ANY($2::text[])',
-        [actor.companyId, [...relevant]]);
-      if (registered.rowCount !== relevant.size) {
-        fail(400, 'A demanda e os componentes vinculados devem estar ativos no cadastro da empresa.', 'PLANNING_PRODUCT_UNAVAILABLE');
-      }
-      const stock = (await listStock(client, actor)).filter(position => relevant.has(position.sku));
-      const resolved = await resolveMaterialPolicies(client, actor, { asOf, skus: [...relevant], policies });
-      const plan = planMaterialRequirements({ asOf, demands, stock, boms, policies: resolved.policies, scheduledReceipts });
-      return { plan: { ...plan, policyVersions: resolved.policyVersions } };
-    });
+    const scenario = bodyObject(request);
+    return transaction(pool, async client => ({ plan: await calculateMaterialPlan(client, actor, scenario) }), { consistentSnapshot: true });
   });
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
@@ -532,7 +535,7 @@ export function buildApp({ pool, logger = false }) {
 
   registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
-  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
+  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan });
   registerReviewRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

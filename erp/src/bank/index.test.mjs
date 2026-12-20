@@ -6,6 +6,7 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
 import { importBankStatement, listBankStatementEntries, matchBankStatementEntry } from './index.mjs';
+import { listBankReconciliationWorklist } from './worklist.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 async function bankFixture(t) {
@@ -29,6 +30,71 @@ async function bankFixture(t) {
   const external = { ...controller, companyId: 'other' };
   return { db, treasury, controller, remote, external };
 }
+
+test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {
+  const db = { query() { assert.fail('Parâmetros inválidos não consultam o banco'); } };
+  const actor = { role: 'controller' };
+  await assert.rejects(listBankReconciliationWorklist(db, { role: 'requester' }, { asOf: '2026-12-20' }),
+    { code: 'BANK_WORKLIST_ACCESS_DENIED' });
+  for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' }]) {
+    await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
+      { code: 'INVALID_BANK_WORKLIST_FILTER' });
+  }
+});
+
+test('fila confronta fontes atuais por moeda e idade local com totais exatos e escopo de filial', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  const amountMinor = Number.MAX_SAFE_INTEGER;
+  const postedOn = '2026-12-18';
+  const upload = (actor, entries) => transaction(db, client => importBankStatement(client, actor,
+    { accountCode: 'B01', accountLabel: 'Conta de teste', entries }));
+  const base = { postedOn, currency: 'BRL', amountMinor, direction: 'DEBIT' };
+  const { entries: [matched] } = await upload(treasury, [
+    { ...base, reference: 'D-QUITADO' },
+    { ...base, reference: 'D-01' },
+    { ...base, reference: 'D-02' },
+    { ...base, reference: 'C-01', direction: 'CREDIT', currency: 'USD', amountMinor: 500 },
+    { ...base, reference: 'D-FUTURO', postedOn: '2026-12-22' },
+  ]);
+  await upload({ ...remote, role: 'treasury' }, [{ ...base, reference: 'OUTRA-FILIAL' }]);
+  const purchase = {
+    id: randomUUID(), companyId: treasury.companyId, branchId: treasury.branchId, currency: 'BRL', payments: [
+      { id: 'P-01', status: 'RECORDED', amountMinor: 50, occurredAt: '2026-12-20T01:00:00Z' },
+      { id: 'P-QUITADO', status: 'RECORDED', amountMinor, occurredAt: '2026-12-20T01:00:00Z' },
+      { id: 'P-ESTORNADO', status: 'REVERSED', amountMinor: 100, occurredAt: '2026-12-18T17:00:00Z' },
+    ],
+  };
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [purchase.id, purchase.companyId, purchase.branchId, purchase]);
+  await transaction(db, client => matchBankStatementEntry(client, controller,
+    { statementEntryId: matched.id, purchase, paymentId: 'P-QUITADO' }));
+  purchase.payments[1].status = 'RECONCILED';
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, purchase]);
+  const receipts = [
+    { id: 'C-ERP', amountMinor: 500, occurredAt: '2026-12-19T02:30:00Z' },
+    { id: 'C-CONCILIADO', amountMinor: 400, occurredAt: '2026-12-19T10:00:00Z', reconciliation: { statementEntryId: randomUUID() } },
+    { id: 'C-FUTURO', amountMinor: 999, occurredAt: '2026-12-20T03:00:00Z' },
+  ];
+  await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4), ($5,$6,$3,$4)',
+    [randomUUID(), controller.companyId, controller.branchId, { currency: 'USD', receipts }, randomUUID(), external.companyId]);
+  const asOf = '2026-12-19';
+  const { summary, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });
+  assert.equal(truncated, true);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(summary, [
+    { currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', count: '2', amountMinor: '18014398509481982' },
+    { currency: 'BRL', direction: 'DEBIT', source: 'SUPPLIER_PAYMENT', count: '1', amountMinor: '50' },
+    { currency: 'USD', direction: 'CREDIT', source: 'CUSTOMER_RECEIPT', count: '1', amountMinor: '500' },
+    { currency: 'USD', direction: 'CREDIT', source: 'STATEMENT', count: '1', amountMinor: '500' },
+  ]);
+  const credits = await listBankReconciliationWorklist(db, controller, { asOf, currency: 'USD', direction: 'CREDIT' });
+  assert.equal(credits.truncated, false);
+  assert.deepEqual(credits.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]),
+    [['C-ERP', '2026-12-18', 1], ['C-01', '2026-12-18', 1]]);
+  assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf })).lines.map(line => line.reference), ['OUTRA-FILIAL']);
+  assert.deepEqual((await listBankReconciliationWorklist(db, external, { asOf })).lines.map(line => line.reference), ['C-ERP']);
+});
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);

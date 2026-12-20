@@ -4,6 +4,7 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
+import { renderMaintenancePlans, renderReplenishmentProposals } from './operations-worklists.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -220,14 +221,16 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const [{ bills }, { orders }, policyRegistry] = await Promise.all([
+    const [{ bills }, { orders }, policyRegistry, proposalRegistry] = await Promise.all([
       state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
       canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
+      canPlanMaterials() ? api("/api/planning/proposals") : { proposals: [] },
     ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
     state.production = orders;
     state.materialPolicies = policyRegistry;
+    state.replenishmentProposals = proposalRegistry;
   } else if (view === "qualidade") {
     const [{ inspections }, { orders }] = await Promise.all([
       api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
@@ -235,9 +238,9 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.quality = { inspections, orders };
   } else if (view === "manutencao") {
-    const [assets, orders] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders")]);
+    const [assets, orders, plans] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders"), api("/api/maintenance/plans")]);
     if (version !== state.selectionVersion) return;
-    state.maintenance = { assets, orders };
+    state.maintenance = { assets, orders, plans };
   } else if (view === "projetos") {
     const { projects } = await api("/api/projects");
     if (version !== state.selectionVersion) return;
@@ -464,7 +467,9 @@ function renderManufacturing(container) {
   });
   container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
-  if (canPlanMaterials()) container.append(renderMaterialsPlanning(), renderMaterialPolicies(state.materialPolicies));
+  if (canPlanMaterials()) container.append(renderMaterialsPlanning(), renderReplenishmentProposals(state.replenishmentProposals, {
+    actor: state.actor, element, button, makeTable, openOperationalForm,
+  }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionOrders());
 }
 
@@ -486,14 +491,19 @@ function renderMaterialsPlanning() {
     submit.disabled = true;
     result.textContent = "Calculando…";
     try {
-      const { plan } = await api("/api/planning/materials", { asOf: fields.get("asOf"), demands: [{
+      const scenario = { asOf: fields.get("asOf"), demands: [{
         sku: fields.get("sku").trim(), quantity: Number(fields.get("quantity")), dueDate: fields.get("dueDate"),
-      }] });
+      }] };
+      const { plan } = await api("/api/planning/materials", scenario);
       result.replaceChildren(plan.suggestions.length ? makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Prazo"],
         plan.suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity,
           row.dueDate, row.releaseDate, row.late ? "Em atraso" : "No prazo"])) : element("p", "A demanda informada está coberta pelo cenário."));
       if (plan.policyVersions.length) result.append(makeTable(["SKU", "Versão da política", "Vigência", "Situação"],
         plan.policyVersions.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.active ? "Ativa" : "Desativada"])));
+      if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
+        () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
+          [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
+          "O sistema recalcula o cenário com os dados atuais e grava as sugestões para a revisão.", scenario)));
     } catch (error) {
       result.textContent = error.message;
     } finally {
@@ -699,7 +709,7 @@ function renderQuality(container) {
 function renderMaintenance(container) {
   const assetBase = "/api/maintenance/assets";
   const base = "/api/maintenance/orders";
-  const { assets, orders } = state.maintenance;
+  const { assets, orders, plans } = state.maintenance;
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Ativos da filial"));
   const sections = [header, assets.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
@@ -751,7 +761,9 @@ function renderMaintenance(container) {
   });
   work.append(rows.length ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], rows)
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
-  container.replaceChildren(...sections, work, history);
+  container.replaceChildren(...sections, renderMaintenancePlans(plans, assets.assets, {
+    actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+  }), work, history);
 }
 
 function renderProjects(container) {

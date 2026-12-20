@@ -6,4 +6,8 @@ A tesouraria e o controle consultam a filial. O controle vincula um débito ao p
 
 O controle pode desfazer a conciliação de um recebimento de venda com justificativa. O crédito importado volta a ficar disponível, e o vínculo anterior fica no histórico do recebimento. A operação não altera o razão.
 
+A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos de clientes sem conciliação e pagamentos de fornecedores ainda registrados e pendentes. A data de referência inclui registros com data efetiva até aquele dia e define a idade em dias corridos. Recebimentos e pagamentos usam o fuso contábil cadastrado para a empresa. O extrato mantém a data bancária informada na importação. A situação de conciliação corresponde à consulta atual, inclusive quando a data de referência é anterior.
+
+O controle e a tesouraria podem filtrar por moeda e direção. Os totais de valor e quantidade são calculados para todo o recorte, separados por moeda, direção e origem. O detalhe mostra primeiro os pendentes mais antigos, com até 100 linhas e indicação de que há mais resultados. Valores e totais usam texto decimal em unidades monetárias mínimas para preservar a precisão.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, desconciliação de pagamentos de compras, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

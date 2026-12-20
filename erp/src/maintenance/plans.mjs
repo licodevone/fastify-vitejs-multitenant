@@ -1,0 +1,141 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+import { createWorkOrder } from './index.mjs';
+
+const planner = 'maintenance_planner';
+const technician = 'maintenance_technician';
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const assetCodeFormat = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
+const todayLocal = '(clock_timestamp() AT TIME ZONE time_zone)::date';
+const fields = `id, asset_code AS "assetCode", summary, interval_days AS "intervalDays",
+  to_char(first_due_on, 'YYYY-MM-DD') AS "firstDueOn", to_char(next_due_on, 'YYYY-MM-DD') AS "nextDueOn",
+  status, version, time_zone AS "timeZone", created_by AS "createdBy", created_at AS "createdAt",
+  (status = 'ACTIVE' AND next_due_on <= ${todayLocal}) AS due`;
+const pageSize = 100;
+
+function allow(actor, write = false) {
+  if (actor?.role !== planner && (write || actor?.role !== technician)) {
+    fail(403, 'Perfil sem acesso a esta operação de manutenção preventiva.', 'MAINTENANCE_ACCESS_DENIED');
+  }
+}
+
+function checkPlanId(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
+}
+
+function scoped(actor, id) {
+  return [actor.companyId, actor.branchId, id];
+}
+
+function boundedText(value, name) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > 400 || normalized.includes('\0')) {
+    fail(400, `Informe ${name} com até 400 caracteres.`, 'INVALID_MAINTENANCE_PLAN');
+  }
+  return normalized;
+}
+
+async function writeEvent(client, actor, plan, action, reason, dueOn, orderId = null) {
+  await client.query(
+    `INSERT INTO erp_maintenance_plan_event (company_id, branch_id, plan_id, version, action, actor_id, reason, due_on, order_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+    [...scoped(actor, plan.id), plan.version, action, actor.id, reason, dueOn, orderId],
+  );
+}
+
+export async function listMaintenancePlans(db, actor, { cursor = null } = {}) {
+  allow(actor);
+  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  const { rows } = await db.query(
+    `SELECT ${fields} FROM erp_maintenance_plan
+     WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id > $3)
+     ORDER BY id LIMIT $4`, [...scoped(actor, cursor), pageSize + 1],
+  );
+  const plans = rows.slice(0, pageSize);
+  return { plans, nextCursor: rows.length > pageSize ? plans.at(-1).id : null };
+}
+
+export async function getMaintenancePlan(db, actor, id) {
+  allow(actor);
+  checkPlanId(id);
+  const { rows: [plan] } = await db.query(
+    `SELECT ${fields}, (
+       SELECT coalesce(jsonb_agg(to_jsonb(event) ORDER BY event.version DESC), '[]')
+       FROM (
+         SELECT version, action, actor_id AS "actorId", reason, to_char(due_on, 'YYYY-MM-DD') AS "dueOn",
+                order_id AS "orderId", occurred_at AS "occurredAt"
+         FROM erp_maintenance_plan_event WHERE company_id = plan.company_id AND branch_id = plan.branch_id AND plan_id = plan.id
+         ORDER BY version DESC LIMIT 100
+       ) event
+     ) AS history FROM erp_maintenance_plan plan WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    scoped(actor, id),
+  );
+  if (!plan) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
+  return { ...plan, historyTruncated: plan.version > plan.history.length };
+}
+
+export async function createMaintenancePlan(client, actor, input) {
+  allow(actor, true);
+  const { firstDueOn, intervalDays } = input;
+  const assetCode = typeof input.assetCode === 'string' ? input.assetCode.trim() : '';
+  const summary = boundedText(input.summary, 'o resumo da manutenção');
+  if (!assetCodeFormat.test(assetCode) || !isBusinessDate(firstDueOn) || firstDueOn < '1000-01-01'
+    || !Number.isInteger(intervalDays) || intervalDays < 1 || intervalDays > 3650) {
+    fail(400, 'Informe ativo, primeira data e intervalo inteiro de 1 a 3650 dias.', 'INVALID_MAINTENANCE_PLAN');
+  }
+  const { rows: [plan] } = await client.query(
+    `INSERT INTO erp_maintenance_plan
+       (company_id, branch_id, id, asset_code, summary, interval_days, time_zone, first_due_on, next_due_on, created_by)
+     SELECT asset.company_id, asset.branch_id, $3, asset.code, $5, $6,
+            CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+                 ELSE COALESCE(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+                                                    THEN 'America/Sao_Paulo' ELSE 'UTC' END) END, $7, $7, $8
+     FROM erp_maintenance_asset asset
+     JOIN erp_branch branch ON branch.company_id = asset.company_id AND branch.id = asset.branch_id
+     LEFT JOIN erp_accounting_policy policy ON policy.company_id = asset.company_id
+     WHERE asset.company_id = $1 AND asset.branch_id = $2 AND asset.code = $4 RETURNING ${fields}`,
+    [...scoped(actor, randomUUID()), assetCode, summary, intervalDays, firstDueOn, actor.id],
+  );
+  if (!plan) fail(404, 'Ativo não encontrado na filial.', 'MAINTENANCE_ASSET_NOT_FOUND');
+  await writeEvent(client, actor, plan, 'create', null, plan.firstDueOn);
+  return plan;
+}
+
+export async function applyMaintenancePlanAction(client, actor, id, action, input) {
+  allow(actor, true);
+  checkPlanId(id);
+  if (!['generate', 'pause', 'resume'].includes(action)) fail(404, 'Ação do plano não encontrada.', 'INVALID_MAINTENANCE_PLAN_ACTION');
+  const { version } = input;
+  const reason = boundedText(input.reason, 'a justificativa');
+  if (!Number.isSafeInteger(version) || version < 1) fail(400, 'Informe a versão do plano.', 'INVALID_MAINTENANCE_PLAN');
+  const scope = scoped(actor, id);
+  const { rows: [current] } = await client.query(
+    `SELECT ${fields}, next_due_on + interval_days <= DATE '9999-12-31' AS "canAdvance",
+            (next_due_on::timestamp AT TIME ZONE time_zone) AS "scheduledAt"
+     FROM erp_maintenance_plan WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!current) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
+  if (current.version !== version) fail(409, 'A versão do plano mudou. Atualize a consulta.', 'MAINTENANCE_PLAN_VERSION_CONFLICT');
+  if (current.status !== (action === 'resume' ? 'PAUSED' : 'ACTIVE')) {
+    fail(409, 'A situação atual do plano não permite esta ação.', 'MAINTENANCE_PLAN_INVALID_STATE');
+  }
+
+  let workOrder = null;
+  const generate = action === 'generate';
+  if (generate) {
+    if (!current.due) fail(409, 'A próxima ocorrência ainda não está vencida.', 'MAINTENANCE_PLAN_NOT_DUE');
+    if (!current.canAdvance) fail(409, 'O próximo vencimento excede a data máxima suportada.', 'MAINTENANCE_PLAN_DATE_LIMIT');
+    workOrder = await createWorkOrder(client, actor, {
+      assetCode: current.assetCode, summary: current.summary, type: 'preventive', dueAt: current.scheduledAt.toISOString(),
+    });
+  }
+  const { rows: [plan] } = await client.query(
+    `UPDATE erp_maintenance_plan SET version = version + 1, status = $4,
+       next_due_on = CASE WHEN $5 THEN next_due_on + interval_days ELSE next_due_on END
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${fields}`,
+    [...scope, action === 'pause' ? 'PAUSED' : 'ACTIVE', generate],
+  );
+  await writeEvent(client, actor, plan, action, reason, current.nextDueOn, workOrder?.id);
+  return { plan, workOrder };
+}

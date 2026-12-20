@@ -1,14 +1,48 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
+import { createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
-export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
+export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan }) {
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request)));
+  app.post('/api/planning/proposals', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'replenishment-proposal', action: 'create', payload },
+      client => createReplenishmentProposal(client, actor, payload, calculateMaterialPlan), { consistentSnapshot: true });
+    return reply.code(201).send({ proposal });
+  });
+  app.post('/api/planning/proposals/:id/review', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const proposal = await mutate(request, actor, { module: 'replenishment-proposal', action: 'review', id, payload },
+      client => reviewReplenishmentProposal(client, actor, id, payload));
+    return { proposal };
+  });
+
+  app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/maintenance/plans/:id', async request => ({ plan: await getMaintenancePlan(pool, requireActor(request), request.params.id) }));
+  app.post('/api/maintenance/plans', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const plan = await mutate(request, actor, { module: 'maintenance-plan', action: 'create', payload }, client => createMaintenancePlan(client, actor, payload));
+    return reply.code(201).send({ plan });
+  });
+  app.post('/api/maintenance/plans/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    return mutate(request, actor, { module: 'maintenance-plan', action, id, payload }, client => applyMaintenancePlanAction(client, actor, id, action, payload));
+  });
 
   app.get('/api/accounting/opening-balances', async request => ({
     batches: await listOpeningBalances(pool, requireActor(request)),

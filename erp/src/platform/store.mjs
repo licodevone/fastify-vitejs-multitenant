@@ -10,11 +10,11 @@ import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
 import { moveStock, purchaseStockChanges } from './stock.mjs';
 
-export async function transaction(pool, execute) {
+export async function transaction(pool, execute, { consistentSnapshot = false } = {}) {
   const client = await pool.connect();
   let discardClient;
   try {
-    await client.query('BEGIN');
+    await client.query(consistentSnapshot ? 'BEGIN ISOLATION LEVEL REPEATABLE READ' : 'BEGIN');
     const result = await execute(client);
     await client.query('COMMIT');
     return result;
@@ -41,6 +41,8 @@ export async function migrate(pool) {
     '../service-fiscal/028-service-fiscal-drafts.sql', '../rollout/029-rollout-waves.sql',
     '../opening-stock/030-opening-stock.sql', '../payroll/031-payroll-inputs.sql', '../transport-fiscal/032-transport-fiscal.sql',
     '../accounting-opening/033-accounting-opening.sql', '../bank/034-sale-bank-reconciliation.sql', '../planning/035-material-policies.sql',
+    '../planning/036-replenishment-proposals.sql', '../maintenance/037-maintenance-plans.sql',
+    '../maintenance/038-maintenance-plan-timezone.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -71,10 +73,10 @@ function stableJson(value) {
   return `{${fields.join(',')}}`;
 }
 
-export async function idempotentMutation(pool, actor, key, intent, mutate) {
+export async function idempotentMutation(pool, actor, key, intent, mutate, { consistentSnapshot = false } = {}) {
   const fingerprint = stableJson(intent);
   const requestKey = [actor.companyId, actor.branchId, actor.id, key];
-  return transaction(pool, async client => {
+  const execute = async client => {
     const reservation = await client.query(
       `INSERT INTO erp_action_request (company_id, branch_id, actor_id, request_key, fingerprint)
        VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`,
@@ -95,7 +97,15 @@ export async function idempotentMutation(pool, actor, key, intent, mutate) {
       [...requestKey, result],
     );
     return result;
-  });
+  };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await transaction(pool, execute, { consistentSnapshot });
+    } catch (error) {
+      if (!consistentSnapshot || error.code !== '40001') throw error;
+      if (attempt === 2) fail(409, 'Os dados mudaram durante a operação. Repita a solicitação.', 'CONCURRENT_SNAPSHOT_CHANGE');
+    }
+  }
 }
 
 async function reserveReference(client, purchase, action, payload) {

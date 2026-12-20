@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from './plans.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -30,7 +31,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
-    for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './013-maintenance.sql']) {
+    for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      './013-maintenance.sql', './037-maintenance-plans.sql', './038-maintenance-plan-timezone.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -75,4 +77,54 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.ok(+detail.finishedAt >= +detail.startedAt);
   assert.equal((await listWorkOrders(db, tech, { assetCode: 'M-01' })).workOrders.length, 3);
   await assert.rejects(db.query('DELETE FROM erp_maintenance_order_history'), /append-only/);
+
+  await t.test('gera uma ocorrência preventiva por data local e preserva histórico sob concorrência', async () => {
+    const input = { assetCode: 'M-01', summary: 'Inspecionar a lubrificação', firstDueOn: '2020-07-01', intervalDays: 7 };
+    const createPlan = (actor, data = input) => transaction(db, client => createMaintenancePlan(client, actor, data));
+    const actPlan = (actor, id, action, version) => transaction(db,
+      client => applyMaintenancePlanAction(client, actor, id, action, { version, reason: 'Ação de teste verificada' }));
+    await assert.rejects(createPlan(tech), { code: 'MAINTENANCE_ACCESS_DENIED' });
+    await assert.rejects(createPlan(planner, { ...input, firstDueOn: '2020-02-30' }), { code: 'INVALID_MAINTENANCE_PLAN' });
+    const pending = await createPlan(planner, { ...input, firstDueOn: '2099-07-01' });
+    assert.equal(pending.due, false);
+    await assert.rejects(actPlan(planner, pending.id, 'generate', pending.version), { code: 'MAINTENANCE_PLAN_NOT_DUE' });
+    const scheduled = await createPlan(planner);
+    assert.equal(scheduled.timeZone, 'America/Sao_Paulo');
+    assert.equal(scheduled.due, true);
+    assert.deepEqual(await listMaintenancePlans(db, { ...tech, branchId: 'mg' }), { plans: [], nextCursor: null });
+    assert.equal((await listMaintenancePlans(db, tech)).plans.length, 2);
+    await assert.rejects(getMaintenancePlan(db, { ...tech, branchId: 'mg' }, scheduled.id), { code: 'MAINTENANCE_PLAN_NOT_FOUND' });
+    await assert.rejects(actPlan(tech, scheduled.id, 'generate', scheduled.version), { code: 'MAINTENANCE_ACCESS_DENIED' });
+    assert.equal((await listWorkOrders(db, tech)).workOrders.length, 3);
+
+    const pause = await actPlan(planner, scheduled.id, 'pause', scheduled.version);
+    assert.equal(pause.plan.status, 'PAUSED');
+    await assert.rejects(actPlan(planner, scheduled.id, 'generate', pause.plan.version), { code: 'MAINTENANCE_PLAN_INVALID_STATE' });
+    const resume = await actPlan(planner, scheduled.id, 'resume', pause.plan.version);
+    const attempts = await Promise.allSettled([
+      actPlan(planner, scheduled.id, 'generate', resume.plan.version),
+      actPlan(planner, scheduled.id, 'generate', resume.plan.version),
+    ]);
+    const generated = attempts.find(attempt => attempt.status === 'fulfilled').value;
+    assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'MAINTENANCE_PLAN_VERSION_CONFLICT');
+    assert.equal(generated.plan.nextDueOn, '2020-07-08');
+    assert.equal(generated.workOrder.dueAt.toISOString(), '2020-07-01T03:00:00.000Z');
+    assert.equal(generated.workOrder.status, 'REQUESTED');
+    assert.equal(generated.workOrder.type, 'preventive');
+    assert.equal((await listWorkOrders(db, tech)).workOrders.length, 4);
+    const history = (await getMaintenancePlan(db, tech, scheduled.id)).history;
+    assert.deepEqual(history.map(({ action, version }) => [action, version]), [['generate', 4], ['resume', 3], ['pause', 2], ['create', 1]]);
+    assert.equal(history[0].orderId, generated.workOrder.id);
+    assert.equal(history[0].dueOn, '2020-07-01');
+    await assert.rejects(db.query('UPDATE erp_maintenance_plan_event SET reason = $1 WHERE order_id = $2', ['Alteração', generated.workOrder.id]), /append-only/);
+
+    await db.query("INSERT INTO erp_branch VALUES ('a', 'lis', 'Lisboa', 'PT')");
+    const portugal = { ...planner, branchId: 'lis' };
+    await createAsset(db, portugal, asset);
+    const portuguese = await createPlan(portugal);
+    assert.equal(portuguese.timeZone, 'Europe/Lisbon');
+    const portugueseOrder = await actPlan(portugal, portuguese.id, 'generate', portuguese.version);
+    assert.equal(portugueseOrder.workOrder.dueAt.toISOString(), '2020-06-30T23:00:00.000Z');
+    assert.notEqual(portugueseOrder.workOrder.id, generated.workOrder.id);
+  });
 });

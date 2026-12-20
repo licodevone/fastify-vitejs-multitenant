@@ -829,4 +829,41 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
   assert.equal(februaryInventory.previousMinor, januaryInventory.closingMinor);
+
+  const proposalsUrl = '/api/planning/proposals';
+  const scenario = { reference: 'REPOSICAO-01', reason: 'Cobrir demanda piloto', asOf: '2026-12-20',
+    demands: [{ sku: 'KIT', quantity: 120, dueDate: '2026-12-25' }] };
+  const proposalKey = randomUUID();
+  const proposalReplays = await Promise.all([
+    post(planner, proposalsUrl, scenario, proposalKey), post(planner, proposalsUrl, scenario, proposalKey),
+  ]);
+  for (const response of proposalReplays) assert.equal(response.statusCode, 201, response.payload);
+  const proposal = proposalReplays[0].json().proposal;
+  assert.deepEqual(proposalReplays[1].json().proposal, proposal);
+  assert.equal(proposal.plan.policyVersions.find(row => row.sku === 'CAIXA').version, 1);
+  const proposalReview = await post(productionManager, proposalsUrl + '/' + proposal.id + '/review',
+    { decision: 'approve', reason: 'Sugestões conferidas na filial' });
+  assert.equal(proposalReview.statusCode, 200, proposalReview.payload);
+  assert.equal(proposalReview.json().proposal.status, 'APPROVED');
+
+  const plansUrl = '/api/maintenance/plans';
+  const createdPlan = await post(maintenancePlanner, plansUrl, {
+    assetCode: 'MONT-01', summary: 'Inspeção preventiva de teste', firstDueOn: '2025-12-01', intervalDays: 15,
+  });
+  assert.equal(createdPlan.statusCode, 201, createdPlan.payload);
+  const maintenancePlan = createdPlan.json().plan;
+  const generateUrl = plansUrl + '/' + maintenancePlan.id + '/actions/generate';
+  const generated = await post(maintenancePlanner, generateUrl, { version: maintenancePlan.version, reason: 'Ocorrência conferida' });
+  assert.equal(generated.statusCode, 200, generated.payload);
+  assert.equal(generated.json().plan.nextDueOn, '2025-12-16');
+  assert.equal(generated.json().workOrder.type, 'preventive');
+  const planDetail = await get(plansUrl + '/' + maintenancePlan.id, technician);
+  assert.ok(planDetail.plan.history.some(event => event.action === 'generate' && event.orderId === generated.json().workOrder.id));
+
+  const worklistUrl = '/api/bank/reconciliation-worklist?asOf=2026-12-21&direction=DEBIT&currency=BRL';
+  const worklist = await get(worklistUrl, controller);
+  assert.ok(worklist.lines.some(line => line.statementEntryId === wrongEntry.id && line.ageDays === 1));
+  assert.ok(!worklist.lines.some(line => line.statementEntryId === correctEntry.id));
+  assert.ok(worklist.summary.some(row => row.source === 'STATEMENT' && row.amountMinor === '2001'));
+  await get(worklistUrl, planner, 403);
 });

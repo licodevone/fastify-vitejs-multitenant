@@ -26,3 +26,9 @@ O cálculo usa as estruturas fornecidas pelo chamador para toda a janela. Capaci
 O gerente de produção inclui uma revisão em `POST /api/planning/policies` com os campos `sku`, `version`, `effectiveFrom`, `safetyStock`, `leadTimeDays` e `reason`. Use `version: 0` para o primeiro registro e a última versão retornada para revisões seguintes. A gravação acrescenta uma versão com autor e data. Para retirar a política a partir de uma data, registre uma revisão com `active: false`, estoque e prazo iguais a zero. Duas gravações concorrentes com a mesma versão esperada produzem uma única revisão.
 
 A simulação usa a data-base `asOf` para escolher a vigência aplicável a cada SKU do cenário e a seus componentes. Revisões na mesma data usam a versão mais alta. Uma política informada pelo chamador substitui a política inteira do SKU na simulação, e políticas de SKUs alheios ao cenário ficam fora do cálculo. `policyVersions` identifica as versões persistidas selecionadas, inclusive uma retirada que tenha entrado em vigor. Os parâmetros da simulação e os registros de política não alteram estoque, compras ou ordens de produção.
+
+## Propostas de reposição
+
+O planejador envia um cenário de demanda, estoque de segurança e recebimentos previstos para gerar uma proposta. O servidor recalcula as sugestões com o estoque disponível, as estruturas de produto e as políticas vigentes na filial. O lote registra a referência, a justificativa, os dados do cenário e as sugestões com suas origens. Um cenário já coberto pelo estoque e pelos recebimentos previstos não gera proposta.
+
+A gerência da mesma filial revisa a proposta com justificativa. A decisão é única e fica na trilha junto com o autor e a data. Mudanças no estoque ou nas políticas depois do registro exigem um novo cenário para avaliação. A aprovação libera somente a decisão gerencial sobre as sugestões. Compras, ordens de produção e movimentos de estoque continuam nos seus próprios fluxos.
