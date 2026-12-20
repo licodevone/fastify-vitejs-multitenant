@@ -5,8 +5,8 @@ import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './complianc
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingRoutings, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
-  renderReplenishmentProposals, renderStockMovements } from './operations-worklists.js';
-import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations } from './access-and-contacts.js';
+  renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
+import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -290,12 +290,14 @@ async function loadView() {
     state.hr = registry;
   } else if (view === "transporte") {
     const dispatcher = state.actor.role === "transport_dispatcher";
-    const [{ records }, { shipments }, { carriers }] = await Promise.all([api("/api/transport/records"),
+    const [{ records }, { shipments }, { carriers }, loads, loadRecords] = await Promise.all([api("/api/transport/records"),
       dispatcher ? api("/api/transport/eligible-shipments") : { shipments: [] },
       dispatcher ? api("/api/transport/carriers") : { carriers: [] },
+      api("/api/transport/loads"),
+      dispatcher ? api("/api/transport/loads/eligible-records") : { records: [] },
     ]);
     if (version !== state.selectionVersion) return;
-    state.transport = { records, shipments, carriers };
+    state.transport = { records, shipments, carriers, loads, loadRecords };
   } else if (view === "riscos") {
     const risks = await api("/api/governance/risks");
     if (version !== state.selectionVersion) return;
@@ -349,9 +351,11 @@ async function loadView() {
     state.stock = stock.positions;
     state.inventoryCounts = inventory.counts;
   } else if (view === "vendas") {
-    const { orders } = await api("/api/sales");
+    const [{ orders }, quotationOrders] = await Promise.all([api("/api/sales"),
+      state.actor.role === "sales" ? api("/api/crm/quotations/eligible-for-sale") : null]);
     if (version !== state.selectionVersion) return;
     state.sales = orders;
+    state.quotationOrders = quotationOrders;
   }
   if (version !== state.selectionVersion) return;
   renderAlternate();
@@ -390,7 +394,7 @@ function renderAlternate() {
   });
   if (state.view === "indicadores") return renderAnalytics(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
-    const options = { actor: state.actor, personas: state.personas, api, element, button, makeTable, openOperationalForm, activityDate };
+    const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
     if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
     return renderGovernance(container, { ...options, data: state.governance });
@@ -453,6 +457,9 @@ function renderAlternate() {
     button(purchaseNumber(order), () => openSale(order.id), "table-button"),
     order.customer, statusText(order.status), money(order.totalMinor),
   ])));
+  if (state.quotationOrders) container.append(renderQuotationsForSale(state.quotationOrders, {
+    element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber,
+  }));
   renderSale();
 }
 
@@ -728,12 +735,9 @@ function renderProductionOrders() {
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
     }
-    let routing = "—";
-    if (order.routing) {
-      routing = element("details");
-      routing.append(element("summary", `Revisão ${order.routing.revision}`), makeTable(["Etapa", "Minutos"],
-        order.routing.steps.map(step => [step.description, step.durationMinutes])));
-    }
+    const routing = order.routing ? renderRouteExecution(order, {
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    }) : "—";
     return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   });
@@ -1816,6 +1820,20 @@ function availableActions(purchase) {
 }
 
 function field(name, label, options = {}) {
+  if (options.checklist) {
+    const group = element("fieldset", undefined, "field");
+    group.append(element("legend", label));
+    for (const [value, caption] of options.checklist) {
+      const option = element("label", undefined, "filter");
+      const input = element("input");
+      input.type = "checkbox";
+      input.name = name;
+      input.value = value;
+      option.append(input, element("span", caption));
+      group.append(option);
+    }
+    return group;
+  }
   const wrapper = element("div", undefined, "field");
   const id = `field-${name}-${crypto.randomUUID()}`;
   const text = element("label", label);
@@ -2270,6 +2288,10 @@ async function submitCommand(event) {
       const form = new FormData(select("command-form"));
       const payload = { ...command.initial };
       for (const field of command.fields) {
+        if (field.options?.checklist) {
+          payload[field.name] = form.getAll(field.name);
+          continue;
+        }
         const value = form.get(field.name);
         if (field.options?.optional && !value) continue;
         if (field.unpack) { Object.assign(payload, JSON.parse(value)); continue; }

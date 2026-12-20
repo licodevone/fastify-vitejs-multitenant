@@ -545,7 +545,7 @@ export function buildApp({ pool, logger = false }) {
 
   registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
-  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases });
+  registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales });
   registerReviewRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

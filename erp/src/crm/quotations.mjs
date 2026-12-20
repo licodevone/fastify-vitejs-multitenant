@@ -15,7 +15,11 @@ const transitions = new Map([
 const fields = `q.id, q.opportunity_id AS "opportunityId", q.partner_id AS "partnerId",
   q.currency, q.revision, q.version, q.status, q.created_by AS "createdBy",
   q.created_at AS "createdAt", q.updated_at AS "updatedAt", r.partner_name AS "partnerName",
-  r.partner_version AS "partnerVersion", r.lines, r.total_minor::text AS "totalMinor", r.authored_by AS "authoredBy"`;
+  r.partner_version AS "partnerVersion", r.lines, r.total_minor::text AS "totalMinor", r.authored_by AS "authoredBy",
+  (SELECT jsonb_build_object('salesOrderId', conversion.sales_order_id, 'quotationRevision', conversion.quotation_revision,
+    'quotationVersion', conversion.quotation_version, 'createdBy', conversion.created_by,
+    'createdAt', conversion.created_at, 'reason', conversion.reason)
+   FROM erp_crm_quotation_conversion conversion WHERE conversion.quotation_id = q.id) AS conversion`;
 const fromRecords = `FROM erp_crm_quotation q JOIN erp_crm_quotation_revision r
   ON r.quotation_id = q.id AND r.revision = q.revision`;
 
@@ -27,6 +31,12 @@ function authorize(actor, role) {
 
 function scope(actor) {
   return [actor.companyId, actor.branchId];
+}
+
+function authorizeSeller(actor) {
+  if (actor?.role !== 'sales' || !actor.id || !actor.companyId || !actor.branchId) {
+    fail(403, 'Perfil sem acesso à conversão de cotações.', 'QUOTATION_SALES_ACCESS_DENIED');
+  }
 }
 
 function recordId(value) {
@@ -101,6 +111,75 @@ export async function listQuotations(db, actor, { opportunityId } = {}) {
     WHERE q.company_id = $1 AND q.branch_id = $2 AND ($3::uuid IS NULL OR q.opportunity_id = $3)
     ORDER BY q.updated_at DESC, q.id LIMIT 101`, [...scope(actor), opportunityId === undefined ? null : recordId(opportunityId)]);
   return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function listQuotationsForSale(db, actor) {
+  authorizeSeller(actor);
+  const { rows } = await db.query(`SELECT q.id, q.opportunity_id AS "opportunityId",
+    COALESCE(conversion.quotation_version, q.version) AS version, r.revision,
+    CASE WHEN conversion.quotation_id IS NULL THEN q.status ELSE 'APPROVED' END AS status,
+    q.currency, opportunity.title AS "opportunityTitle", r.partner_name AS "partnerName",
+    r.lines, r.total_minor::text AS "totalMinor",
+    CASE WHEN conversion.sales_order_id IS NOT NULL THEN jsonb_build_object(
+      'salesOrderId', conversion.sales_order_id, 'quotationRevision', conversion.quotation_revision,
+      'quotationVersion', conversion.quotation_version, 'createdBy', conversion.created_by,
+      'createdAt', conversion.created_at, 'reason', conversion.reason) END AS conversion
+    FROM erp_crm_quotation q
+    JOIN erp_crm_opportunity opportunity ON opportunity.id = q.opportunity_id
+    JOIN erp_partner partner ON partner.id = q.partner_id AND partner.company_id = q.company_id
+    LEFT JOIN erp_crm_quotation_conversion conversion ON conversion.quotation_id = q.id
+    JOIN erp_crm_quotation_revision r ON r.quotation_id = q.id
+      AND r.revision = COALESCE(conversion.quotation_revision, q.revision)
+    WHERE q.company_id = $1 AND q.branch_id = $2 AND (
+      conversion.quotation_id IS NOT NULL OR (q.status = 'APPROVED' AND opportunity.status <> 'LOST'
+        AND opportunity.sales_order_id IS NULL AND partner.active AND partner.kind IN ('customer', 'both')
+        AND r.total_minor BETWEEN 1 AND 9007199254740991
+        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.lines) item
+          WHERE (item->>'unitPriceMinor')::numeric = 0)))
+    ORDER BY (conversion.quotation_id IS NOT NULL), q.updated_at DESC, q.id LIMIT 101`, scope(actor));
+  return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function convertQuotationToSale(client, actor, id, payload, createDraft) {
+  authorizeSeller(actor);
+  if (Object.keys(payload).some(key => !['version', 'reason'].includes(key))
+      || !Number.isSafeInteger(payload.version) || payload.version < 1) {
+    fail(400, 'Informe somente a versão aprovada e a justificativa.', 'QUOTATION_INVALID_CONVERSION');
+  }
+  const reason = reasonText(payload.reason);
+  const params = [...scope(actor), recordId(id)];
+  const { rows: [quote] } = await client.query(`SELECT ${fields} ${fromRecords}
+    WHERE q.company_id = $1 AND q.branch_id = $2 AND q.id = $3 FOR UPDATE OF q`, params);
+  if (!quote) fail(404, 'Cotação não encontrada nesta filial.', 'QUOTATION_NOT_FOUND');
+  // Leia a conversão em outro comando após obter o bloqueio para observar decisões concorrentes confirmadas.
+  const existing = await client.query('SELECT 1 FROM erp_crm_quotation_conversion WHERE quotation_id = $1', [id]);
+  if (existing.rowCount) fail(409, 'A cotação já originou um pedido.', 'QUOTATION_ALREADY_CONVERTED');
+  if (quote.status !== 'APPROVED' || quote.version !== payload.version) {
+    fail(409, 'Recarregue a versão aprovada da cotação antes de converter.', 'QUOTATION_STATE_CONFLICT');
+  }
+  const { rows: [opportunity] } = await client.query(
+    `SELECT status, sales_order_id FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE`,
+    [...scope(actor), quote.opportunityId],
+  );
+  if (!opportunity || opportunity.status === 'LOST' || opportunity.sales_order_id) {
+    fail(409, 'A oportunidade foi perdida ou já está vinculada a um pedido.', 'QUOTATION_OPPORTUNITY_UNAVAILABLE');
+  }
+  if (BigInt(quote.totalMinor) > maxMinor || quote.lines.some(line => BigInt(line.unitPriceMinor) < 1n)) {
+    fail(409, 'O pedido de venda exige preços positivos e total dentro do limite de precisão.', 'QUOTATION_SALE_AMOUNT_UNSUPPORTED');
+  }
+  await findActiveCustomer(client, actor, quote.partnerId);
+  await requireProducts(client, actor, quote.lines);
+  const items = quote.lines.map(({ sku, quantity, unitPriceMinor }) => ({ sku, quantity, unitPriceMinor: Number(unitPriceMinor) }));
+  const order = await createDraft(client, actor, { customerId: quote.partnerId, currency: quote.currency, items });
+  const { rows: [conversion] } = await client.query(
+    `INSERT INTO erp_crm_quotation_conversion
+       (company_id, branch_id, quotation_id, quotation_revision, quotation_version, sales_order_id, created_by, reason)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+     RETURNING sales_order_id AS "salesOrderId", quotation_revision AS "quotationRevision", quotation_version AS "quotationVersion",
+       created_by AS "createdBy", created_at AS "createdAt", reason`,
+    [...params, quote.revision, quote.version, order.id, actor.id, reason],
+  );
+  return { conversion, order };
 }
 
 export async function getQuotation(db, actor, id) {

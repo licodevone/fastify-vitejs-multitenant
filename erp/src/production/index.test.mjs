@@ -8,6 +8,7 @@ import { actOnManufacturingRouting, createManufacturingRouting, listManufacturin
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './index.mjs';
+import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('ordens congelam a estrutura e concluem com consumo atômico, saldo disponível e segregação', { skip: !url }, async t => {
@@ -56,6 +57,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('../quality/012-quality.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./048-production-loss-reversal.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('../manufacturing/050-manufacturing-routings.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./052-route-execution.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -230,5 +232,42 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await assert.rejects(db.query("UPDATE erp_manufacturing_routing SET steps = '[{}]' WHERE id = $1", [secondRouting.id]));
     await decide(manager, secondRouting.id, 'retire');
     assert.equal((await open(1)).routing, null);
+  });
+
+  await t.test('tempos reais usam a etapa congelada e preservam estoque e histórico paginado', async () => {
+    const routing = await transaction(db, client => createManufacturingRouting(client, planner, { sku: 'AA',
+      steps: [{ description: 'Montar', durationMinutes: 20 }, { description: 'Conferir', durationMinutes: 10 }],
+    }));
+    await transaction(db, client => actOnManufacturingRouting(client, manager, routing.id, 'activate', { reason }));
+    const order = await open(1);
+    const count = async () => (await db.query('SELECT count(*)::text FROM erp_stock_movement')).rows[0].count;
+    const before = await count();
+    const payload = { stepSequence: 1, actualMinutes: 21, reference: 'TEMPO-001', reason };
+    const record = (actor, body) => transaction(db, client => recordRouteExecution(client, actor, order.id, body));
+    await assert.rejects(record(operator, payload), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
+    await act(manager, order.id, 'release');
+    await assert.rejects(record(other, payload), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(record(manager, payload), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
+    await assert.rejects(record({ ...operator, id: planner.id }, payload), { code: 'PRODUCTION_SEGREGATION' });
+    await assert.rejects(record(operator, { ...payload, stepSequence: 3 }), { code: 'ROUTE_EXECUTION_STEP_UNAVAILABLE' });
+    const duplicate = await Promise.allSettled([record(operator, payload), record(operator, { ...payload, reference: 'tempo-001' })]);
+    const first = duplicate.find(result => result.status === 'fulfilled').value;
+    assert.equal(duplicate.find(result => result.status === 'rejected').reason.code, 'DUPLICATE_ROUTE_EXECUTION_REFERENCE');
+    await assert.rejects(db.query('UPDATE erp_production_route_execution SET actual_minutes = 99 WHERE id = $1', [first.id]));
+    await assert.rejects(db.query('DELETE FROM erp_production_route_execution WHERE id = $1', [first.id]));
+    assert.equal(await count(), before);
+    await db.query(
+      `INSERT INTO erp_production_route_execution (order_id, step_sequence, actual_minutes, reference, reason, recorded_by)
+       SELECT $1, 2, 1, 'TEMPO-ETAPA-2-' || number, $2, $3 FROM generate_series(1, 50) AS number`, [order.id, reason, operator.id],
+    );
+    const recent = await getRouteExecution(db, planner, order.id);
+    assert.equal(recent.routingRevision, routing.revision);
+    assert.deepEqual(recent.steps.map(step => [step.actualMinutes, step.entryCount]), [['21', '1'], ['50', '50']]);
+    assert.equal(recent.entries.length, 50);
+    const older = await getRouteExecution(db, planner, order.id, { cursor: recent.nextCursor });
+    assert.deepEqual(older.steps, recent.steps);
+    assert.equal(older.entries[0].id, first.id);
+    assert.equal(older.nextCursor, null);
+    assert.deepEqual(await getRouteExecution(db, planner, legacyId), { routingRevision: null, steps: [], entries: [], nextCursor: null });
   });
 });

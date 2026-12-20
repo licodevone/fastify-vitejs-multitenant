@@ -296,3 +296,52 @@ export function renderManufacturingRoutings(routings, { actor, element, button, 
     : element("p", "Nenhum roteiro cadastrado."));
   return section;
 }
+
+export function renderRouteExecution(order, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `/api/production/orders/${encodeURIComponent(order.id)}/route-execution`;
+  const details = element("details");
+  details.append(element("summary", `Revisão ${order.routing.revision}`));
+  if (actor.role === "production_operator" && order.status === "RELEASED") details.append(button("Registrar tempo por etapa",
+    () => openOperationalForm("Registrar tempo real de fabricação", path, [
+      { name: "step", label: "Etapa", unpack: true, options: { choices: order.routing.steps.map(step => [
+        JSON.stringify({ stepSequence: step.sequence }), `${step.sequence} · ${step.description}`,
+      ]) } },
+      { name: "actualMinutes", label: "Minutos realizados", options: { type: "number", min: 1 } },
+      { name: "reference", label: "Referência do apontamento" },
+      { name: "reason", label: "Justificativa" },
+    ])));
+  const totals = element("div");
+  const history = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  let cursor;
+  const more = button("Carregar mais apontamentos", () => load(true));
+  more.hidden = true;
+  async function load(append) {
+    more.disabled = true;
+    details.dataset.loading = "true";
+    try {
+      const data = await api(append ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      if (!append) totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos"],
+        data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount])));
+      const entries = data.entries.length ? makeTable(["Etapa", "Referência", "Minutos", "Data", "Justificativa"],
+        data.entries.map(entry => [entry.stepSequence, entry.reference, entry.actualMinutes, activityDate(entry.recordedAt), entry.reason]))
+        : element("p", "Nenhum tempo registrado.");
+      if (append) history.append(entries);
+      else history.replaceChildren(entries);
+      cursor = data.nextCursor;
+      more.hidden = !cursor;
+      status.textContent = "";
+      details.dataset.loaded = "true";
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      delete details.dataset.loading;
+      more.disabled = false;
+    }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded && !details.dataset.loading) void load(false);
+  });
+  details.append(totals, history, status, more);
+  return details;
+}

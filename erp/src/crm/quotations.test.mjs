@@ -4,12 +4,14 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
+import { createSalesStore } from '../platform/sales-store.mjs';
 import { createOpportunity } from './index.mjs';
-import { actOnQuotation, createQuotation, getQuotation, listQuotations } from './quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from './quotations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
 const manager = { ...agent, id: 'manager', role: 'crm_manager' };
+const seller = { ...agent, id: 'seller', role: 'sales' };
 const reference = { reason: 'Cotação comercial de teste' };
 
 test('valida cotação e perfil antes da persistência', async () => {
@@ -31,7 +33,8 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    '../master-data/005-master-data.sql', './015-crm.sql', './051-crm-quotations.sql']) {
+    '../master-data/005-master-data.sql', './015-crm.sql', '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql',
+    './051-crm-quotations.sql', './053-crm-quotation-sales.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -60,6 +63,11 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
   const outcomes = await Promise.allSettled([act(manager, 'approve', 2), act(manager, 'approve', 2)]);
   assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
   assert.equal(outcomes.find(result => result.status === 'rejected').reason.code, 'QUOTATION_STATE_CONFLICT');
+  const sales = createSalesStore(db);
+  const createDraft = (client, actor, payload) => sales.mutateWithClient(client, { actor, action: 'create', payload });
+  const convert = (actor, id, version) => transaction(db, client =>
+    convertQuotationToSale(client, actor, id, { ...reference, version }, createDraft));
+  await assert.rejects(convert(seller, quote.id, 3), { code: 'QUOTATION_SALE_AMOUNT_UNSUPPORTED' });
   const revised = await act(agent, 'revise', 3, { lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 40 }] });
   assert.equal(revised.status, 'DRAFT');
   assert.equal(revised.revision, 2);
@@ -74,4 +82,53 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
   assert.equal((await listQuotations(db, manager, { opportunityId: opportunity.id })).quotations[0].status, 'REJECTED');
   await assert.rejects(db.query('DELETE FROM erp_crm_quotation_event WHERE quotation_id = $1', [quote.id]));
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_sales_order')).rows[0].count, 0);
+
+  await t.test('converte versão aprovada em um único rascunho, sem lançar estoque ou razão', async () => {
+    await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [partnerId]);
+    const secondOpportunity = await transaction(db, client => createOpportunity(client, agent, {
+      partnerId, title: 'Cotação para venda', currency: 'USD',
+    }));
+    const secondQuote = await transaction(db, client => createQuotation(client, agent, {
+      ...reference, opportunityId: secondOpportunity.id, lines: [{ sku: 'ITEM', quantity: 3, unitPriceMinor: '499' }],
+    }));
+    const change = (actor, action, version) => transaction(db, client =>
+      actOnQuotation(client, actor, secondQuote.id, action, { ...reference, version }));
+    await assert.rejects(convert(seller, secondQuote.id, 1), { code: 'QUOTATION_STATE_CONFLICT' });
+    const sent = await change(agent, 'submit', 1);
+    const approved = await change(manager, 'approve', sent.version);
+    await assert.rejects(convert(agent, approved.id, approved.version), { code: 'QUOTATION_SALES_ACCESS_DENIED' });
+    await assert.rejects(convert({ ...seller, branchId: 'other' }, approved.id, approved.version), { code: 'QUOTATION_NOT_FOUND' });
+    await assert.rejects(convert(seller, approved.id, sent.version), { code: 'QUOTATION_STATE_CONFLICT' });
+    await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [partnerId]);
+    await assert.rejects(convert(seller, approved.id, approved.version), { code: 'INVALID_CUSTOMER' });
+    await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [partnerId]);
+    await db.query('UPDATE erp_product SET active = false WHERE sku = $1 AND company_id = $2', ['ITEM', seller.companyId]);
+    await assert.rejects(convert(seller, approved.id, approved.version), { code: 'QUOTATION_PRODUCT_UNAVAILABLE' });
+    await db.query('UPDATE erp_product SET active = true WHERE sku = $1 AND company_id = $2', ['ITEM', seller.companyId]);
+    assert.equal((await listQuotationsForSale(db, seller)).quotations[0].conversion, null);
+    const decisions = await Promise.allSettled([convert(seller, approved.id, approved.version), convert(seller, approved.id, approved.version)]);
+    const { order, conversion } = decisions.find(result => result.status === 'fulfilled').value;
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'QUOTATION_ALREADY_CONVERTED');
+    assert.equal(order.status, 'DRAFT');
+    assert.equal(order.creatorId, seller.id);
+    assert.equal(order.currency, 'USD');
+    assert.equal(order.customerPartner.id, partnerId);
+    assert.equal(order.totalMinor, 1497);
+    assert.deepEqual(order.items, [{ sku: 'ITEM', quantity: 3, unitPriceMinor: 499, totalMinor: 1497 }]);
+    assert.equal(conversion.salesOrderId, order.id);
+    assert.equal((await getQuotation(db, manager, approved.id)).conversion.salesOrderId, order.id);
+    const nextRevision = await transaction(db, client => actOnQuotation(client, agent, approved.id, 'revise', {
+      ...reference, version: approved.version, lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 100 }],
+    }));
+    assert.equal(nextRevision.revision, 2);
+    const sellerQuote = (await listQuotationsForSale(db, seller)).quotations[0];
+    assert.equal(sellerQuote.version, approved.version);
+    assert.equal(sellerQuote.revision, approved.revision);
+    assert.equal(sellerQuote.totalMinor, '1497');
+    assert.equal(sellerQuote.conversion.quotationVersion, approved.version);
+    await assert.rejects(db.query('DELETE FROM erp_crm_quotation_conversion WHERE quotation_id = $1', [approved.id]));
+    const { rows } = await db.query(`SELECT (SELECT count(*)::int FROM erp_sales_order) AS orders,
+      (SELECT count(*)::int FROM erp_stock_movement) AS movements, (SELECT count(*)::int FROM erp_ledger_entry) AS entries`);
+    assert.deepEqual(rows[0], { orders: 1, movements: 0, entries: 0 });
+  });
 });

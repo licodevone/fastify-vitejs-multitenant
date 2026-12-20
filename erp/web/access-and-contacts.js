@@ -167,3 +167,19 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
   if (registry.truncated) section.append(element("p", "Exibindo as cotações mais recentes."));
   return section;
 }
+
+export function renderQuotationsForSale({ quotations, truncated }, { element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber }) {
+  const details = element("details", undefined, "accounting-section");
+  details.append(element("summary", "Cotações aprovadas para venda"));
+  const rows = quotations.map(quote => {
+    const action = quote.conversion ? `Venda ${purchaseNumber({ id: quote.conversion.salesOrderId })}`
+      : button("Criar rascunho", () => openOperationalForm("Criar venda a partir da cotação",
+        `/api/crm/quotations/${encodeURIComponent(quote.id)}/sales-orders`, [{ name: "reason", label: "Justificativa" }],
+        "O rascunho usa os itens e preços da versão aprovada e segue o fluxo normal da venda.", { version: quote.version }));
+    return [quote.opportunityTitle ?? quote.opportunityId, quote.partnerName, quote.revision, accountingMoney(quote.totalMinor, quote.currency), action];
+  });
+  details.append(rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Total", "Venda"], rows)
+    : element("p", "Nenhuma cotação disponível nesta filial."));
+  if (truncated) details.append(element("p", "Exibindo as cotações mais recentes."));
+  return details;
+}

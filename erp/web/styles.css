@@ -95,6 +95,7 @@ dialog::backdrop { background: #112f24aa; }
 .dialog-controls { justify-content: end; margin-top: 1rem; }
 .dialog-heading { margin-bottom: .8rem; }
 .field { display: grid; gap: .22rem; margin-block: .55rem; }
+.field input[type="checkbox"] { min-height: 0; margin-inline-end: .4rem; }
 .line-group { border: 1px solid var(--border); border-radius: .5rem; margin: .65rem 0; min-width: 0; }
 .line-group legend { color: var(--muted); font-size: .84rem; padding-inline: .3rem; }
 .line-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .65rem; }

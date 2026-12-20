@@ -6,4 +6,12 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 `createTransportRecord` e `actOnTransportRecord` devem receber um cliente PostgreSQL numa transação. `getTransportRecord` devolve o histórico. `listEligibleShipments`, `listTransportRecords` e `listTransportCarriers` devolvem até 100 registros. A migração `017-transport.sql` depende de Vendas e do cadastro mestre.
 
-O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional permanecem fora deste piloto.
+O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem fora deste piloto.
+
+## Cargas de transporte
+
+Uma carga reúne de dois a trinta transportes prontos da mesma filial e transportadora ativa. O despachante registra referência e justificativa, e cada transporte pode pertencer a uma única carga ativa. A liberação confere novamente a situação de todos os transportes e a atividade da transportadora.
+
+O cancelamento de um rascunho libera os vínculos para nova montagem. A carga já liberada pode ser cancelada enquanto todos os seus transportes permanecem prontos. O histórico conserva transportes, responsáveis, datas e motivos.
+
+A carga organiza a operação interna. Despacho, ocorrências e entrega de cada expedição seguem o fluxo de transporte existente. Emissão fiscal e contabilização de frete seguem pendentes.

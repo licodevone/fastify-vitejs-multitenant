@@ -49,7 +49,7 @@ export function renderHr(container, { data, actor, element, button, makeTable, o
   container.append(section);
 }
 
-export function renderTransport(container, { data, actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderTransport(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/transport/records";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Transporte da filial"));
@@ -82,6 +82,56 @@ export function renderTransport(container, { data, actor, api, element, button, 
   container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Ações"], rows)
     : element("p", "Nenhum transporte registrado nesta filial.", "empty"));
   if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
+  container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
+}
+
+function renderTransportLoads(registry, eligibility, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Cargas da filial"));
+  const dispatcher = actor.role === "transport_dispatcher";
+  const base = "/api/transport/loads";
+  const carriers = new Map();
+  for (const record of eligibility.records) {
+    const records = carriers.get(record.carrierId) ?? [];
+    records.push(record);
+    carriers.set(record.carrierId, records);
+  }
+  const eligibleCarriers = [...carriers].filter(([, records]) => records.length >= 2);
+  if (dispatcher && eligibleCarriers.length) {
+    const picker = field("loadCarrier", "Transportadora da nova carga", {
+      choices: eligibleCarriers.map(([id, records]) => [id, `${records[0].carrierName} · ${records.length} expedições`]),
+    });
+    header.append(picker, button("Montar carga", () => {
+      const records = carriers.get(picker.querySelector("select").value);
+      openOperationalForm("Montar carga", base, [
+        { name: "reference", label: "Referência da carga" },
+        { name: "transportIds", label: "Expedições", options: { checklist: records.map(record => [
+          record.id, `${record.shipmentId} · pedido ${record.saleId.slice(0, 8)}`,
+        ]) } },
+        { name: "reason", label: "Justificativa" },
+      ], "Selecione de 2 a 30 expedições prontas da mesma transportadora.");
+    }));
+  }
+  const states = { DRAFT: "Rascunho", RELEASED: "Liberada", CANCELLED: "Cancelada" };
+  const labels = { create: "Montagem", release: "Liberação", cancel: "Cancelamento" };
+  const rows = registry.loads.map(load => {
+    const path = `${base}/${encodeURIComponent(load.id)}`;
+    const controls = element("div", undefined, "filter");
+    controls.append(historyControl(element, api, path, "load", value => makeTable(["Evento", "Data", "Justificativa"], value.history.map(event => [
+      labels[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
+    ]))));
+    if (dispatcher && load.status !== "CANCELLED") {
+      const actions = load.status === "DRAFT" ? [["release", "Liberar carga"], ["cancel", "Cancelar carga"]] : [["cancel", "Cancelar carga"]];
+      for (const [action, label] of actions) controls.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`,
+        [{ name: "reason", label: "Justificativa" }], "A decisão se aplica à carga. Cada expedição mantém seu processo de despacho.")));
+    }
+    return [load.reference, load.carrierName, load.shipments.map(row => row.shipmentId).join(" · "), states[load.status], controls];
+  });
+  section.append(header, rows.length ? makeTable(["Carga", "Transportadora", "Expedições", "Situação", "Ações"], rows)
+    : element("p", "Nenhuma carga registrada nesta filial."));
+  if (registry.truncated || eligibility.truncated) section.append(element("p", "A consulta apresenta um recorte das cargas e expedições recentes."));
+  return section;
 }
 
 function historyControl(element, api, path, key, render) {

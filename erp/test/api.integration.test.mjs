@@ -374,6 +374,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
   const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
   assert.equal(release.statusCode, 200, release.payload);
+  const executionUrl = `${productionUrl}/${production.id}/route-execution`;
+  const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
+  const loggedExecution = await post(operator, executionUrl, executionInput);
+  assert.equal(loggedExecution.statusCode, 201, loggedExecution.payload);
+  assert.equal(loggedExecution.json().entry.actualMinutes, 14);
+  const executionHistory = await app.inject({ url: executionUrl, headers: { cookie: productionManager } });
+  assert.equal(executionHistory.statusCode, 200, executionHistory.payload);
+  assert.equal(executionHistory.json().steps[0].actualMinutes, '14');
+  assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, { reference: 'TURNO-01', quantity: 1, reason: 'Primeiro apontamento do lote' });
   assert.equal(partialReport.statusCode, 200, partialReport.payload);
   assert.equal(partialReport.json().order.status, 'RELEASED');
@@ -1060,4 +1070,52 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const olderMovementPage = await get(stockHistory + '&cursor=' + movementPage.nextCursor, warehouse);
   assert.ok(BigInt(olderMovementPage.movements[0].id) < BigInt(movementPage.movements[0].id));
   await get(stockHistory, requester, 403);
+
+  const loadOpportunity = await post(crmAgent, crmBase, { partnerId: customerId, title: 'Venda para teste de carga' });
+  assert.equal(loadOpportunity.statusCode, 201, loadOpportunity.payload);
+  const loadQuote = await post(crmAgent, '/api/crm/quotations', {
+    opportunityId: loadOpportunity.json().opportunity.id, lines: [{ sku: 'CAIXA', quantity: 2, unitPriceMinor: '1200' }],
+    reason: 'Cotação para duas expedições',
+  });
+  assert.equal(loadQuote.statusCode, 201, loadQuote.payload);
+  const loadQuotePath = '/api/crm/quotations/' + loadQuote.json().quotation.id;
+  const loadQuoteSubmitted = await post(crmAgent, loadQuotePath + '/actions/submit',
+    { version: loadQuote.json().quotation.version, reason: 'Enviar cotação para conferência' });
+  assert.equal(loadQuoteSubmitted.statusCode, 200, loadQuoteSubmitted.payload);
+  const loadQuoteApproved = await post(crmManager, loadQuotePath + '/actions/approve',
+    { version: loadQuoteSubmitted.json().quotation.version, reason: 'Preço revisado e aprovado' });
+  assert.equal(loadQuoteApproved.statusCode, 200, loadQuoteApproved.payload);
+  const saleConversion = { version: loadQuoteApproved.json().quotation.version, reason: 'Criar a venda aprovada' };
+  const conversionKey = randomUUID();
+  const convertedQuote = await post(seller, loadQuotePath + '/sales-orders', saleConversion, conversionKey);
+  assert.equal(convertedQuote.statusCode, 201, convertedQuote.payload);
+  const saleForLoad = convertedQuote.json().order;
+  assert.equal(saleForLoad.status, 'DRAFT');
+  assert.equal(saleForLoad.totalMinor, 2400);
+  assert.equal((await post(seller, loadQuotePath + '/sales-orders', saleConversion, conversionKey)).json().order.id, saleForLoad.id);
+  assert.equal((await post(seller, loadQuotePath + '/sales-orders', saleConversion)).statusCode, 409);
+
+  const loadSaleActions = '/api/sales/' + saleForLoad.id + '/actions';
+  assert.equal((await post(salesManager, loadSaleActions + '/confirm', {})).statusCode, 200);
+  const allocationForLoad = { allocationId: 'CARGA-RES', items: [{ sku: 'CAIXA', positionId: 'principal', quantity: 2 }] };
+  assert.equal((await post(warehouse, loadSaleActions + '/allocate', allocationForLoad)).statusCode, 200);
+  const transportIds = [];
+  for (const shipmentId of ['CARGA-1', 'CARGA-2']) {
+    const shippedForLoad = await post(warehouse, loadSaleActions + '/ship', {
+      shipmentId, items: [{ allocationId: 'CARGA-RES', sku: 'CAIXA', positionId: 'principal', quantity: 1 }],
+    });
+    assert.equal(shippedForLoad.statusCode, 200, shippedForLoad.payload);
+    const recordForLoad = await post(dispatcher, '/api/transport/records', { saleId: saleForLoad.id, shipmentId, carrierId: partner.id });
+    assert.equal(recordForLoad.statusCode, 201, recordForLoad.payload);
+    transportIds.push(recordForLoad.json().record.id);
+  }
+  const loadsUrl = '/api/transport/loads';
+  const stagedLoad = await post(dispatcher, loadsUrl, { reference: 'CARGA-PILOTO', transportIds, reason: 'Consolidar expedições da filial' });
+  assert.equal(stagedLoad.statusCode, 201, stagedLoad.payload);
+  const loadUrl = loadsUrl + '/' + stagedLoad.json().load.id;
+  const releasedLoad = await post(dispatcher, loadUrl + '/actions/release', { reason: 'Carga conferida' });
+  assert.equal(releasedLoad.statusCode, 200, releasedLoad.payload);
+  assert.equal(releasedLoad.json().load.status, 'RELEASED');
+  const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
+  assert.equal(unchangedTransport.record.status, 'READY');
 });

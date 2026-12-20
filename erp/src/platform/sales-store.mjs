@@ -64,6 +64,44 @@ export function createSalesStore(pool) {
     return result.rows[0].snapshot;
   }
 
+  async function mutateWithClient(client, { actor, id, action, payload }) {
+    const previous = id ? await get(actor, id, client, true) : null;
+    if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
+    const input = { ...(action === 'allocate' ? await allocationInput(client, actor, payload) : payload) };
+    delete input.customerPartner;
+    if (action === 'create' && actor.role === 'sales' && payload.customerId !== undefined) {
+      input.customerPartner = await findActiveCustomer(client, actor, payload.customerId);
+      input.customer = input.customerPartner.name;
+    }
+    const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
+    if (action === 'reconcile' || action === 'unreconcile') {
+      const receiptId = order.timeline.at(-1).targetId;
+      const receipt = order.receipts.find(record => record.id === receiptId);
+      if (action === 'reconcile') {
+        const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: receipt.reconciliation.statementEntryId,
+          order: previous, receiptId });
+        receipt.reconciliation = { ...receipt.reconciliation, ...matched };
+      } else {
+        await unmatchSaleBankStatementEntry(client, actor, {
+          statementEntryId: receipt.reconciliationHistory.at(-1).statementEntryId, saleId: order.id, receiptId,
+        });
+      }
+    }
+    await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
+    await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
+      previousEntries: previous?.journal, entries: order.journal });
+    const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);
+    await moveStock(client, actor, 'sales', order.id, stockDeltas(newEffects));
+    if (id) {
+      await client.query('UPDATE erp_sales_order SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1', [id, order]);
+    } else {
+      await client.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+        [order.id, actor.companyId, actor.branchId, order]);
+    }
+    await registerReference(client, actor, order.id, action, payload);
+    return order;
+  }
+
   return {
     get,
     async list(actor) {
@@ -73,44 +111,10 @@ export function createSalesStore(pool) {
       );
       return rows.map(row => row.snapshot);
     },
+    mutateWithClient,
     async mutate({ actor, id, action, payload, key }) {
-      return idempotentMutation(pool, actor, key, { module: 'sales', id, action, payload }, async client => {
-        const previous = id ? await get(actor, id, client, true) : null;
-        if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
-        const input = { ...(action === 'allocate' ? await allocationInput(client, actor, payload) : payload) };
-        delete input.customerPartner;
-        if (action === 'create' && actor.role === 'sales' && payload.customerId !== undefined) {
-          input.customerPartner = await findActiveCustomer(client, actor, payload.customerId);
-          input.customer = input.customerPartner.name;
-        }
-        const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
-        if (action === 'reconcile' || action === 'unreconcile') {
-          const receiptId = order.timeline.at(-1).targetId;
-          const receipt = order.receipts.find(record => record.id === receiptId);
-          if (action === 'reconcile') {
-            const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: receipt.reconciliation.statementEntryId,
-              order: previous, receiptId });
-            receipt.reconciliation = { ...receipt.reconciliation, ...matched };
-          } else {
-            await unmatchSaleBankStatementEntry(client, actor, {
-              statementEntryId: receipt.reconciliationHistory.at(-1).statementEntryId, saleId: order.id, receiptId,
-            });
-          }
-        }
-        await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
-        await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
-          previousEntries: previous?.journal, entries: order.journal });
-        const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);
-        await moveStock(client, actor, 'sales', order.id, stockDeltas(newEffects));
-        if (id) {
-          await client.query('UPDATE erp_sales_order SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1', [id, order]);
-        } else {
-          await client.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
-            [order.id, actor.companyId, actor.branchId, order]);
-        }
-        await registerReference(client, actor, order.id, action, payload);
-        return order;
-      });
+      return idempotentMutation(pool, actor, key, { module: 'sales', id, action, payload },
+        client => mutateWithClient(client, { actor, id, action, payload }));
     },
   };
 }

@@ -21,4 +21,6 @@ Uma oportunidade em andamento pode receber uma cotação na moeda registrada. O 
 
 O agente submete a versão atual e a gerência aprova ou rejeita com justificativa. Um rascunho, uma aprovação ou uma rejeição pode originar outra revisão. A decisão fica vinculada à revisão original. As gravações ocorrem em uma transação, com versão esperada para impedir mudanças concorrentes.
 
-O detalhe preserva as últimas 100 revisões e ações para consulta. A aprovação faz parte da negociação comercial. O pedido de venda e os documentos fiscais têm fluxos próprios.
+O detalhe preserva as últimas 100 revisões e ações para consulta. O perfil de vendas pode converter uma cotação aprovada em um pedido em rascunho na mesma filial, usando versão e justificativa explícitas. Um vínculo imutável registra cotação, revisão, decisão de aprovação, pedido e autoria. O fluxo normal de vendas mantém a responsabilidade do vendedor e a confirmação comercial.
+
+A conversão verifica cliente e produtos ativos e copia preços positivos e quantidades da revisão aprovada na moeda original. Cotações cujo total excede a precisão suportada pelo pedido exigem uma revisão comercial. Apenas uma conversão por cotação é permitida, e sua execução preserva o estoque e o razão.

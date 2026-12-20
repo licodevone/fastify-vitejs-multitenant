@@ -2,9 +2,10 @@ import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatche
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
-import { actOnQuotation, createQuotation, getQuotation, listQuotations } from '../crm/quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
+import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -12,13 +13,26 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayro
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
+import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
-export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases }) {
+export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales }) {
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
+    pool, requireActor(request), request.params.id, { cursor: request.query.cursor },
+  ));
+  app.post('/api/production/orders/:id/route-execution', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const entry = await mutate(request, actor, { module: 'production-route-execution', id, payload },
+      client => recordRouteExecution(client, actor, id, payload));
+    return reply.code(201).send({ entry });
+  });
 
   app.get('/api/manufacturing/routings', async request => ({
     routings: await listManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku }),
@@ -40,6 +54,16 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/crm/quotations', async request => listQuotations(pool, requireActor(request), { opportunityId: request.query.opportunityId }));
+  app.get('/api/crm/quotations/eligible-for-sale', async request => listQuotationsForSale(pool, requireActor(request)));
+  app.post('/api/crm/quotations/:id/sales-orders', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const result = await mutate(request, actor, { module: 'crm-quotation', action: 'create-sales-order', id, payload },
+      client => convertQuotationToSale(client, actor, id, payload, (transactionClient, seller, draft) =>
+        sales.mutateWithClient(transactionClient, { actor: seller, action: 'create', payload: draft })));
+    return reply.code(201).send(result);
+  });
   app.get('/api/crm/quotations/:id', async request => ({ quotation: await getQuotation(pool, requireActor(request), request.params.id) }));
   app.post('/api/crm/quotations', async (request, reply) => {
     const actor = requireActor(request);
@@ -55,6 +79,25 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const quotation = await mutate(request, actor, { module: 'crm-quotation', id, action, payload },
       client => actOnQuotation(client, actor, id, action, payload));
     return { quotation };
+  });
+
+  app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request)));
+  app.get('/api/transport/loads/eligible-records', async request => listEligibleTransportLoadRecords(pool, requireActor(request)));
+  app.get('/api/transport/loads/:id', async request => ({ load: await getTransportLoad(pool, requireActor(request), request.params.id) }));
+  app.post('/api/transport/loads', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const load = await mutate(request, actor, { module: 'transport-load', action: 'create', payload },
+      client => createTransportLoad(client, actor, payload));
+    return reply.code(201).send({ load });
+  });
+  app.post('/api/transport/loads/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const load = await mutate(request, actor, { module: 'transport-load', id, action, payload },
+      client => actOnTransportLoad(client, actor, id, action, payload));
+    return { load };
   });
 
   app.get('/api/crm/contacts', async request => {
