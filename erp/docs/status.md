@@ -14,7 +14,7 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | D01–D02 | Parcial | [Matriz brasileira e fontes](localizacao.md), validador de CNPJ e endpoint de validação. Faltam cadastro fiscal integrado, CPF/IE específicos e validação da situação cadastral. |
 | D03–D04 | Parcial | Simuladores sintéticos exercitam o contrato. Prévia estrutural de XML NF-e sem efeitos em estoque, financeiro ou escrituração. Faltam validação fiscal e documental, seleção das operações, cálculo oficial, credenciamento e integração do recebimento. |
 | D05–D11 | Aberto | Emissão e demais documentos, escrituração, obrigações de folha, integrações bancárias e controles de privacidade aplicáveis à empresa piloto. |
-| E01–E02 | Parcial | API de venda, reserva em estoque compartilhado, expedição, faturamento por referência interna, recebimento, devolução e reembolso. Faltam interface de vendas, cancelamento e liberação de reserva, faturamento fiscal, custeio de saída, cobrança e conciliação bancária. |
+| E01–E02 | Parcial | API e mesa de trabalho de vendas com estoque compartilhado, expedição, faturamento por referência interna, recebimento, devolução e reembolso. A API também cancela pedidos sem expedição e libera reservas. Faltam interface para essas duas últimas ações, faturamento fiscal, custeio de saída, cobrança e conciliação bancária. |
 | E03–E06 | Aberto | Tesouraria, despesas, fechamento, consolidação, custos, orçamento e ativos. |
 | F01 | Parcial | Posição principal por SKU e por filial com reservas e movimentos. Faltam endereços múltiplos, lotes, série, validade, inventário, separação e embalagem. |
 | F02–F10 | Aberto | Transporte e comércio exterior, planejamento, produção, qualidade, manutenção, projetos, RH, CRM, riscos e dados analíticos. |
@@ -27,6 +27,6 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
 2. Contabilidade. Implementar plano de contas por entidade, períodos, fechamento e projeção de razão integrada aos domínios.
-3. Vendas e estoque. Ações de cancelamento e liberação de estoque, mesa de trabalho de vendas e testes de conferência para devolução e custeio.
+3. Vendas e estoque. Expor cancelamento e liberação de reserva na mesa de trabalho e aprofundar cenários de devolução e custeio.
 4. Localização. Integrar um cadastro fiscal verificável à NF-e de entrada e isolar o armazenamento documental. Preparar casos oficiais aplicáveis e determinar os pré-requisitos de homologação.
 5. Operação técnica. Automatizar integração no CI e executar ensaios de concorrência, recuperação local e migração inicial. Planejar SSO corporativo com um provedor de identidade real.

@@ -27,7 +27,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
-- `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. Use `positionId` igual a `principal` para movimentar estoque.
+- `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
 
