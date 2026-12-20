@@ -708,6 +708,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     period: date, lines: twoLocalLines.map(({ entryId, lineNumber }) => ({ entryId, lineNumber })),
   });
   assert.equal(invalidElimination.statusCode, 422, invalidElimination.payload);
+  const groupReviewer = await login('horizonte-sp-group_reviewer');
+  const bilateralPath = `${groupUrl}/${groupId}/reconciliations`;
+  assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: groupReviewer } })).statusCode, 403);
+  assert.equal((await app.inject({ url: `${bilateralPath}?period=${date}`, headers: { cookie: controller } })).statusCode, 403);
+  assert.deepEqual(await get(`${bilateralPath}?period=${date}`, groupReviewer), { records: [], truncated: false });
+  const reviewerCreate = await post(groupReviewer, bilateralPath, { period: date });
+  assert.equal(reviewerCreate.statusCode, 403, reviewerCreate.payload);
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';
@@ -903,6 +910,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
   assert.equal(cutover.statusCode, 200, cutover.payload);
   assert.equal(cutover.json().cutover.observationIds.length, 2);
+  const rehearsalPath = `${wavePath}/rehearsals`;
+  const rehearsal = await post(rolloutPlanner, rehearsalPath, {
+    reference: 'PILOTO-RETORNO-01', backupReference: 'BACKUP-01', restorationReference: 'RESTAURO-01',
+    baselineCount: '9007199254740993', restoredCount: '9007199254740993', targetMinutes: 30, elapsedMinutes: 27,
+    reason: 'Amostra restaurada e conferida',
+  });
+  assert.equal(rehearsal.statusCode, 201, rehearsal.payload);
+  const rehearsalId = rehearsal.json().rehearsal.id;
+  assert.equal(rehearsal.json().rehearsal.cutoverId, cutover.json().cutover.id);
+  const confirmedRehearsal = await post(rolloutApprover, `${rehearsalPath}/${rehearsalId}/review`, {
+    decision: 'confirm', reason: 'Contagem e prazo confirmados por revisão independente',
+  });
+  assert.equal(confirmedRehearsal.statusCode, 200, confirmedRehearsal.payload);
+  assert.equal(confirmedRehearsal.json().rehearsal.status, 'CONFIRMED');
+  assert.equal((await get(rehearsalPath, rolloutPlanner)).rehearsals[0].restoredCount, '9007199254740993');
   for (const action of ['pause', 'resume', 'conclude']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
@@ -1312,8 +1334,35 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(countedLot.json().lot.onHand, beforeLotStock.onHand);
   const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
   assert.equal(lotPosition.lotTracked, 1);
-  const issuedLot = await post(warehouse, lotStockBase, { ...lotSelection, action: 'issue', quantity: 1, reason: 'Baixa operacional da unidade identificada' });
-  assert.equal(issuedLot.statusCode, 200, issuedLot.payload);
-  assert.equal(issuedLot.json().lot.quantity, '0');
-  assert.equal(BigInt(issuedLot.json().lot.onHand), BigInt(beforeLotStock.onHand) - 1n);
+  const lotSale = await post(seller, '/api/sales', { customerId, items: [{ sku: 'KIT', quantity: 1, unitPriceMinor: 2000 }] });
+  assert.equal(lotSale.statusCode, 201, lotSale.payload);
+  const lotSalePath = `/api/sales/${lotSale.json().order.id}/actions`;
+  assert.equal((await post(salesManager, `${lotSalePath}/confirm`, {})).statusCode, 200);
+  const allocationLine = { sku: 'KIT', positionId: 'principal', quantity: 1 };
+  const allocateLot = allocationId => post(warehouse, `${lotSalePath}/allocate`, {
+    allocationId, items: [{ ...allocationLine, lotCode: lotSelection.lotCode.toLowerCase() }],
+  });
+  const heldLot = await allocateLot('KIT-RES-1');
+  assert.equal(heldLot.statusCode, 200, heldLot.payload);
+  assert.equal(heldLot.json().order.allocations[0].items[0].lotCode, lotSelection.lotCode);
+  const reservedLot = (await get(lotQuery, warehouse)).lot;
+  assert.equal(reservedLot.lotReserved, '1');
+  assert.equal(reservedLot.lotAvailable, '0');
+  const protectedLot = await post(warehouse, lotStockBase, { ...lotSelection, action: 'issue', quantity: 1, reason: 'Tentar baixa de saldo reservado' });
+  assert.equal(protectedLot.statusCode, 409, protectedLot.payload);
+  const releasedLot = await post(warehouse, `${lotSalePath}/release`, {
+    releaseId: 'KIT-LIB-1', reason: 'Replanejar expedição', items: [{ ...allocationLine, allocationId: 'KIT-RES-1' }],
+  });
+  assert.equal(releasedLot.statusCode, 200, releasedLot.payload);
+  assert.equal((await get(lotQuery, warehouse)).lot.lotAvailable, '1');
+  assert.equal((await allocateLot('KIT-RES-2')).statusCode, 200);
+  const shippedLot = await post(warehouse, `${lotSalePath}/ship`, {
+    shipmentId: 'KIT-EXP-1', items: [{ ...allocationLine, allocationId: 'KIT-RES-2' }],
+  });
+  assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
+  assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
+  const depletedLot = (await get(lotQuery, warehouse)).lot;
+  assert.equal(depletedLot.quantity, '0');
+  assert.equal(depletedLot.lotReserved, '0');
+  assert.equal(BigInt(depletedLot.onHand), BigInt(beforeLotStock.onHand) - 1n);
 });

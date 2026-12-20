@@ -22,3 +22,11 @@ O planejamento registra revisões por data local da filial em uma onda em andame
 Uma observação pendente deve ser revisada antes de registrar outra revisão para a mesma data. Um perfil aprovador independente registra a decisão. Uma aprovação atesta a conferência dos dados apresentados. Divergências permanecem visíveis e bloqueiam a virada até uma nova revisão reconciliada. A operação conserva observações e decisões anteriores em histórico imutável.
 
 A autorização exige onda em andamento, checklist completo e pelo menos duas datas distintas cujas últimas revisões estejam aprovadas e reconciliadas. Todas as últimas revisões do ensaio devem atender às mesmas condições. O registro preserva a justificativa e os identificadores das observações consideradas e encerra a coleta de evidência paralela dessa onda. A autorização documenta a decisão no piloto. O estado da onda segue o fluxo existente de implantação e a administração da virada permanece externa à aplicação.
+
+## Ensaios de implantação e retorno
+
+Em ondas em andamento ou pausadas que já tenham a autorização interna registrada, o planejamento anexa a referência do ensaio, do backup e da restauração. A equipe informa a contagem de uma mesma população antes e depois da restauração, o prazo de recuperação e a duração medida em minutos inteiros. O sistema preserva a precisão das contagens, as referências e a justificativa.
+
+Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distinta das pessoas que criaram o ensaio e a onda pode confirmar o resultado quando as contagens coincidem e a duração fica dentro do prazo. A devolução exige justificativa e preserva o ensaio anterior. O planejamento pode registrar uma nova evidência com referência própria. A confirmação documenta as medições declaradas. A execução e a conferência dos artefatos referenciados são responsabilidades dos operadores.
+
+`createCutoverRehearsal` e `reviewCutoverRehearsal` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverRehearsals` apresenta os últimos 100 ensaios da onda. A migração `067-rollout-rehearsals.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.

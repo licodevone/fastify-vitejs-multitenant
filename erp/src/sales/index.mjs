@@ -1,4 +1,5 @@
 import { readDueDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
 
 const roles = new Map([
   ['create', 'sales'], ['confirm', 'sales_manager'],
@@ -20,6 +21,13 @@ function requiredText(value, field, limit = 120) {
 function integer(value, field, minimum = 1) {
   requireThat(Number.isSafeInteger(value) && value >= minimum, `${field} deve ser inteiro e maior ou igual a ${minimum}.`);
   return value;
+}
+
+export function readSalesLotCode(value) {
+  if (value === undefined) return undefined;
+  const lotCode = requiredText(value, 'Lote de produção', 80).toUpperCase();
+  requireThat(/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(lotCode), 'Lote de produção inválido.');
+  return lotCode;
 }
 
 function sum(values) {
@@ -72,6 +80,7 @@ function stock(order, kind, reference, item, occurredAt) {
   order.stockEffects.push({
     id: `S-${order.stockEffects.length + 1}`,
     kind, reference, sku: item.sku, positionId: item.positionId, quantity: item.quantity, occurredAt,
+    ...(item.lotCode ? { lotCode: item.lotCode } : {}),
   });
 }
 
@@ -99,6 +108,7 @@ function allocate(order, payload, occurredAt) {
   const id = newId(order.allocations, payload.allocationId, 'Reserva');
   const items = readItems(payload.items, ['sku', 'positionId'], (raw) => ({
     availableQuantity: integer(raw.availableQuantity, 'Saldo disponível', 0),
+    lotCode: readSalesLotCode(raw.lotCode),
   }));
   for (const item of items) {
     const ordered = order.items.find(({ sku }) => sku === item.sku);
@@ -109,7 +119,8 @@ function allocate(order, payload, occurredAt) {
     requireThat(requested <= ordered.quantity - reserved, 'Reserva excede a quantidade pendente do pedido.', 409);
     requireThat(item.quantity <= item.availableQuantity, 'Saldo insuficiente na posição.', 409);
   }
-  const reservedItems = items.map(({ sku, positionId, quantity }) => ({ sku, positionId, quantity }));
+  const reservedItems = items.map(({ sku, positionId, quantity, lotCode }) => ({ sku, positionId, quantity,
+    ...(lotCode ? { lotCode } : {}) }));
   order.allocations.push({ id, items: reservedItems, occurredAt });
   for (const item of reservedItems) stock(order, 'RESERVE', id, item, occurredAt);
   return id;
@@ -120,7 +131,9 @@ function ship(order, payload, occurredAt) {
   const id = newId(order.shipments, payload.shipmentId, 'Expedição');
   const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
   for (const item of items) {
-    requireThat(item.quantity <= remainingAllocation(order, item), 'Expedição excede o saldo reservado.', 409);
+    const { remaining, lotCode } = allocationBalance(order, item);
+    requireThat(item.quantity <= remaining, 'Expedição excede o saldo reservado.', 409);
+    if (lotCode) item.lotCode = lotCode;
   }
   order.shipments.push({ id, items, occurredAt });
   for (const item of items) stock(order, 'SHIP_RESERVED', id, item, occurredAt);
@@ -129,13 +142,14 @@ function ship(order, payload, occurredAt) {
   return id;
 }
 
-function remainingAllocation(order, item) {
+function allocationBalance(order, item) {
   const allocated = recordById(order.allocations, item.allocationId, 'Reserva');
   const reserved = allocated.items.find(({ sku, positionId }) => sku === item.sku && positionId === item.positionId);
   requireThat(reserved, 'SKU ou posição não pertence à reserva.', 409);
   const sameLine = ({ allocationId, sku, positionId }) =>
     allocationId === item.allocationId && sku === item.sku && positionId === item.positionId;
-  return reserved.quantity - quantity(order.shipments, sameLine) - quantity(order.releases, sameLine);
+  return { lotCode: reserved.lotCode,
+    remaining: reserved.quantity - quantity(order.shipments, sameLine) - quantity(order.releases, sameLine) };
 }
 
 function recordRelease(order, id, items, reason, occurredAt) {
@@ -149,7 +163,9 @@ function release(order, payload, occurredAt) {
   const reason = requiredText(payload.reason, 'Justificativa', 400);
   const items = readItems(payload.items, ['allocationId', 'sku', 'positionId']);
   for (const item of items) {
-    requireThat(item.quantity <= remainingAllocation(order, item), 'Liberação excede o saldo reservado que ainda não foi expedido.', 409);
+    const { remaining, lotCode } = allocationBalance(order, item);
+    requireThat(item.quantity <= remaining, 'Liberação excede o saldo reservado que ainda não foi expedido.', 409);
+    if (lotCode) item.lotCode = lotCode;
   }
   recordRelease(order, id, items, reason, occurredAt);
   return id;
@@ -161,7 +177,8 @@ function cancel(order, payload, occurredAt) {
   const reason = requiredText(payload.reason, 'Justificativa', 400);
   const items = order.allocations.flatMap((allocation) => allocation.items.map(({ sku, positionId }) => {
     const item = { allocationId: allocation.id, sku, positionId };
-    return { ...item, quantity: remainingAllocation(order, item) };
+    const { remaining, lotCode } = allocationBalance(order, item);
+    return { ...item, quantity: remaining, ...(lotCode ? { lotCode } : {}) };
   })).filter(({ quantity }) => quantity > 0);
   if (items.length) {
     let sequence = order.releases.length + 1;
@@ -262,6 +279,10 @@ function returnSale(order, payload, occurredAt) {
     const match = ({ shipmentId, sku }) => shipmentId === item.shipmentId && sku === item.sku;
     const billed = invoice.items.find(match);
     requireThat(billed, 'Item fora do faturamento informado.', 409);
+    const shipment = recordById(order.shipments, item.shipmentId, 'Expedição');
+    if (shipment.items.some(({ sku, lotCode }) => sku === item.sku && lotCode)) {
+      fail(409, 'A devolução exige conferência física e identificação do lote expedido.', 'TRACKED_LOT_RETURN_UNSUPPORTED');
+    }
     const returned = quantity(preceding, match);
     const requested = quantity([{ items }], match);
     requireThat(requested <= billed.quantity - returned, 'Devolução excede o saldo faturado.', 409);

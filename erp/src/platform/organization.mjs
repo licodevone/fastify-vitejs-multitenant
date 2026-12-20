@@ -41,6 +41,7 @@ const assignments = [
   { role: 'risk_owner', name: 'Débora Garcia' },
   { role: 'risk_reviewer', name: 'Eduardo Dias' },
   { role: 'group_controller', name: 'Controle do grupo', branchId: 'horizonte-sp' },
+  { role: 'group_reviewer', name: 'Revisão do grupo', branchId: 'horizonte-sp' },
   { role: 'budget_manager', name: 'Camila Freitas' },
   { role: 'budget_approver', name: 'Marcelo Duarte' },
   { role: 'asset_registrar', name: 'Lívia Torres' },

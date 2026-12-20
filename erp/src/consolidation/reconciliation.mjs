@@ -1,0 +1,160 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { fail } from '../platform/errors.mjs';
+import { authorizedGroups, previewElimination, validateGroup, validateGroupPeriod } from './index.mjs';
+
+const listLimit = 100;
+const idFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const recordFields = `
+  record.id, record.group_id AS "groupId", to_char(record.period, 'YYYY-MM') AS period,
+  coalesce(decision.status, 'DRAFT') AS status, record.snapshot, record.evidence, record.reason,
+  record.created_by AS "createdBy", record.created_at AS "createdAt",
+  CASE WHEN decision.reconciliation_id IS NOT NULL
+       THEN jsonb_build_object('reason', decision.reason, 'actorId', decision.actor_id, 'at', decision.decided_at)
+  END AS decision
+`;
+const fromRecords = `
+  FROM erp_intercompany_reconciliation record
+  LEFT JOIN erp_intercompany_reconciliation_decision decision ON decision.reconciliation_id = record.id
+`;
+
+const groupScope = (actor, groupId) => [actor.companyId, actor.branchId, actor.id, groupId];
+const lineKey = ({ entryId, lineNumber }) => ({ entryId, lineNumber });
+
+function requireReason(value) {
+  const reason = typeof value === 'string' ? value.trim() : '';
+  if (!reason || reason.length > 1000 || reason.includes('\0')) {
+    fail(400, 'Informe uma justificativa de até 1.000 caracteres.', 'INVALID_RECONCILIATION_REASON');
+  }
+  return reason;
+}
+
+function requireBilateralEvidence(evidence, lines) {
+  if (!Array.isArray(evidence) || evidence.length !== 2 || evidence.some(item => {
+    return typeof item?.reference !== 'string' || !item.reference.trim() ||
+      item.reference.trim().length > 240 || item.reference.includes('\0');
+  })) {
+    fail(400, 'Informe uma referência de evidência de até 240 caracteres para cada linha.', 'INVALID_RECONCILIATION_EVIDENCE');
+  }
+  return lines.map(line => {
+    const [match, duplicate] = evidence.filter(item => item.entryId === line.entryId && item.lineNumber === line.lineNumber);
+    if (!match || duplicate) {
+      fail(400, 'Vincule uma evidência a cada uma das duas linhas da conciliação.', 'INVALID_RECONCILIATION_EVIDENCE');
+    }
+    return { ...lineKey(line), companyId: line.companyId, reference: match.reference.trim() };
+  });
+}
+
+async function lockGroupGrant(client, actor, groupId) {
+  const { rowCount } = await client.query(`${authorizedGroups} AND groups.id = $4 FOR SHARE OF access`,
+    groupScope(actor, groupId));
+  if (!rowCount) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+}
+
+async function getRecord(client, groupId, id) {
+  const { rows: [record] } = await client.query(`
+    SELECT ${recordFields}
+    ${fromRecords}
+    WHERE record.group_id = $1 AND record.id = $2
+  `, [groupId, id]);
+  return record;
+}
+
+export async function listIntercompanyReconciliations(db, actor, { groupId, period } = {}) {
+  validateGroupPeriod(actor, groupId, period);
+  const { rows } = await db.query(`
+    WITH allowed AS (${authorizedGroups} AND groups.id = $4)
+    SELECT records.*
+    FROM allowed
+    LEFT JOIN LATERAL (
+      SELECT ${recordFields}
+      ${fromRecords}
+      WHERE record.group_id = allowed.id AND record.period = $5
+      ORDER BY record.created_at DESC, record.id DESC
+      LIMIT $6
+    ) records ON true
+    ORDER BY records."createdAt" DESC, records.id DESC
+  `, [...groupScope(actor, groupId), `${period}-01`, listLimit + 1]);
+  if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+  const records = rows[0].id ? rows : [];
+  return { records: records.slice(0, listLimit), truncated: records.length > listLimit };
+}
+
+export async function createIntercompanyReconciliation(client, actor, { groupId, period, lines, evidence, reason } = {}) {
+  if (actor?.role !== 'group_controller') {
+    fail(403, 'Somente a controladoria de grupo pode registrar uma conciliação.', 'RECONCILIATION_CREATE_DENIED');
+  }
+  validateGroupPeriod(actor, groupId, period);
+  const justification = requireReason(reason);
+  await lockGroupGrant(client, actor, groupId);
+  const snapshot = await previewElimination(client, actor, { groupId, period, lines });
+  const references = requireBilateralEvidence(evidence, snapshot.lines);
+  const id = randomUUID();
+  await client.query(`
+    INSERT INTO erp_intercompany_reconciliation (id, group_id, period, snapshot, evidence, reason, created_by)
+    VALUES ($1, $2, $3, $4, $5, $6, $7)
+  `, [id, groupId, `${period}-01`, snapshot, JSON.stringify(references), justification, actor.id]);
+
+  const { rowCount } = await client.query(`
+    INSERT INTO erp_intercompany_reconciliation_claim (group_id, reconciliation_id, entry_id, line_number)
+    SELECT $1, $2, candidate.entry_id, candidate.line_number
+    FROM unnest($3::bigint[], $4::integer[]) AS candidate(entry_id, line_number)
+    ORDER BY candidate.entry_id, candidate.line_number
+    ON CONFLICT DO NOTHING
+  `, [groupId, id, snapshot.lines.map(line => line.entryId), snapshot.lines.map(line => line.lineNumber)]);
+  if (rowCount !== snapshot.lines.length) {
+    fail(409, 'Uma das linhas já faz parte de uma conciliação em revisão ou aprovada.', 'RECONCILIATION_LINE_CLAIMED');
+  }
+  return getRecord(client, groupId, id);
+}
+
+async function verifyCurrentSnapshot(client, actor, record) {
+  const { groupId, period, snapshot } = record;
+  let current;
+  try {
+    current = await previewElimination(client, actor, { groupId, period, lines: snapshot.lines.map(lineKey) });
+  } catch (error) {
+    if (error.code !== 'ELIMINATION_LINES_INCOMPATIBLE') throw error;
+  }
+  if (!isDeepStrictEqual(current, snapshot)) {
+    fail(409, 'As linhas ou equivalências contábeis mudaram. Revise as evidências antes de registrar outra conciliação.',
+      'RECONCILIATION_SNAPSHOT_STALE');
+  }
+}
+
+export async function reviewIntercompanyReconciliation(client, actor, { groupId, id, decision, reason } = {}) {
+  if (actor?.role !== 'group_reviewer') {
+    fail(403, 'Somente revisores do grupo podem decidir sobre a conciliação.', 'RECONCILIATION_REVIEW_DENIED');
+  }
+  validateGroup(actor, groupId);
+  if (typeof id !== 'string' || !idFormat.test(id)) {
+    fail(400, 'Informe o identificador da conciliação.', 'INVALID_RECONCILIATION_ID');
+  }
+  if (!['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe se a conciliação foi aprovada ou rejeitada.', 'INVALID_RECONCILIATION_DECISION');
+  }
+  const justification = requireReason(reason);
+  await lockGroupGrant(client, actor, groupId);
+  const { rowCount } = await client.query(`
+    SELECT id FROM erp_intercompany_reconciliation WHERE group_id = $1 AND id = $2 FOR UPDATE
+  `, [groupId, id]);
+  if (!rowCount) fail(404, 'Conciliação intercompanhia não encontrada.', 'RECONCILIATION_NOT_FOUND');
+
+  const record = await getRecord(client, groupId, id);
+  if (record.createdBy === actor.id) {
+    fail(403, 'A revisão precisa ser feita por outra pessoa.', 'RECONCILIATION_SELF_REVIEW');
+  }
+  if (record.status !== 'DRAFT') {
+    fail(409, 'A conciliação já foi decidida.', 'RECONCILIATION_ALREADY_REVIEWED');
+  }
+  const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+  if (status === 'APPROVED') await verifyCurrentSnapshot(client, actor, record);
+  await client.query(`
+    INSERT INTO erp_intercompany_reconciliation_decision (reconciliation_id, created_by, actor_id, status, reason)
+    VALUES ($1, $2, $3, $4, $5)
+  `, [id, record.createdBy, actor.id, status, justification]);
+  if (status === 'REJECTED') {
+    await client.query('DELETE FROM erp_intercompany_reconciliation_claim WHERE reconciliation_id = $1', [id]);
+  }
+  return getRecord(client, groupId, id);
+}

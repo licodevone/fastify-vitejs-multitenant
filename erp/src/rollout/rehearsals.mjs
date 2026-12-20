@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const pageSize = 100;
+const fields = `evidence.id, evidence.cutover_id AS "cutoverId", evidence.reference,
+  evidence.backup_reference AS "backupReference", evidence.restoration_reference AS "restorationReference",
+  evidence.baseline_count::text AS "baselineCount", evidence.restored_count::text AS "restoredCount",
+  evidence.target_minutes AS "targetMinutes", evidence.elapsed_minutes AS "elapsedMinutes",
+  (evidence.baseline_count = evidence.restored_count AND evidence.elapsed_minutes <= evidence.target_minutes) AS "restoredWithinTarget",
+  coalesce(review.status, 'PENDING') AS status, evidence.created_by AS "createdBy",
+  evidence.created_at AS "createdAt", evidence.reason, review.reviewed_by AS "reviewedBy",
+  review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"`;
+
+function scope(actor, waveId, role) {
+  const roles = role ? [role] : ['rollout_planner', 'rollout_approver'];
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'O perfil não tem autorização para os ensaios de implantação.', 'ROLLOUT_REHEARSAL_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId, identifier(waveId)];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    fail(400, 'Informe um identificador válido para os ensaios de implantação.', 'INVALID_ROLLOUT_REHEARSAL_IDENTIFIER');
+  }
+  return value;
+}
+
+function requiredText(value, field, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_ROLLOUT_REHEARSAL_INPUT');
+  }
+  return value.trim();
+}
+
+function exactCount(value) {
+  const count = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof count !== 'string' || !/^(0|[1-9][0-9]{0,18})$/.test(count) || BigInt(count) > 9223372036854775807n) {
+    fail(400, 'Informe contagens inteiras não negativas para a mesma população de registros.', 'INVALID_ROLLOUT_REHEARSAL_COUNT');
+  }
+  return count;
+}
+
+function minutes(value, minimum) {
+  if (!Number.isInteger(value) || value < minimum || value > 2147483647) {
+    fail(400, 'Informe durações válidas em minutos inteiros para o ensaio.', 'INVALID_ROLLOUT_REHEARSAL_MINUTES');
+  }
+  return value;
+}
+
+function waveNotFound() {
+  fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+}
+
+async function lockCutover(client, params) {
+  const { rows: [wave] } = await client.query(`SELECT id, status, created_by AS "createdBy" FROM erp_rollout_wave
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, params);
+  if (!wave) waveNotFound();
+  if (!['IN_PROGRESS', 'PAUSED'].includes(wave.status)) {
+    fail(409, 'A onda deve estar em andamento ou pausada para registrar ou revisar um ensaio.', 'ROLLOUT_REHEARSAL_WAVE_STATE');
+  }
+  const { rows: [cutover] } = await client.query('SELECT id FROM erp_rollout_parallel_cutover WHERE wave_id = $1', [wave.id]);
+  if (!cutover) {
+    fail(409, 'A autorização de virada da operação paralela deve estar registrada para esta onda.', 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED');
+  }
+  return { ...wave, cutoverId: cutover.id };
+}
+
+async function getRehearsal(client, cutoverId, id) {
+  const { rows: [rehearsal] } = await client.query(`SELECT ${fields} FROM erp_rollout_cutover_rehearsal evidence
+    LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+    WHERE evidence.cutover_id = $1 AND evidence.id = $2`, [cutoverId, id]);
+  return rehearsal;
+}
+
+export async function listCutoverRehearsals(db, actor, waveId) {
+  const { rows } = await db.query(`SELECT ${fields}
+    FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    LEFT JOIN LATERAL (
+      SELECT * FROM erp_rollout_cutover_rehearsal WHERE cutover_id = cutover.id
+      ORDER BY created_at DESC, id DESC LIMIT $4
+    ) evidence ON true
+    LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ORDER BY evidence.created_at DESC, evidence.id DESC`, [...scope(actor, waveId), pageSize + 1]);
+  if (!rows.length) waveNotFound();
+  if (!rows[0].id) return { rehearsals: [], truncated: false };
+  return { rehearsals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createCutoverRehearsal(client, actor, waveId, payload) {
+  const params = scope(actor, waveId, 'rollout_planner');
+  const { reference, backupReference, restorationReference, baselineCount, restoredCount, targetMinutes, elapsedMinutes, reason } = payload ?? {};
+  const values = [requiredText(reference, 'a referência do ensaio', 160), requiredText(backupReference, 'a referência do backup', 160),
+    requiredText(restorationReference, 'a referência da restauração', 160), exactCount(baselineCount), exactCount(restoredCount),
+    minutes(targetMinutes, 1), minutes(elapsedMinutes, 0), requiredText(reason, 'a descrição da evidência', 400)];
+  const { cutoverId } = await lockCutover(client, params);
+  const pending = await client.query(`SELECT 1 FROM erp_rollout_cutover_rehearsal evidence
+    WHERE evidence.cutover_id = $1 AND NOT EXISTS (
+      SELECT 1 FROM erp_rollout_cutover_rehearsal_review WHERE rehearsal_id = evidence.id
+    ) LIMIT 1`, [cutoverId]);
+  if (pending.rowCount) fail(409, 'Revise o ensaio pendente antes de registrar outro.', 'ROLLOUT_REHEARSAL_REVIEW_PENDING');
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_rollout_cutover_rehearsal
+    (id, cutover_id, reference, backup_reference, restoration_reference, baseline_count, restored_count,
+      target_minutes, elapsed_minutes, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (cutover_id, lower(reference)) DO NOTHING`,
+  [id, cutoverId, ...values, actor.id]);
+  if (!rowCount) fail(409, 'Esta referência de ensaio já foi registrada para a onda.', 'ROLLOUT_REHEARSAL_DUPLICATE_REFERENCE');
+  return getRehearsal(client, cutoverId, id);
+}
+
+export async function reviewCutoverRehearsal(client, actor, waveId, rehearsalId, payload) {
+  const params = scope(actor, waveId, 'rollout_approver');
+  const id = identifier(rehearsalId);
+  const { decision, reason } = payload ?? {};
+  if (!['confirm', 'return'].includes(decision)) {
+    fail(400, 'Informe a confirmação ou a devolução do ensaio.', 'INVALID_ROLLOUT_REHEARSAL_DECISION');
+  }
+  const reviewReason = requiredText(reason, 'a justificativa da revisão', 400);
+  const wave = await lockCutover(client, params);
+  const rehearsal = await getRehearsal(client, wave.cutoverId, id);
+  if (!rehearsal) fail(404, 'Ensaio de implantação não encontrado nesta onda.', 'ROLLOUT_REHEARSAL_NOT_FOUND');
+  if (rehearsal.createdBy === actor.id || wave.createdBy === actor.id) {
+    fail(403, 'O ensaio exige revisão independente.', 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED');
+  }
+  if (rehearsal.status !== 'PENDING') fail(409, 'O ensaio já foi revisado.', 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED');
+  if (decision === 'confirm' && !rehearsal.restoredWithinTarget) {
+    fail(409, 'A confirmação exige a restauração da contagem de referência dentro do prazo de recuperação.', 'ROLLOUT_REHEARSAL_TARGET_NOT_MET');
+  }
+  await client.query(`INSERT INTO erp_rollout_cutover_rehearsal_review (rehearsal_id, status, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4)`, [id, decision === 'confirm' ? 'CONFIRMED' : 'RETURNED', reviewReason, actor.id]);
+  return getRehearsal(client, wave.cutoverId, id);
+}

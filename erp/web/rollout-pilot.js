@@ -191,9 +191,50 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
         output.append(list);
       }
       if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
+      if (cutover) output.append(await renderRehearsals(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   });
   return details;
+}
+
+async function renderRehearsals(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${wavePath}/rehearsals`;
+  const section = element('section', undefined, 'accounting-section');
+  section.append(element('h4', 'Ensaios de corte e retorno'));
+  const records = element('div');
+  section.append(records);
+  const active = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
+  const reason = { name: 'reason', label: 'Justificativa' };
+  if (actor.role === 'rollout_planner' && active) records.append(button('Registrar ensaio', () => openOperationalForm(
+    'Registrar ensaio de corte e retorno', path, [
+      { name: 'reference', label: 'Referência do ensaio' },
+      { name: 'backupReference', label: 'Evidência da cópia de segurança' },
+      { name: 'restorationReference', label: 'Evidência da restauração' },
+      { name: 'baselineCount', label: 'Contagem de referência (inteiro)', options: { maxLength: 19 } },
+      { name: 'restoredCount', label: 'Contagem restaurada (inteiro)', options: { maxLength: 19 } },
+      { name: 'targetMinutes', label: 'Prazo máximo em minutos', options: { type: 'number', min: 1 } },
+      { name: 'elapsedMinutes', label: 'Duração observada em minutos', options: { type: 'number', min: 0 } }, reason,
+    ], 'Informe as evidências e as medições do ensaio realizado.')));
+  try {
+    const { rehearsals, truncated } = await api(path);
+    const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
+    const rows = rehearsals.map(row => {
+      const controls = element('div', undefined, 'filter');
+      if (actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
+        const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
+        for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
+          `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
+        )));
+      }
+      return [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
+        `${row.restoredCount} / ${row.baselineCount}`, `${row.elapsedMinutes} / ${row.targetMinutes} min`, labels[row.status],
+        row.reviewReason ?? row.reason, controls];
+    });
+    section.append(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
+      'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio registrado nesta onda.'));
+    if (truncated) section.append(element('p', 'Exibindo os ensaios mais recentes.'));
+  } catch (error) { section.append(element('p', error.message)); }
+  return section;
 }

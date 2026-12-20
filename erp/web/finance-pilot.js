@@ -72,7 +72,8 @@ export function renderFixedAssets(container, { data, actor, api, element, button
     : element("p", "Nenhum ativo cadastrado nesta filial.", "empty"), detail);
 }
 
-export function renderConsolidation(container, { data, api, element, field, makeTable, accountingMoney, initialMonth }) {
+export function renderConsolidation(container, options) {
+  const { data, api, element, field, makeTable, accountingMoney, initialMonth } = options;
   const heading = element("h2", "Visão contábil do grupo");
   if (!data.groups.length) { container.replaceChildren(heading, element("p", "Nenhum grupo autorizado para este perfil.")); return; }
   const form = element("form", undefined, "filter");
@@ -106,13 +107,14 @@ export function renderConsolidation(container, { data, api, element, field, make
           balances(entity.balances.map(row => ({ ...row, groupAccount: row.account })))) : element("p", "Nenhum movimento nesta empresa."));
         result.append(section);
       }
-      result.append(renderEliminationPreview(base, period, { api, element, field, makeTable, accountingMoney }));
+      const reconciliations = renderReconciliations(base, period, options);
+      result.append(renderEliminationPreview(base, period, options, reconciliations.refresh), reconciliations.details);
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
 }
 
-function renderEliminationPreview(base, period, { api, element, field, makeTable, accountingMoney }) {
+function renderEliminationPreview(base, period, { actor, api, element, field, makeTable, accountingMoney }, refreshReconciliations) {
   const path = `${base}/elimination-preview`;
   const details = element("details", undefined, "accounting-section");
   const body = element("div");
@@ -153,6 +155,34 @@ function renderEliminationPreview(base, period, { api, element, field, makeTable
           output.replaceChildren(element("h4", "Contrapartidas para revisão"), makeTable(["Empresa", "Conta do grupo", "Débito", "Crédito"],
             preview.adjustments.map(row => [names.get(row.companyId) ?? row.companyId, row.groupAccount,
               accountingMoney(row.debitMinor, preview.currency), accountingMoney(row.creditMinor, preview.currency)])));
+          if (actor.role === "group_controller") {
+            const evidenceForm = element("form", undefined, "filter");
+            const status = element("p");
+            status.setAttribute("role", "status");
+            const save = element("button", "Registrar conciliação", "secondary");
+            save.type = "submit";
+            const references = selected.map((line, index) => {
+              const source = preview.lines.find(row => row.entryId === line.entryId && row.lineNumber === line.lineNumber);
+              return field(`reference${index}`, `Referência documental de ${source?.companyName ?? line.entryId}`, { maxLength: 240 });
+            });
+            const requestKeys = new Map();
+            evidenceForm.append(...references, field("reason", "Justificativa", { maxLength: 400 }), save);
+            evidenceForm.addEventListener("submit", async event => {
+              event.preventDefault();
+              const fields = new FormData(evidenceForm);
+              const evidence = selected.map((line, index) => ({ ...line, reference: fields.get(`reference${index}`).trim() }));
+              save.disabled = true;
+              try {
+                const payload = { period, lines: selected, evidence, reason: fields.get("reason").trim() };
+                const signature = JSON.stringify(payload);
+                if (!requestKeys.has(signature)) requestKeys.set(signature, crypto.randomUUID());
+                await api(`${base}/reconciliations`, payload, requestKeys.get(signature));
+                evidenceForm.replaceWith(element("p", "Conciliação enviada à revisão independente."));
+                await refreshReconciliations();
+              } catch (error) { status.textContent = error.message; save.disabled = false; }
+            });
+            output.append(evidenceForm, status);
+          }
         } catch (error) { output.textContent = error.message; }
         finally { submit.disabled = false; }
       });
@@ -164,4 +194,43 @@ function renderEliminationPreview(base, period, { api, element, field, makeTable
     finally { delete details.dataset.loading; }
   });
   return details;
+}
+
+function renderReconciliations(base, period, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${base}/reconciliations`;
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Conciliações entre empresas"), output);
+  const labels = { DRAFT: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  async function refresh() {
+    if (details.dataset.loading) return;
+    details.dataset.loading = "true";
+    details.open = true;
+    output.textContent = "Consultando conciliações…";
+    try {
+      const { records, truncated } = await api(`${path}?period=${encodeURIComponent(period)}`);
+      const rows = records.map(record => {
+        const controls = element("div", undefined, "filter");
+        const documents = element("ul");
+        for (const proof of record.evidence) {
+          const line = record.snapshot.lines.find(item => item.entryId === proof.entryId && item.lineNumber === proof.lineNumber);
+          documents.append(element("li", `${line?.companyName ?? proof.companyId} · ${proof.reference}`));
+        }
+        if (record.status === "DRAFT" && actor.role === "group_reviewer" && record.createdBy !== actor.id) {
+          for (const [decision, action] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(action,
+            () => openOperationalForm(`${action} conciliação`, `${path}/${encodeURIComponent(record.id)}/review`,
+              [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
+        }
+        return [activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];
+      });
+      output.replaceChildren(rows.length ? makeTable(["Registro", "Situação", "Documentos", "Justificativa", "Parecer", "Ações"], rows)
+        : element("p", "Nenhuma conciliação neste período."));
+      if (truncated) output.append(element("p", "Exibindo as conciliações mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  }
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
+  return { details, refresh };
 }

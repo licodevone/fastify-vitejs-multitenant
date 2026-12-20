@@ -7,9 +7,13 @@ import { transaction } from '../platform/store.mjs';
 import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from './index.mjs';
+import {
+  createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
+} from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'horizonte-sp-group_controller', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'group_controller' };
+const reviewer = { ...controller, id: 'horizonte-sp-group_reviewer', role: 'group_reviewer' };
 const april = { groupId: 'grupo-piloto', period: '2026-04' };
 
 test('exige papel de grupo e parâmetros válidos antes de consultar o razão', async () => {
@@ -37,7 +41,10 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     await client.query("INSERT INTO erp_company VALUES ('horizonte','Horizonte'), ('vertice','Vértice'), ('outside','Externa')");
     await client.query(`INSERT INTO erp_branch VALUES ('horizonte','horizonte-sp','São Paulo','BR-SP'),
       ('horizonte','horizonte-mg','Minas Gerais','BR-MG'), ('vertice','vertice-pr','Paraná','BR-PR'), ('outside','outside-sp','São Paulo','BR-SP')`);
-    for (const path of ['../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql', './019-consolidation-groups.sql']) {
+    for (const path of [
+      '../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql', './019-consolidation-groups.sql',
+      './066-intercompany-reconciliation.sql',
+    ]) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
   });
@@ -95,7 +102,7 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.deepEqual(may.entities.map(row => row.companyId), ['horizonte']);
   assert.equal(may.entities[0].periodStatus, 'UNREGISTERED');
   assert.deepEqual(may.totals, []);
-  await t.test('prévia usa linhas mapeadas, escopo, valores exatos e lançamentos ainda vigentes', async () => {
+  await t.test('prévia usa linhas mapeadas, escopo, valores exatos e lançamentos ainda vigentes', async previewTest => {
     const reversible = { id: 'original', sourceType: 'receipt', sourceId: 'estornado', currency: 'BRL', occurredAt: '2026-04-28T12:00:00.000Z',
       lines: [{ account: 'INVENTORY', debitMinor: 800, creditMinor: 0 }, { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 800 }] };
     await transaction(db, client => postJournalDelta(client, controller, { module: 'purchase', documentId: randomUUID(), entries: [reversible, {
@@ -127,6 +134,69 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       { code: 'ELIMINATION_LINES_INCOMPATIBLE' });
     await assert.rejects(previewElimination(db, { ...controller, branchId: 'horizonte-mg' }, { ...april, lines: [key(lhs), key(rhs)] }),
       { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+
+    await previewTest.test('concilia evidências de cada empresa, exige decisão independente e preserva o razão', async () => {
+      const input = {
+        ...april,
+        lines: [key(lhs), key(rhs)],
+        evidence: [{ ...key(lhs), reference: 'Comprovante Horizonte' }, { ...key(rhs), reference: 'Comprovante Vértice' }],
+        reason: 'Conferência bilateral do mês',
+      };
+      const create = (actor = controller, options = {}) => transaction(db, client =>
+        createIntercompanyReconciliation(client, actor, { ...input, ...options }));
+      const review = (id, decision, actor = reviewer) => transaction(db, client =>
+        reviewIntercompanyReconciliation(client, actor, { groupId: april.groupId, id, decision, reason: 'Evidências verificadas' }));
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, april), { records: [], truncated: false });
+      await assert.rejects(create(reviewer), { code: 'RECONCILIATION_CREATE_DENIED' });
+      await assert.rejects(create(controller, { evidence: [input.evidence[0], input.evidence[0]] }),
+        { code: 'INVALID_RECONCILIATION_EVIDENCE' });
+      const attempts = await Promise.allSettled([create(), create()]);
+      const [draft] = attempts.filter(result => result.status === 'fulfilled').map(result => result.value);
+      assert.equal(draft.status, 'DRAFT');
+      assert.deepEqual(draft.snapshot, preview);
+      assert.deepEqual(draft.evidence.map(({ companyId, reference }) => [companyId, reference]),
+        draft.snapshot.lines.map(line => [line.companyId, input.evidence.find(item =>
+          item.entryId === line.entryId && item.lineNumber === line.lineNumber).reference]));
+      assert.deepEqual(attempts.filter(result => result.status === 'rejected').map(result => result.reason.code),
+        ['RECONCILIATION_LINE_CLAIMED']);
+      await assert.rejects(review(draft.id, 'approve', controller), { code: 'RECONCILIATION_REVIEW_DENIED' });
+      await assert.rejects(review(draft.id, 'approve', { ...controller, role: 'group_reviewer' }), { code: 'RECONCILIATION_SELF_REVIEW' });
+      await assert.rejects(review(draft.id, 'approve', { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+
+      const mapping = [april.groupId, lhs.companyId, lhs.account];
+      await db.query(`
+        UPDATE erp_consolidation_account_map SET group_account = 'BANK'
+        WHERE group_id = $1 AND company_id = $2 AND local_account = $3
+      `, mapping);
+      await assert.rejects(review(draft.id, 'approve'), { code: 'RECONCILIATION_SNAPSHOT_STALE' });
+      const rejected = await review(draft.id, 'reject');
+      assert.equal(rejected.status, 'REJECTED');
+      assert.deepEqual(rejected.snapshot, draft.snapshot);
+      assert.equal(rejected.decision.actorId, reviewer.id);
+
+      const replacement = await create();
+      assert.notEqual(replacement.id, draft.id);
+      assert.equal(replacement.snapshot.lines.find(line => line.companyId === lhs.companyId).groupAccount, 'BANK');
+      const decisions = await Promise.allSettled([review(replacement.id, 'approve'), review(replacement.id, 'approve')]);
+      const [approved] = decisions.filter(result => result.status === 'fulfilled').map(result => result.value);
+      assert.deepEqual(decisions.filter(result => result.status === 'rejected').map(result => result.reason.code),
+        ['RECONCILIATION_ALREADY_REVIEWED']);
+      assert.equal(approved.status, 'APPROVED');
+      assert.equal(approved.createdBy, controller.id);
+      assert.deepEqual(approved.snapshot, replacement.snapshot);
+      await assert.rejects(create(), { code: 'RECONCILIATION_LINE_CLAIMED' });
+      await assert.rejects(db.query("UPDATE erp_intercompany_reconciliation SET reason = 'mudou' WHERE id = $1", [approved.id]),
+        { code: 'P0001' });
+      await assert.rejects(db.query('DELETE FROM erp_intercompany_reconciliation_decision WHERE reconciliation_id = $1', [approved.id]),
+        { code: 'P0001' });
+      const history = await listIntercompanyReconciliations(db, controller, april);
+      assert.deepEqual(history, { records: [approved, rejected], truncated: false });
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...april, period: '2026-05' }),
+        { records: [], truncated: false });
+      await assert.rejects(listIntercompanyReconciliations(db, { ...reviewer, branchId: 'horizonte-mg' }, april),
+        { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+    });
+
     assert.deepEqual((await db.query('SELECT count(*) FROM erp_ledger_entry')).rows, before.rows);
   });
   await db.query("UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = 'horizonte-sp-group_controller'");

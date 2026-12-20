@@ -6,6 +6,7 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { transaction } from '../platform/store.mjs';
+import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
@@ -61,6 +62,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./052-route-execution.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./061-production-output-lots.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./062-production-lot-stock.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./065-sales-production-lots.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -342,5 +344,92 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(afterRelease.onHand, afterIssue.onHand);
     assert.equal(afterRelease.unassignedAvailable, afterIssue.unassignedAvailable);
     await assert.rejects(apply(controller, 'initialize', 1, second), { code: 'PRODUCTION_LOT_STOCK_ALREADY_TRACKED' });
+  });
+
+  await t.test('vendas concorrem pelo lote reconciliado, liberam reservas e expedem o lote sem misturar saldos', async () => {
+    const warehouse = { ...planner, id: 'warehouse', role: 'warehouse' };
+    const controller = { ...planner, id: 'controller', role: 'controller' };
+    const remote = { ...warehouse, branchId: 'other' };
+    const lot = { sku: 'AA', lotCode: 'LOTE-VENDA' };
+    const line = { sku: lot.sku, positionId: 'principal' };
+    const production = await open(2);
+    await act(manager, production.id, 'release');
+    await move('BB', 10);
+    await move('CC', 10);
+    await transaction(db, client => actOnProductionOrder(client, operator, production.id, 'complete', { ...lot, reason }));
+    const lotStock = () => getProductionLotStock(db, warehouse, lot);
+    const warehouseAction = (actor, action, quantity) => transaction(db, client =>
+      actOnProductionLotStock(client, actor, { ...lot, action, quantity, reason }));
+    const store = createSalesStore(db);
+    const mutate = (actor, order, action, payload, key = randomUUID()) => store.mutate({ actor, id: order?.id, action, payload, key });
+    async function confirmedSale(quantity, actor = warehouse) {
+      const order = await mutate({ ...actor, role: 'sales', id: 'sales' }, null, 'create', {
+        customer: 'Indústria compradora', items: [{ sku: lot.sku, quantity, unitPriceMinor: 200 }],
+      });
+      return mutate({ ...actor, role: 'sales_manager', id: 'sales-manager' }, order, 'confirm', {});
+    }
+    const reserve = (order, allocationId, quantity, actor = warehouse, key) => mutate(actor, order, 'allocate', {
+      allocationId, items: [{ ...line, lotCode: ' lote-venda ', quantity }],
+    }, key);
+    const first = await confirmedSale(2);
+    const second = await confirmedSale(2);
+    await assert.rejects(reserve(first, 'A', 1), { code: 'SALES_LOT_STOCK_UNAVAILABLE' });
+    const before = await warehouseAction(controller, 'initialize', 2);
+    await assert.rejects(reserve(await confirmedSale(1, remote), 'A', 1, remote), { code: 'SALES_LOT_STOCK_UNAVAILABLE' });
+    const generic = await confirmedSale(Number(before.unassignedAvailable) + 1);
+    await assert.rejects(mutate(warehouse, generic, 'allocate', {
+      allocationId: 'G', items: [{ ...line, quantity: Number(before.unassignedAvailable) + 1, availableQuantity: 999999 }],
+    }), { statusCode: 409 });
+
+    const competing = await Promise.allSettled([reserve(first, 'A', 2), reserve(second, 'A', 2)]);
+    assert.equal(competing.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(competing.find(result => result.status === 'rejected').reason.statusCode, 409);
+    const winner = competing.find(result => result.status === 'fulfilled').value;
+    const pending = winner.id === first.id ? second : first;
+    assert.equal(winner.allocations[0].items[0].lotCode, lot.lotCode);
+    const reserved = await lotStock();
+    assert.equal(reserved.lotReserved, '2');
+    assert.equal(reserved.lotAvailable, '0');
+    assert.equal(reserved.unassignedAvailable, before.unassignedAvailable);
+    assert.equal((await listStock(db, warehouse, { includeLotStock: true })).find(({ sku }) => sku === lot.sku).lotTracked, undefined);
+    await assert.rejects(move(lot.sku, 0, -Number(reserved.reserved)), { code: 'TRACKED_LOT_STOCK_CONFLICT' });
+    await assert.rejects(warehouseAction(warehouse, 'issue', 1), { code: 'PRODUCTION_LOT_STOCK_INSUFFICIENT' });
+    await assert.rejects(warehouseAction(controller, 'release', 1), { code: 'PRODUCTION_LOT_STOCK_INSUFFICIENT' });
+
+    const shipmentLine = { ...line, allocationId: 'A', quantity: 1, lotCode: 'IGNORADO' };
+    const released = await mutate(warehouse, winner, 'release', { releaseId: 'R', reason, items: [shipmentLine] });
+    assert.equal(released.releases[0].items[0].lotCode, lot.lotCode);
+    const retryKey = randomUUID();
+    const queued = await reserve(pending, 'A', 1, warehouse, retryKey);
+    assert.deepEqual(await reserve(pending, 'A', 1, warehouse, retryKey), queued);
+    const cancelled = await mutate({ ...warehouse, role: 'sales_manager' }, queued, 'cancel', { reason });
+    assert.equal(cancelled.releases[0].items[0].lotCode, lot.lotCode);
+    assert.equal((await lotStock()).lotReserved, '1');
+
+    const shipped = await mutate(warehouse, released, 'ship', { shipmentId: 'S', items: [shipmentLine] });
+    assert.equal(shipped.status, 'PARTIALLY_SHIPPED');
+    assert.equal(shipped.shipments[0].items[0].lotCode, lot.lotCode);
+    const after = await lotStock();
+    assert.equal(after.quantity, '1');
+    assert.equal(after.lotReserved, '0');
+    assert.equal(after.lotAvailable, '1');
+    assert.equal(BigInt(after.onHand), BigInt(before.onHand) - 1n);
+    assert.equal(after.reserved, before.reserved);
+    assert.equal(after.unassignedAvailable, before.unassignedAvailable);
+    assert.deepEqual(after.events.map(event => event.action), ['sale_ship', 'sale_release', 'sale_reserve', 'sale_release', 'sale_reserve', 'initialize']);
+    assert.equal(after.events[0].saleOrderId, winner.id);
+    assert.equal(after.events[0].saleStockEffectId, shipped.stockEffects.at(-1).id);
+
+    for (const file of ['../platform/003-sales-references.sql', '../accounting/009-chart-of-accounts.sql']) {
+      await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    }
+    await db.query("INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('co', 'America/Sao_Paulo')");
+    const billedLine = { sku: line.sku, shipmentId: 'S', quantity: 1 };
+    const billed = await mutate({ ...warehouse, role: 'billing' }, shipped, 'invoice', { invoiceId: 'I', items: [billedLine] });
+    await assert.rejects(mutate(warehouse, billed, 'return', {
+      returnId: 'D', invoiceId: 'I', reason, items: [{ ...billedLine, positionId: line.positionId }],
+    }), { code: 'TRACKED_LOT_RETURN_UNSUPPORTED' });
+    assert.deepEqual(await lotStock(), after);
+    assert.deepEqual((await store.get(warehouse, billed.id)).returns, []);
   });
 });

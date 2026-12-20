@@ -10,16 +10,22 @@ const definitions = Object.freeze({
 });
 
 function requireGroupRole(actor) {
-  if (actor.role !== 'group_controller') fail(403, 'Perfil sem acesso ao balancete de grupo.', 'CONSOLIDATION_ACCESS_DENIED');
+  if (!['group_controller', 'group_reviewer'].includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso ao balancete de grupo.', 'CONSOLIDATION_ACCESS_DENIED');
+  }
 }
 
-function validateGroupPeriod(actor, groupId, period) {
+export function validateGroup(actor, groupId) {
   requireGroupRole(actor);
   if (typeof groupId !== 'string' || !groupFormat.test(groupId)) fail(400, 'Informe o grupo contábil.', 'INVALID_CONSOLIDATION_GROUP');
+}
+
+export function validateGroupPeriod(actor, groupId, period) {
+  validateGroup(actor, groupId);
   if (typeof period !== 'string' || !periodFormat.test(period)) fail(400, 'Informe o mês no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
 }
 
-const authorizedGroups = `
+export const authorizedGroups = `
   SELECT groups.id, groups.name
   FROM erp_consolidation_grant access
   JOIN erp_consolidation_group groups ON groups.id = access.group_id

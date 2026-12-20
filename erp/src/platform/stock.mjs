@@ -52,7 +52,7 @@ export function purchaseStockChanges(previous, purchase) {
 }
 
 export async function listStock(pool, actor, { includeLotStock = false } = {}) {
-  const tracked = includeLotStock ? `(SELECT coalesce(sum(lot.quantity), 0) FROM erp_production_lot_stock lot
+  const tracked = includeLotStock ? `(SELECT coalesce(sum(lot.quantity - lot.reserved), 0) FROM erp_production_lot_stock lot
     WHERE lot.company_id = position.company_id AND lot.branch_id = position.branch_id AND lot.sku = position.sku AND lot.quantity > 0)` : '0';
   const { rows } = await pool.query(
     `SELECT sku, on_hand, reserved, ${tracked} AS lot_tracked FROM erp_stock_position position

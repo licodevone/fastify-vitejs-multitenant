@@ -6,6 +6,7 @@ import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPriva
 import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
+import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -181,6 +182,24 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const cutover = await mutate(request, actor, { module: 'rollout-parallel', action: 'authorize', id, payload },
       client => authorizeParallelCutover(client, actor, id, payload));
     return { cutover };
+  });
+  const rehearsalPath = '/api/rollout/waves/:id/rehearsals';
+  app.get(rehearsalPath, async request => listCutoverRehearsals(pool, requireActor(request), request.params.id));
+  app.post(rehearsalPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const rehearsal = await mutate(request, actor, { module: 'rollout-rehearsals', action: 'create', id, payload },
+      client => createCutoverRehearsal(client, actor, id, payload));
+    return reply.code(201).send({ rehearsal });
+  });
+  app.post(`${rehearsalPath}/:rehearsalId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, rehearsalId } = request.params;
+    const payload = bodyObject(request);
+    const rehearsal = await mutate(request, actor, { module: 'rollout-rehearsals', action: 'review', id, rehearsalId, payload },
+      client => reviewCutoverRehearsal(client, actor, id, rehearsalId, payload));
+    return { rehearsal };
   });
   app.post('/api/rollout/waves', async (request, reply) => {
     const actor = requireActor(request);

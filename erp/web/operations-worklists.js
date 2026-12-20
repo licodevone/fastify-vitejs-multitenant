@@ -381,7 +381,8 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   const submit = element("button", "Conferir saldo por lote", "secondary");
   submit.type = "submit";
   form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
-  const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote" };
+  const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
+    sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda" };
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
@@ -390,12 +391,13 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
       const { lot } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
       const tracked = lot.status === "TRACKED";
       result.replaceChildren(element("h4", `${lot.sku} · ${lot.lotCode}`),
-        makeTable(["Saldo identificado", "Físico do SKU", "Reservado do SKU", "Disponível sem lote"], [[
-          tracked ? lot.quantity : "Aguardando contagem física", lot.onHand, lot.reserved, lot.unassignedAvailable,
+        makeTable(["Saldo identificado", "Reservado no lote", "Disponível no lote", "Físico do SKU", "Reservado do SKU", "Disponível sem lote"], [[
+          tracked ? lot.quantity : "Aguardando contagem física", lot.lotReserved ?? "—", lot.lotAvailable ?? "—",
+          lot.onHand, lot.reserved, lot.unassignedAvailable,
         ]]));
       const actions = [];
       if (actor.role === "controller" && !tracked) actions.push("initialize");
-      if (tracked && BigInt(lot.quantity) > 0n) actions.push(actor.role === "controller" ? "release" : "issue");
+      if (tracked && BigInt(lot.lotAvailable ?? lot.quantity) > 0n) actions.push(actor.role === "controller" ? "release" : "issue");
       const controls = element("div", undefined, "filter");
       for (const action of actions) controls.append(button(labels[action], () => openOperationalForm(labels[action], path, [
         { name: "quantity", label: "Quantidade", options: { type: "number", min: action === "initialize" ? 0 : 1 } },

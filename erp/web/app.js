@@ -32,7 +32,7 @@ const roleLabels = {
   hr_manager: "Gestão de pessoas", hr_reader: "Consulta de RH", transport_dispatcher: "Despacho", transport_receiver: "Entrega",
   risk_owner: "Responsável de risco", risk_reviewer: "Revisão de riscos",
   budget_manager: "Gestão orçamentária", budget_approver: "Aprovação de orçamento", asset_registrar: "Cadastro patrimonial",
-  asset_manager: "Gestão patrimonial", group_controller: "Controladoria do grupo",
+  asset_manager: "Gestão patrimonial", group_controller: "Controladoria do grupo", group_reviewer: "Revisão do grupo",
   fx_maker: "Cadastro de câmbio", fx_checker: "Revisão de câmbio", regulatory_analyst: "Análise regulatória",
   regulatory_reviewer: "Revisão regulatória", regulatory_release: "Registro de ativação",
   tax_rule_maker: "Cadastro de regra fiscal", tax_rule_checker: "Revisão de regra fiscal", fiscal_reviewer: "Revisão fiscal de saída",
@@ -433,7 +433,7 @@ function renderAlternate() {
   }
   if (["orcamentos", "patrimonio", "grupo"].includes(state.view)) {
     const options = { actor: state.actor, data: state.financialView, api, element, field, button, makeTable,
-      openOperationalForm, accountingMoney, initialMonth: currentAccountingMonth() };
+      openOperationalForm, activityDate, accountingMoney, initialMonth: currentAccountingMonth() };
     if (state.view === "orcamentos") return renderBudgets(container, options);
     if (state.view === "patrimonio") {
       renderFixedAssets(container, options);
@@ -477,7 +477,7 @@ function renderAlternate() {
   container.replaceChildren(heading);
   if (stock) {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
-    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Em lotes controlados", "Disponível sem lote"], state.stock.map((position) =>
+    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Em lotes, sem reserva", "Disponível sem lote"], state.stock.map((position) =>
       [position.sku, position.onHand, position.reserved, position.lotTracked ?? 0, position.onHand - position.reserved - (position.lotTracked ?? 0)])));
     if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderProductionLotStock({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -517,7 +517,7 @@ function canReadTransport() { return ["transport_dispatcher", "transport_receive
 function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
 function canReadBudgets() { return ["budget_manager", "budget_approver", "controller", "requester"].includes(state.actor?.role); }
 function canReadFixedAssets() { return ["asset_registrar", "asset_manager"].includes(state.actor?.role); }
-function canReadGroup() { return state.actor?.role === "group_controller"; }
+function canReadGroup() { return ["group_controller", "group_reviewer"].includes(state.actor?.role); }
 function canReadBank() { return ["treasury", "controller"].includes(state.actor?.role); }
 function canReadFx() { return ["fx_maker", "fx_checker", "controller", "accounting_manager", "treasury"].includes(state.actor?.role); }
 function canReadRegulatory() { return ["regulatory_analyst", "regulatory_reviewer", "regulatory_release"].includes(state.actor?.role); }
@@ -1555,6 +1555,11 @@ function renderSale(focus = false) {
           release.id, activityDate(release.occurredAt), item.allocationId, item.sku, item.positionId, item.quantity, release.reason,
         ]))));
   }
+  const lotMovements = [["allocations", "Reserva"], ["shipments", "Expedição"], ["releases", "Liberação"], ["returns", "Devolução"]]
+    .flatMap(([key, label]) => (order[key] ?? []).flatMap(record => record.items.filter(item => item.lotCode)
+      .map(item => [label, record.id, item.sku, item.lotCode, item.quantity])));
+  if (lotMovements.length) records.append(element("h3", "Movimentos por lote"),
+    makeTable(["Movimento", "Registro", "SKU", "Lote", "Quantidade"], lotMovements));
   const reconciliationHistory = order.receipts.flatMap(receipt => receipt.reconciliationHistory ?? []);
   if (reconciliationHistory.length) records.append(element("h3", "Histórico de desconciliações"),
     makeTable(["Recebimento", "Crédito bancário", "Conciliado em", "Desconciliado em", "Responsável", "Justificativa"],
@@ -2076,11 +2081,12 @@ function saleLines(order, action) {
   } else if (action === "ship" || action === "release") {
     const consumed = [...order.shipments.flatMap((entry) => entry.items), ...released];
     for (const allocation of order.allocations) {
-      for (const { sku, positionId, quantity } of allocation.items) {
+      for (const { sku, positionId, quantity, lotCode } of allocation.items) {
         const available = quantity - consumed
           .filter((item) => item.sku === sku && item.allocationId === allocation.id && item.positionId === positionId)
           .reduce((sum, item) => sum + item.quantity, 0);
-        lines.push({ label: `${allocation.id} · ${sku} · ${positionId}`, sku, positionId, allocationId: allocation.id, available });
+        lines.push({ label: [allocation.id, sku, positionId, lotCode].filter(Boolean).join(" · "),
+          sku, positionId, allocationId: allocation.id, available });
       }
     }
   } else if (action === "invoice") {
@@ -2095,6 +2101,7 @@ function saleLines(order, action) {
   } else {
     for (const invoice of order.invoices) {
       for (const { sku, shipmentId, quantity } of invoice.items) {
+        if (order.shipments.some(shipment => shipment.id === shipmentId && shipment.items.some(item => item.sku === sku && item.lotCode))) continue;
         const returned = order.returns.filter((entry) => entry.invoiceId === invoice.id).flatMap((entry) => entry.items)
           .filter((item) => item.sku === sku && item.shipmentId === shipmentId).reduce((sum, item) => sum + item.quantity, 0);
         lines.push({ label: `${invoice.id} · ${shipmentId} · ${sku}`, sku, shipmentId,
@@ -2157,6 +2164,7 @@ function saleFields(action, order) {
   const quantity = quantityField.querySelector("input");
   item.addEventListener("change", () => { quantity.max = lines[item.selectedIndex].available; });
   const result = [reference(...references[action]), itemField, quantityField];
+  if (action === "allocate") result.push(field("lotCode", "Código do lote, se houver", { maxLength: 80, optional: true }));
   if (action === "invoice") result.push(field("dueDate", "Vencimento", { type: "date", optional: true }));
   if (action === "return" || action === "release") result.push(reason());
   return result;
@@ -2171,6 +2179,8 @@ function salePayload(action, form) {
   }
   if (values.get("saleLine")) {
     const line = JSON.parse(values.get("saleLine"));
+    const lotCode = values.get("lotCode")?.trim();
+    if (action === "allocate" && lotCode) line.lotCode = lotCode;
     if (action === "return") {
       payload.invoiceId = line.invoiceId;
       delete line.invoiceId;

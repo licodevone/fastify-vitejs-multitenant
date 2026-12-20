@@ -6,6 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
+import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -19,7 +20,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    './029-rollout-waves.sql', './063-rollout-parallel-run.sql']) {
+    './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -88,7 +89,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       reviewParallelObservation(client, actor, id, observationId, { decision: 'approve', reason: 'Conferência independente' }));
     const authorizeCutover = (actor = approver) => transaction(db, client =>
       authorizeParallelCutover(client, actor, id, { reason: 'Aceite da janela de virada' }));
+    const rehearsalPayload = {
+      reference: 'ENSAIO-1', backupReference: 'BACKUP-1', restorationReference: 'RELATORIO-1',
+      baselineCount: '9007199254740993', restoredCount: '9007199254740993', targetMinutes: 30, elapsedMinutes: 30,
+      reason: 'Comparação do total de documentos restaurados',
+    };
+    const recordRehearsal = (fields = {}, actor = planner) => transaction(db, client =>
+      createCutoverRehearsal(client, actor, id, { ...rehearsalPayload, ...fields }));
+    const reviewRehearsal = (rehearsalId, decision = 'confirm', actor = approver) => transaction(db, client =>
+      reviewCutoverRehearsal(client, actor, id, rehearsalId, { decision, reason: 'Conferência independente do relatório' }));
 
+    assert.deepEqual(await listCutoverRehearsals(db, planner, id), { rehearsals: [], truncated: false });
+    await assert.rejects(recordRehearsal(), { code: 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED' });
     await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
     const mismatch = await observe('2025-11-14', '9007199254740994');
@@ -116,5 +128,49 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(observe('2025-11-16', '9007199254740993'), { code: 'PARALLEL_RUN_AUTHORIZED' });
     await assert.rejects(db.query('UPDATE erp_rollout_parallel_observation SET reason = $2 WHERE id = $1',
       [mismatch.id, 'alteração direta']), { code: 'P0001' });
+
+    await assert.rejects(listCutoverRehearsals(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(listCutoverRehearsals(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(recordRehearsal({}, approver), { code: 'ROLLOUT_REHEARSAL_ACCESS_DENIED' });
+    await assert.rejects(recordRehearsal({ baselineCount: 9007199254740992 }), { code: 'INVALID_ROLLOUT_REHEARSAL_COUNT' });
+    await assert.rejects(recordRehearsal({ targetMinutes: 0 }), { code: 'INVALID_ROLLOUT_REHEARSAL_MINUTES' });
+    const failed = await recordRehearsal({ restoredCount: '9007199254740992' });
+    assert.equal(failed.cutoverId, cutover.id);
+    assert.equal(failed.restoredWithinTarget, false);
+    assert.equal(failed.status, 'PENDING');
+    await assert.rejects(recordRehearsal({ reference: 'ENSAIO-2' }), { code: 'ROLLOUT_REHEARSAL_REVIEW_PENDING' });
+    await assert.rejects(reviewRehearsal(failed.id, 'return', { ...approver, id: planner.id }),
+      { code: 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED' });
+    await assert.rejects(reviewRehearsal(failed.id, 'return', { ...approver, branchId: 'other' }),
+      { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(reviewRehearsal(failed.id), { code: 'ROLLOUT_REHEARSAL_TARGET_NOT_MET' });
+    assert.equal((await reviewRehearsal(failed.id, 'return')).status, 'RETURNED');
+    await assert.rejects(recordRehearsal({ reference: 'ensaio-1' }), { code: 'ROLLOUT_REHEARSAL_DUPLICATE_REFERENCE' });
+
+    await waveAction(approver, 'pause');
+    const overdue = await recordRehearsal({ reference: 'ENSAIO-2', elapsedMinutes: 31 });
+    await assert.rejects(reviewRehearsal(overdue.id), { code: 'ROLLOUT_REHEARSAL_TARGET_NOT_MET' });
+    await reviewRehearsal(overdue.id, 'return');
+    const creationRace = await Promise.allSettled(['ENSAIO-3', 'ENSAIO-4'].map(reference => recordRehearsal({ reference })));
+    const passed = creationRace.find(result => result.status === 'fulfilled').value;
+    assert.equal(creationRace.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_REHEARSAL_REVIEW_PENDING');
+    assert.equal(passed.baselineCount, '9007199254740993');
+    assert.equal(passed.restoredWithinTarget, true);
+    const decisionRace = await Promise.allSettled([reviewRehearsal(passed.id), reviewRehearsal(passed.id)]);
+    assert.equal(decisionRace.find(result => result.status === 'fulfilled').value.status, 'CONFIRMED');
+    assert.equal(decisionRace.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_REHEARSAL_ALREADY_REVIEWED');
+    const { rehearsals } = await listCutoverRehearsals(db, approver, id);
+    assert.deepEqual(rehearsals.map(item => item.status), ['CONFIRMED', 'RETURNED', 'RETURNED']);
+    assert.equal(rehearsals[0].reviewedBy, approver.id);
+    assert.equal((await getRolloutWave(db, planner, id)).status, 'PAUSED');
+    assert.equal((await getParallelRun(db, planner, id)).cutover.id, cutover.id);
+    await assert.rejects(db.query('UPDATE erp_rollout_cutover_rehearsal SET reason = $2 WHERE id = $1',
+      [passed.id, 'alteração direta']), { code: 'P0001' });
+    await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_rehearsal_review WHERE rehearsal_id = $1',
+      [passed.id]), { code: 'P0001' });
+    await waveAction(approver, 'resume');
+    await waveAction(approver, 'conclude');
+    await assert.rejects(recordRehearsal({ reference: 'ENSAIO-5' }), { code: 'ROLLOUT_REHEARSAL_WAVE_STATE' });
+    assert.equal((await listCutoverRehearsals(db, planner, id)).rehearsals.length, 3);
   });
 });

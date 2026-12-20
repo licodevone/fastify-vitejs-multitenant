@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { matchSaleBankStatementEntry, unmatchSaleBankStatementEntry } from '../bank/index.mjs';
-import { applySalesAction } from '../sales/index.mjs';
+import { applySalesAction, readSalesLotCode } from '../sales/index.mjs';
 import { findActiveCustomer } from '../master-data/index.mjs';
+import { recordSalesLotEffects, salesStockAvailability } from '../production/lot-stock.mjs';
 import { fail } from './errors.mjs';
 import { moveStock, stockPosition } from './stock.mjs';
 import { idempotentMutation } from './store.mjs';
@@ -19,12 +20,18 @@ function ensureStockItems(payload) {
 
 async function allocationInput(client, actor, payload) {
   if (!Array.isArray(payload.items) || payload.items.length > 100) return payload;
-  const availability = new Map();
+  const positions = new Map();
   for (const sku of [...new Set(payload.items.map(item => item.sku.trim()))].sort((a, b) => a.localeCompare(b))) {
-    const position = await stockPosition(client, actor, sku);
-    availability.set(sku, position.onHand - position.reserved);
+    positions.set(sku, await stockPosition(client, actor, sku));
   }
-  return { ...payload, items: payload.items.map(item => ({ ...item, availableQuantity: availability.get(item.sku.trim()) })) };
+  const items = [];
+  for (const item of payload.items) {
+    const sku = item.sku.trim();
+    const lotCode = readSalesLotCode(item.lotCode);
+    const availableQuantity = await salesStockAvailability(client, actor, sku, lotCode, positions.get(sku));
+    items.push({ ...item, sku, lotCode, availableQuantity });
+  }
+  return { ...payload, items };
 }
 
 function stockDeltas(effects) {
@@ -67,7 +74,7 @@ export function createSalesStore(pool) {
   async function mutateWithClient(client, { actor, id, action, payload }) {
     const previous = id ? await get(actor, id, client, true) : null;
     if (['allocate', 'ship', 'return', 'release'].includes(action)) ensureStockItems(payload);
-    const input = { ...(action === 'allocate' ? await allocationInput(client, actor, payload) : payload) };
+    const input = { ...(action === 'allocate' && actor.role === 'warehouse' ? await allocationInput(client, actor, payload) : payload) };
     delete input.customerPartner;
     if (action === 'create' && actor.role === 'sales' && payload.customerId !== undefined) {
       input.customerPartner = await findActiveCustomer(client, actor, payload.customerId);
@@ -91,7 +98,12 @@ export function createSalesStore(pool) {
     await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,
       previousEntries: previous?.journal, entries: order.journal });
     const newEffects = order.stockEffects.slice(previous?.stockEffects.length ?? 0);
-    await moveStock(client, actor, 'sales', order.id, stockDeltas(newEffects));
+    const deltas = stockDeltas(newEffects);
+    if (newEffects.some(effect => effect.lotCode)) {
+      for (const sku of [...deltas.keys()].sort((a, b) => a.localeCompare(b))) await stockPosition(client, actor, sku);
+      await recordSalesLotEffects(client, actor, order.id, newEffects);
+    }
+    await moveStock(client, actor, 'sales', order.id, deltas);
     if (id) {
       await client.query('UPDATE erp_sales_order SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1', [id, order]);
     } else {

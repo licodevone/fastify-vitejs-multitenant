@@ -1,6 +1,7 @@
 import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { approveBudget, createBudget, createCostCenter, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
+import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { idempotentMutation } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -20,6 +21,26 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const { period, lines } = bodyObject(request);
     const preview = await previewElimination(pool, actor, { groupId: request.params.id, period, lines });
     return { preview };
+  });
+  const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
+  app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), {
+    groupId: request.params.id, period: request.query.period,
+  }));
+  app.post(reconciliationPath, async (request, reply) => {
+    const actor = requireActor(request, { group: true });
+    const { period, lines, evidence, reason } = bodyObject(request);
+    const payload = { groupId: request.params.id, period, lines, evidence, reason };
+    const record = await mutate(request, actor, { module: 'intercompany-reconciliation', action: 'create', payload },
+      client => createIntercompanyReconciliation(client, actor, payload));
+    return reply.code(201).send({ record });
+  });
+  app.post(`${reconciliationPath}/:recordId/review`, async request => {
+    const actor = requireActor(request, { group: true });
+    const { decision, reason } = bodyObject(request);
+    const payload = { groupId: request.params.id, id: request.params.recordId, decision, reason };
+    const record = await mutate(request, actor, { module: 'intercompany-reconciliation', action: 'review', payload },
+      client => reviewIntercompanyReconciliation(client, actor, payload));
+    return { record };
   });
 
   app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
