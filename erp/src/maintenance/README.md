@@ -29,3 +29,9 @@ A desassociação segue a mesma revisão e preserva todas as solicitações e de
 O planejamento solicita estorno integral ou parcial de peça com consumo confirmado no estoque. O registro exige quantidade, justificativa e referência da conferência física. A controladoria independente revisa a devolução inclusive após o encerramento da ordem. A aprovação recompõe o saldo genérico na mesma filial e preserva o consumo original, os pareceres e o vínculo com cada movimentação de retorno. A soma das aprovações fica limitada à quantidade consumida. Uma rejeição permite uma nova solicitação.
 
 O procedimento registra somente o retorno físico. Custos e lançamentos contábeis da manutenção seguem a política do módulo financeiro.
+
+## Conferência para custeio de peças
+
+A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados e a quantidade líquida. Cada consumo e estorno é conferido com o movimento de estoque de origem. As quantidades são inteiros textuais e solicitações rejeitadas ou pendentes ficam fora do cálculo. Divergências de quantidade, vínculo, SKU ou reserva exigem conferência antes do custeio.
+
+Consumos líquidos com movimentos conferidos aparecem como pendentes de base de custo. A consulta é somente leitura e preserva as quantidades e lançamentos existentes.

@@ -12,6 +12,14 @@ const projection = `SELECT hold.id, hold.purchase_id AS "purchaseId", hold.recei
     release.released_by AS "releasedBy", release.released_at AS "releasedAt", release.release_reason AS "releaseReason"
   FROM erp_purchase_quarantine hold LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
   WHERE hold.company_id = $1 AND hold.branch_id = $2`;
+const sampleProjection = `SELECT sample.id, sample.revision, sample.sample_size::text AS "sampleSize",
+    sample.max_defective::text AS "maxDefective", sample.defective_count::text AS "defectiveCount", sample.method,
+    sample.evidence_reference AS "evidenceReference", sample.created_by AS "createdBy", sample.created_at AS "createdAt",
+    COALESCE(review.decision, 'PENDING') AS status, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy",
+    review.reviewed_at AS "reviewedAt"
+  FROM erp_purchase_quarantine_sample sample
+  LEFT JOIN erp_purchase_quarantine_sample_review review ON review.sample_id = sample.id
+  WHERE sample.hold_id = $1`;
 
 function scope(actor, allowed = roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
@@ -129,8 +137,80 @@ export async function releasePurchaseQuarantine(client, actor, purchaseId, holdI
   const hold = await findHold(client, keys, id);
   if (hold.status !== 'HELD') fail(409, 'A retenção já foi liberada.', 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
   if (hold.createdBy === actor.id) fail(403, 'A liberação exige revisão independente.', 'PURCHASE_QUARANTINE_SEGREGATION');
+  const sample = await latestSample(client, hold.id);
+  if (sample && sample.status !== 'APPROVED') {
+    fail(409, 'Conclua a revisão da amostragem antes de liberar a retenção.', 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED');
+  }
   await stockPosition(client, actor, hold.sku);
   await client.query(`INSERT INTO erp_purchase_quarantine_release (hold_id, created_by, released_by, release_reason)
     VALUES ($1,$2,$3,$4)`, [id, hold.createdBy, actor.id, explanation]);
   return findHold(client, keys, id);
+}
+
+async function latestSample(db, holdId) {
+  const { rows: [sample] } = await db.query(`${sampleProjection} ORDER BY sample.revision DESC LIMIT 1`, [holdId]);
+  return sample;
+}
+
+export async function listPurchaseQuarantineSamples(db, actor, purchaseId, holdId) {
+  const keys = [...scope(actor), identifier(purchaseId)];
+  const hold = await findHold(db, keys, identifier(holdId));
+  const { rows } = await db.query(`${sampleProjection} ORDER BY sample.revision DESC LIMIT $2`, [hold.id, pageSize + 1]);
+  return { samples: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+async function lockHeldQuarantine(client, keys, holdId) {
+  const id = identifier(holdId);
+  await findPurchase(client, keys, true);
+  const hold = await findHold(client, keys, id);
+  if (hold.status !== 'HELD') fail(409, 'A retenção já foi liberada.', 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
+  return hold;
+}
+
+export async function createPurchaseQuarantineSample(client, actor, purchaseId, holdId, input = {}) {
+  const keys = [...scope(actor, ['quality_inspector']), identifier(purchaseId)];
+  const { sampleSize, maxDefective, defectiveCount } = input;
+  if (![sampleSize, maxDefective, defectiveCount].every(value => Number.isSafeInteger(value) && value >= 0)
+      || sampleSize < 1 || maxDefective > sampleSize || defectiveCount > sampleSize) {
+    fail(400, 'Informe o tamanho da amostra, o limite e a quantidade de unidades com defeito.', 'PURCHASE_QUARANTINE_SAMPLE_INVALID_COUNTS');
+  }
+  const method = requiredText(input.method, 'o método de amostragem', 400);
+  const evidence = requiredText(input.evidenceReference, 'a referência da evidência', 160);
+  const hold = await lockHeldQuarantine(client, keys, holdId);
+  if (sampleSize > hold.quantity) fail(409, 'A amostra excede o total retido.', 'PURCHASE_QUARANTINE_SAMPLE_EXCEEDS_HOLD');
+  const previous = await latestSample(client, hold.id);
+  if (previous && previous.status !== 'REJECTED') {
+    fail(409, 'A retenção já tem uma amostra pendente ou aprovada.', 'PURCHASE_QUARANTINE_SAMPLE_CONFLICT');
+  }
+  if (previous && (sampleSize < Number(previous.sampleSize) || maxDefective > Number(previous.maxDefective)
+      || evidence === previous.evidenceReference)) {
+    fail(409, 'Uma nova amostra exige outra evidência e critérios pelo menos tão rigorosos quanto os anteriores.',
+      'PURCHASE_QUARANTINE_SAMPLE_REWORK_REQUIRED');
+  }
+  await client.query(`INSERT INTO erp_purchase_quarantine_sample
+    (id, hold_id, revision, sample_size, max_defective, defective_count, method, evidence_reference, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+  [randomUUID(), hold.id, (previous?.revision ?? 0) + 1, sampleSize, maxDefective, defectiveCount, method, evidence, actor.id]);
+  return latestSample(client, hold.id);
+}
+
+export async function reviewPurchaseQuarantineSample(client, actor, purchaseId, holdId, sampleId, { decision, reason } = {}) {
+  const keys = [...scope(actor, ['quality_manager']), identifier(purchaseId)];
+  const id = identifier(sampleId);
+  const explanation = requiredText(reason, 'o parecer de revisão', 400);
+  if (!['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe uma decisão válida.', 'PURCHASE_QUARANTINE_SAMPLE_INVALID_DECISION');
+  }
+  const hold = await lockHeldQuarantine(client, keys, holdId);
+  const { rows: [sample] } = await client.query(`${sampleProjection} AND sample.id = $2`, [hold.id, id]);
+  if (!sample) fail(404, 'Amostra não encontrada nesta retenção.', 'PURCHASE_QUARANTINE_SAMPLE_NOT_FOUND');
+  if (sample.createdBy === actor.id) fail(403, 'A amostra exige revisão independente.', 'PURCHASE_QUARANTINE_SAMPLE_SEGREGATION');
+  if (sample.status !== 'PENDING') fail(409, 'A amostra já recebeu uma decisão.', 'PURCHASE_QUARANTINE_SAMPLE_ALREADY_REVIEWED');
+  if (decision === 'approve' && BigInt(sample.defectiveCount) > BigInt(sample.maxDefective)) {
+    fail(409, 'A amostra excede o limite de unidades com defeito.', 'PURCHASE_QUARANTINE_SAMPLE_OUTSIDE_LIMIT');
+  }
+  const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+  await client.query(`INSERT INTO erp_purchase_quarantine_sample_review (sample_id, created_by, decision, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4,$5)`, [id, sample.createdBy, status, explanation, actor.id]);
+  return latestSample(client, hold.id);
 }

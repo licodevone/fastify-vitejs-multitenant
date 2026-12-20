@@ -1,0 +1,54 @@
+import { fail } from '../platform/errors.mjs';
+
+const roles = new Set(['maintenance_planner', 'maintenance_technician', 'controller']);
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export async function getMaintenancePartCostEvidence(db, actor, orderId) {
+  if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
+    fail(403, 'Perfil sem permissão para consultar a conferência de peças de manutenção.', 'MAINTENANCE_PART_COST_ACCESS_DENIED');
+  }
+  if (typeof orderId !== 'string' || !uuid.test(orderId)) {
+    fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  }
+  const { rows: [report] } = await db.query(`WITH consumed AS (
+      SELECT id, sku, quantity FROM erp_maintenance_part
+      WHERE company_id = $1 AND branch_id = $2 AND order_id = $3 AND status = 'CONSUMED'
+    ), reversals AS (
+      SELECT request.id, request.part_id, part.sku, request.quantity
+      FROM erp_maintenance_part_reversal request JOIN consumed part ON part.id = request.part_id
+      JOIN erp_maintenance_part_reversal_review review ON review.reversal_id = request.id AND review.status = 'APPROVED'
+    ), expected AS (
+      SELECT id, sku, 'maintenance_part_consume' AS source_type, -quantity AS on_hand, -quantity AS reserved FROM consumed
+      UNION ALL
+      SELECT id, sku, 'maintenance_part_reversal', quantity, 0 FROM reversals
+    ), checked AS (
+      SELECT expected.sku, expected.source_type, expected.id,
+        count(movement.id) = 1 AND bool_and((movement.sku, movement.on_hand_delta, movement.reserved_delta) =
+          (expected.sku, expected.on_hand, expected.reserved)) AS matches
+      FROM expected LEFT JOIN erp_stock_movement movement ON movement.company_id = $1 AND movement.branch_id = $2
+        AND movement.source_type = expected.source_type AND movement.source_id = expected.id
+      GROUP BY expected.sku, expected.source_type, expected.id
+    ), reversed AS (
+      SELECT part_id, sum(quantity) AS quantity FROM reversals GROUP BY part_id
+    ), quantities AS (
+      SELECT consumed.sku, sum(consumed.quantity) AS gross, coalesce(sum(reversed.quantity), 0) AS returned,
+        bool_or(coalesce(reversed.quantity, 0) > consumed.quantity) AS over_reversed
+      FROM consumed LEFT JOIN reversed ON reversed.part_id = consumed.id GROUP BY consumed.sku
+    ), verification AS (
+      SELECT sku, count(*) FILTER (WHERE NOT matches AND source_type = 'maintenance_part_consume')::text AS "consumptionMismatches",
+        count(*) FILTER (WHERE NOT matches AND source_type = 'maintenance_part_reversal')::text AS "reversalMismatches",
+        bool_and(matches) AS matches
+      FROM checked GROUP BY sku
+    ), report_rows AS (
+      SELECT sku, gross::text AS "consumedQuantity", returned::text AS "reversedQuantity", (gross - returned)::text AS "netQuantity",
+        "consumptionMismatches", "reversalMismatches",
+        CASE WHEN over_reversed OR NOT matches THEN 'DIVERGENT'
+             WHEN gross = returned THEN 'NO_NET_CONSUMPTION' ELSE 'NO_COST_BASIS' END AS status
+      FROM quantities JOIN verification USING (sku)
+    )
+    SELECT work.id AS "orderId", coalesce((SELECT jsonb_agg(to_jsonb(report_rows) ORDER BY sku) FROM report_rows), '[]') AS rows
+    FROM erp_maintenance_order work WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3`,
+  [actor.companyId, actor.branchId, orderId]);
+  if (!report) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  return report;
+}

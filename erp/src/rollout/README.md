@@ -54,3 +54,9 @@ Em ondas com corte autorizado, o planejamento propõe interromper a operação v
 Cada onda admite uma proposta pendente por vez. Um aprovador independente confirma ou devolve a proposta. A confirmação usa a mesma trava de banco que protege as alterações de suporte para conferir novamente as ocorrências antes de registrar a decisão. O histórico preserva a proposta, as evidências, os responsáveis e o parecer. A última confirmação representa a decisão interna registrada para acompanhamento da operação.
 
 `createRolloutException` e `reviewRolloutException` exigem cliente PostgreSQL transacional. `listRolloutExceptions` retorna até 100 registros por onda e a última confirmação, inclusive quando estiver fora da página. A migração `092-rollout-exceptions.sql` depende da migração de suporte `072-rollout-support.sql`.
+
+## Dossiê interno de evidências
+
+`getCutoverEvidenceBundle` reúne a onda e seu checklist, as comparações da operação paralela, a autorização de corte, os ensaios, as versões da janela e da comunicação, as ocorrências e as propostas de interrupção e retomada. A consulta e a exportação JSON usam o mesmo contrato, com `schemaVersion` e escopo da filial. O chamador executa a leitura em uma transação com instantâneo consistente.
+
+As lacunas incluem referências ausentes no checklist, autorização ainda ausente, falta de confirmação de ensaio ou janela, ocorrências graves pendentes e decisão vigente de interrupção. O dossiê preserva as flags de truncamento das listagens. O total de ocorrências pendentes e a existência de um ensaio confirmado cobrem toda a onda, mesmo quando o histórico exibido é parcial. A autorização registrada permanece disponível na seção de operação paralela, e a janela vigente é identificada mesmo quando seu registro fica fora da página. A conferência se aplica às evidências registradas no ERP e preserva as decisões dos fluxos originais.

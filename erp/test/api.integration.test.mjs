@@ -43,7 +43,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'custody-issue-reversals.js',
-    'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js']) {
+    'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
+    'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -114,6 +115,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(heldStock.lotTracked, 1);
   const quarantinedReceiptReversal = await command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Verificar bloqueio da retenção' });
   assert.equal(quarantinedReceiptReversal.statusCode, 409, quarantinedReceiptReversal.payload);
+  const heldReceiptPath = `${purchaseQuarantinePath}/${id}/${heldReceipt.json().hold.id}`;
+  const purchaseSamplesPath = `${heldReceiptPath}/samples`;
+  const recordedSample = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 0,
+    method: 'Inspeção visual da unidade separada', evidenceReference: 'AMOSTRA-R80-01' });
+  assert.equal(recordedSample.statusCode, 201, recordedSample.payload);
+  assert.equal(recordedSample.json().sample.status, 'PENDING');
+  const prematurelyReleased = await post(receivingQualityManager, `${heldReceiptPath}/release`, { reason: 'Teste de liberação antes da revisão' });
+  assert.equal(prematurelyReleased.statusCode, 409, prematurelyReleased.payload);
+  assert.equal(prematurelyReleased.json().code, 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED');
+  const reviewedSample = await post(receivingQualityManager, `${purchaseSamplesPath}/${recordedSample.json().sample.id}/review`, {
+    decision: 'approve', reason: 'Amostra e evidência conferidas de forma independente',
+  });
+  assert.equal(reviewedSample.statusCode, 200, reviewedSample.payload);
+  assert.equal((await get(purchaseSamplesPath, receivingInspector)).samples[0].status, 'APPROVED');
+  assert.equal((await get('/api/stock', warehouse)).positions.find(row => row.sku === 'CAIXA').lotTracked, 1);
   const unlockedReceipt = await post(receivingQualityManager, `${purchaseQuarantinePath}/${id}/${heldReceipt.json().hold.id}/release`, {
     reason: 'Aprovação independente da conferência física',
   });
@@ -603,6 +619,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
   assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
   assert.equal(consumedPart.json().part.status, 'CONSUMED');
+  const maintenanceCostPath = `${workOrder}/part-cost-evidence`;
+  await get(maintenanceCostPath, requester, 403);
+  const chargedPiece = (await get(maintenanceCostPath, maintenancePlanner)).rows.find(row => row.sku === 'CAIXA');
+  assert.equal(chargedPiece.netQuantity, '1');
+  assert.equal(chargedPiece.status, 'NO_COST_BASIS');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.equal(finished.statusCode, 200, finished.payload);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
@@ -1278,6 +1299,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const wave = await post(rolloutPlanner, rolloutUrl, { name: 'Onda piloto de São Paulo', plannedStartDate: '2027-01-10' });
   assert.equal(wave.statusCode, 201, wave.payload);
   const wavePath = `${rolloutUrl}/${wave.json().wave.id}`;
+  const cutoverBundlePath = `${wavePath}/evidence-bundle`;
+  await get(cutoverBundlePath, requester, 403);
+  const initialBundle = (await get(cutoverBundlePath, rolloutApprover)).bundle;
+  assert.equal(initialBundle.schemaVersion, 1);
+  assert.ok(initialBundle.gaps.includes('CHECKLIST_INCOMPLETE'));
+  assert.ok(initialBundle.gaps.includes('CUTOVER_AUTHORIZATION_MISSING'));
   const earlyWave = await post(rolloutApprover, `${wavePath}/actions/approve`, { reason: 'Verificar checklist incompleto' });
   assert.equal(earlyWave.statusCode, 409, earlyWave.payload);
   for (const criterion of ['TRAINING', 'MIGRATION', 'RECONCILIATION', 'ROLLBACK']) {
@@ -1372,6 +1399,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedContinuation.statusCode, 200, confirmedContinuation.payload);
   assert.equal((await get(exceptionPath, rolloutPlanner)).effectiveDecision.decision, 'CONTINUE');
+  const cutoverDownload = await app.inject({ url: `${cutoverBundlePath}?download=1`, headers: { cookie: rolloutPlanner } });
+  assert.equal(cutoverDownload.statusCode, 200, cutoverDownload.payload);
+  assert.match(cutoverDownload.headers['content-disposition'], /^attachment; filename="dossie-corte-/);
+  const completeBundle = cutoverDownload.json().bundle;
+  assert.equal(completeBundle.wave.id, wave.json().wave.id);
+  assert.ok(completeBundle.parallelRun.cutover);
+  assert.deepEqual(completeBundle.gaps, []);
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -2053,6 +2087,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedPartReversal.statusCode, 200, approvedPartReversal.payload);
   assert.equal((await get(reversalPath, maintenancePlanner)).reversals[0].status, 'APPROVED');
+  const restoredPiece = (await get(maintenanceCostPath, controller)).rows.find(row => row.sku === 'CAIXA');
+  assert.deepEqual([restoredPiece.consumedQuantity, restoredPiece.reversedQuantity, restoredPiece.netQuantity, restoredPiece.status],
+    ['1', '1', '0', 'NO_NET_CONSUMPTION']);
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);

@@ -9,6 +9,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listA
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
+import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -177,6 +178,10 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(reserve(planner, active.id, { ...item, quantity: 1 }), { code: 'MAINTENANCE_PART_ORDER_CLOSED' });
     await assert.rejects(db.query("UPDATE erp_maintenance_part SET reserve_reason = 'Alteração' WHERE id = $1", [part.id]), /cannot be rewritten/);
     const controller = { ...planner, id: 'control', role: 'controller' };
+    const costEvidence = async () => (await getMaintenancePartCostEvidence(db, controller, active.id)).rows[0];
+    await assert.rejects(getMaintenancePartCostEvidence(db, { ...controller, branchId: 'mg' }, active.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(getMaintenancePartCostEvidence(db, { ...controller, role: 'requester' }, active.id), { code: 'MAINTENANCE_PART_COST_ACCESS_DENIED' });
+    assert.deepEqual((await getMaintenancePartCostEvidence(db, tech, waiting.id)).rows, []);
     const request = (quantity, source = part.id) => transaction(db, client => createMaintenancePartReversal(client, planner, active.id, source, {
       quantity, evidenceReference: 'Conferência de retorno no estoque', reason: 'Retorno de peça não utilizada',
     }));
@@ -188,6 +193,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const attempts = await Promise.allSettled([request(2), request(2)]);
     const reversal = attempts.find(result => result.status === 'fulfilled').value;
     assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_PENDING');
+    assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '0', netQuantity: '3',
+      consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
     assert.equal((await listMaintenancePartReversals(db, { ...controller, branchId: 'mg' })).reversals.length, 0);
     assert.equal((await listMaintenancePartReversals(db, controller)).reversals[0].id, reversal.id);
@@ -195,6 +202,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const approvals = await Promise.allSettled([review(controller, reversal.id, 'approve'), review(controller, reversal.id, 'approve')]);
     assert.equal(approvals.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
     assert.equal(approvals.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_ALREADY_REVIEWED');
+    assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '2', netQuantity: '1',
+      consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
     await assert.rejects(request(2), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
     const rejected = await request(1);
@@ -206,6 +215,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 5, reserved: 0 }]);
     await assert.rejects(db.query("UPDATE erp_maintenance_part_reversal_review SET reason = 'Alteração' WHERE reversal_id = $1", [last.id]), /cannot be rewritten/);
     assert.equal((await listMaintenanceParts(db, planner, active.id)).parts.find(row => row.id === part.id).status, 'CONSUMED');
+    assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '3', netQuantity: '0',
+      consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_NET_CONSUMPTION' });
+    const probe = await db.connect();
+    try {
+      await probe.query('BEGIN');
+      await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+        VALUES ('a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0)`, [item.sku, last.id]);
+      const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);
+      assert.equal(divergent.status, 'DIVERGENT');
+      assert.equal(divergent.reversalMismatches, '1');
+    } finally {
+      await probe.query('ROLLBACK');
+      probe.release();
+    }
     const { rows: [{ count }] } = await db.query('SELECT count(*) FROM erp_ledger_entry');
     assert.equal(count, '0');
   });

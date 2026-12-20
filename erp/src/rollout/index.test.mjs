@@ -10,6 +10,7 @@ import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal }
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
+import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -40,6 +41,14 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   await assert.rejects(create(approver), { code: 'ROLLOUT_ACCESS_DENIED' });
   await assert.rejects(create(planner, { ...input, plannedStartDate: '2027-02-30' }), { code: 'INVALID_ROLLOUT_DATE' });
   const draft = await create(planner);
+  const bundleFor = (waveId, actor = planner) => transaction(db, client =>
+    getCutoverEvidenceBundle(client, actor, waveId), { consistentSnapshot: true });
+  const draftBundle = await bundleFor(draft.id);
+  assert.deepEqual(draftBundle.missingCriteria, ROLLOUT_CRITERIA);
+  assert.deepEqual(draftBundle.gaps, ['CHECKLIST_INCOMPLETE', 'CUTOVER_AUTHORIZATION_MISSING', 'CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING']);
+  assert.equal(draftBundle.parallelRun.cutover, null);
+  await assert.rejects(bundleFor(draft.id, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+  await assert.rejects(bundleFor(draft.id, { ...planner, role: 'requester' }), { code: 'ROLLOUT_ACCESS_DENIED' });
   assert.deepEqual(draft.checklist.map(({ criterion }) => criterion), ROLLOUT_CRITERIA);
   assert.ok(draft.checklist.every(item => item.evidenceReference === null));
   assert.equal(draft.plannedStartDate, '2027-02-05');
@@ -280,6 +289,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const reviews = await Promise.allSettled([review(pending), review(pending)]);
       assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'CONFIRMED');
       assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_EXCEPTION_ALREADY_REVIEWED');
+      const interruptedBundle = await bundleFor(id, approver);
+      assert.deepEqual(interruptedBundle.gaps, ['SEVERE_ISSUES_OPEN', 'INTERRUPTION_IN_EFFECT']);
+      assert.equal(interruptedBundle.summary.openSevereIssues, '1');
+      assert.equal(interruptedBundle.summary.confirmedRehearsal, true);
+      assert.equal(interruptedBundle.exceptions.effectiveDecision.id, pending.id);
       await assert.rejects(propose('CONTINUE'), { code: 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES' });
       await close(severe);
       const firstContinuation = await propose('CONTINUE');
@@ -293,9 +307,29 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const records = await listRolloutExceptions(db, approver, id);
       assert.equal(records.effectiveDecision?.decision, 'CONTINUE');
       assert.deepEqual(records.exceptions.map(record => [record.revision, record.status]), [[3, 'CONFIRMED'], [2, 'RETURNED'], [1, 'CONFIRMED']]);
+      const continuedBundle = await bundleFor(id);
+      assert.deepEqual(continuedBundle.gaps, []);
+      assert.equal(continuedBundle.summary.openIssues, '1');
+      assert.equal(continuedBundle.parallelRun.cutover.id, cutover.id);
+      assert.equal(continuedBundle.rehearsals.rehearsals[0].baselineCount, '9007199254740993');
+      assert.equal(continuedBundle.cutoverWindows.windows.find(row => row.id === continuedBundle.cutoverWindows.effectiveWindowId).communicationReference, 'AVISO-3');
+      assert.equal(continuedBundle.exceptions.effectiveDecision.id, continuation.id);
       assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
       await assert.rejects(db.query('DELETE FROM erp_rollout_exception WHERE id = $1', [pending.id]), { code: 'P0001' });
       await assert.rejects(db.query('DELETE FROM erp_rollout_exception_review WHERE exception_id = $1', [pending.id]), { code: 'P0001' });
+    });
+    await parallelTest.test('dossiê sinaliza paginação sem ocultar ocorrência grave antiga', async () => {
+      const older = await recordIssue({ reference: 'CRITICA-ANTIGA', severity: 'CRITICAL' });
+      await db.query(`INSERT INTO erp_rollout_support_issue
+          (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+        SELECT gen_random_uuid(), $1, 'OPERATIONAL', 'LOW', 'TESTE-' || ordinal, 'Ocorrência de paginação', $2,
+          $3::timestamptz + make_interval(secs => ordinal)
+        FROM generate_series(1, 101) ordinal`, [cutover.id, planner.id, older.createdAt]);
+      const bundle = await bundleFor(id);
+      assert.equal(bundle.support.truncated, true);
+      assert.ok(!bundle.support.issues.some(issue => issue.id === older.id));
+      assert.equal(bundle.summary.openSevereIssues, '1');
+      assert.deepEqual(bundle.gaps, ['SEVERE_ISSUES_OPEN']);
     });
   });
 });

@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
-import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine } from './purchase-quarantine.mjs';
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+  listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -60,10 +61,34 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(reverse(), { code: 'PURCHASE_RECEIPT_QUARANTINED' });
   const release = actor => transaction(pool, db => releasePurchaseQuarantine(db, actor, id, hold.id, { reason: 'Inspeção concluída' }));
   await assert.rejects(release({ ...manager, id: inspector.id }), { code: 'PURCHASE_QUARANTINE_SEGREGATION' });
+  const evidence = { sampleSize: 4, maxDefective: 1, defectiveCount: 2, method: 'Conferência visual em pontos alternados', evidenceReference: 'AMOSTRA-01' };
+  const sample = (payload = evidence) => transaction(pool, db => createPurchaseQuarantineSample(db, inspector, id, hold.id, payload));
+  const review = (idSample, decision, actor = manager) => transaction(pool, db => reviewPurchaseQuarantineSample(
+    db, actor, id, hold.id, idSample, { decision, reason: 'Conferência independente da evidência' }));
+  await assert.rejects(sample({ ...evidence, sampleSize: 8 }), { code: 'PURCHASE_QUARANTINE_SAMPLE_EXCEEDS_HOLD' });
+  await assert.rejects(listPurchaseQuarantineSamples(pool, outsider, id, hold.id), { code: 'PURCHASE_QUARANTINE_NOT_FOUND' });
+  const concurrentSamples = await Promise.allSettled([sample(), sample()]);
+  const firstSample = concurrentSamples.find(result => result.status === 'fulfilled').value;
+  assert.equal(concurrentSamples.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_SAMPLE_CONFLICT');
+  await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
+  await assert.rejects(review(firstSample.id, 'reject', { ...manager, id: inspector.id }), { code: 'PURCHASE_QUARANTINE_SAMPLE_SEGREGATION' });
+  await assert.rejects(review(firstSample.id, 'approve'), { code: 'PURCHASE_QUARANTINE_SAMPLE_OUTSIDE_LIMIT' });
+  await review(firstSample.id, 'reject');
+  await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
+  await assert.rejects(sample({ ...evidence, defectiveCount: 0 }), { code: 'PURCHASE_QUARANTINE_SAMPLE_REWORK_REQUIRED' });
+  const newSample = await sample({ ...evidence, defectiveCount: 0, evidenceReference: 'AMOSTRA-02' });
+  const concurrentReviews = await Promise.allSettled([review(newSample.id, 'approve'), review(newSample.id, 'approve')]);
+  assert.equal(concurrentReviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+  assert.equal(concurrentReviews.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_SAMPLE_ALREADY_REVIEWED');
+  assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].status, 'HELD');
+  const { samples } = await listPurchaseQuarantineSamples(pool, manager, id, hold.id);
+  assert.deepEqual(samples.map(row => [row.revision, row.defectiveCount, row.status]), [[2, '0', 'APPROVED'], [1, '2', 'REJECTED']]);
+  await assert.rejects(pool.query('DELETE FROM erp_purchase_quarantine_sample_review WHERE sample_id = $1', [firstSample.id]));
   const released = await Promise.allSettled([release(manager), release(manager)]);
   assert.equal(released.find(result => result.status === 'fulfilled').value.status, 'RELEASED');
   assert.equal(released.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].releasedBy, manager.id);
+  await assert.rejects(sample({ ...evidence, evidenceReference: 'AMOSTRA-03' }), { code: 'PURCHASE_QUARANTINE_ALREADY_RELEASED' });
   await assert.rejects(pool.query('DELETE FROM erp_purchase_quarantine_release WHERE hold_id = $1', [hold.id]));
   assert.equal((await reverse()).receipts[0].status, 'REVERSED');
   assert.deepEqual((await listPurchaseQuarantineSuppliers(pool, manager)).suppliers, [{

@@ -72,6 +72,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/plans/deadlines` agrega ocorrências preventivas vencidas e próximas do prazo com ordens abertas, usando o fuso cadastrado de cada plano.
 - `/api/planning/demand-forecast/backtest` compara previsões históricas com expedições observadas por SKU e filial. Cada estimativa usa competências anteriores ao mês avaliado.
 - `/api/maintenance/orders/:id/parts` lista ou reserva peças. O técnico pode consumir uma reserva durante a execução. A conclusão ou o cancelamento libera as reservas remanescentes na mesma transação da ordem.
+- `/api/maintenance/orders/:id/part-cost-evidence` confere consumos e estornos aprovados com os movimentos físicos. A consulta mostra o consumo líquido por SKU e identifica itens sem base de custo.
 - `/api/maintenance/asset-links` registra solicitações de vínculo ou desvínculo entre ativos de manutenção e bens patrimoniais da filial. A gerência patrimonial decide em etapa separada. O vínculo preserva a referência mesmo após a baixa do bem, e a depreciação segue no módulo patrimonial.
 - `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
 - `/api/projects/milestone-deadlines` apresenta os prazos pela data local da filial, a situação do aceite formal e a evidência das medições.
@@ -130,6 +131,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/rollout/waves/:id/cutover-windows` registra janela, público e referência de comunicação de um corte autorizado. A última revisão confirmada fica vigente. A comunicação é realizada pelas equipes responsáveis.
 - `/api/rollout/waves/:id/support` acompanha rejeições de documentos, conciliação, desempenho e outras ocorrências pós-corte. A resolução exige evidência e o encerramento exige revisão independente.
 - `/api/rollout/waves/:id/exceptions` registra decisões internas de interrupção e retomada com evidência e revisão independente. A retomada exige o encerramento de todas as ocorrências graves da onda.
+- `/api/rollout/waves/:id/evidence-bundle` reúne checklist, operação paralela, ensaios, comunicação, suporte e decisões da onda em um dossiê de conferência. Com `download=1`, a consulta exporta o JSON.
 - `/api/crm/service-tickets/sla-queue` reúne chamados vencidos, próximos do vencimento, dentro do prazo, sem meta e resolvidos com atraso. O prazo vem da meta fixada na abertura de cada chamado.
 - `/api/crm/service-tickets/:id/escalations` registra um escalonamento interno por ciclo de chamado vencido, com evidência, prazo original e ciência independente da gerência.
 - `/api/crm/service-tickets/escalation-queue` reúne escalonamentos por situação da ciência e identificação do responsável. A fila mantém as pendências de chamados encerrados.
@@ -144,6 +146,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
 - `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.
 - `/api/quality/purchase-quarantine` retém quantidades fisicamente separadas de recebimentos ativos de compras. A retenção protege o saldo genérico e a liberação exige outro responsável.
+- `/api/quality/purchase-quarantine/:purchaseId/:holdId/samples` registra amostras documentadas com revisão independente. Se houver amostragem, a liberação exige aprovação da revisão vigente dentro do limite de defeitos.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.

@@ -1,3 +1,5 @@
+import { renderCutoverEvidenceBundle } from './rollout-evidence-bundle.js';
+
 export function renderEcdPreflight(container, { api, element, field, makeTable, accountingMoney, initialMonth }) {
   const endpoint = '/api/sped/ecd/preflight';
   const title = element('h2', 'Pré-conferência contábil');
@@ -132,7 +134,8 @@ export function renderRollout(container, { data, actor, api, element, button, ma
     section.append(element('h3', wave.name), element('p', `${statuses[wave.status] ?? wave.status}${wave.plannedStartDate ? ` · ${wave.plannedStartDate}` : ''}`),
       controls, makeTable(['Critério', 'Evidência'], Object.entries(criteria).map(([criterion, name]) => [
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
-      ])), history, renderParallelRun(wave, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+      ])), history, renderParallelRun(wave, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }),
+      renderCutoverEvidenceBundle(path, { api, element, button, makeTable }));
     container.append(section);
   }
 }

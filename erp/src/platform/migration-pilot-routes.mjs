@@ -9,7 +9,8 @@ import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscal
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
-import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine } from '../inventory/purchase-quarantine.mjs';
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+  listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
@@ -27,6 +28,7 @@ import { getRouteExecution, recordRouteExecution } from '../production/route-exe
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
+import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
@@ -67,6 +69,27 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const hold = await mutate(request, actor, { module: 'purchase-quarantine', action: 'release', purchaseId, holdId, payload },
       client => releasePurchaseQuarantine(client, actor, purchaseId, holdId, payload));
     return { hold };
+  });
+  const samplesPath = `${quarantinePath}/:purchaseId/:holdId/samples`;
+  app.get(samplesPath, async request => {
+    const { purchaseId, holdId } = request.params;
+    return listPurchaseQuarantineSamples(pool, requireActor(request), purchaseId, holdId);
+  });
+  app.post(samplesPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { purchaseId, holdId } = request.params;
+    const payload = bodyObject(request);
+    const sample = await mutate(request, actor, { module: 'purchase-quarantine-sampling', action: 'create', purchaseId, holdId, payload },
+      client => createPurchaseQuarantineSample(client, actor, purchaseId, holdId, payload));
+    return reply.code(201).send({ sample });
+  });
+  app.post(`${samplesPath}/:sampleId/review`, async request => {
+    const actor = requireActor(request);
+    const { purchaseId, holdId, sampleId } = request.params;
+    const payload = bodyObject(request);
+    const sample = await mutate(request, actor, { module: 'purchase-quarantine-sampling', action: 'review', purchaseId, holdId, sampleId, payload },
+      client => reviewPurchaseQuarantineSample(client, actor, purchaseId, holdId, sampleId, payload));
+    return { sample };
   });
   const dispatchPackingPath = '/api/sales/:saleId/dispatch-packing';
   app.get(dispatchPackingPath, async request => {
@@ -669,6 +692,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
+  app.get('/api/maintenance/orders/:id/part-cost-evidence', async request => getMaintenancePartCostEvidence(pool, requireActor(request), request.params.id));
   const partReversalPath = '/api/maintenance/orders/:id/part-reversals';
   app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(pool, requireActor(request)));
   app.get(partReversalPath, async request => listMaintenancePartReversals(pool, requireActor(request), request.params.id));

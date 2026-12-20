@@ -10,6 +10,7 @@ import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal }
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
+import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -180,6 +181,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
 
   app.get('/api/rollout/waves', async request => ({ waves: await listRolloutWaves(pool, requireActor(request)) }));
   app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
+  app.get('/api/rollout/waves/:id/evidence-bundle', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const bundle = await transaction(pool, client => getCutoverEvidenceBundle(client, actor, id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-corte-${id}.json"`);
+    return { bundle };
+  });
   app.get('/api/rollout/waves/:id/parallel-run', async request => getParallelRun(pool, requireActor(request), request.params.id));
   app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {
     const actor = requireActor(request);
