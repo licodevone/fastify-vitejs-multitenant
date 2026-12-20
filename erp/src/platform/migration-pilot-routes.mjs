@@ -3,9 +3,11 @@ import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
+import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
@@ -83,6 +85,43 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { id, action } = request.params;
     const payload = bodyObject(request);
     return mutate(request, actor, { module: 'maintenance-plan', action, id, payload }, client => applyMaintenancePlanAction(client, actor, id, action, payload));
+  });
+
+  app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
+  app.post('/api/maintenance/orders/:id/parts', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const part = await mutate(request, actor, { module: 'maintenance-part', action: 'reserve', id, payload },
+      client => reserveMaintenancePart(client, actor, id, payload));
+    return reply.code(201).send({ part });
+  });
+  app.post('/api/maintenance/orders/:id/parts/:partId/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, partId, action } = request.params;
+    const payload = bodyObject(request);
+    const part = await mutate(request, actor, { module: 'maintenance-part', id, partId, action, payload },
+      client => actOnMaintenancePart(client, actor, id, partId, action, payload));
+    return { part };
+  });
+
+  app.get('/api/quality/specifications', async request => listQualitySpecifications(
+    pool, requireActor(request), { sku: request.query.sku },
+  ));
+  app.post('/api/quality/specifications', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const specification = await mutate(request, actor, { module: 'quality-specification', action: 'create', payload },
+      client => createQualitySpecification(client, actor, payload));
+    return reply.code(201).send({ specification });
+  });
+  app.post('/api/quality/specifications/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const specification = await mutate(request, actor, { module: 'quality-specification', id, action, payload },
+      client => actOnQualitySpecification(client, actor, id, action, payload));
+    return { specification };
   });
 
   app.get('/api/accounting/opening-balances', async request => ({

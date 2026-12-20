@@ -4,8 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
+import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from './plans.mjs';
+import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -32,7 +34,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-      './013-maintenance.sql', './037-maintenance-plans.sql', './038-maintenance-plan-timezone.sql']) {
+      '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
+      './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -126,5 +129,51 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const portugueseOrder = await actPlan(portugal, portuguese.id, 'generate', portuguese.version);
     assert.equal(portugueseOrder.workOrder.dueAt.toISOString(), '2020-06-30T23:00:00.000Z');
     assert.notEqual(portugueseOrder.workOrder.id, generated.workOrder.id);
+  });
+
+  await t.test('reserva e consome estoque da filial e libera sobras ao encerrar a ordem', async () => {
+    const item = { sku: 'ROLAMENTO-01', quantity: 3, reason: 'Separar rolamentos para a manutenção' };
+    await db.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('a', $1, 'Rolamento', 'UN')", [item.sku]);
+    await db.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('a', 'sp', $1, 5)", [item.sku]);
+    const workOrders = [await create(), await create()];
+    const reserve = (person, workOrder, input = item) => transaction(db, client => reserveMaintenancePart(client, person, workOrder, input));
+    const decide = (person, workOrder, part, action) => transaction(db, client =>
+      actOnMaintenancePart(client, person, workOrder, part, action, { reason: 'Decisão de teste de manutenção' }));
+    const balances = () => listStock(db, planner);
+    await assert.rejects(reserve(tech, workOrders[0].id), { code: 'MAINTENANCE_PART_ACCESS_DENIED' });
+    await assert.rejects(reserve(planner, workOrders[0].id, { ...item, sku: 'INEXISTENTE' }), { code: 'MAINTENANCE_PART_PRODUCT_NOT_FOUND' });
+    const outcomes = await Promise.allSettled(workOrders.map(workOrder => reserve(planner, workOrder.id)));
+    const success = outcomes.findIndex(result => result.status === 'fulfilled');
+    const part = outcomes[success].value;
+    const active = workOrders[success];
+    const waiting = workOrders[1 - success];
+    assert.equal(outcomes[1 - success].reason.code, 'STOCK_CONFLICT');
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 5, reserved: 3 }]);
+    await assert.rejects(listMaintenanceParts(db, { ...tech, branchId: 'mg' }, active.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(decide(tech, active.id, part.id, 'consume'), { code: 'MAINTENANCE_PART_ORDER_STATE' });
+    await act(tech, active.id, 'start', { downtime: false });
+    await assert.rejects(decide(tech, waiting.id, part.id, 'release'), { code: 'MAINTENANCE_PART_ACCESS_DENIED' });
+    await assert.rejects(decide(tech, active.id, randomUUID(), 'consume'), { code: 'MAINTENANCE_PART_NOT_FOUND' });
+    const consumed = await decide(tech, active.id, part.id, 'consume');
+    assert.equal(consumed.status, 'CONSUMED');
+    assert.equal(consumed.decidedBy, tech.id);
+    await assert.rejects(decide(tech, active.id, part.id, 'consume'), { code: 'MAINTENANCE_PART_ALREADY_DECIDED' });
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
+    const unused = await reserve(planner, active.id, { ...item, quantity: 1 });
+    const cancelled = await reserve(planner, waiting.id, { ...item, quantity: 1 });
+    await act(tech, active.id, 'finish', { reason: 'Equipamento pronto' });
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 1 }]);
+    await act(planner, waiting.id, 'cancel', { reason: 'Trabalho cancelado' });
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
+    const finishedParts = (await listMaintenanceParts(db, planner, active.id)).parts;
+    assert.equal(finishedParts.find(row => row.id === unused.id).decisionReason, 'Equipamento pronto');
+    assert.equal(finishedParts.find(row => row.id === part.id).status, 'CONSUMED');
+    const cancelledParts = (await listMaintenanceParts(db, planner, waiting.id)).parts;
+    assert.equal(cancelledParts.find(row => row.id === cancelled.id).status, 'RELEASED');
+    assert.equal(cancelledParts.find(row => row.id === cancelled.id).decisionReason, 'Trabalho cancelado');
+    await assert.rejects(reserve(planner, active.id, { ...item, quantity: 1 }), { code: 'MAINTENANCE_PART_ORDER_CLOSED' });
+    await assert.rejects(db.query("UPDATE erp_maintenance_part SET reserve_reason = 'Alteração' WHERE id = $1", [part.id]), /cannot be rewritten/);
+    const { rows: [{ count }] } = await db.query('SELECT count(*) FROM erp_ledger_entry');
+    assert.equal(count, '0');
   });
 });

@@ -1,4 +1,6 @@
-# Planos de manutenção preventiva
+# Manutenção
+
+## Planos preventivos
 
 O planejador cadastra um plano para um ativo da filial com resumo do serviço, primeira data e intervalo em dias corridos. Planejadores e técnicos da filial consultam planos e o histórico. A consulta de detalhe mostra até 100 eventos e indica quando há registros mais antigos.
 
@@ -6,4 +8,10 @@ A data de vencimento segue o fuso definido na criação. Filiais de Portugal usa
 
 O planejador informa a versão atual e a justificativa para pausar, retomar ou gerar uma ordem preventiva. Cada comando de geração cria uma ordem solicitada para a ocorrência vencida mais antiga e avança o plano a partir dessa data. Pausa e retomada preservam a data prevista. Ocorrências acumuladas são tratadas uma por vez. A geração acontece apenas mediante comando. Um técnico pode iniciar a ordem pelos controles existentes.
 
-O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas ficam no histórico. Calendário de feriados, materiais e custo da manutenção permanecem pendentes.
+O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas ficam no histórico. Calendário de feriados e custo da manutenção permanecem pendentes.
+
+## Peças de manutenção
+
+O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.
+
+Ao concluir ou cancelar a ordem, o sistema libera todas as reservas que sobraram. As baixas já registradas ficam no histórico. Autor, data e justificativa acompanham a reserva e a decisão. Compras, vendas e manutenção compartilham a posição de estoque da filial. O custo das peças e o estorno de consumos continuam pendentes.

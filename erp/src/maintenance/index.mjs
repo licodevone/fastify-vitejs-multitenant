@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { releaseRemainingMaintenanceParts } from './parts.mjs';
 
 const assetCodeFormat = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const idFormat = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -148,6 +149,7 @@ async function endOrder(client, actor, previous, action, input) {
   if (!allowed.includes(previous.status)) fail(409, 'A ordem não admite essa transição.', 'MAINTENANCE_INVALID_STATE');
   const reason = text(input.reason, 'a justificativa', 400);
   const status = action === 'cancel' ? 'CANCELLED' : 'COMPLETED';
+  await releaseRemainingMaintenanceParts(client, actor, previous.id, reason);
   const { rows: [order] } = await client.query(
     `UPDATE erp_maintenance_order SET status = $4, finished_by = $5,
        finished_at = GREATEST(clock_timestamp(), started_at, requested_at)

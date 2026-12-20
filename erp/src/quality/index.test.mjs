@@ -8,6 +8,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('inspeção de ordem concluída, tratamento auditável e isolamento por filial', { skip: !url }, async t => {
@@ -22,7 +23,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
-    '../production/011-production-orders.sql', './012-quality.sql', '../production/039-production-reports.sql']) {
+    '../production/011-production-orders.sql', './012-quality.sql', '../production/039-production-reports.sql',
+    './043-quality-specifications.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -71,7 +73,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(tested.result, 'FAIL');
   assert.equal(tested.producedQuantity, 10);
   assert.equal(tested.treatment.status, 'OPEN');
-  assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: second.id, sku: 'AA', producedQuantity: 5 }]);
+  assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: second.id, sku: 'AA', producedQuantity: 5, specification: null }]);
   await assert.rejects(getInspection(db, other, tested.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
   assert.deepEqual(await listInspections(db, external), []);
   assert.deepEqual((await listInspections(db, inspector, { productionOrderId: first.id })).map(row => row.id), [tested.id]);
@@ -99,4 +101,43 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(passed.treatment, null);
   assert.deepEqual(passed.treatmentHistory, []);
   assert.deepEqual(await listStock(db, planner), stockBefore);
+
+  await t.test('preserva critérios da inspeção após revisão e usa um único critério vigente por SKU e filial', async () => {
+    const create = (actor, data = {}) => transaction(db, client => createQualitySpecification(client, actor,
+      { sku: 'AA', minSampleQuantity: 3, maxDefectiveQuantity: 1, reason, ...data }));
+    const decide = (actor, id, action = 'activate') => transaction(db, client => actOnQualitySpecification(client, actor, id, action, { reason }));
+    await assert.rejects(create(owner), { code: 'QUALITY_SPECIFICATION_ACCESS_DENIED' });
+    await assert.rejects(create(inspector, { maxDefectiveQuantity: 3 }), { code: 'INVALID_QUALITY_SPECIFICATION_CRITERIA' });
+    const specification = await create(inspector);
+    assert.equal(specification.revision, 1);
+    assert.deepEqual((await listQualitySpecifications(db, other)).specifications, []);
+    assert.deepEqual((await listQualitySpecifications(db, owner, { sku: 'AA' })).specifications.map(row => row.id), [specification.id]);
+    await assert.rejects(decide({ ...manager, id: inspector.id }, specification.id), { code: 'QUALITY_SPECIFICATION_INDEPENDENCE_REQUIRED' });
+    await assert.rejects(decide({ ...manager, branchId: other.branchId }, specification.id), { code: 'QUALITY_SPECIFICATION_NOT_FOUND' });
+    const approvals = await Promise.allSettled([decide(manager, specification.id), decide(manager, specification.id)]);
+    assert.equal(approvals.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(approvals.find(result => result.status === 'rejected').reason.code, 'QUALITY_SPECIFICATION_STATE_CONFLICT');
+    const third = await open(5);
+    await complete(third);
+    const { specification: preview } = (await listInspectableOrders(db, inspector)).find(order => order.id === third.id);
+    assert.equal(preview.revision, 1);
+    await assert.rejects(record(inspector, third.id, { inspectedQuantity: 2 }), { code: 'QUALITY_SAMPLE_BELOW_MINIMUM' });
+    const observed = await record(inspector, third.id);
+    assert.deepEqual(observed.specification, preview);
+    assert.equal(observed.result, 'PASS');
+    assert.equal(observed.treatment, null);
+
+    const strict = await create(inspector, { minSampleQuantity: 4, maxDefectiveQuantity: 0 });
+    assert.equal((await decide(manager, strict.id)).revision, 2);
+    const specs = (await listQualitySpecifications(db, manager)).specifications;
+    assert.equal(specs.find(row => row.id === specification.id).status, 'RETIRED');
+    const fourth = await open(5);
+    await complete(fourth);
+    await assert.rejects(record(inspector, fourth.id, { specificationId: specification.id }), { code: 'QUALITY_SPECIFICATION_NOT_ACTIVE' });
+    const failed = await record(inspector, fourth.id, { specificationId: strict.id });
+    assert.equal(failed.result, 'FAIL');
+    assert.equal(failed.treatment.status, 'OPEN');
+    assert.deepEqual((await getInspection(db, inspector, observed.id)).specification, preview);
+    assert.equal((await decide(manager, strict.id, 'retire')).status, 'RETIRED');
+  });
 });

@@ -7,3 +7,9 @@ O perfil de controle de grupo exige também uma concessão ativa para a combina�
 Os saldos locais permanecem discriminados por empresa, conta e moeda. Os totais do grupo somam somente contas com equivalência explícita. A lista de saldos locais mantém os códigos de origem, sinaliza as contas sem equivalência e informa a quantidade dessas linhas. Cada valor monetário é uma string inteira em unidades monetárias mínimas.
 
 Uma única consulta retorna a posição do grupo. Ela usa as equivalências cadastradas no piloto e preserva os períodos dos lançamentos. Quando existirem contas locais sem equivalência, o total de grupo pode ficar incompleto e a origem permanece disponível para conferência. O balancete apresenta movimentos do mês antes de eliminações e sem saldos de abertura, ajustes de consolidação, regras cambiais, cálculo de participação ou validação oficial.
+
+## Prévia de eliminação intercompanhia
+
+Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.
+
+A prévia devolve as duas linhas de origem e o par balanceado de ajustes propostos, em unidades monetárias mínimas e com débito e crédito invertidos por empresa e conta de grupo. A seleção do par é uma indicação do operador. A confirmação documental do vínculo bilateral e o lançamento da eliminação ficam para etapas posteriores.

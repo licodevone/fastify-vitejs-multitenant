@@ -89,7 +89,9 @@ export function renderConsolidation(container, { data, api, element, field, make
     search.disabled = true;
     result.textContent = "Carregando balancete…";
     try {
-      const { report } = await api(`/api/consolidation/groups/${encodeURIComponent(selection.get("groupId"))}/trial-balance?period=${encodeURIComponent(selection.get("period"))}`);
+      const base = `/api/consolidation/groups/${encodeURIComponent(selection.get("groupId"))}`;
+      const period = selection.get("period");
+      const { report } = await api(`${base}/trial-balance?period=${encodeURIComponent(period)}`);
       const columns = ["Conta", "Moeda", "Débito", "Crédito", "Movimento líquido"];
       const balances = rows => rows.map(row => [row.groupAccount ?? row.account ?? "—", row.currency,
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
@@ -104,7 +106,62 @@ export function renderConsolidation(container, { data, api, element, field, make
           balances(entity.balances.map(row => ({ ...row, groupAccount: row.account })))) : element("p", "Nenhum movimento nesta empresa."));
         result.append(section);
       }
+      result.append(renderEliminationPreview(base, period, { api, element, field, makeTable, accountingMoney }));
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
+}
+
+function renderEliminationPreview(base, period, { api, element, field, makeTable, accountingMoney }) {
+  const path = `${base}/elimination-preview`;
+  const details = element("details", undefined, "accounting-section");
+  const body = element("div");
+  details.append(element("summary", "Prévia de eliminação entre empresas"), body);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = "true";
+    body.textContent = "Consultando lançamentos do grupo…";
+    try {
+      const { lines, truncated } = await api(`${path}?period=${encodeURIComponent(period)}`);
+      const identifier = line => JSON.stringify({ entryId: line.entryId, lineNumber: line.lineNumber });
+      const label = line => {
+        const debit = BigInt(line.debitMinor) > 0n;
+        return `${line.companyName} · ${line.groupAccount} · ${debit ? "Débito" : "Crédito"} ${accountingMoney(debit ? line.debitMinor : line.creditMinor, line.currency)} · ${line.sourceReference ?? line.entryId}`;
+      };
+      const debits = lines.filter(line => BigInt(line.debitMinor) > 0n);
+      const credits = lines.filter(line => BigInt(line.creditMinor) > 0n);
+      if (!debits.length || !credits.length) {
+        body.textContent = "O recorte não tem débitos e créditos mapeados para esta conferência.";
+        details.dataset.loaded = "true";
+        return;
+      }
+      const form = element("form", undefined, "filter");
+      const output = element("div");
+      output.setAttribute("aria-live", "polite");
+      const submit = element("button", "Conferir par", "secondary");
+      submit.type = "submit";
+      form.append(field("debit", "Lançamento a débito", { choices: debits.map(line => [identifier(line), label(line)]) }),
+        field("credit", "Lançamento a crédito", { choices: credits.map(line => [identifier(line), label(line)]) }), submit);
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const fields = new FormData(form);
+        submit.disabled = true;
+        try {
+          const selected = ["debit", "credit"].map(key => JSON.parse(fields.get(key)));
+          const { preview } = await api(path, { period, lines: selected });
+          const names = new Map(preview.lines.map(line => [line.companyId, line.companyName]));
+          output.replaceChildren(element("h4", "Contrapartidas para revisão"), makeTable(["Empresa", "Conta do grupo", "Débito", "Crédito"],
+            preview.adjustments.map(row => [names.get(row.companyId) ?? row.companyId, row.groupAccount,
+              accountingMoney(row.debitMinor, preview.currency), accountingMoney(row.creditMinor, preview.currency)])));
+        } catch (error) { output.textContent = error.message; }
+        finally { submit.disabled = false; }
+      });
+      body.replaceChildren(element("p", "Selecione lançamentos de empresas diferentes referentes à mesma operação. A consulta calcula as contrapartidas para revisão."),
+        form, output);
+      if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
+      details.dataset.loaded = "true";
+    } catch (error) { body.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }

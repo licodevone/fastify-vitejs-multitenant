@@ -1,6 +1,6 @@
 import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { approveBudget, createBudget, createCostCenter, listBudgetRegistry } from '../budget/index.mjs';
-import { getConsolidatedTrialBalance, listConsolidationGroups } from '../consolidation/index.mjs';
+import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -12,6 +12,15 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/consolidation/groups/:id/trial-balance', async request => ({
     report: await getConsolidatedTrialBalance(pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period }),
   }));
+  app.get('/api/consolidation/groups/:id/elimination-preview', async request => listEliminationLines(
+    pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period },
+  ));
+  app.post('/api/consolidation/groups/:id/elimination-preview', async request => {
+    const actor = requireActor(request, { group: true });
+    const { period, lines } = bodyObject(request);
+    const preview = await previewElimination(pool, actor, { groupId: request.params.id, period, lines });
+    return { preview };
+  });
 
   app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
   for (const [path, key, create] of [['/api/budget/centers', 'center', createCostCenter], ['/api/budget/allocations', 'budget', createBudget]]) {

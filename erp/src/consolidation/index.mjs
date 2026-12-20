@@ -13,6 +13,12 @@ function requireGroupRole(actor) {
   if (actor.role !== 'group_controller') fail(403, 'Perfil sem acesso ao balancete de grupo.', 'CONSOLIDATION_ACCESS_DENIED');
 }
 
+function validateGroupPeriod(actor, groupId, period) {
+  requireGroupRole(actor);
+  if (typeof groupId !== 'string' || !groupFormat.test(groupId)) fail(400, 'Informe o grupo contábil.', 'INVALID_CONSOLIDATION_GROUP');
+  if (typeof period !== 'string' || !periodFormat.test(period)) fail(400, 'Informe o mês no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+}
+
 const authorizedGroups = `
   SELECT groups.id, groups.name
   FROM erp_consolidation_grant access
@@ -72,10 +78,76 @@ FROM allowed CROSS JOIN entities CROSS JOIN totals
 `;
 
 export async function getConsolidatedTrialBalance(db, actor, { groupId, period } = {}) {
-  requireGroupRole(actor);
-  if (typeof groupId !== 'string' || !groupFormat.test(groupId)) fail(400, 'Informe o grupo contábil.', 'INVALID_CONSOLIDATION_GROUP');
-  if (typeof period !== 'string' || !periodFormat.test(period)) fail(400, 'Informe o mês no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  validateGroupPeriod(actor, groupId, period);
   const { rows: [snapshot] } = await db.query(report, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`]);
   if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   return { ...snapshot, period, definitions };
+}
+
+const eliminationLines = `
+WITH allowed AS (
+  ${authorizedGroups} AND groups.id = $4
+), selected_lines AS (
+  SELECT ledger.id::text AS "entryId", line.line_number AS "lineNumber",
+         ledger.company_id AS "companyId", company.name AS "companyName", ledger.branch_id AS "branchId",
+         line.account, mapping.group_account AS "groupAccount", ledger.currency,
+         ledger.source_reference AS "sourceReference", line.debit_minor::text AS "debitMinor", line.credit_minor::text AS "creditMinor"
+  FROM allowed
+  JOIN erp_consolidation_member member ON member.group_id = allowed.id
+  JOIN erp_company company ON company.id = member.company_id
+  JOIN erp_ledger_entry ledger ON ledger.company_id = member.company_id AND ledger.period = $5
+  JOIN erp_ledger_line line ON line.entry_id = ledger.id
+  JOIN erp_consolidation_account_map mapping ON mapping.group_id = allowed.id AND mapping.company_id = ledger.company_id
+    AND mapping.local_account = line.account
+  WHERE member.first_period <= $5 AND (member.after_last_period IS NULL OR member.after_last_period > $5)
+    AND ledger.module IN ('purchase', 'sales') AND ledger.reversal_of IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM erp_ledger_entry reversal WHERE reversal.company_id = ledger.company_id
+        AND reversal.branch_id = ledger.branch_id AND reversal.module = ledger.module
+        AND reversal.document_id = ledger.document_id AND reversal.reversal_of = ledger.source_entry_id AND reversal.period <= $5
+    )
+    AND ($6::bigint[] IS NULL OR (ledger.id, line.line_number) IN (SELECT * FROM unnest($6::bigint[], $7::integer[])))
+  ORDER BY ledger.id DESC, line.line_number
+  LIMIT 101
+)
+SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
+       coalesce((SELECT jsonb_agg(to_jsonb(selected_lines) ORDER BY "entryId"::bigint DESC, "lineNumber") FROM selected_lines), '[]') AS lines
+FROM allowed
+`;
+
+async function findEliminationLines(db, actor, groupId, period, lines = null) {
+  const { rows: [snapshot] } = await db.query(eliminationLines, [
+    actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`,
+    lines?.map(line => line.entryId) ?? null, lines?.map(line => line.lineNumber) ?? null,
+  ]);
+  if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+  return snapshot;
+}
+
+export async function listEliminationLines(db, actor, { groupId, period } = {}) {
+  validateGroupPeriod(actor, groupId, period);
+  const snapshot = await findEliminationLines(db, actor, groupId, period);
+  return { group: snapshot.group, period, lines: snapshot.lines.slice(0, 100), truncated: snapshot.lines.length > 100 };
+}
+
+export async function previewElimination(db, actor, { groupId, period, lines } = {}) {
+  validateGroupPeriod(actor, groupId, period);
+  if (!Array.isArray(lines) || lines.length !== 2 || lines.some(line =>
+    !/^[1-9][0-9]{0,18}$/.test(typeof line?.entryId === 'string' ? line.entryId : '') || BigInt(line.entryId) > 9223372036854775807n ||
+    !Number.isInteger(line.lineNumber) || line.lineNumber < 1 || line.lineNumber > 2147483647 ||
+    Object.keys(line).some(key => !['entryId', 'lineNumber'].includes(key)))) {
+    fail(400, 'Informe duas linhas do razão pelos identificadores da consulta.', 'INVALID_ELIMINATION_SELECTION');
+  }
+  const snapshot = await findEliminationLines(db, actor, groupId, period, lines);
+  const [first, second] = snapshot.lines;
+  if (!first || !second || first.companyId === second.companyId || first.currency !== second.currency ||
+      first.debitMinor !== second.creditMinor || first.creditMinor !== second.debitMinor) {
+    fail(422, 'Selecione linhas disponíveis de empresas distintas, com a mesma moeda e valores exatos em sentidos opostos.', 'ELIMINATION_LINES_INCOMPATIBLE');
+  }
+  const adjustments = snapshot.lines.map(line => ({
+    companyId: line.companyId, groupAccount: line.groupAccount,
+    debitMinor: line.creditMinor, creditMinor: line.debitMinor,
+  }));
+  return { group: snapshot.group, period, currency: first.currency, amountMinor: first.debitMinor === '0' ? first.creditMinor : first.debitMinor,
+    eligible: true, lines: snapshot.lines, adjustments };
 }

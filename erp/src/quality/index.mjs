@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { lockActiveQualitySpecification } from './specifications.mjs';
 
 const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_operator']);
 const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
   i.produced_quantity, i.inspected_quantity, i.defective_quantity, i.result, i.observations, i.inspector_id, i.inspected_at,
+  i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
   t.status AS treatment_status, t.owner_id, t.action_plan, t.assigned_by, t.assigned_at,
   t.resolution, t.resolved_by, t.resolved_at`;
 
@@ -39,11 +41,18 @@ function inspection(row) {
     id: row.id, companyId: row.company_id, branchId: row.branch_id, productionOrderId: row.production_order_id, sku: row.sku,
     producedQuantity: Number(row.produced_quantity), inspectedQuantity: Number(row.inspected_quantity), defectiveQuantity: Number(row.defective_quantity),
     result: row.result, observations: row.observations, inspectorId: row.inspector_id, inspectedAt: row.inspected_at,
+    specification: specificationSnapshot(row),
     treatment: row.treatment_status === null ? null : {
       status: row.treatment_status, ownerId: row.owner_id, actionPlan: row.action_plan, assignedBy: row.assigned_by,
       assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
     },
   };
+}
+
+function specificationSnapshot(row) {
+  if (!row.specification_id) return null;
+  return { id: row.specification_id, revision: row.specification_revision, minSampleQuantity: Number(row.min_sample_quantity),
+    maxDefectiveQuantity: Number(row.max_defective_quantity) };
 }
 
 async function treatmentEvent(client, id, action, actorId, ownerId = null, note = null) {
@@ -82,13 +91,16 @@ export async function listInspections(db, actor, { productionOrderId } = {}) {
 export async function listInspectableOrders(db, actor) {
   authorize(actor);
   const { rows } = await db.query(
-    `SELECT po.id, po.sku, po.quantity AS produced_quantity
+    `SELECT po.id, po.sku, po.quantity AS produced_quantity,
+            spec.id AS specification_id, spec.revision AS specification_revision, spec.min_sample_quantity, spec.max_defective_quantity
      FROM erp_production_order po
+     LEFT JOIN erp_quality_specification spec
+       ON spec.company_id = po.company_id AND spec.branch_id = po.branch_id AND spec.sku = po.sku AND spec.status = 'ACTIVE'
      WHERE po.company_id = $1 AND po.branch_id = $2 AND po.status = 'COMPLETED' AND po.completed_by <> $3
        AND NOT EXISTS (SELECT 1 FROM erp_quality_inspection i WHERE i.production_order_id = po.id)
      ORDER BY po.id LIMIT 100`, [actor.companyId, actor.branchId, actor.id],
   );
-  return rows.map(row => ({ id: row.id, sku: row.sku, producedQuantity: Number(row.produced_quantity) }));
+  return rows.map(row => ({ id: row.id, sku: row.sku, producedQuantity: Number(row.produced_quantity), specification: specificationSnapshot(row) }));
 }
 
 export async function recordInspection(client, actor, payload) {
@@ -107,15 +119,21 @@ export async function recordInspection(client, actor, payload) {
   if (order.status !== 'COMPLETED') fail(409, 'A ordem precisa estar concluída para ser inspecionada.', 'QUALITY_ORDER_NOT_COMPLETED');
   if (order.completed_by === actor.id) fail(403, 'A inspeção exige um perfil independente de quem concluiu a produção.', 'QUALITY_INDEPENDENCE_REQUIRED');
   if (inspected > Number(order.produced_quantity)) fail(400, 'A quantidade inspecionada excede a produzida.', 'INVALID_INSPECTION_QUANTITY');
+  const specification = await lockActiveQualitySpecification(client, actor, order.sku, payload.specificationId);
+  if (specification && inspected < specification.minSampleQuantity) {
+    fail(400, 'A quantidade inspecionada está abaixo da amostra mínima da especificação vigente.', 'QUALITY_SAMPLE_BELOW_MINIMUM');
+  }
   const id = randomUUID();
   const { rowCount } = await client.query(
     `INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
-                                         inspected_quantity, defective_quantity, inspector_id, observations)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (production_order_id) DO NOTHING`,
-    [id, actor.companyId, actor.branchId, productionOrderId, order.sku, order.produced_quantity, inspected, defective, actor.id, observations],
+                                         inspected_quantity, defective_quantity, inspector_id, observations,
+                                         specification_id, specification_revision, min_sample_quantity, max_defective_quantity)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) ON CONFLICT (production_order_id) DO NOTHING`,
+    [id, actor.companyId, actor.branchId, productionOrderId, order.sku, order.produced_quantity, inspected, defective, actor.id, observations,
+      specification?.id ?? null, specification?.revision ?? null, specification?.minSampleQuantity ?? null, specification?.maxDefectiveQuantity ?? null],
   );
   if (rowCount === 0) fail(409, 'A ordem já tem uma inspeção de qualidade.', 'QUALITY_DUPLICATE_INSPECTION');
-  if (defective > 0) {
+  if (defective > (specification?.maxDefectiveQuantity ?? 0)) {
     await client.query("INSERT INTO erp_quality_treatment (inspection_id, status) VALUES ($1, 'OPEN')", [id]);
     await treatmentEvent(client, id, 'OPEN', actor.id);
   }

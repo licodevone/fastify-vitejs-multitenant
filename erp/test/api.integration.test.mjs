@@ -380,14 +380,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
   assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
 
+  const specificationUrl = '/api/quality/specifications';
+  const specificationDraft = await post(inspector, specificationUrl, {
+    sku: 'KIT', minSampleQuantity: 2, maxDefectiveQuantity: 0, reason: 'Amostra piloto',
+  });
+  assert.equal(specificationDraft.statusCode, 201, specificationDraft.payload);
+  const specificationId = specificationDraft.json().specification.id;
+  const activatedSpecification = await post(qualityManager, `${specificationUrl}/${specificationId}/actions/activate`, {
+    reason: 'Critério revisado',
+  });
+  assert.equal(activatedSpecification.statusCode, 200, activatedSpecification.payload);
   const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
-  assert.ok(inspectable.json().orders.some(order => order.id === production.id));
+  assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
   const qualityUrl = '/api/quality/inspections';
   const inspection = await post(inspector, qualityUrl, { productionOrderId: production.id, inspectedQuantity: 3, defectiveQuantity: 1 });
   assert.equal(inspection.statusCode, 201, inspection.payload);
   const inspected = inspection.json().inspection;
   assert.equal(inspected.result, 'FAIL');
+  assert.equal(inspected.specification.id, specificationId);
   const correctiveUrl = `${qualityUrl}/${inspected.id}/actions`;
   const wrongOwner = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-mg-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(wrongOwner.statusCode, 400);
@@ -404,14 +415,27 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const requested = await post(maintenancePlanner, maintenanceUrl, { assetCode: 'MONT-01', type: 'corrective', summary: 'Inspecionar ferramenta' });
   assert.equal(requested.statusCode, 201, requested.payload);
   const workOrder = `${maintenanceUrl}/${requested.json().order.id}`;
+  const partsUrl = `${workOrder}/parts`;
+  const reservedPart = await post(maintenancePlanner, partsUrl, { sku: 'CAIXA', quantity: 1, reason: 'Peça para o ajuste' });
+  assert.equal(reservedPart.statusCode, 201, reservedPart.payload);
+  const sparePart = await post(maintenancePlanner, partsUrl, { sku: 'CAIXA', quantity: 1, reason: 'Peça sobressalente' });
+  assert.equal(sparePart.statusCode, 201, sparePart.payload);
+  assert.equal((await stock()).reserved, 2);
   const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
   assert.equal(started.statusCode, 200, started.payload);
+  const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
+  assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
+  assert.equal(consumedPart.json().part.status, 'CONSUMED');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.equal(finished.statusCode, 200, finished.payload);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
   assert.equal(maintenanceHistory.json().order.history.length, 3);
+  const parts = await app.inject({ url: partsUrl, headers: { cookie: maintenancePlanner } });
+  assert.equal(parts.statusCode, 200, parts.payload);
+  assert.equal(parts.json().parts.find(part => part.id === sparePart.json().part.id).status, 'RELEASED');
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 99, reserved: 0 });
 
   const [projectManager, projectMember, crmAgent, crmManager] = await Promise.all(
     ['project_manager', 'project_member', 'crm_agent', 'crm_manager'].map(role => login(`horizonte-sp-${role}`)),
@@ -574,6 +598,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reportGroup.statusCode, 200, reportGroup.payload);
   assert.deepEqual(reportGroup.json().report.entities.map(row => row.companyId).sort(), ['horizonte', 'vertice']);
   assert.ok(reportGroup.json().report.totals.some(row => row.currency === 'BRL'));
+  const eliminationUrl = `${groupUrl}/${groupId}/elimination-preview`;
+  const groupLines = await app.inject({ url: `${eliminationUrl}?period=${date}`, headers: { cookie: groupController } });
+  assert.equal(groupLines.statusCode, 200, groupLines.payload);
+  const twoLocalLines = groupLines.json().lines.filter(line => line.companyId === 'horizonte').slice(0, 2);
+  assert.equal(twoLocalLines.length, 2);
+  const invalidElimination = await post(groupController, eliminationUrl, {
+    period: date, lines: twoLocalLines.map(({ entryId, lineNumber }) => ({ entryId, lineNumber })),
+  });
+  assert.equal(invalidElimination.statusCode, 422, invalidElimination.payload);
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';

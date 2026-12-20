@@ -1,9 +1,7 @@
-# Inspeção de qualidade
+# Qualidade de produção
 
-A inspeção do piloto associa uma única medição a uma ordem de produção concluída da empresa e filial ativas. O perfil de inspeção deve usar identidade diferente da pessoa responsável pela conclusão. A amostra tem quantidade entre um e o total produzido. Um ou mais defeitos reprovam a inspeção. O limiar zero é uma política do piloto.
+O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma única inspeção e o responsável pela conclusão da produção não pode inspecioná-la. O tratamento corretivo mantém autoria, atribuição, resolução e histórico.
 
-Uma reprovação abre automaticamente um tratamento. A gerência de qualidade atribui o plano de ação e um responsável da filial. A aplicação deve validar o papel e o âmbito cadastral do responsável antes de chamar a atribuição. Somente o responsável atribuído pode resolver o tratamento com evidência textual. O histórico guarda abertura, atribuições e resolução. A medição e o resultado original ficam preservados.
+O inspetor cadastra uma revisão de especificação por SKU e filial e a gerência decide a ativação. Cada revisão fixa a amostra mínima e a quantidade máxima de unidades defeituosas tolerada. Ativar uma revisão substitui a anterior sem apagar o histórico. A gerência também pode retirar a revisão vigente.
 
-O registo e a resolução do tratamento são decisões de qualidade internas. A posição de estoque permanece conforme a transação de produção. Quarentena física, bloqueio de venda, reinspeção, liberação de lote e aprovação de tolerâncias requerem processos próprios.
-
-`recordInspection`, `assignCorrectiveTreatment` e `resolveCorrectiveTreatment` precisam de um cliente PostgreSQL vinculado a uma transação. `listInspectableOrders` lista ordens concluídas sem inspeção e `listInspections` lista as últimas 100 inspeções por empresa e filial. `getInspection` inclui o histórico do tratamento. A migração `012-quality.sql` depende da tabela das ordens de produção.
+O registro da inspeção aplica a especificação vigente do SKU e grava uma cópia dos critérios usados. Se o cliente envia o identificador mostrado na consulta e a revisão já mudou, o registro pede uma atualização da consulta. A amostra deve atingir o mínimo vigente e respeitar a quantidade produzida. Um resultado acima da tolerância abre tratamento corretivo. Sem especificação vigente, o limite padrão é zero defeitos. Nenhuma dessas operações altera o estoque.

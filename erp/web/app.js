@@ -4,7 +4,7 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenancePlans, renderReplenishmentProposals } from './operations-worklists.js';
+import { renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentProposals } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
@@ -236,11 +236,12 @@ async function loadView() {
     state.materialPolicies = policyRegistry;
     state.replenishmentProposals = proposalRegistry;
   } else if (view === "qualidade") {
-    const [{ inspections }, { orders }] = await Promise.all([
+    const [{ inspections }, { orders }, specifications] = await Promise.all([
       api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
+      api("/api/quality/specifications"),
     ]);
     if (version !== state.selectionVersion) return;
-    state.quality = { inspections, orders };
+    state.quality = { inspections, orders, specifications };
   } else if (view === "manutencao") {
     const [assets, orders, plans] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders"), api("/api/maintenance/plans")]);
     if (version !== state.selectionVersion) return;
@@ -696,10 +697,16 @@ function renderQuality(container) {
   const base = "/api/quality/inspections";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Inspeções de produção"));
-  const { orders, inspections } = state.quality;
+  const { orders, inspections, specifications } = state.quality;
   if (state.actor.role === "quality_inspector" && orders.length) {
     heading.append(button("Registrar inspeção", () => openOperationalForm("Registrar inspeção", base, [
-      { name: "productionOrderId", label: "Ordem concluída", options: { choices: orders.map(order => [order.id, `${order.sku} · ${order.producedQuantity} unidades · ${order.id.slice(0, 8)}`]) } },
+      { name: "order", label: "Ordem concluída", unpack: true, options: { choices: orders.map(order => {
+        const { specification } = order;
+        const selection = { productionOrderId: order.id };
+        if (specification) selection.specificationId = specification.id;
+        const criteria = specification ? ` · amostra mín. ${specification.minSampleQuantity}, defeituosas máx. ${specification.maxDefectiveQuantity}` : "";
+        return [JSON.stringify(selection), `${order.sku} · ${order.producedQuantity} unidades · ${order.id.slice(0, 8)}${criteria}`];
+      }) } },
       { name: "inspectedQuantity", label: "Unidades inspecionadas", options: { type: "number", min: 1 } },
       { name: "defectiveQuantity", label: "Unidades com defeito", options: { type: "number", min: 0 } },
       { name: "observations", label: "Observações", options: { maxLength: 400, optional: true } },
@@ -723,12 +730,15 @@ function renderQuality(container) {
         { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
       ])));
     }
-    return [inspection.sku, inspection.inspectedQuantity, inspection.defectiveQuantity, inspection.result === "PASS" ? "Sem defeitos na amostra" : "Com defeitos",
+    return [inspection.sku, inspection.specification?.revision ?? "—", inspection.inspectedQuantity, inspection.defectiveQuantity,
+      inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   });
   container.replaceChildren(heading, element("p", "O registro da inspeção não bloqueia nem libera o estoque."),
-    rows.length ? makeTable(["Produto", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"], rows)
-      : element("p", "Nenhuma inspeção registrada nesta filial.", "empty"));
+    rows.length ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"], rows)
+      : element("p", "Nenhuma inspeção registrada nesta filial.", "empty"), renderQualitySpecifications(specifications, {
+      actor: state.actor, element, button, makeTable, openOperationalForm,
+    }));
 }
 
 function renderMaintenance(container) {
@@ -761,6 +771,7 @@ function renderMaintenance(container) {
     const controls = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(order.id)}`;
     const actions = `${path}/actions`;
+    controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(button("Histórico", async () => {
       history.textContent = "Carregando histórico…";
       try {
