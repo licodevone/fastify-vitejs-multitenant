@@ -98,6 +98,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     purchaseId: id, receiptId: 'R-80', sku: 'CAIXA', quantity: 1, evidenceReference: 'INSPECAO-R80', reason: 'Peça separada para conferência',
   });
   assert.equal(heldReceipt.statusCode, 201, heldReceipt.payload);
+  const supplierQuality = (await get(`${purchaseQuarantinePath}/suppliers`, receivingInspector)).suppliers.find(row => row.sku === 'CAIXA');
+  assert.equal(supplierQuality.heldQuantity, '1');
+  assert.equal(supplierQuality.releasedQuantity, '0');
   const heldStock = (await get('/api/stock', warehouse)).positions.find(row => row.sku === 'CAIXA');
   assert.equal(heldStock.lotTracked, 1);
   const quarantinedReceiptReversal = await command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Verificar bloqueio da retenção' });
@@ -106,6 +109,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Aprovação independente da conferência física',
   });
   assert.equal(unlockedReceipt.statusCode, 200, unlockedReceipt.payload);
+  const releasedQuality = (await get(`${purchaseQuarantinePath}/suppliers`, controller)).suppliers.find(row => row.sku === 'CAIXA');
+  assert.equal(releasedQuality.heldQuantity, '0');
+  assert.equal(releasedQuality.releasedQuantity, '1');
   assert.equal((await get(`${purchaseQuarantinePath}?purchaseId=${id}`, controller)).holds[0].status, 'RELEASED');
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
@@ -928,6 +934,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { reference: 'LIMITE-INCORRETO', currency: 'BRL', amountMinor: 2001, direction: 'DEBIT', postedOn: '2026-12-20' },
     { reference: 'RETORNO-P-EXTRATO', currency: 'BRL', amountMinor: 2000, direction: 'DEBIT', postedOn: '2026-12-20' },
     { reference: 'RETORNO-RC-1', currency: 'BRL', amountMinor: refunded.receipts[0].amountMinor, direction: 'CREDIT', postedOn: '2026-12-20' },
+    { reference: 'RETORNO-REEMB-1', currency: 'BRL', amountMinor: refunded.refunds[0].amountMinor, direction: 'DEBIT', postedOn: '2026-12-20' },
   ] };
   const bankImport = await post(treasury, bankUrl, submittedStatement);
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
@@ -970,6 +977,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const relinked = await saleAction(controller, 'reconcile', { receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Vínculo refeito' });
   assert.equal(relinked.receipts[0].reconciliation.version, undoMatch.version + 1);
   assert.equal((await sale(controller, 'unreconcile', undoMatch)).statusCode, 409);
+  const refundEntry = bankEntries.find(row => row.reference === 'RETORNO-REEMB-1');
+  const refundLink = { refundId: 'REEMB-1', statementEntryId: refundEntry.id, reason: 'Débito do reembolso confirmado no extrato' };
+  const settledRefund = await saleAction(controller, 'reconcile', refundLink);
+  assert.equal(settledRefund.refunds[0].reconciliation.statementEntryId, refundEntry.id);
+  assert.equal((await get(bankUrl, controller)).entries.find(row => row.id === refundEntry.id).matchedRefundId, 'REEMB-1');
+  const releasedRefund = await saleAction(controller, 'unreconcile', { ...refundLink, version: settledRefund.refunds[0].reconciliation.version });
+  assert.equal(releasedRefund.refunds[0].reconciliation, undefined);
+  assert.equal(releasedRefund.refunds[0].reconciliationHistory[0].unmatchReason, refundLink.reason);
+  assert.deepEqual(releasedRefund.journal, settledRefund.journal);
+  const relinkedRefund = await saleAction(controller, 'reconcile', refundLink);
+  assert.equal(relinkedRefund.refunds[0].reconciliation.version, settledRefund.refunds[0].reconciliation.version + 1);
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
@@ -1088,7 +1106,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { report: ecdReport } = packageResponse.json();
   assert.equal(ecdReport.kind, 'ECD_INTERNAL_PREFLIGHT');
   assert.equal(ecdReport.readyForSubmission, false);
-  assert.equal(ecdReport.openingBalances.status, 'NOT_AVAILABLE');
+  assert.equal(ecdReport.schemaVersion, 2);
+  assert.equal(ecdReport.openingBalances.status, 'AVAILABLE');
+  assert.ok(ecdReport.openingBalances.balances.some(row => row.currency === 'BRL'));
   assert.equal(ecdReport.periodStatus, 'OPEN');
   assert.ok(ecdReport.currencyTotals.some(row => row.currency === 'BRL' && row.balanced));
   assert.equal((await app.inject({ url: preflight, headers: { cookie: requester } })).statusCode, 403);

@@ -9,7 +9,7 @@ import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscal
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
-import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantines, releasePurchaseQuarantine } from '../inventory/purchase-quarantine.mjs';
+import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine } from '../inventory/purchase-quarantine.mjs';
 import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
@@ -49,6 +49,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const quarantinePath = '/api/quality/purchase-quarantine';
   app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId));
   app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
+  app.get(`${quarantinePath}/suppliers`, async request => listPurchaseQuarantineSuppliers(pool, requireActor(request)));
   app.post(quarantinePath, async (request, reply) => {
     const actor = requireActor(request);
     const { purchaseId, ...payload } = bodyObject(request);

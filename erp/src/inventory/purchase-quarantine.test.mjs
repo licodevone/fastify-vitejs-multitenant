@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
-import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantines, releasePurchaseQuarantine } from './purchase-quarantine.mjs';
+import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine } from './purchase-quarantine.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -45,6 +45,14 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   const concurrent = await Promise.allSettled([create(inspector), create(inspector)]);
   const hold = concurrent.find(result => result.status === 'fulfilled').value;
   assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_RECEIPT_LIMIT');
+  assert.deepEqual(await listPurchaseQuarantineSuppliers(pool, inspector), {
+    branchId: inspector.branchId, suppliers: [{ supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA',
+      heldQuantity: '7', releasedQuantity: '0', oldestOpenAt: hold.createdAt, oldestOpenDays: 0 }], truncated: false,
+  });
+  assert.deepEqual(await listPurchaseQuarantineSuppliers(pool, outsider), {
+    branchId: outsider.branchId, suppliers: [], truncated: false,
+  });
+  await assert.rejects(listPurchaseQuarantineSuppliers(pool, actor('requester')), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });
   assert.deepEqual(await listStock(pool, warehouse, { includeLotStock: true }), [{ sku: 'CAIXA', onHand: 20, reserved: 0, lotTracked: 7 }]);
   await assert.rejects(transaction(pool, db => moveStock(db, warehouse, 'test', randomUUID(), new Map([['CAIXA', { onHand: 0, reserved: 14 }]]))),
     { code: 'TRACKED_LOT_STOCK_CONFLICT' });
@@ -58,5 +66,9 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].releasedBy, manager.id);
   await assert.rejects(pool.query('DELETE FROM erp_purchase_quarantine_release WHERE hold_id = $1', [hold.id]));
   assert.equal((await reverse()).receipts[0].status, 'REVERSED');
+  assert.deepEqual((await listPurchaseQuarantineSuppliers(pool, manager)).suppliers, [{
+    supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA', heldQuantity: '0', releasedQuantity: '7',
+    oldestOpenAt: null, oldestOpenDays: null,
+  }]);
   assert.deepEqual(await listStock(pool, warehouse, { includeLotStock: true }), [{ sku: 'CAIXA', onHand: 10, reserved: 0 }]);
 });

@@ -1,4 +1,4 @@
-import { listLedger } from '../accounting/index.mjs';
+import { listLedger, listPeriodBalances } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { fail } from '../platform/errors.mjs';
 
@@ -6,7 +6,7 @@ const readers = new Set(['controller', 'accounting_manager']);
 const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const officialGaps = Object.freeze([
   { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
-  { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Saldos iniciais e finais, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
+  { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Conferência dos saldos no livro da entidade, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
   { code: 'BOOK_AND_CHART_MAPPING', description: 'Vínculos entre plano de contas, livros e leiaute oficial aplicável, incluindo mapeamentos referenciais quando exigidos.' },
   { code: 'FINANCIAL_STATEMENTS', description: 'Demonstrações contábeis e registros complementares conforme o enquadramento.' },
   { code: 'SIGNATURE_AND_OFFICIAL_VALIDATION', description: 'Arquivo no leiaute vigente, validação no programa oficial, assinaturas exigidas e confirmação da transmissão.' },
@@ -52,6 +52,7 @@ async function assemble(client, actor, period) {
   if (!scope) fail(404, 'Filial contábil não encontrada.', 'ECD_PREFLIGHT_SCOPE_NOT_FOUND');
 
   const ledger = await listLedger(client, actor, { period });
+  const { balances } = await listPeriodBalances(client, actor, { period });
   const reconciliation = await reconcileLedger(client, actor, { period });
   const currencyTotals = summarizeLedgerMovements(ledger.balances);
   const entriesComplete = BigInt(scope.entryCount) === BigInt(ledger.entries.length);
@@ -73,12 +74,12 @@ async function assemble(client, actor, period) {
   ];
 
   return {
-    kind: 'ECD_INTERNAL_PREFLIGHT', schemaVersion: 1,
+    kind: 'ECD_INTERNAL_PREFLIGHT', schemaVersion: 2,
     company: { id: actor.companyId, name: scope.companyName }, branch: { id: actor.branchId, name: scope.branchName },
     period, periodStatus: scope.periodStatus,
     status: checks.every(item => item.status === 'PASS') ? 'INTERNAL_REVIEW' : 'BLOCKED',
     readyForSubmission: false,
-    openingBalances: { status: 'NOT_AVAILABLE', balances: null },
+    openingBalances: { status: balances.length ? 'AVAILABLE' : 'NO_LEDGER_DATA', balances },
     currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, checks,
     missingOfficialData: officialGaps,
   };

@@ -19,12 +19,17 @@ export function renderBank(container, context) {
       }
     }
     if (actor.role === "controller" && entry.matchedSaleId) {
-      const receipt = data.orders.find(order => order.id === entry.matchedSaleId)?.receipts.find(item => item.id === entry.matchedReceiptId);
-      if (receipt?.reconciliation?.statementEntryId === entry.id) {
+      const order = data.orders.find(order => order.id === entry.matchedSaleId);
+      const isRefund = Boolean(entry.matchedRefundId);
+      const record = isRefund ? order?.refunds.find(item => item.id === entry.matchedRefundId)
+        : order?.receipts.find(item => item.id === entry.matchedReceiptId);
+      if (record?.reconciliation?.statementEntryId === entry.id) {
         const url = `/api/sales/${encodeURIComponent(entry.matchedSaleId)}/actions/unreconcile`;
-        control = button("Desconciliar", () => openOperationalForm(`Desconciliar lançamento ${entry.reference}`, url,
-          [{ name: "reason", label: "Justificativa" }], "O crédito fica disponível para outra conciliação. O recebimento da venda é preservado.",
-          { receiptId: receipt.id, statementEntryId: entry.id, version: receipt.reconciliation.version ?? 1 }));
+        const key = isRefund ? "refundId" : "receiptId";
+        control = button(isRefund ? "Desconciliar reembolso" : "Desconciliar recebimento",
+          () => openOperationalForm(`Desconciliar lançamento ${entry.reference}`, url,
+            [{ name: "reason", label: "Justificativa" }], "A linha de extrato volta a ficar disponível para conciliação.",
+            { [key]: record.id, statementEntryId: entry.id, version: record.reconciliation.version ?? 1 }));
       }
     }
     if (actor.role === "controller" && !matched) {
@@ -35,10 +40,16 @@ export function renderBank(container, context) {
         order.receipts.filter(receipt => !receipt.reconciliation && receipt.amountMinor === entry.amountMinor).map(receipt => [
           JSON.stringify({ saleId: order.id, receiptId: receipt.id }), `${receipt.id} · ${order.customer}`,
         ]));
-      if (choices.length) control = button("Conciliar", () => {
-        const title = `Conciliar lançamento ${entry.reference}`;
-        context.openBankMatch(title, entry.id, choices, entry.direction);
-      });
+      const refunds = entry.direction === "DEBIT" ? data.orders.filter(order => order.currency === entry.currency).flatMap(order =>
+        order.refunds.filter(refund => !refund.reconciliation && refund.amountMinor === entry.amountMinor).map(refund => [
+          JSON.stringify({ saleId: order.id, refundId: refund.id }), `${refund.id} · ${order.customer}`,
+        ])) : [];
+      const actions = element("div", undefined, "filter");
+      if (choices.length) actions.append(button(entry.direction === "DEBIT" ? "Conciliar pagamento" : "Conciliar recebimento",
+        () => context.openBankMatch(`Conciliar lançamento ${entry.reference}`, entry.id, choices, entry.direction)));
+      if (refunds.length) actions.append(button("Conciliar reembolso",
+        () => context.openBankMatch(`Conciliar reembolso no lançamento ${entry.reference}`, entry.id, refunds, "REFUND")));
+      if (actions.children.length) control = actions;
     }
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control];
@@ -57,7 +68,8 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente", SUPPLIER_PAYMENT: "Pagamento a fornecedor" };
+  const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
+    SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   form.addEventListener("submit", async event => {
     event.preventDefault();

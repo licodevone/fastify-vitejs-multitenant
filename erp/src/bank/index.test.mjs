@@ -19,7 +19,8 @@ async function bankFixture(t) {
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql', './034-sale-bank-reconciliation.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
+    './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -71,6 +72,68 @@ test('desconcilia débito de compra uma vez, preserva o diário e protege víncu
   assert.deepEqual(await mutate(controller, 'unreconcile', undo, keys[successful]), undone);
   await assert.rejects(mutate(controller, 'unreconcile', undo), { statusCode: 409 });
   assert.equal((await listBankStatementEntries(db, controller))[0].matchedPurchaseId, purchase.id);
+});
+
+test('reembolso concilia apenas débito livre com valor exato e retorna para a fila após desconciliação', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  const sales = createSalesStore(db);
+  const refundId = 'REF-1';
+  const order = {
+    id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL', status: 'CONFIRMED',
+    receipts: [], refunds: [{ id: refundId, amountMinor: 250, occurredAt: '2026-12-20T00:30:00Z' }],
+    journal: [], stockEffects: [], timeline: [],
+  };
+  await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [order.id, order.companyId, order.branchId, order]);
+  const raw = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: 250 };
+  const { entries: [debit, credit, wrongAmount, wrongCurrency] } = await transaction(db, client =>
+    importBankStatement(client, treasury, { accountCode: 'B01', accountLabel: 'Reembolsos', entries: [
+      { ...raw, reference: 'D-1' },
+      { ...raw, reference: 'C-1', direction: 'CREDIT' },
+      { ...raw, reference: 'D-2', amountMinor: 251 },
+      { ...raw, reference: 'D-3', currency: 'EUR' },
+    ] }));
+  const payload = { refundId, statementEntryId: debit.id, reason: 'Débito conferido' };
+  const mutate = (actor, action, details = payload, key = randomUUID()) =>
+    sales.mutate({ actor, id: order.id, action, payload: details, key });
+  await assert.rejects(mutate(treasury, 'reconcile'), { statusCode: 403 });
+  await assert.rejects(mutate(remote, 'reconcile'), { statusCode: 404 });
+  await assert.rejects(mutate(external, 'reconcile'), { statusCode: 404 });
+  await assert.rejects(mutate(controller, 'reconcile', { ...payload, receiptId: 'R-1' }), { statusCode: 400 });
+  for (const { id } of [credit, wrongAmount, wrongCurrency]) {
+    await assert.rejects(mutate(controller, 'reconcile', { ...payload, statementEntryId: id }), { code: 'BANK_STATEMENT_REFUND_MISMATCH' });
+  }
+  const purchase = { id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
+    payments: [{ id: 'P-1', status: 'RECORDED', amountMinor: 250 }] };
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [purchase.id, purchase.companyId, purchase.branchId, purchase]);
+  const bindPurchase = () => transaction(db, client => matchBankStatementEntry(client, controller,
+    { statementEntryId: debit.id, purchase, paymentId: 'P-1' }));
+  const key = randomUUID();
+  const matched = await mutate(controller, 'reconcile', payload, key);
+  assert.deepEqual(await mutate(controller, 'reconcile', payload, key), matched);
+  await assert.rejects(bindPurchase(), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
+  assert.equal(matched.refunds[0].reconciliation.refundId, refundId);
+  assert.equal(matched.timeline.at(-1).targetType, 'REFUND');
+  assert.deepEqual(matched.journal, order.journal);
+  const entries = await listBankStatementEntries(db, controller);
+  const matchedDebit = entries.find(({ id }) => id === debit.id);
+  assert.equal(matchedDebit.matchedSaleId, order.id);
+  assert.equal(matchedDebit.matchedRefundId, refundId);
+  assert.equal(matchedDebit.matchedReceiptId, null);
+  const worklist = async () => (await listBankReconciliationWorklist(db, controller, { asOf: '2026-12-20', direction: 'DEBIT' })).lines;
+  assert.ok(!(await worklist()).some(line => line.reference === refundId || line.statementEntryId === debit.id));
+  const undo = { ...payload, version: 1, reason: 'Conferência refeita' };
+  const attempts = await Promise.allSettled([mutate(controller, 'unreconcile', undo), mutate(controller, 'unreconcile', undo)]);
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.statusCode, 409);
+  const undone = attempts.find(attempt => attempt.status === 'fulfilled').value;
+  assert.equal(undone.refunds[0].reconciliationHistory[0].unmatchReason, undo.reason);
+  assert.deepEqual((await worklist()).filter(line => line.reference === refundId || line.statementEntryId === debit.id)
+    .map(({ source, amountMinor, ageDays }) => [source, amountMinor, ageDays]), [['CUSTOMER_REFUND', '250', 1], ['STATEMENT', '250', 1]]);
+  await bindPurchase();
+  await assert.rejects(mutate(controller, 'reconcile'), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
 });
 
 test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {

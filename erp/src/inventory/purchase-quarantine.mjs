@@ -64,6 +64,34 @@ export async function listPurchaseQuarantines(db, actor, purchaseId) {
   return { holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function listPurchaseQuarantineSuppliers(db, actor) {
+  const { rows } = await db.query(`WITH receipts AS (
+    SELECT hold.sku, hold.quantity, hold.created_at, release.hold_id,
+      supplier.id AS supplier_id, coalesce(supplier.name, purchase.snapshot->>'supplier') AS supplier_name
+    FROM erp_purchase_quarantine hold
+    JOIN erp_purchase purchase ON purchase.id = hold.purchase_id
+      AND purchase.company_id = hold.company_id AND purchase.branch_id = hold.branch_id
+    LEFT JOIN erp_partner supplier ON supplier.company_id = hold.company_id
+      AND supplier.id = (purchase.snapshot->'supplierPartner'->>'id')::uuid
+    LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
+    WHERE hold.company_id = $1 AND hold.branch_id = $2
+  ), totals AS (
+    SELECT supplier_id, supplier_name, sku,
+      coalesce(sum(quantity) FILTER (WHERE hold_id IS NULL), 0)::text AS held_quantity,
+      coalesce(sum(quantity) FILTER (WHERE hold_id IS NOT NULL), 0)::text AS released_quantity,
+      min(created_at) FILTER (WHERE hold_id IS NULL) AS oldest_open_at
+    FROM receipts GROUP BY supplier_id, supplier_name, sku
+  )
+  SELECT supplier_id AS "supplierId", supplier_name AS "supplierName", sku, held_quantity AS "heldQuantity",
+    released_quantity AS "releasedQuantity", oldest_open_at AS "oldestOpenAt",
+    CASE WHEN oldest_open_at IS NOT NULL
+      THEN floor(greatest(0, extract(epoch FROM statement_timestamp() - oldest_open_at)) / 86400)::integer
+      END AS "oldestOpenDays"
+  FROM totals ORDER BY oldest_open_at ASC NULLS LAST, supplier_name, supplier_id, sku
+  LIMIT $3`, [...scope(actor), pageSize + 1]);
+  return { branchId: actor.branchId, suppliers: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
 export async function createPurchaseQuarantine(client, actor, purchaseId, input = {}) {
   const keys = [...scope(actor, ['quality_inspector']), identifier(purchaseId)];
   const receiptId = requiredText(input.receiptId, 'o recebimento', 120);

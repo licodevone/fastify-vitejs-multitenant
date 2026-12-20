@@ -28,6 +28,7 @@ import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
+import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
@@ -117,6 +118,7 @@ export function buildApp({ pool, logger = false }) {
   const localization = new LocalizationRegistry({ rules: syntheticRules });
   const metrics = createMetrics();
   const operationalErrorDetector = createOperationalErrorDetector(pool);
+  const integrationAlertMonitor = createIntegrationAlertMonitor(pool);
   const operationalMetricsHistory = createOperationalMetricsHistory(pool);
 
   function readSession(request) {
@@ -175,6 +177,7 @@ export function buildApp({ pool, logger = false }) {
     await operationalErrorDetector.observe(actor, request.routeOptions.url, reply.statusCode);
   });
   app.addHook('onClose', async () => operationalMetricsHistory.close());
+  app.addHook('onClose', async () => integrationAlertMonitor.close());
 
   app.setErrorHandler((error, request, reply) => {
     const status = Number.isInteger(error.statusCode) && error.statusCode >= 400 ? error.statusCode : 500;

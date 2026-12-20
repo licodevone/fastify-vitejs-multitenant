@@ -8,9 +8,9 @@ O responsável de estoque pode liberar a parte de uma reserva que ainda não foi
 
 Execute `node --test src/sales/index.test.mjs` na raiz do ERP.
 
-O controle concilia um recebimento registrado pelo endpoint `POST /api/sales/:id/actions/reconcile`, com `receiptId`, `statementEntryId` e `reason`. O crédito deve pertencer à mesma filial e ter a moeda e o valor integral do recebimento. A conciliação acrescenta uma trilha à venda e preserva o lançamento contábil do recebimento. Um reembolso continua sendo uma saída distinta e preserva a conciliação da entrada.
+O controle concilia um recebimento ou reembolso registrado pelo endpoint `POST /api/sales/:id/actions/reconcile`, com `receiptId` ou `refundId`, `statementEntryId` e `reason`. A linha do extrato deve estar livre na mesma filial e ter a moeda e o valor integral do documento. Recebimentos exigem crédito e reembolsos exigem débito. A conciliação acrescenta uma trilha à venda e preserva o lançamento contábil original.
 
-Use `POST /api/sales/:id/actions/unreconcile` com `receiptId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera o crédito para nova conciliação.
+Use `POST /api/sales/:id/actions/unreconcile` com `receiptId` ou `refundId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera a linha do extrato para nova conciliação.
 
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 

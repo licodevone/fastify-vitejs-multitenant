@@ -636,6 +636,29 @@ export function renderPurchaseQuarantine({ actor, api, element, button, makeTabl
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Retenção de itens recebidos para inspeção"), output);
+  const indicators = element("details");
+  const indicatorOutput = element("div");
+  indicatorOutput.setAttribute("aria-live", "polite");
+  indicators.append(element("summary", "Retenções por fornecedor e SKU"), indicatorOutput);
+  details.append(indicators);
+  indicators.addEventListener("toggle", async () => {
+    if (!indicators.open || indicators.dataset.loading || indicators.dataset.loaded) return;
+    indicators.dataset.loading = "true";
+    indicatorOutput.textContent = "Consultando indicadores…";
+    try {
+      const { suppliers, truncated } = await api(`${path}/suppliers`);
+      const quantity = new Intl.NumberFormat("pt-BR");
+      const rows = suppliers.map(row => [row.supplierId === null ? `${row.supplierName} (avulso)` : row.supplierName,
+        row.sku, quantity.format(BigInt(row.heldQuantity)), quantity.format(BigInt(row.releasedQuantity)),
+        row.oldestOpenAt === null ? "—" : activityDate(row.oldestOpenAt), row.oldestOpenDays ?? "—"]);
+      indicatorOutput.replaceChildren(rows.length
+        ? makeTable(["Fornecedor", "SKU", "Quantidade ainda retida", "Quantidade liberada no histórico", "Retenção ativa mais antiga", "Dias completos em retenção"], rows)
+        : element("p", "Nenhuma retenção registrada nesta filial."));
+      if (truncated) indicatorOutput.append(element("p", "Exibindo até 100 combinações de fornecedor e SKU, com prioridade para as retenções ativas mais antigas."));
+      indicators.dataset.loaded = "true";
+    } catch (error) { indicatorOutput.textContent = error.message; }
+    finally { delete indicators.dataset.loading; }
+  });
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   details.addEventListener("toggle", async () => {
     if (!details.open || details.dataset.loading || details.dataset.loaded) return;

@@ -24,6 +24,12 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
       if (report.currencyTotals.length) result.append(makeTable(['Moeda', 'Débito', 'Crédito', 'Movimento líquido'], report.currencyTotals.map(row => [row.currency,
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
       ])));
+      const balances = report.openingBalances.balances;
+      result.append(element('h3', 'Saldos internos por conta'), balances.length
+        ? makeTable(['Conta', 'Moeda', 'Saldo anterior', 'Abertura do mês', 'Saldo inicial', 'Movimento líquido', 'Saldo final'],
+          balances.map(row => [row.account, row.currency, ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor,
+            row.movementMinor, row.closingMinor].map(value => accountingMoney(value, row.currency))]))
+        : element('p', 'Sem lançamentos acumulados para esta filial e período.'));
       const missing = element('ul');
       for (const item of report.missingOfficialData) missing.append(element('li', item.description));
       result.append(element('h3', 'Informações ainda necessárias para a escrituração'), missing);

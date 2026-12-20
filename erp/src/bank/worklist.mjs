@@ -21,6 +21,15 @@ WITH source_rows AS (
   WHERE sale.company_id = $1 AND sale.branch_id = $2
     AND COALESCE(jsonb_typeof(receipt->'reconciliation'), 'null') = 'null'
   UNION ALL
+  SELECT 'CUSTOMER_REFUND', 'DEBIT', sale.snapshot->>'currency',
+         (refund->>'amountMinor')::numeric, (timezone(policy.time_zone, (refund->>'occurredAt')::timestamptz))::date,
+         refund->>'id', NULL::uuid, NULL::text, sale.id
+  FROM erp_sales_order sale
+  JOIN erp_accounting_policy policy ON policy.company_id = sale.company_id
+  CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'refunds') refund
+  WHERE sale.company_id = $1 AND sale.branch_id = $2
+    AND COALESCE(jsonb_typeof(refund->'reconciliation'), 'null') = 'null'
+  UNION ALL
   SELECT 'SUPPLIER_PAYMENT', 'DEBIT', purchase.snapshot->>'currency',
          (payment->>'amountMinor')::numeric, (timezone(policy.time_zone, (payment->>'occurredAt')::timestamptz))::date,
          payment->>'id', NULL::uuid, NULL::text, purchase.id

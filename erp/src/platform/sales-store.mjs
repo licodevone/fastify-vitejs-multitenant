@@ -88,15 +88,17 @@ export function createSalesStore(pool) {
       if (packingId) shipment.dispatchPackingId = packingId;
     }
     if (action === 'reconcile' || action === 'unreconcile') {
-      const receiptId = order.timeline.at(-1).targetId;
-      const receipt = order.receipts.find(record => record.id === receiptId);
+      const idField = Object.hasOwn(input, 'refundId') ? 'refundId' : 'receiptId';
+      const documents = idField === 'refundId' ? order.refunds : order.receipts;
+      const targetId = order.timeline.at(-1).targetId;
+      const document = documents.find(record => record.id === targetId);
       if (action === 'reconcile') {
-        const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: receipt.reconciliation.statementEntryId,
-          order: previous, receiptId });
-        receipt.reconciliation = { ...receipt.reconciliation, ...matched };
+        const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: document.reconciliation.statementEntryId,
+          order: previous, [idField]: targetId });
+        document.reconciliation = { ...document.reconciliation, ...matched };
       } else {
         await unmatchSaleBankStatementEntry(client, actor, {
-          statementEntryId: receipt.reconciliationHistory.at(-1).statementEntryId, saleId: order.id, receiptId,
+          statementEntryId: document.reconciliationHistory.at(-1).statementEntryId, saleId: order.id, [idField]: targetId,
         });
       }
     }

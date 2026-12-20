@@ -246,32 +246,38 @@ function collect(order, payload, occurredAt) {
   return id;
 }
 
+function bankDocument(order, payload, fields) {
+  const isRefund = Object.hasOwn(payload, 'refundId');
+  const idField = isRefund ? 'refundId' : 'receiptId';
+  const label = isRefund ? 'Reembolso' : 'Recebimento';
+  requireThat(Object.keys(payload).every(key => fields.includes(key) || key === idField), 'Campos inválidos para conciliação.');
+  const document = recordById(isRefund ? order.refunds : order.receipts, payload[idField], label);
+  return { document, idField, label };
+}
+
 function reconcile(order, payload, actor, occurredAt) {
-  requireThat(Object.keys(payload).every(key => ['receiptId', 'statementEntryId', 'reason'].includes(key)), 'Campos inválidos para conciliação.');
-  const receipt = recordById(order.receipts, payload.receiptId, 'Recebimento');
-  requireThat(!receipt.reconciliation, 'Recebimento já conciliado.', 409);
-  receipt.reconciliation = {
-    receiptId: receipt.id, statementEntryId: requiredText(payload.statementEntryId, 'Lançamento bancário', 36),
-    matchedBy: actor.id, matchedAt: occurredAt, version: (receipt.reconciliationHistory?.length ?? 0) + 1,
+  const { document, idField, label } = bankDocument(order, payload, ['statementEntryId', 'reason']);
+  requireThat(!document.reconciliation, `${label} já conciliado.`, 409);
+  document.reconciliation = {
+    [idField]: document.id, statementEntryId: requiredText(payload.statementEntryId, 'Lançamento bancário', 36),
+    matchedBy: actor.id, matchedAt: occurredAt, version: (document.reconciliationHistory?.length ?? 0) + 1,
     reason: requiredText(payload.reason, 'Justificativa', 400),
   };
-  return receipt.id;
+  return document.id;
 }
 
 function unreconcile(order, payload, actor, occurredAt) {
-  requireThat(Object.keys(payload).every(key => ['receiptId', 'statementEntryId', 'version', 'reason'].includes(key)),
-    'Campos inválidos para desconciliação.');
-  const receipt = recordById(order.receipts, payload.receiptId, 'Recebimento');
+  const { document, label } = bankDocument(order, payload, ['statementEntryId', 'version', 'reason']);
   const statementEntryId = requiredText(payload.statementEntryId, 'Lançamento bancário', 36);
   const version = integer(payload.version, 'Versão da conciliação');
   const unmatchReason = requiredText(payload.reason, 'Justificativa', 400);
-  const current = receipt.reconciliation;
+  const current = document.reconciliation;
   requireThat(current && current.statementEntryId === statementEntryId && (current.version ?? 1) === version,
-    'A conciliação mudou. Consulte o recebimento antes de tentar novamente.', 409);
-  receipt.reconciliationHistory ??= [];
-  receipt.reconciliationHistory.push({ ...current, version, unmatchedBy: actor.id, unmatchedAt: occurredAt, unmatchReason });
-  delete receipt.reconciliation;
-  return receipt.id;
+    `A conciliação mudou. Consulte o ${label.toLowerCase()} antes de tentar novamente.`, 409);
+  document.reconciliationHistory ??= [];
+  document.reconciliationHistory.push({ ...current, version, unmatchedBy: actor.id, unmatchedAt: occurredAt, unmatchReason });
+  delete document.reconciliation;
+  return document.id;
 }
 
 function returnSale(order, payload, occurredAt) {
@@ -371,6 +377,8 @@ export function applySalesAction(order, action, payload, actor) {
     next.releases ??= [];
     targetId = transition(next, action, payload, actor, occurredAt);
   }
-  next.timeline.push({ id: `T-${next.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, targetId });
+  const targetType = ['reconcile', 'unreconcile'].includes(action) && Object.hasOwn(payload, 'refundId')
+    ? { targetType: 'REFUND' } : {};
+  next.timeline.push({ id: `T-${next.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, targetId, ...targetType });
   return next;
 }

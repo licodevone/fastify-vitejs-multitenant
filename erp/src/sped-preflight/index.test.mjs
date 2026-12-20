@@ -27,7 +27,7 @@ test('bloqueia acesso e mês inválido antes de consultar a base', async () => {
   await assert.rejects(buildEcdPreflight(null, actor, { period: '2026-00' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
 });
 
-test('conferência determinística do razão por filial detecta divergências e mantém saldos iniciais desconhecidos', { skip: !testUrl }, async t => {
+test('conferência determinística do razão por filial inclui saldos acumulados e detecta divergências', { skip: !testUrl }, async t => {
   const schema = `erp_ecd_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });
   const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
@@ -78,7 +78,16 @@ test('conferência determinística do razão por filial detecta divergências e 
   assert.equal(open.entries.length, 3);
   assert.equal(open.currencyTotals[0].debitMinor, '9007199254740993');
   assert.equal(open.currencyTotals[1].debitMinor, '17');
-  assert.deepEqual(open.openingBalances, { status: 'NOT_AVAILABLE', balances: null });
+  assert.equal(open.openingBalances.status, 'AVAILABLE');
+  assert.deepEqual(open.openingBalances.balances.find(row => row.currency === 'BRL' && row.account === 'INVENTORY'), {
+    currency: 'BRL', account: 'INVENTORY', previousMinor: '0', openingAdjustmentMinor: '0', openingMinor: '0',
+    debitMinor: '9007199254740993', creditMinor: '0', movementMinor: '9007199254740993', closingMinor: '9007199254740993',
+  });
+  const nextMonth = await buildEcdPreflight(db, actor, { period: '2026-05' });
+  const inventoryNextMonth = nextMonth.openingBalances.balances.find(row => row.currency === 'BRL' && row.account === 'INVENTORY');
+  assert.equal(inventoryNextMonth.previousMinor, '9007199254740993');
+  assert.equal(inventoryNextMonth.openingMinor, '9007199254740993');
+  assert.equal(inventoryNextMonth.closingMinor, '9007199254741033');
   assert.ok(open.missingOfficialData.some(item => item.code === 'SIGNATURE_AND_OFFICIAL_VALIDATION'));
   await transaction(db, client => changePeriod(client, { ...actor, role: 'accounting_manager' },
     { period, action: 'close', reason: 'Encerramento de ensaio' }));
@@ -100,4 +109,5 @@ test('conferência determinística do razão por filial detecta divergências e 
   assert.equal(undisclosed.periodStatus, 'UNREGISTERED');
   assert.equal(undisclosed.status, 'BLOCKED');
   assert.deepEqual(undisclosed.currencyTotals, []);
+  assert.deepEqual(undisclosed.openingBalances, { status: 'NO_LEDGER_DATA', balances: [] });
 });

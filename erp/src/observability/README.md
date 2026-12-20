@@ -6,6 +6,12 @@ A controladoria da mesma filial registra ciência e encerra o alerta com evidên
 
 O detector HTTP observa respostas de operações autenticadas por filial em janelas fixas de cinco minutos por instância. A amostra inclui respostas 2xx, 3xx e 5xx e exclui as rotas de sessão e de operação técnica. Um alerta interno de gravidade alta exige ao menos dez respostas, cinco falhas 5xx e uma proporção de falhas de pelo menos 20%. A referência da janela é única por filial e impede registros duplicados ao reiniciar o processo ou operar mais de uma instância. A evidência guarda a janela e as contagens agregadas. Se a gravação falhar, a próxima tentativa só ocorre após 30 segundos em uma nova resposta elegível da mesma janela. A análise não acumula tráfego entre instâncias ou após reinício.
 
+## Alertas de integração
+
+A cada minuto, a operação técnica verifica evidências persistidas por até sete dias. A revisão exigida na conferência de uma pré-entrada de NF-e de homologação e a rejeição independente de um lote de importação cadastral abrem alertas internos de gravidade média. Entregas parciais sem divergência e lotes aprovados ficam fora do detector. O alerta registra apenas o identificador interno da origem e um resumo fixo. Chaves fiscais, dados de participantes e motivos de rejeição permanecem nas respectivas origens.
+
+A varredura prioriza ocorrências mais antigas entre as ainda sem alerta e registra até 250 por rodada. A referência única por empresa e filial mantém um alerta por evidência entre instâncias, após reinício e após o encerramento do alerta. Indisponibilidades inferiores à janela de sete dias permitem reprocessamento na próxima varredura; a capacidade depende do volume acumulado. O detector cobre os dois fluxos internos de homologação e importação cadastrados. A telemetria de conectores externos depende de suas integrações.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

@@ -783,9 +783,9 @@ function configureServiceSale(fieldsNode) {
 }
 
 function openBankMatch(title, statementEntryId, choices, direction) {
-  const credit = direction === "CREDIT";
-  const fields = [{ name: "document", label: credit ? "Recebimento disponível" : "Pagamento disponível", unpack: true, options: { choices } }];
-  if (credit) fields.push({ name: "reason", label: "Justificativa" });
+  const labels = { CREDIT: "Recebimento disponível", DEBIT: "Pagamento disponível", REFUND: "Reembolso disponível" };
+  const fields = [{ name: "document", label: labels[direction], unpack: true, options: { choices } }];
+  if (direction !== "DEBIT") fields.push({ name: "reason", label: "Justificativa" });
   openOperationalForm(title, null, fields, "", { statementEntryId });
 }
 
@@ -1992,7 +1992,8 @@ function renderSale(focus = false) {
     if (!order[key].length) continue;
     records.append(element("h3", label), makeTable(["Registro", "Data", "Valor", "Situação"], order[key].map((record) => [
       record.id, activityDate(record.occurredAt), record.totalMinor !== undefined || record.amountMinor !== undefined ?
-        money(record.totalMinor ?? record.amountMinor) : "—", statusText(record.status),
+        accountingMoney(record.totalMinor ?? record.amountMinor, order.currency) : "—",
+      record.reconciliation ? "Conciliado" : statusText(record.status),
     ])));
   }
   if (order.releases?.length) {
@@ -2007,10 +2008,10 @@ function renderSale(focus = false) {
       .map(item => [label, record.id, item.sku, item.lotCode, item.quantity, record.lotInspectionReference ?? "—"])));
   if (lotMovements.length) records.append(element("h3", "Movimentos por lote"),
     makeTable(["Movimento", "Registro", "SKU", "Lote", "Quantidade", "Conferência física"], lotMovements));
-  const reconciliationHistory = order.receipts.flatMap(receipt => receipt.reconciliationHistory ?? []);
+  const reconciliationHistory = [...order.receipts, ...order.refunds].flatMap(record => record.reconciliationHistory ?? []);
   if (reconciliationHistory.length) records.append(element("h3", "Histórico de desconciliações"),
-    makeTable(["Recebimento", "Crédito bancário", "Conciliado em", "Desconciliado em", "Responsável", "Justificativa"],
-      reconciliationHistory.map(match => [match.receiptId, match.statementEntryId, activityDate(match.matchedAt), activityDate(match.unmatchedAt),
+    makeTable(["Registro", "Linha de extrato", "Conciliado em", "Desconciliado em", "Responsável", "Justificativa"],
+      reconciliationHistory.map(match => [match.receiptId ?? match.refundId, match.statementEntryId, activityDate(match.matchedAt), activityDate(match.unmatchedAt),
         state.personas.find(person => person.id === match.unmatchedBy)?.name ?? match.unmatchedBy, match.unmatchReason])));
   if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
   body.append(records, renderTimeline(order, salesLabels));
@@ -2099,7 +2100,9 @@ function renderTimeline(purchase, labels = actionLabels) {
   [...entries].reverse().forEach((entry) => {
     const event = element("li");
     const name = entry.actorName ?? entry.actorId ?? entry.actor?.name;
-    event.append(element("strong", labels[entry.action] ?? entry.action ?? entry.type),
+    const label = entry.targetType === "REFUND" ? (entry.action === "reconcile" ? "Conciliar reembolso" : "Desconciliar reembolso")
+      : labels[entry.action] ?? entry.action ?? entry.type;
+    event.append(element("strong", label),
       element("small", [activityDate(entry.occurredAt), name, entry.targetId].filter(Boolean).join(" · ")));
     if (entry.reason) event.append(element("small", entry.reason));
     timeline.append(event);
