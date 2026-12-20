@@ -1,4 +1,5 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
+import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -22,6 +23,8 @@ const roleLabels = {
   project_manager: "Gestão de projetos", project_member: "Equipe de projeto", crm_agent: "Atendimento comercial", crm_manager: "Gestão de relacionamento",
   hr_manager: "Gestão de pessoas", hr_reader: "Consulta de RH", transport_dispatcher: "Despacho", transport_receiver: "Entrega",
   risk_owner: "Responsável de risco", risk_reviewer: "Revisão de riscos",
+  budget_manager: "Gestão orçamentária", budget_approver: "Aprovação de orçamento", asset_registrar: "Cadastro patrimonial",
+  asset_manager: "Gestão patrimonial", group_controller: "Controladoria do grupo",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -52,6 +55,9 @@ const views = {
   rh: ["RH", "Organize equipes, posições e histórico de atribuições."],
   transporte: ["Transporte", "Acompanhe despachos, ocorrências e entregas."],
   riscos: ["Riscos", "Registre avaliações, medidas e pareceres operacionais."],
+  orcamentos: ["Orçamentos", "Acompanhe limites, reservas e compromissos por centro de custo."],
+  patrimonio: ["Patrimônio", "Cadastre ativos e consulte a projeção de depreciação."],
+  grupo: ["Grupo", "Consulte o balancete das empresas autorizadas no grupo."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -120,6 +126,10 @@ function applySession(session) {
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
   select("nav-riscos").hidden = !canReadRisks();
+  select("nav-orcamentos").hidden = !canReadBudgets();
+  select("nav-patrimonio").hidden = !canReadFixedAssets();
+  select("nav-grupo").hidden = !canReadGroup();
+  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup();
   updateCreate();
 }
 
@@ -134,9 +144,10 @@ async function loadView() {
   const hash = location.hash.slice(1);
   const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog,
     manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance,
-    projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks };
+    projetos: canReadProjects, crm: canReadCrm, indicadores: canReadAccounting, rh: canReadHr, transporte: canReadTransport, riscos: canReadRisks,
+    orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
-  const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
+  const view = canReadGroup() ? "grupo" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
   state.view = view;
   const [title, subtitle] = views[view];
@@ -211,6 +222,11 @@ async function loadView() {
     const risks = await api("/api/governance/risks");
     if (version !== state.selectionVersion) return;
     state.governance = risks;
+  } else if (["orcamentos", "patrimonio", "grupo"].includes(view)) {
+    const endpoints = { orcamentos: "/api/budget/registry", patrimonio: "/api/assets", grupo: "/api/consolidation/groups" };
+    const data = await api(endpoints[view]);
+    if (version !== state.selectionVersion) return;
+    state.financialView = data;
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -261,6 +277,13 @@ function renderAlternate() {
     if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
     return renderGovernance(container, { ...options, data: state.governance });
   }
+  if (["orcamentos", "patrimonio", "grupo"].includes(state.view)) {
+    const options = { actor: state.actor, data: state.financialView, api, element, field, button, makeTable,
+      openOperationalForm, accountingMoney, initialMonth: currentAccountingMonth() };
+    if (state.view === "orcamentos") return renderBudgets(container, options);
+    if (state.view === "patrimonio") return renderFixedAssets(container, options);
+    return renderConsolidation(container, options);
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -297,6 +320,9 @@ function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor
 function canReadHr() { return ["hr_manager", "hr_reader"].includes(state.actor?.role); }
 function canReadTransport() { return ["transport_dispatcher", "transport_receiver"].includes(state.actor?.role); }
 function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
+function canReadBudgets() { return ["budget_manager", "budget_approver", "controller", "requester"].includes(state.actor?.role); }
+function canReadFixedAssets() { return ["asset_registrar", "asset_manager"].includes(state.actor?.role); }
+function canReadGroup() { return state.actor?.role === "group_controller"; }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
@@ -1311,8 +1337,13 @@ async function reloadPurchases() {
   state.loading = true;
   renderList();
   try {
-    const result = await api("/api/purchases");
-    if (actorId === state.actor.id) state.purchases = result.purchases;
+    const [result, budget] = await Promise.all([api("/api/purchases"),
+      state.actor.role === "requester" ? api("/api/budget/registry") : { centers: [], budgets: [] },
+    ]);
+    if (actorId === state.actor.id) {
+      state.purchases = result.purchases;
+      state.purchaseBudgets = budget;
+    }
   } finally {
     if (actorId === state.actor.id) {
       state.loading = false;
@@ -1483,9 +1514,9 @@ function commandFields(action, purchase) {
   const reason = () => field("reason", "Justificativa", { maxLength: 400 });
   switch (action) {
     case "create":
-      return [field("supplier", "Fornecedor", { maxLength: 120 }), lineEditor(action, purchase)];
+      return [field("supplier", "Fornecedor", { maxLength: 120 }), purchaseBudgetField(), lineEditor(action, purchase)];
     case "amend":
-      return [field("supplier", "Fornecedor", { maxLength: 120, value: supplierName(purchase) }), lineEditor(action, purchase), reason()];
+      return [field("supplier", "Fornecedor", { maxLength: 120, value: supplierName(purchase) }), purchaseBudgetField(purchase), lineEditor(action, purchase), reason()];
     case "receive":
       return [field("receiptId", "Identificador do recebimento", { maxLength: 120 }), lineEditor(action, purchase)];
     case "invoice":
@@ -1513,6 +1544,18 @@ function commandFields(action, purchase) {
   }
 }
 
+function purchaseBudgetField(purchase) {
+  const { centers = [], budgets = [] } = state.purchaseBudgets ?? {};
+  const approved = budgets.filter(budget => budget.status === "APPROVED" && budget.currency === (purchase?.currency ?? "BRL"));
+  const choices = [["", purchase?.budget ? `Manter vínculo de ${purchase.budget.period}` : "Sem vínculo orçamentário"]];
+  for (const budget of approved) {
+    const center = centers.find(row => row.id === budget.costCenterId);
+    choices.push([JSON.stringify({ costCenterId: budget.costCenterId, period: budget.period }),
+      `${center?.name ?? "Centro de custo"} · ${budget.period} · disponível ${accountingMoney(budget.availableMinor, budget.currency)}`]);
+  }
+  return field("budget", "Orçamento aprovado", { choices, optional: true });
+}
+
 function asMinor(raw) {
   const text = raw.trim();
   const match = /^(\d+)(?:[,.](\d{1,2}))?$/.exec(text);
@@ -1530,6 +1573,7 @@ function commandPayload(action, form) {
     if (value) payload[name] = value;
   }
   if (values.get("target")) Object.assign(payload, JSON.parse(values.get("target")));
+  if (values.get("budget")) payload.budget = JSON.parse(values.get("budget"));
   if (values.get("amount")?.trim()) payload.amountMinor = asMinor(values.get("amount"));
   if (["create", "amend", "receive", "invoice"].includes(action)) {
     payload.items = Array.from(form.querySelectorAll(".line-group"), (line) => {

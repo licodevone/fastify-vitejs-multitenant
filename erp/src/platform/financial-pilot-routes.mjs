@@ -1,0 +1,51 @@
+import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { approveBudget, createBudget, createCostCenter, listBudgetRegistry } from '../budget/index.mjs';
+import { getConsolidatedTrialBalance, listConsolidationGroups } from '../consolidation/index.mjs';
+import { idempotentMutation } from './store.mjs';
+
+export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
+  function mutate(request, actor, intent, execute) {
+    return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
+  }
+
+  app.get('/api/consolidation/groups', async request => listConsolidationGroups(pool, requireActor(request, { group: true })));
+  app.get('/api/consolidation/groups/:id/trial-balance', async request => ({
+    report: await getConsolidatedTrialBalance(pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period }),
+  }));
+
+  app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
+  for (const [path, key, create] of [['/api/budget/centers', 'center', createCostCenter], ['/api/budget/allocations', 'budget', createBudget]]) {
+    app.post(path, async (request, reply) => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const record = await mutate(request, actor, { module: 'budget', key, payload }, client => create(client, actor, payload));
+      return reply.code(201).send({ [key]: record });
+    });
+  }
+  app.post('/api/budget/allocations/:id/actions/approve', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const { reason } = bodyObject(request);
+    const budget = await mutate(request, actor, { module: 'budget', id, action: 'approve', reason },
+      client => approveBudget(client, actor, id, { reason }));
+    return { budget };
+  });
+
+  app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request)) }));
+  app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id) }));
+  app.get('/api/assets/:id/schedule', async request => ({ schedule: await getAssetSchedule(pool, requireActor(request), request.params.id) }));
+  app.post('/api/assets', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const asset = await mutate(request, actor, { module: 'fixed-assets', action: 'create', payload }, client => createAsset(client, actor, payload));
+    return reply.code(201).send({ asset });
+  });
+  app.post('/api/assets/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { effectiveDate, reason } = bodyObject(request);
+    const asset = await mutate(request, actor, { module: 'fixed-assets', id, action, effectiveDate, reason },
+      client => actOnAsset(client, actor, id, action, { effectiveDate, reason }));
+    return { asset };
+  });
+}

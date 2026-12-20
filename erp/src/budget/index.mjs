@@ -1,0 +1,190 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const periodPattern = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const codeFormat = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
+const readRoles = ['budget_manager', 'budget_approver', 'controller', 'requester', 'approver'];
+const releaseActions = new Set(['reject', 'amend', 'cancel']);
+
+function authorize(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de orçamento.', 'BUDGET_ACCESS_DENIED');
+}
+
+function label(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_BUDGET_FIELD');
+  }
+  return value.trim();
+}
+
+function periodDate(value) {
+  if (typeof value !== 'string' || !periodPattern.test(value)) fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_BUDGET_PERIOD');
+  return `${value}-01`;
+}
+
+function money(value) {
+  if (!Number.isSafeInteger(value) || value < 0) fail(400, 'Informe um valor inteiro não negativo em unidades monetárias mínimas.', 'INVALID_BUDGET_AMOUNT');
+  return value;
+}
+
+function validCurrency(value) {
+  if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_BUDGET_CURRENCY');
+  return value;
+}
+
+function validId(value, code) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro orçamentário não encontrado.', code);
+  return value;
+}
+
+function centerRow(row) {
+  return { id: row.id, code: row.code, name: row.name, createdBy: row.created_by, createdAt: row.created_at };
+}
+
+function budgetRow(row) {
+  const amountMinor = Number(row.amount_minor);
+  const reservedMinor = Number(row.reserved_minor ?? 0);
+  const committedMinor = Number(row.committed_minor ?? 0);
+  return {
+    id: row.id, costCenterId: row.cost_center_id, period: row.period_text, currency: row.currency,
+    amountMinor, status: row.status, reservedMinor, committedMinor,
+    availableMinor: row.status === 'APPROVED' ? amountMinor - reservedMinor - committedMinor : 0,
+    createdBy: row.created_by, createdAt: row.created_at, approvedBy: row.approved_by,
+    approvedAt: row.approved_at, approvalReason: row.approval_reason,
+  };
+}
+
+const limitPeriod = `to_char(period, 'YYYY-MM') AS period_text`;
+
+export async function listBudgetRegistry(db, actor) {
+  authorize(actor, readRoles);
+  const scope = [actor.companyId, actor.branchId];
+  const centers = await db.query(
+    'SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT 100', scope,
+  );
+  const budgets = await db.query(
+    `SELECT lim.*, to_char(lim.period, 'YYYY-MM') AS period_text, totals.reserved_minor, totals.committed_minor
+     FROM erp_budget_limit lim
+     CROSS JOIN LATERAL (
+       SELECT COALESCE(SUM(amount_minor) FILTER (WHERE status = 'RESERVED'), 0) AS reserved_minor,
+              COALESCE(SUM(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed_minor
+       FROM erp_purchase_budget_allocation WHERE budget_id = lim.id AND status IN ('RESERVED', 'COMMITTED')
+     ) totals
+     WHERE lim.company_id = $1 AND lim.branch_id = $2
+     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, scope,
+  );
+  return { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) };
+}
+
+export async function createCostCenter(client, actor, { code, name }) {
+  authorize(actor, ['budget_manager']);
+  if (typeof code !== 'string' || !codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');
+  const { rows: [center] } = await client.query(
+    `INSERT INTO erp_cost_center (id, company_id, branch_id, code, name, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (company_id, branch_id, code) DO NOTHING RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, code, label(name, 'o nome', 120), actor.id],
+  );
+  if (!center) fail(409, 'Já existe um centro de custo com esse código na filial.', 'DUPLICATE_COST_CENTER');
+  return centerRow(center);
+}
+
+export async function createBudget(client, actor, { costCenterId, period, currency = 'BRL', amountMinor }) {
+  authorize(actor, ['budget_manager']);
+  const scope = [actor.companyId, actor.branchId, validId(costCenterId, 'COST_CENTER_NOT_FOUND')];
+  const center = await client.query('SELECT id FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 AND id = $3', scope);
+  if (!center.rowCount) fail(404, 'Centro de custo não encontrado na filial.', 'COST_CENTER_NOT_FOUND');
+  const { rows: [budget] } = await client.query(
+    `INSERT INTO erp_budget_limit (id, company_id, branch_id, cost_center_id, period, currency, amount_minor, status, created_by)
+     VALUES ($4, $1, $2, $3, $5, $6, $7, 'DRAFT', $8)
+     ON CONFLICT (company_id, branch_id, cost_center_id, period, currency) DO NOTHING RETURNING *, ${limitPeriod}`,
+    [...scope, randomUUID(), periodDate(period), validCurrency(currency), money(amountMinor), actor.id],
+  );
+  if (!budget) fail(409, 'Já existe orçamento para o centro, competência e moeda.', 'DUPLICATE_BUDGET');
+  return budgetRow(budget);
+}
+
+export async function approveBudget(client, actor, id, { reason }) {
+  authorize(actor, ['budget_approver']);
+  const justification = label(reason, 'a justificativa', 400);
+  const scope = [actor.companyId, actor.branchId, validId(id, 'BUDGET_NOT_FOUND')];
+  const { rows: [budget] } = await client.query(
+    'SELECT created_by, status FROM erp_budget_limit WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+  );
+  if (!budget) fail(404, 'Orçamento não encontrado na filial.', 'BUDGET_NOT_FOUND');
+  if (budget.created_by === actor.id) fail(403, 'O autor não pode aprovar o próprio orçamento.', 'BUDGET_SEGREGATION');
+  if (budget.status !== 'DRAFT') fail(409, 'O orçamento já foi aprovado.', 'BUDGET_INVALID_STATE');
+  const { rows: [approved] } = await client.query(
+    `UPDATE erp_budget_limit SET status = 'APPROVED', approved_by = $4, approved_at = clock_timestamp(), approval_reason = $5
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *, ${limitPeriod}`, [...scope, actor.id, justification],
+  );
+  return budgetRow(approved);
+}
+
+async function findLimit(client, actor, link, currency, lock = false) {
+  if (!link || Array.isArray(link) || typeof link !== 'object' || Object.keys(link).some(key => !['costCenterId', 'period'].includes(key))) {
+    fail(400, 'Informe centro de custo e competência do orçamento.', 'INVALID_PURCHASE_BUDGET');
+  }
+  const { rows: [budget] } = await client.query(
+    `SELECT id, amount_minor, status FROM erp_budget_limit
+     WHERE company_id = $1 AND branch_id = $2 AND cost_center_id = $3 AND period = $4 AND currency = $5
+     ${lock ? 'FOR UPDATE' : ''}`,
+    [actor.companyId, actor.branchId, validId(link.costCenterId, 'COST_CENTER_NOT_FOUND'), periodDate(link.period), validCurrency(currency)],
+  );
+  if (!budget) fail(404, 'Orçamento não encontrado para centro, competência e moeda do pedido.', 'BUDGET_NOT_FOUND');
+  return budget;
+}
+
+async function reserve(client, actor, purchase) {
+  const budget = await findLimit(client, actor, purchase.budget, purchase.currency, true);
+  if (budget.status !== 'APPROVED') fail(409, 'O orçamento precisa ser aprovado antes de reservar.', 'BUDGET_NOT_APPROVED');
+  const { rows: [{ used }] } = await client.query(
+    `SELECT COALESCE(SUM(amount_minor), 0)::text AS used FROM erp_purchase_budget_allocation
+     WHERE budget_id = $1 AND status IN ('RESERVED', 'COMMITTED')`, [budget.id],
+  );
+  const amount = money(purchase.totalMinor);
+  if (BigInt(used) + BigInt(amount) > BigInt(budget.amount_minor)) {
+    fail(409, 'O saldo orçamentário do centro não cobre o valor do pedido.', 'BUDGET_LIMIT_EXCEEDED');
+  }
+  await client.query(
+    `INSERT INTO erp_purchase_budget_allocation (purchase_id, revision, company_id, branch_id, budget_id, amount_minor, status, reserved_by)
+     VALUES ($1, $2, $3, $4, $5, $6, 'RESERVED', $7)`,
+    [purchase.id, purchase.revision, actor.companyId, actor.branchId, budget.id, amount, actor.id],
+  );
+}
+
+async function changeAllocation(client, actor, previous, action) {
+  const scope = [actor.companyId, actor.branchId, previous.id, previous.revision];
+  const { rows: [allocation] } = await client.query(
+    `SELECT allocation.status, allocation.amount_minor FROM erp_purchase_budget_allocation allocation
+     JOIN erp_budget_limit budget ON budget.id = allocation.budget_id AND budget.company_id = allocation.company_id
+       AND budget.branch_id = allocation.branch_id
+     WHERE allocation.company_id = $1 AND allocation.branch_id = $2 AND allocation.purchase_id = $3
+       AND allocation.revision = $4 FOR UPDATE OF budget`, scope,
+  );
+  if (action === 'approve') {
+    if (allocation?.status !== 'RESERVED' || Number(allocation.amount_minor) !== previous.totalMinor) {
+      fail(409, 'A revisão do pedido não tem reserva orçamentária correspondente.', 'PURCHASE_BUDGET_RESERVATION_REQUIRED');
+    }
+    await client.query(
+      `UPDATE erp_purchase_budget_allocation SET status = 'COMMITTED', committed_by = $5, committed_at = clock_timestamp()
+       WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3 AND revision = $4`, [...scope, actor.id],
+    );
+    return;
+  }
+  if (!allocation || allocation.status === 'RELEASED') return;
+  await client.query(
+    `UPDATE erp_purchase_budget_allocation SET status = 'RELEASED', released_by = $5, released_at = clock_timestamp(), release_action = $6
+     WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3 AND revision = $4`, [...scope, actor.id, action],
+  );
+}
+
+export async function applyPurchaseBudget(client, actor, { previous, purchase, action }) {
+  if (action === 'create' || action === 'amend') {
+    if (purchase.budget !== undefined) await findLimit(client, actor, purchase.budget, purchase.currency);
+  }
+  if (action === 'submit' && purchase.budget !== undefined) await reserve(client, actor, purchase);
+  if (previous?.budget !== undefined && (action === 'approve' || releaseActions.has(action))) {
+    await changeAllocation(client, actor, previous, action);
+  }
+}

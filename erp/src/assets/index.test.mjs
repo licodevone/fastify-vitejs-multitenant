@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
+
+const pureAsset = {
+  id: 'fixture', currency: 'BRL', acquisitionAmountMinor: 130, residualAmountMinor: 30,
+  usefulLifeMonths: 3, activationDate: '2026-12-17',
+};
+
+test('depreciação mensal conserva unidades menores, atravessa ano e atinge o residual', () => {
+  const schedule = projectDepreciation(pureAsset);
+  assert.equal(schedule.method, 'STRAIGHT_LINE_MONTHLY');
+  assert.deepEqual(schedule.periods.map(({ period, depreciationMinor }) => [period, depreciationMinor]),
+    [['2026-12', 34], ['2027-01', 33], ['2027-02', 33]]);
+  assert.equal(schedule.projectedDepreciationMinor, 100);
+  assert.equal(schedule.projectedBookValueMinor, 30);
+  const max = projectDepreciation({ ...pureAsset, acquisitionAmountMinor: Number.MAX_SAFE_INTEGER, residualAmountMinor: 1 });
+  assert.equal(max.projectedDepreciationMinor, Number.MAX_SAFE_INTEGER - 1);
+  assert.equal(max.projectedBookValueMinor, 1);
+});
+
+test('baixa exclui o seu mês e cadastro em rascunho não projeta depreciação', () => {
+  const disposed = projectDepreciation({ ...pureAsset, disposalDate: '2027-02-01' });
+  assert.equal(disposed.periods.length, 2);
+  assert.equal(disposed.projectedDepreciationMinor, 67);
+  assert.equal(disposed.projectedBookValueMinor, 63);
+  assert.deepEqual(projectDepreciation({ ...pureAsset, disposalDate: '2026-12-18' }).periods, []);
+  assert.deepEqual(projectDepreciation({ ...pureAsset, activationDate: null }).periods, []);
+  assert.throws(() => projectDepreciation({ ...pureAsset, residualAmountMinor: 131 }), { code: 'INVALID_ASSET_AMOUNT' });
+  assert.throws(() => projectDepreciation({ ...pureAsset, disposalDate: '2026-12-16' }), { code: 'ASSET_DATE_ORDER' });
+});
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e histórico', { skip: !url }, async t => {
+  const schema = `erp_assets_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './021-fixed-assets.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
+      ('external','main','Externa','BR-SP');`);
+  const registrar = { id: 'registrar', role: 'asset_registrar', companyId: 'co', branchId: 'main' };
+  const manager = { ...registrar, id: 'manager', role: 'asset_manager' };
+  const other = { ...registrar, branchId: 'other' };
+  const external = { ...registrar, companyId: 'external' };
+  const draft = { ...pureAsset, assetTag: 'maquina-01', name: 'Máquina piloto', acquisitionDate: '2026-12-10' };
+  const create = (actor, fields = draft) => transaction(db, client => createAsset(client, actor, fields));
+  await assert.rejects(create(manager), { code: 'ASSET_ACCESS_DENIED' });
+  await assert.rejects(create(registrar, { ...draft, acquisitionDate: '2026-02-30' }), { code: 'INVALID_ASSET_DATE' });
+  await assert.rejects(create(registrar, { ...draft, usefulLifeMonths: 0 }), { code: 'INVALID_ASSET_LIFE' });
+
+  const race = await Promise.allSettled([create(registrar), create(other, { ...draft, assetTag: 'MAQUINA-01' })]);
+  const asset = race.find(result => result.status === 'fulfilled').value;
+  const stateManager = { ...manager, branchId: asset.branchId };
+  const outside = asset.branchId === 'main' ? other : registrar;
+  assert.equal(race.find(result => result.status === 'rejected').reason.code, 'ASSET_TAG_DUPLICATE');
+  assert.equal(asset.assetTag, 'MAQUINA-01');
+  assert.equal(asset.status, 'DRAFT');
+  assert.deepEqual((await getAssetSchedule(db, stateManager, asset.id)).periods, []);
+  assert.deepEqual(await listAssets(db, outside), []);
+  await assert.rejects(getAsset(db, outside, asset.id), { code: 'ASSET_NOT_FOUND' });
+  assert.equal((await create(external)).assetTag, 'MAQUINA-01');
+
+  const act = (actor, action, effectiveDate) => transaction(db, client =>
+    actOnAsset(client, actor, asset.id, action, { effectiveDate, reason: 'Evidência patrimonial do piloto' }));
+  await assert.rejects(act(stateManager, 'dispose', '2026-12-10'), { code: 'ASSET_STATE_CONFLICT' });
+  await assert.rejects(act({ ...stateManager, id: registrar.id }, 'activate', '2026-12-10'), { code: 'ASSET_SEGREGATION_REQUIRED' });
+  await assert.rejects(act(stateManager, 'activate', '2026-12-09'), { code: 'ASSET_DATE_ORDER' });
+  await assert.rejects(act(stateManager, 'activate', '9999-12-01'), { code: 'INVALID_ASSET_DATE' });
+  const activation = await act(stateManager, 'activate', '2026-12-17');
+  assert.equal(activation.status, 'ACTIVE');
+  assert.equal(activation.activationDate, '2026-12-17');
+  assert.equal((await getAssetSchedule(db, stateManager, asset.id)).projectedBookValueMinor, 30);
+  await assert.rejects(act(stateManager, 'dispose', '2026-12-16'), { code: 'ASSET_DATE_ORDER' });
+  const disposed = await act(stateManager, 'dispose', '2027-02-01');
+  assert.equal(disposed.status, 'DISPOSED');
+  assert.deepEqual(disposed.history.map(({ action }) => action), ['create', 'activate', 'dispose']);
+  assert.equal(disposed.history[2].effectiveDate, '2027-02-01');
+  assert.equal((await getAssetSchedule(db, stateManager, asset.id)).projectedBookValueMinor, 63);
+  await assert.rejects(act(stateManager, 'dispose', '2027-02-01'), { code: 'ASSET_STATE_CONFLICT' });
+});

@@ -134,6 +134,7 @@ function createPurchase(payload, actor) {
     branchId: label(actor.branchId, 'Filial'),
     supplier: label(payload.supplier, 'Fornecedor', 160),
     ...(payload.supplierPartner ? { supplierPartner: payload.supplierPartner } : {}),
+    ...(payload.budget ? { budget: payload.budget } : {}),
     requesterId: actor.id,
     currency, items,
     status: 'DRAFT', revision: 1,
@@ -308,6 +309,7 @@ function transition(purchase, action, payload, actor, occurredAt) {
         revision: purchase.revision ?? 1,
         supplier: purchase.supplier,
         ...(purchase.supplierPartner ? { supplierPartner: purchase.supplierPartner } : {}),
+        ...(purchase.budget ? { budget: purchase.budget } : {}),
         items: purchase.items,
         totalMinor: purchase.totalMinor,
         status: purchase.status,
@@ -315,6 +317,7 @@ function transition(purchase, action, payload, actor, occurredAt) {
       };
       purchase.supplier = payload.supplier === undefined ? purchase.supplier : label(payload.supplier, 'Fornecedor', 160);
       if (payload.supplierPartner) purchase.supplierPartner = payload.supplierPartner;
+      if (payload.budget) purchase.budget = payload.budget;
       purchase.items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
       purchase.totalMinor = sum(purchase.items.map((item) => item.totalMinor));
       purchase.revision = previous.revision + 1;

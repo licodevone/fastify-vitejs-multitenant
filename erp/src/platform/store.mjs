@@ -4,6 +4,7 @@ import { applyPurchaseAction } from '../procurement/index.mjs';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { findActiveSupplier } from '../master-data/index.mjs';
+import { applyPurchaseBudget } from '../budget/index.mjs';
 import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
 import { moveStock, purchaseStockChanges } from './stock.mjs';
@@ -33,6 +34,7 @@ export async function migrate(pool) {
     '../production/011-production-orders.sql', '../quality/012-quality.sql', '../maintenance/013-maintenance.sql',
     '../projects/014-projects.sql', '../crm/015-crm.sql',
     '../hr/016-hr-registry.sql', '../transport/017-transport.sql', '../governance/018-governance.sql',
+    '../consolidation/019-consolidation-groups.sql', '../budget/020-purchase-budgets.sql', '../assets/021-fixed-assets.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -143,7 +145,15 @@ export function createPurchaseStore(pool) {
 
         const input = { ...payload, ...(id ? {} : { id: randomUUID() }) };
         delete input.supplierPartner;
+        delete input.budget;
         if (['create', 'amend'].includes(action) && actor.role === 'requester') {
+          if (payload.budget !== undefined) {
+            const { budget } = payload;
+            if (!budget || typeof budget.costCenterId !== 'string' || typeof budget.period !== 'string') {
+              fail(400, 'Informe o centro de custo e o período do orçamento.', 'INVALID_PURCHASE_BUDGET');
+            }
+            input.budget = { costCenterId: budget.costCenterId, period: budget.period };
+          }
           if (payload.supplierId !== undefined) {
             input.supplierPartner = await findActiveSupplier(client, actor, payload.supplierId);
             input.supplier = input.supplierPartner.name;
@@ -152,6 +162,7 @@ export function createPurchaseStore(pool) {
           }
         }
         const purchase = await applyPurchaseAction(previous, action, input, actor);
+        await applyPurchaseBudget(client, actor, { previous, purchase, action });
         await validatePostingAccounts(client, actor, purchase.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
         await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,
           previousEntries: previous?.journal, entries: purchase.journal });

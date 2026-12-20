@@ -497,4 +497,54 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
   assert.equal(closedRisk.json().risk.status, 'CLOSED');
+
+  const [budgetManager, budgetApprover, registrar, assetManager, groupController] = await Promise.all(
+    ['budget_manager', 'budget_approver', 'asset_registrar', 'asset_manager', 'group_controller'].map(role => login(`horizonte-sp-${role}`)),
+  );
+  const newCenter = await post(budgetManager, '/api/budget/centers', { code: 'IMP', name: 'Implantação' });
+  assert.equal(newCenter.statusCode, 201, newCenter.payload);
+  const costCenterId = newCenter.json().center.id;
+  const limit = await post(budgetManager, '/api/budget/allocations', { costCenterId, period: date, amountMinor: 2000 });
+  assert.equal(limit.statusCode, 201, limit.payload);
+  const approvedBudget = await post(budgetApprover, `/api/budget/allocations/${limit.json().budget.id}/actions/approve`, { reason: 'Limite aprovado' });
+  assert.equal(approvedBudget.statusCode, 200, approvedBudget.payload);
+  const budgetInput = { supplier: 'Fornecedor de teste do orçamento', budget: { costCenterId, period: date },
+    items: [{ sku: 'CAIXA', quantity: 1, unitPriceMinor: 1200 }] };
+  const budgetOrders = await Promise.all(Array.from({ length: 2 }, () => expectPurchase(post(requester, '/api/purchases', budgetInput), 201)));
+  const budgetActions = budgetOrders.map(order => `/api/purchases/${order.id}/actions`);
+  const budgetRace = await Promise.all(budgetActions.map(path => post(requester, `${path}/submit`)));
+  assert.deepEqual(budgetRace.map(result => result.statusCode).sort(), [200, 409]);
+  const held = budgetActions[budgetRace.findIndex(result => result.statusCode === 200)];
+  await expectPurchase(post(approver, `${held}/approve`));
+  const budgets = await app.inject({ url: '/api/budget/registry', headers: { cookie: requester } });
+  assert.equal(budgets.json().budgets[0].committedMinor, 1200);
+  assert.equal(budgets.json().budgets[0].availableMinor, 800);
+
+  const acquired = await post(registrar, '/api/assets', {
+    assetTag: 'EQ-019', name: 'Equipamento de teste', acquisitionDate: '2026-10-01', acquisitionAmountMinor: 10001,
+    residualAmountMinor: 1000, usefulLifeMonths: 3,
+  });
+  assert.equal(acquired.statusCode, 201, acquired.payload);
+  const assetUrl = `/api/assets/${acquired.json().asset.id}`;
+  const activatedAsset = await post(assetManager, `${assetUrl}/actions/activate`, { effectiveDate: '2026-10-01', reason: 'Disponível para operação' });
+  assert.equal(activatedAsset.statusCode, 200, activatedAsset.payload);
+  const schedule = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: assetManager } });
+  assert.equal(schedule.statusCode, 200, schedule.payload);
+  assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
+  assert.equal(schedule.json().schedule.projectedBookValueMinor, 1000);
+  const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
+  assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
+  const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
+  assert.equal(discontinued.json().schedule.periods.length, 1);
+
+  const groupUrl = '/api/consolidation/groups';
+  assert.equal((await app.inject({ url: groupUrl, headers: { cookie: controller } })).statusCode, 403);
+  assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: groupController } })).statusCode, 403);
+  const groupList = await app.inject({ url: groupUrl, headers: { cookie: groupController } });
+  assert.equal(groupList.statusCode, 200, groupList.payload);
+  const groupId = groupList.json().groups[0].id;
+  const reportGroup = await app.inject({ url: `${groupUrl}/${groupId}/trial-balance?period=${date}`, headers: { cookie: groupController } });
+  assert.equal(reportGroup.statusCode, 200, reportGroup.payload);
+  assert.deepEqual(reportGroup.json().report.entities.map(row => row.companyId).sort(), ['horizonte', 'vertice']);
+  assert.ok(reportGroup.json().report.totals.some(row => row.currency === 'BRL'));
 });

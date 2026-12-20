@@ -21,6 +21,7 @@ import { addProjectMilestone, createProject, listProjects, reviewProjectTime, su
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
+import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -36,6 +37,7 @@ const assets = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/enterprise.js': ['enterprise.js', 'text/javascript; charset=utf-8'],
+  '/finance-pilot.js': ['finance-pilot.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -75,10 +77,11 @@ export function buildApp({ pool, logger = false }) {
     return {};
   }
 
-  function requireActor(request, { operations = false } = {}) {
+  function requireActor(request, { operations = false, group = false } = {}) {
     const { actor } = readSession(request);
     if (!actor) fail(401, 'Inicie a sessão de demonstração.', 'SESSION_REQUIRED');
     if (operations !== (actor.role === 'operations')) fail(403, 'Perfil sem acesso a esta área.', 'OPERATIONS_ACCESS_DENIED');
+    if (group !== (actor.role === 'group_controller')) fail(403, 'Perfil sem acesso a esta área.', 'GROUP_ACCESS_DENIED');
     return actor;
   }
 
@@ -516,5 +519,6 @@ export function buildApp({ pool, logger = false }) {
   });
 
   registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
+  registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey });
   return app;
 }

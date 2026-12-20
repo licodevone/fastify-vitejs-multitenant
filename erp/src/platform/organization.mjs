@@ -40,9 +40,14 @@ const assignments = [
   { role: 'transport_receiver', name: 'César Freitas' },
   { role: 'risk_owner', name: 'Débora Garcia' },
   { role: 'risk_reviewer', name: 'Eduardo Dias' },
+  { role: 'group_controller', name: 'Controle do grupo', branchId: 'horizonte-sp' },
+  { role: 'budget_manager', name: 'Camila Freitas' },
+  { role: 'budget_approver', name: 'Marcelo Duarte' },
+  { role: 'asset_registrar', name: 'Lívia Torres' },
+  { role: 'asset_manager', name: 'Roberto Silva' },
 ];
 
-export const personas = branches.flatMap(branch => assignments.map(assignment => ({
+export const personas = branches.flatMap(branch => assignments.filter(assignment => !assignment.branchId || assignment.branchId === branch.id).map(assignment => ({
   ...assignment,
   id: `${branch.id}-${assignment.role}`,
   branchId: branch.id,
