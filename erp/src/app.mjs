@@ -56,6 +56,8 @@ const assets = {
   '/rollout-pilot.js': ['rollout-pilot.js', 'text/javascript; charset=utf-8'],
   '/migration-pilot.js': ['migration-pilot.js', 'text/javascript; charset=utf-8'],
   '/operations-worklists.js': ['operations-worklists.js', 'text/javascript; charset=utf-8'],
+  '/demand-backtest.js': ['demand-backtest.js', 'text/javascript; charset=utf-8'],
+  '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
@@ -544,10 +546,11 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/production/orders/:id/actions/:action', async request => {
     const actor = requireActor(request);
     const { id, action } = request.params;
-    const { reason, reference, quantity, reportId, lotCode } = bodyObject(request);
+    const { reason, reference, quantity, reportId, lotCode, inputLots } = bodyObject(request);
     const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity }
       : action === 'reverse-loss' ? { reason, reportId } : { reason };
     if (lotCode !== undefined) payload.lotCode = lotCode;
+    if (inputLots !== undefined) payload.inputLots = inputLots;
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },
       client => actOnProductionOrder(client, actor, id, action, payload));
     return { order };

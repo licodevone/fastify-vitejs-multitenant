@@ -38,8 +38,18 @@ async function snapshot(db, actor, sku, lotCode) {
             (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0) - COALESCE(protected.quantity, 0))::text AS "unassignedAvailable",
             ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object('id', event.id, 'action', event.action, 'quantity', event.quantity::text,
                  'actorId', event.actor_id, 'reason', event.reason, 'occurredAt', event.occurred_at,
-                 'saleOrderId', event.sale_order_id, 'saleStockEffectId', event.sale_stock_effect_id, 'transferId', event.transfer_id))
-              FROM erp_production_lot_stock_event event WHERE event.report_id = report.id
+                 'saleOrderId', event.sale_order_id, 'saleStockEffectId', event.sale_stock_effect_id, 'transferId', event.transfer_id,
+                 'productionOutputReportId', event.output_report_id))
+              FROM (
+                SELECT history.id, history.action, history.quantity, history.actor_id, history.reason, history.occurred_at,
+                  history.sale_order_id, history.sale_stock_effect_id, history.transfer_id, NULL::uuid AS output_report_id
+                FROM erp_production_lot_stock_event history WHERE history.report_id = report.id
+                UNION ALL
+                SELECT destination.id, 'production_consume', input.quantity, destination.reported_by, destination.reason, destination.reported_at,
+                  NULL, NULL, NULL, destination.id
+                FROM erp_production_input_lot input JOIN erp_production_report destination ON destination.id = input.output_report_id
+                WHERE input.input_report_id = report.id
+              ) event
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
        LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id

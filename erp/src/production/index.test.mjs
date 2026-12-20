@@ -69,6 +69,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./068-sales-lot-returns.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./071-production-lot-quality.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./075-production-lot-expiry.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./111-production-input-lots.sql', import.meta.url), 'utf8'));
   await db.query('ALTER TABLE erp_sales_order ADD UNIQUE (company_id, branch_id, id)');
   await db.query(await readFile(new URL('../sales/083-dispatch-packing.sql', import.meta.url), 'utf8'));
   for (const migration of ['073-stock-transfers.sql', '076-stock-transfer-receipts.sql', '082-transferred-lot-custody.sql', '085-transferred-lot-custody-release.sql']) {
@@ -655,5 +656,66 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const traces = await db.query('SELECT quantity::text FROM erp_transferred_lot_release_allocation WHERE release_id = $1', [record.id]);
     assert.deepEqual(traces.rows, [{ quantity: '1' }, { quantity: '1' }]);
     await assert.rejects(db.query('DELETE FROM erp_transferred_lot_release WHERE id = $1', [record.id]));
+  });
+
+  await t.test('consome lotes de insumos sem duplicar a baixa e preserva a ligação nos dois sentidos', async () => {
+    const controller = { ...planner, role: 'controller' };
+    const inspector = { ...planner, id: 'trace-inspector', role: 'quality_inspector' };
+    const quality = { ...planner, id: 'trace-manager', role: 'quality_manager' };
+    const source = { sku: 'AA', lotCode: 'ORIGEM-INSUMO' };
+    const { id: sourceOrderId } = await open(3);
+    await act(manager, sourceOrderId, 'release');
+    await move('BB', 30);
+    await move('CC', 30);
+    await transaction(db, client => actOnProductionOrder(client, operator, sourceOrderId, 'complete', { reason, lotCode: source.lotCode }));
+    const counted = await transaction(db, client => actOnProductionLotStock(client, controller, { ...source, action: 'initialize', quantity: 3, reason }));
+    await transaction(db, async client => {
+      const draft = await createBillOfMaterials(client, planner, { sku: 'LEG', components: [{ sku: 'AA', quantity: 2 }] });
+      await actOnBillOfMaterials(client, manager, draft.id, 'activate', { reason });
+    });
+    const openFinal = async () => {
+      const order = await transaction(db, client => createProductionOrder(client, planner, { sku: 'LEG', quantity: 1 }));
+      await act(manager, order.id, 'release');
+      return order;
+    };
+    const first = await openFinal();
+    const second = await openFinal();
+    const finish = (order, lotCode, quantity) => transaction(db, client => actOnProductionOrder(client, operator, order.id, 'complete', {
+      reason, lotCode, inputLots: [{ ...source, lotCode: source.lotCode.toLowerCase(), quantity }],
+    }));
+    await assert.rejects(finish(first, undefined, 1), { code: 'INVALID_PRODUCTION_INPUT_LOTS' });
+    await assert.rejects(finish(first, 'DESTINO-1', 3), { code: 'PRODUCTION_INPUT_LOT_QUANTITY' });
+    const held = await transaction(db, client => actOnProductionLotQuality(client, inspector, { ...source, action: 'hold', reason }));
+    await assert.rejects(finish(first, 'DESTINO-1', 2), { code: 'PRODUCTION_INPUT_LOT_UNAVAILABLE' });
+    await transaction(db, client => actOnProductionLotQuality(client, quality, { ...source, action: 'release', holdId: held.lot.qualityHold.id, reason }));
+    const results = await Promise.allSettled([finish(first, 'DESTINO-1', 2), finish(second, 'DESTINO-2', 2)]);
+    assert.equal(results.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(results.find(item => item.status === 'rejected').reason.code, 'PRODUCTION_INPUT_LOT_UNAVAILABLE');
+    const { lotCode } = results.find(item => item.status === 'fulfilled').value.reports[0];
+    const destination = await findProductionLot(db, planner, { sku: 'LEG', lotCode });
+    assert.deepEqual(destination.inputLots, [{ ...source, quantity: 2, reportId: counted.reportId }]);
+    assert.deepEqual(destination.components, [{ sku: 'AA', quantity: 2 }]);
+    const afterProduction = await getProductionLotStock(db, controller, source);
+    assert.equal(afterProduction.quantity, '1');
+    assert.equal(afterProduction.onHand, String(Number(counted.onHand) - 2));
+    const event = afterProduction.events.find(item => item.action === 'production_consume');
+    assert.equal(event.productionOutputReportId, destination.reportId);
+    assert.equal(event.quantity, '2');
+    assert.deepEqual((await findProductionLot(db, planner, source)).usedIn,
+      [{ sku: 'LEG', lotCode, quantity: 2, reportId: destination.reportId }]);
+    await assert.rejects(db.query('DELETE FROM erp_production_input_lot WHERE output_report_id = $1', [destination.reportId]));
+
+    const store = createSalesStore(db);
+    const sale = (role, id, action, payload) => store.mutate({ actor: { ...planner, id: role, role }, id, action, payload, key: randomUUID() });
+    const demand = await sale('sales', undefined, 'create', { customer: 'Ville', items: [{ sku: 'AA', quantity: 1, unitPriceMinor: 1 }] });
+    await sale('sales_manager', demand.id, 'confirm', {});
+    const competingOrder = await openFinal();
+    const competing = await Promise.allSettled([
+      sale('warehouse', demand.id, 'allocate', { allocationId: 'RES-INSUMO', items: [{ ...source, positionId: 'principal', quantity: 1 }] }),
+      finish(competingOrder, 'DESTINO-FINAL', 1),
+    ]);
+    assert.equal(competing.filter(item => item.status === 'fulfilled').length, 1);
+    assert.equal(competing.find(item => item.status === 'rejected').reason.statusCode, 409);
+    assert.equal((await getProductionLotStock(db, controller, source)).lotAvailable, '0');
   });
 });

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { lockManufacturingDefinitions } from '../manufacturing/index.mjs';
 import { getActiveManufacturingRouting } from '../manufacturing/routings.mjs';
 import { fail } from '../platform/errors.mjs';
-import { moveStock } from '../platform/stock.mjs';
+import { moveStock, stockPosition } from '../platform/stock.mjs';
 
 const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const validLot = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i;
@@ -77,6 +77,24 @@ function normalizeLotCode(value) {
   return value.trim().toUpperCase();
 }
 
+function normalizeInputLots(inputLots, outputLot) {
+  if (!Array.isArray(inputLots) || inputLots.length > 100 || (inputLots.length && !outputLot)) {
+    fail(400, 'Informe até 100 lotes de insumos e identifique o lote produzido.', 'INVALID_PRODUCTION_INPUT_LOTS');
+  }
+  const seen = new Set();
+  return inputLots.map(input => {
+    if (!input || typeof input.sku !== 'string' || !validSku.test(input.sku)
+      || !Number.isSafeInteger(input.quantity) || input.quantity < 1) {
+      fail(400, 'Informe o SKU e a quantidade inteira positiva do insumo.', 'INVALID_PRODUCTION_INPUT_LOTS');
+    }
+    const lotCode = normalizeLotCode(input.lotCode);
+    const key = `${input.sku}:${lotCode}`;
+    if (seen.has(key)) fail(400, 'Informe cada lote de insumo uma única vez.', 'INVALID_PRODUCTION_INPUT_LOTS');
+    seen.add(key);
+    return { sku: input.sku, lotCode, quantity: input.quantity };
+  });
+}
+
 export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
   authorize(actor, readers);
   if (typeof sku !== 'string' || !validSku.test(sku)) fail(400, 'Informe o SKU do produto.', 'INVALID_PRODUCTION_LOT_SKU');
@@ -88,13 +106,21 @@ export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
          FROM erp_stock_movement movement
          WHERE movement.company_id = report.company_id AND movement.branch_id = report.lot_branch_id
            AND movement.source_type IN ('production_order', 'production_report') AND movement.source_id = report.id
-           AND movement.on_hand_delta < 0 ORDER BY movement.sku COLLATE "C") AS components
+           AND movement.on_hand_delta < 0 ORDER BY movement.sku COLLATE "C") AS components,
+       ARRAY(SELECT jsonb_build_object('sku', input.input_sku, 'lotCode', source.lot_code,
+           'quantity', input.quantity, 'reportId', input.input_report_id)
+         FROM erp_production_input_lot input JOIN erp_production_report source ON source.id = input.input_report_id
+         WHERE input.output_report_id = report.id ORDER BY input.input_sku COLLATE "C", source.lot_code COLLATE "C") AS "inputLots",
+       ARRAY(SELECT jsonb_build_object('sku', input.output_sku, 'lotCode', destination.lot_code,
+           'quantity', input.quantity, 'reportId', input.output_report_id)
+         FROM erp_production_input_lot input JOIN erp_production_report destination ON destination.id = input.output_report_id
+         WHERE input.input_report_id = report.id ORDER BY destination.reported_at DESC, destination.id DESC LIMIT 101) AS "usedIn"
      FROM erp_production_report report JOIN erp_production_order order_row ON order_row.id = report.order_id
      WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_sku = $3 AND report.lot_code = $4`,
     [actor.companyId, actor.branchId, sku, normalizeLotCode(lotCode)],
   );
   if (!lot) fail(404, 'Lote de produção não encontrado nesta filial.', 'PRODUCTION_LOT_NOT_FOUND');
-  return { ...lot, quantity: Number(lot.quantity) };
+  return { ...lot, quantity: Number(lot.quantity), usedIn: lot.usedIn.slice(0, 100), usedInTruncated: lot.usedIn.length > 100 };
 }
 
 export async function createProductionOrder(client, actor, { sku, quantity }) {
@@ -131,7 +157,37 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
   return expose({ ...order, components, reports: [] });
 }
 
-async function postProduction(client, actor, order, { action, reason, quantity, reference, lotCode }) {
+async function consumeInputLots(client, actor, order, reportId, inputLots, changes) {
+  const allocated = new Map();
+  for (const { sku, quantity } of inputLots) {
+    const total = (allocated.get(sku) ?? 0n) + BigInt(quantity);
+    if (total > BigInt(-(changes.get(sku)?.onHand ?? 0))) {
+      fail(409, 'A quantidade por lote excede o consumo deste insumo no apontamento.', 'PRODUCTION_INPUT_LOT_QUANTITY');
+    }
+    allocated.set(sku, total);
+  }
+  // Use the same lock order as aggregate stock movements and sales lot updates.
+  for (const sku of [...changes.keys()].sort((a, b) => a.localeCompare(b))) await stockPosition(client, actor, sku);
+  for (const { sku, lotCode, quantity } of inputLots) {
+    const { rows: [source] } = await client.query(
+      `UPDATE erp_production_lot_stock stock SET quantity = stock.quantity - $5
+       FROM erp_production_report report
+       WHERE stock.report_id = report.id AND stock.company_id = $1 AND stock.branch_id = $2
+         AND stock.sku = $3 AND report.lot_code = $4 AND stock.quantity - stock.reserved >= $5
+         AND NOT EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold hold WHERE hold.report_id = stock.report_id)
+         AND NOT EXISTS (SELECT 1 FROM erp_production_lot_expiry expiry WHERE expiry.report_id = stock.report_id
+           AND expiry.expires_on < erp_lot_business_date(stock.company_id, stock.branch_id))
+       RETURNING stock.report_id`,
+      [actor.companyId, actor.branchId, sku, lotCode, quantity],
+    );
+    if (!source) fail(409, 'O lote do insumo precisa estar reconciliado, válido, liberado e com saldo suficiente.', 'PRODUCTION_INPUT_LOT_UNAVAILABLE');
+    await client.query(`INSERT INTO erp_production_input_lot
+      (output_report_id, input_report_id, company_id, branch_id, output_sku, input_sku, quantity) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+    [reportId, source.report_id, actor.companyId, actor.branchId, order.sku, sku, quantity]);
+  }
+}
+
+async function postProduction(client, actor, order, { action, reason, quantity, reference, lotCode, inputLots }) {
   const remaining = Number(order.quantity) - processedQuantity(order);
   const processed = action === 'complete' ? remaining : quantity;
   if (processed > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
@@ -161,6 +217,7 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
     return [part.sku, { onHand: -Number(consumed), reserved: 0 }];
   }));
   if (output) changes.set(order.sku, { onHand: output, reserved: 0 });
+  if (inputLots.length) await consumeInputLots(client, actor, order, report.id, inputLots, changes);
   const movementType = { complete: 'production_order', report: 'production_report', loss: 'production_loss' };
   await moveStock(client, actor, movementType[action], report.id, changes);
   const finished = processed === remaining;
@@ -226,7 +283,7 @@ async function reverseLoss(client, actor, order, reportId, reason) {
   return expose(updated);
 }
 
-export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId, lotCode }) {
+export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId, lotCode, inputLots }) {
   const transition = actions.get(action);
   if (!transition) fail(400, 'Ação de produção inválida.', 'INVALID_PRODUCTION_ACTION');
   authorize(actor, [transition.role]);
@@ -238,6 +295,8 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   const acceptsLot = action === 'report' || action === 'complete';
   if (!acceptsLot && lotCode !== undefined) fail(400, 'Informe lote somente em apontamentos de fabricação.', 'INVALID_PRODUCTION_LOT_ACTION');
   const outputLot = lotCode === undefined ? null : normalizeLotCode(lotCode);
+  if (!acceptsLot && inputLots !== undefined) fail(400, 'Informe lotes de insumos somente na fabricação.', 'INVALID_PRODUCTION_INPUT_LOTS');
+  const inputs = inputLots === undefined ? [] : normalizeInputLots(inputLots, outputLot);
   const reversing = action === 'reverse-loss';
   if (reversing && (typeof reportId !== 'string' || !validId.test(reportId))) {
     fail(400, 'Informe o identificador do apontamento de perda.', 'INVALID_PRODUCTION_REPORT_ID');
@@ -276,7 +335,7 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   }
 
   if (producing) return postProduction(client, actor, order, { action, quantity, reason: reason.trim(),
-    reference: requiresReference ? reference.trim() : null, lotCode: outputLot });
+    reference: requiresReference ? reference.trim() : null, lotCode: outputLot, inputLots: inputs });
   const { rows: [updated] } = await client.query(
     `UPDATE erp_production_order SET status = $4, ${transition.prefix}_by = $5, ${transition.prefix}_at = clock_timestamp(),
        ${transition.reason} = $6 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,

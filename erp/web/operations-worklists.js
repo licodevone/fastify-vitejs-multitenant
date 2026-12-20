@@ -416,6 +416,11 @@ export function renderProductionLots({ api, element, field, makeTable, activityD
       result.replaceChildren(makeTable(["Produto", "Lote", "Ordem", "Quantidade", "Produzido em", "Estrutura", "Roteiro"], [[
         lot.sku, lot.lotCode, lot.orderId.slice(0, 8).toUpperCase(), lot.quantity, activityDate(lot.reportedAt), lot.billRevision, lot.routingRevision ?? "—",
       ]]), element("h4", "Insumos do apontamento"), makeTable(["SKU", "Quantidade"], lot.components.map(line => [line.sku, line.quantity])));
+      if (lot.inputLots?.length) result.append(element("h4", "Lotes de insumos identificados"),
+        makeTable(["SKU", "Lote", "Quantidade", "Apontamento de origem"], lot.inputLots.map(line => [line.sku, line.lotCode, line.quantity, line.reportId])));
+      if (lot.usedIn?.length) result.append(element("h4", "Fabricações que consumiram este lote"),
+        makeTable(["Produto", "Lote fabricado", "Quantidade de insumo", "Apontamento de destino"], lot.usedIn.map(line => [line.sku, line.lotCode, line.quantity, line.reportId])));
+      if (lot.usedInTruncated) result.append(element("p", "Exibindo os 100 usos mais recentes."));
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -434,7 +439,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
   const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
     sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda",
-    sale_return: "Devolução de venda", transfer_out: "Transferência de lote" };
+    sale_return: "Devolução de venda", transfer_out: "Transferência de lote", production_consume: "Consumo em produção" };
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;

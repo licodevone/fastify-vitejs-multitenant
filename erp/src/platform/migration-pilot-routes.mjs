@@ -22,14 +22,14 @@ import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvi
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from '../production/lot-stock.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { previewDemandForecast } from '../planning/demand-forecast.mjs';
+import { backtestDemandForecast, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
@@ -262,6 +262,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/planning/demand-forecast', async request => ({
     forecast: await previewDemandForecast(pool, requireActor(request), request.query),
+  }));
+  app.get('/api/planning/demand-forecast/backtest', async request => ({
+    backtest: await backtestDemandForecast(pool, requireActor(request), request.query),
   }));
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {
@@ -610,6 +613,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/maintenance/plans/deadlines', async request => listMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days }));
   app.get('/api/maintenance/plans/:id', async request => ({ plan: await getMaintenancePlan(pool, requireActor(request), request.params.id) }));
   app.post('/api/maintenance/plans', async (request, reply) => {
     const actor = requireActor(request);

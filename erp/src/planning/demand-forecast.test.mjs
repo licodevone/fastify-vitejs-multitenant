@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { previewDemandForecast } from './demand-forecast.mjs';
+import { backtestDemandForecast, previewDemandForecast } from './demand-forecast.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', role: 'manufacturing_planner' };
@@ -21,6 +21,9 @@ test('previsão rejeita perfis e parâmetros inválidos antes de consultar a bas
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, years: 1 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, months: 3 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0003-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
+  await assert.rejects(backtestDemandForecast(db, { ...planner, role: 'warehouse' }, selection), { statusCode: 403 });
+  await assert.rejects(backtestDemandForecast(db, planner, { ...selection, evaluationMonths: '13' }), { code: 'INVALID_DEMAND_BACKTEST_HORIZON' });
+  await assert.rejects(backtestDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0004-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
 });
 
 test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e filial corretos', { skip: !url }, async t => {
@@ -94,5 +97,24 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     assert.deepEqual(noYears.history.map(row => row.month), ['2023-01', '2024-01']);
     assert.equal(noYears.status, 'INSUFFICIENT_HISTORY');
     assert.equal(noYears.usablePeriods, 0);
+  });
+  await t.test('avalia cada mês com treino anterior e exclui comparações sem observação', async () => {
+    const input = { ...selection, throughMonth: '2025-04', evaluationMonths: 3, months: 2 };
+    const result = await backtestDemandForecast(db, planner, input);
+    assert.deepEqual(result.rows, [
+      { month: '2025-02', forecastQuantity: '9007199254741006', actualQuantity: null, absoluteErrorQuantity: null, signedErrorQuantity: null, status: 'NO_ACTUAL' },
+      { month: '2025-03', forecastQuantity: '9007199254740991', actualQuantity: '2', absoluteErrorQuantity: '9007199254740989', signedErrorQuantity: '9007199254740989', status: 'COMPARED' },
+      { month: '2025-04', forecastQuantity: '1', actualQuantity: '100', absoluteErrorQuantity: '99', signedErrorQuantity: '-99', status: 'COMPARED' },
+    ]);
+    assert.deepEqual(result.summary, { comparedMonths: 2, excludedMonths: 1,
+      absoluteErrorQuantity: '9007199254741088', signedErrorQuantity: '9007199254740890' });
+    const seasonalInput = { ...seasonalSelection, throughMonth: '2025-04', evaluationMonths: '1', years: 3 };
+    const seasonal = await backtestDemandForecast(db, planner, seasonalInput);
+    assert.equal(seasonal.rows[0].forecastQuantity, '9007199254740993');
+    assert.equal(seasonal.summary.absoluteErrorQuantity, '9007199254740893');
+    const branch = await backtestDemandForecast(db, { ...planner, branchId: 'other' }, seasonalInput);
+    assert.equal(branch.rows[0].status, 'INSUFFICIENT_HISTORY');
+    assert.equal(branch.summary.absoluteErrorQuantity, null);
+    await assert.rejects(backtestDemandForecast(db, planner, { ...input, throughMonth: '9999-11' }), { code: 'DEMAND_FORECAST_MONTH_NOT_CLOSED' });
   });
 });

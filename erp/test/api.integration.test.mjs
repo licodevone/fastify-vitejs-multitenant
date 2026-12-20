@@ -39,6 +39,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
 
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
+  for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js']) {
+    const module = await app.inject(`/${asset}`);
+    assert.equal(module.statusCode, 200, module.payload);
+    assert.match(module.headers['content-type'], /^text\/javascript/);
+  }
   const [requester, approver, warehouse, accounts, treasury, controller, otherBranch, otherCompany] = await Promise.all(
     ['horizonte-sp-requester', 'horizonte-sp-approver', 'horizonte-sp-warehouse', 'horizonte-sp-accounts',
       'horizonte-sp-treasury', 'horizonte-sp-controller', 'horizonte-mg-requester', 'vertice-pr-requester'].map(login),
@@ -510,6 +515,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(seasonalForecast.forecastQuantity, null);
   assert.equal(seasonalForecast.usablePeriods, 0);
   assert.deepEqual(seasonalForecast.history.map(row => row.month).sort(), ['2023-12', '2024-12']);
+  const backtestPath = '/api/planning/demand-forecast/backtest?sku=KIT&throughMonth=2025-11&months=2&evaluationMonths=2';
+  await get(backtestPath, warehouse, 403);
+  const { backtest } = await get(backtestPath, planner);
+  assert.deepEqual(backtest.rows.map(row => row.month).sort(), ['2025-10', '2025-11']);
+  assert.ok(backtest.rows.every(row => row.actualQuantity === null && row.absoluteErrorQuantity === null));
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -1422,6 +1432,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(generated.json().workOrder.type, 'preventive');
   const planDetail = await get(plansUrl + '/' + maintenancePlan.id, technician);
   assert.ok(planDetail.plan.history.some(event => event.action === 'generate' && event.orderId === generated.json().workOrder.id));
+  await get(`${plansUrl}/deadlines`, warehouse, 403);
+  const maintenanceQueue = await get(`${plansUrl}/deadlines?days=15`, technician);
+  assert.equal(maintenanceQueue.days, 15);
+  assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === generated.json().workOrder.id
+    && row.dueOn === '2025-12-01' && row.deadlineStatus === 'OVERDUE'));
+  assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === null && row.dueOn === '2025-12-16'));
 
   const worklistUrl = '/api/bank/reconciliation-worklist?asOf=2026-12-21&direction=DEBIT&currency=BRL';
   const worklist = await get(worklistUrl, controller);
@@ -1913,4 +1929,33 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
   assert.equal((await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor)).alerts[0].history.length, 2);
+
+  const traceProduct = await post(masterData, '/api/catalog/products', { sku: 'KIT-RASTRO', name: 'Kit rastreável de teste', unit: 'UN' });
+  assert.equal(traceProduct.statusCode, 201, traceProduct.payload);
+  const traceBom = await post(planner, '/api/manufacturing/boms', { sku: 'KIT-RASTRO', components: [{ sku: 'KIT', quantity: 1 }] });
+  assert.equal(traceBom.statusCode, 201, traceBom.payload);
+  const traceBomActivation = await post(productionManager, `/api/manufacturing/boms/${traceBom.json().bill.id}/actions/activate`, { reason: 'Estrutura do teste de rastreio' });
+  assert.equal(traceBomActivation.statusCode, 200, traceBomActivation.payload);
+  const inputOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });
+  assert.equal(inputOrder.statusCode, 201, inputOrder.payload);
+  const traceInputActions = `${productionUrl}/${inputOrder.json().order.id}/actions`;
+  assert.equal((await post(productionManager, `${traceInputActions}/release`, { reason: 'Preparar lote insumo' })).statusCode, 200);
+  const inputLot = await post(operator, `${traceInputActions}/complete`, { lotCode: 'LOTE-INSUMO', reason: 'Fabricar lote de insumo' });
+  assert.equal(inputLot.statusCode, 200, inputLot.payload);
+  const traceCount = await post(controller, lotStockBase, { sku: 'KIT', lotCode: 'LOTE-INSUMO', action: 'initialize', quantity: 1, reason: 'Lote insumo conferido' });
+  assert.equal(traceCount.statusCode, 200, traceCount.payload);
+  const outputOrder = await post(planner, productionUrl, { sku: 'KIT-RASTRO', quantity: 1 });
+  assert.equal(outputOrder.statusCode, 201, outputOrder.payload);
+  const outputActions = `${productionUrl}/${outputOrder.json().order.id}/actions`;
+  assert.equal((await post(productionManager, `${outputActions}/release`, { reason: 'Preparar montagem rastreável' })).statusCode, 200);
+  const outputLot = await post(operator, `${outputActions}/complete`, { lotCode: 'LOTE-MONTADO', reason: 'Consumo de insumo identificado',
+    inputLots: [{ sku: 'KIT', lotCode: 'LOTE-INSUMO', quantity: 1 }] });
+  assert.equal(outputLot.statusCode, 200, outputLot.payload);
+  const { lot: tracedLot } = await get('/api/production/lots?sku=KIT-RASTRO&lotCode=LOTE-MONTADO', planner);
+  assert.deepEqual(tracedLot.inputLots.map(({ sku, lotCode, quantity }) => [sku, lotCode, String(quantity)]), [['KIT', 'LOTE-INSUMO', '1']]);
+  const { lot: usedInput } = await get('/api/production/lots?sku=KIT&lotCode=LOTE-INSUMO', planner);
+  assert.ok(usedInput.usedIn.some(row => row.lotCode === 'LOTE-MONTADO' && row.sku === 'KIT-RASTRO'));
+  const { lot: inputStock } = await get(`${lotStockBase}?sku=KIT&lotCode=LOTE-INSUMO`, warehouse);
+  assert.equal(inputStock.quantity, '0');
+  assert.ok(inputStock.events.some(event => event.action === 'production_consume' && event.quantity === '1'));
 });

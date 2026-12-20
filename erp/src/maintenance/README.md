@@ -10,6 +10,8 @@ O planejador informa a versão atual e a justificativa para pausar, retomar ou g
 
 O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas ficam no histórico. Calendário de feriados e custo da manutenção permanecem pendentes.
 
+`GET /api/maintenance/plans/deadlines` reúne a próxima ocorrência de cada plano ativo e as ocorrências com ordens ainda solicitadas ou em execução, inclusive quando o plano foi pausado depois da geração. A janela de 30 dias pode ser alterada com `days` (1 a 90). Os vencimentos anteriores continuam na fila enquanto estiverem pendentes. A consulta usa a data corrente no fuso registrado em cada plano e limita a resposta às 100 primeiras ocorrências por urgência.
+
 ## Peças de manutenção
 
 O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.

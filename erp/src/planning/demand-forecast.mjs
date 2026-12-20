@@ -5,7 +5,7 @@ import { resolvePlanningTimeZone } from './resource-schedule.mjs';
 const rollingMethod = 'MEAN_MONTHLY_SHIPMENTS';
 const seasonalMethod = 'SEASONAL_MONTHLY_SHIPMENTS';
 
-export async function previewDemandForecast(db, actor, { sku, throughMonth, method = rollingMethod, months, years } = {}) {
+function forecastSelection(actor, { sku, throughMonth, method = rollingMethod, months, years } = {}) {
   if (!actor?.companyId || !actor.branchId || !['manufacturing_planner', 'manufacturing_manager'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso à previsão de demanda.', 'DEMAND_FORECAST_ACCESS_DENIED');
   }
@@ -33,7 +33,31 @@ export async function previewDemandForecast(db, actor, { sku, throughMonth, meth
   if (seasonal && forecastYear <= periods) {
     fail(400, 'A competência informada não permite o recorte sazonal solicitado.', 'INVALID_DEMAND_FORECAST_MONTH');
   }
+  return { normalizedSku, throughMonth, method, seasonal, periods };
+}
 
+const shipmentsInMonth = `SELECT sum(-move.on_hand_delta::numeric) AS quantity FROM erp_stock_movement move
+  WHERE move.company_id = $1 AND move.branch_id = $2 AND move.sku = $3
+    AND move.source_type = 'sales' AND move.on_hand_delta < 0 AND move.reserved_delta = move.on_hand_delta
+    AND move.occurred_at >= calendar.month AT TIME ZONE $6
+    AND move.occurred_at < (calendar.month + interval '1 month') AT TIME ZONE $6`;
+
+function estimate(history, seasonal) {
+  const usablePeriods = history.filter(row => row.shippedQuantity !== null).length;
+  const total = history.reduce((sum, row) => sum + BigInt(row.shippedQuantity ?? '0'), 0n);
+  const status = seasonal && usablePeriods < 2 ? 'INSUFFICIENT_HISTORY' : total ? 'ESTIMATED' : 'NO_DATA';
+  const count = BigInt(usablePeriods);
+  return { usablePeriods, totalShippedQuantity: total.toString(), status,
+    forecastQuantity: status === 'ESTIMATED' ? ((total + count - 1n) / count).toString() : null };
+}
+
+function requireClosedReport(report) {
+  if (!report) fail(404, 'SKU não encontrado no cadastro da empresa.', 'DEMAND_FORECAST_SKU_NOT_FOUND');
+  if (!report.closed) fail(400, 'Escolha uma competência completa, anterior ao mês atual da filial.', 'DEMAND_FORECAST_MONTH_NOT_CLOSED');
+}
+
+export async function previewDemandForecast(db, actor, input) {
+  const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
   const scope = [actor.companyId, actor.branchId];
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows: [report] } = await db.query(`WITH bounds AS (
@@ -52,24 +76,80 @@ export async function previewDemandForecast(db, actor, { sku, throughMonth, meth
         'shippedQuantity', CASE WHEN $7::boolean THEN shipments.quantity ELSE coalesce(shipments.quantity, 0) END::text)
         ORDER BY calendar.month) AS months
       FROM calendar
-      CROSS JOIN LATERAL (
-        SELECT sum(-move.on_hand_delta::numeric) AS quantity FROM erp_stock_movement move
-        WHERE move.company_id = $1 AND move.branch_id = $2 AND move.sku = $3
-          AND move.source_type = 'sales' AND move.on_hand_delta < 0 AND move.reserved_delta = move.on_hand_delta
-          AND move.occurred_at >= calendar.month AT TIME ZONE $6
-          AND move.occurred_at < (calendar.month + interval '1 month') AT TIME ZONE $6
-      ) shipments
+      CROSS JOIN LATERAL (${shipmentsInMonth}) shipments
     ) history
     WHERE product.company_id = $1 AND product.sku = $3`, [...scope, normalizedSku, `${throughMonth}-01`, periods, zone, seasonal]);
-  if (!report) fail(404, 'SKU não encontrado no cadastro da empresa.', 'DEMAND_FORECAST_SKU_NOT_FOUND');
-  if (!report.closed) fail(400, 'Escolha uma competência completa, anterior ao mês atual da filial.', 'DEMAND_FORECAST_MONTH_NOT_CLOSED');
-
-  const usablePeriods = report.history.filter(row => row.shippedQuantity !== null).length;
-  const total = report.history.reduce((sum, row) => sum + BigInt(row.shippedQuantity ?? '0'), 0n);
-  const status = seasonal && usablePeriods < 2 ? 'INSUFFICIENT_HISTORY' : total ? 'ESTIMATED' : 'NO_DATA';
-  const count = BigInt(usablePeriods);
+  requireClosedReport(report);
+  const { usablePeriods, ...calculation } = estimate(report.history, seasonal);
   return { sku: normalizedSku, unit: report.unit, timeZone: zone, throughMonth, forecastMonth: report.forecastMonth,
-    method, status, history: report.history, totalShippedQuantity: total.toString(),
-    ...(seasonal ? { years: periods, usablePeriods } : { months: periods }),
-    forecastQuantity: status === 'ESTIMATED' ? ((total + count - 1n) / count).toString() : null };
+    method, history: report.history, ...calculation, ...(seasonal ? { years: periods, usablePeriods } : { months: periods }) };
+}
+
+export async function backtestDemandForecast(db, actor, input = {}) {
+  const { normalizedSku, throughMonth, method, seasonal, periods } = forecastSelection(actor, input);
+  const { evaluationMonths: requestedEvaluation = 6 } = input;
+  const evaluationMonths = typeof requestedEvaluation === 'string' && /^(?:[1-9]|1[0-2])$/.test(requestedEvaluation)
+    ? Number(requestedEvaluation) : requestedEvaluation;
+  if (!Number.isInteger(evaluationMonths) || evaluationMonths < 1 || evaluationMonths > 12) {
+    fail(400, 'Informe de 1 a 12 meses para a avaliação.', 'INVALID_DEMAND_BACKTEST_HORIZON');
+  }
+  const year = Number(throughMonth.slice(0, 4));
+  const month = Number(throughMonth.slice(5, 7));
+  if (year * 12 + month - (evaluationMonths - 1) - periods * (seasonal ? 12 : 1) < 13) {
+    fail(400, 'A competência informada não permite o histórico da avaliação.', 'INVALID_DEMAND_FORECAST_MONTH');
+  }
+
+  const scope = [actor.companyId, actor.branchId];
+  const zone = await resolvePlanningTimeZone(db, scope);
+  const { rows: [report] } = await db.query(`WITH bounds AS (
+      SELECT $4::date AS last_month, $4::date < date_trunc('month', current_timestamp AT TIME ZONE $6) AS closed
+    ), targets AS (
+      SELECT bounds.last_month - sample.ordinal * interval '1 month' AS month
+      FROM bounds CROSS JOIN generate_series(0, $8::integer - 1) AS sample(ordinal)
+      WHERE bounds.closed
+    ), training AS (
+      SELECT target.month AS target_month,
+             target.month - sample.ordinal * CASE WHEN $7::boolean THEN interval '1 year' ELSE interval '1 month' END AS month
+      FROM targets target CROSS JOIN generate_series(1, $5::integer) AS sample(ordinal)
+    ), observed AS (
+      SELECT calendar.month, shipments.quantity
+      FROM (SELECT month FROM targets UNION SELECT month FROM training) calendar
+      CROSS JOIN LATERAL (${shipmentsInMonth}) shipments
+    ), reports AS (
+      SELECT target.month, actual.quantity::text AS actual_quantity,
+             jsonb_agg(jsonb_build_object('shippedQuantity',
+               CASE WHEN $7::boolean THEN historical.quantity ELSE coalesce(historical.quantity, 0) END::text)) AS history
+      FROM targets target
+      JOIN observed actual ON actual.month = target.month
+      JOIN training ON training.target_month = target.month
+      JOIN observed historical ON historical.month = training.month
+      GROUP BY target.month, actual.quantity
+    )
+    SELECT product.unit, bounds.closed, (SELECT jsonb_agg(jsonb_build_object('month', to_char(month, 'YYYY-MM'),
+      'actualQuantity', actual_quantity, 'history', history) ORDER BY month) FROM reports) AS periods
+    FROM erp_product product CROSS JOIN bounds
+    WHERE product.company_id = $1 AND product.sku = $3`, [...scope, normalizedSku, `${throughMonth}-01`, periods, zone, seasonal, evaluationMonths]);
+  requireClosedReport(report);
+
+  let comparedMonths = 0;
+  let absoluteError = 0n;
+  let signedError = 0n;
+  const rows = report.periods.map(({ month: targetMonth, actualQuantity, history }) => {
+    const { status, forecastQuantity } = estimate(history, seasonal);
+    if (forecastQuantity === null || actualQuantity === null) {
+      return { month: targetMonth, forecastQuantity, actualQuantity, status: forecastQuantity === null ? status : 'NO_ACTUAL',
+        absoluteErrorQuantity: null, signedErrorQuantity: null };
+    }
+    const difference = BigInt(forecastQuantity) - BigInt(actualQuantity);
+    const distance = difference < 0n ? -difference : difference;
+    comparedMonths += 1;
+    absoluteError += distance;
+    signedError += difference;
+    return { month: targetMonth, forecastQuantity, actualQuantity, status: 'COMPARED',
+      absoluteErrorQuantity: distance.toString(), signedErrorQuantity: difference.toString() };
+  });
+  return { sku: normalizedSku, unit: report.unit, timeZone: zone, throughMonth, method, evaluationMonths, rows,
+    ...(seasonal ? { years: periods } : { months: periods }), summary: { comparedMonths, excludedMonths: evaluationMonths - comparedMonths,
+      absoluteErrorQuantity: comparedMonths ? absoluteError.toString() : null,
+      signedErrorQuantity: comparedMonths ? signedError.toString() : null } };
 }

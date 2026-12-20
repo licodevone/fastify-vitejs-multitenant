@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from './plans.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 
@@ -21,6 +21,8 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   // A client stub fails if invoked because a malformed calendar day must fail before querying.
   await assert.rejects(createWorkOrder({ query() { throw new Error('consulta inesperada'); } }, planner,
     { ...order, dueAt: '2026-02-31T08:00:00Z' }), { code: 'INVALID_MAINTENANCE_DATE' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
 });
 
 test('opera ordens com isolamento, segregação de funções, reserva exclusiva de indisponibilidade e histórico', { skip: !testUrl }, async t => {
@@ -206,5 +208,42 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal((await listMaintenanceParts(db, planner, active.id)).parts.find(row => row.id === part.id).status, 'CONSUMED');
     const { rows: [{ count }] } = await db.query('SELECT count(*) FROM erp_ledger_entry');
     assert.equal(count, '0');
+  });
+
+  await t.test('prioriza prazos locais e mantém visíveis as ordens abertas de planos pausados', async () => {
+    const { rows: [dates] } = await db.query(`SELECT to_char(local_day, 'YYYY-MM-DD') AS today,
+      to_char(local_day + 4, 'YYYY-MM-DD') AS upcoming, to_char(local_day + 5, 'YYYY-MM-DD') AS later
+      FROM (SELECT (statement_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date AS local_day) dates`);
+    const createPlan = (person, firstDueOn) => transaction(db, client => createMaintenancePlan(client, person, {
+      assetCode: asset.code, summary: 'Preventiva da fila de teste', firstDueOn, intervalDays: 7,
+    }));
+    const actPlan = (plan, action) => transaction(db, client => applyMaintenancePlanAction(client, planner, plan.id, action,
+      { version: plan.version, reason: 'Ação de teste da fila' }));
+    const due = await createPlan(planner, dates.today);
+    const soon = await createPlan(planner, dates.upcoming);
+    const outside = await createPlan(planner, dates.later);
+    const paused = await createPlan(planner, '2021-01-01');
+    await actPlan(paused, 'pause');
+    const foreign = await createPlan({ ...planner, branchId: 'mg' }, '2021-01-01');
+    const linkedPlan = await createPlan(planner, '2021-01-02');
+    const { plan, workOrder } = await actPlan(linkedPlan, 'generate');
+    await actPlan(plan, 'pause');
+    const list = () => listMaintenancePlanDeadlines(db, tech, { days: '4' });
+    const report = await list();
+    assert.equal(report.days, 4);
+    assert.equal(report.truncated, false);
+    assert.deepEqual(report.deadlines.filter(row => row.dueOn >= dates.today).map(row => [row.planId, row.deadlineStatus, row.daysUntilDue]), [
+      [due.id, 'DUE_TODAY', 0], [soon.id, 'UPCOMING', 4],
+    ]);
+    assert.ok(!report.deadlines.some(row => [outside.id, paused.id, foreign.id].includes(row.planId)));
+    const linked = report.deadlines.filter(row => row.planId === plan.id);
+    assert.equal(linked.length, 1);
+    assert.deepEqual([linked[0].orderId, linked[0].orderStatus, linked[0].deadlineStatus, linked[0].timeZone],
+      [workOrder.id, 'REQUESTED', 'OVERDUE', 'America/Sao_Paulo']);
+    await act(tech, workOrder.id, 'start', { downtime: false });
+    assert.equal((await list()).deadlines.find(row => row.orderId === workOrder.id).orderStatus, 'IN_PROGRESS');
+    await act(tech, workOrder.id, 'finish', { reason: 'Ocorrência atendida' });
+    assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
+    assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
   });
 });

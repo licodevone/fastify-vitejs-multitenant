@@ -1,0 +1,54 @@
+export function renderMaintenanceDeadlines({ actor, api, element, button, field, makeTable, openOperationalForm }) {
+  const base = '/api/maintenance/plans';
+  const section = element('section', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar prazos', 'secondary');
+  submit.type = 'submit';
+  form.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 90, value: 30 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const orderOutput = element('div');
+  orderOutput.setAttribute('aria-live', 'polite');
+  const labels = { OVERDUE: 'Vencida', DUE_TODAY: 'Vence hoje', UPCOMING: 'A vencer' };
+  const orderLabels = { REQUESTED: 'Solicitada', IN_PROGRESS: 'Em execução', COMPLETED: 'Concluída', CANCELLED: 'Cancelada' };
+  let orderRequest = 0;
+
+  async function showOrder(id) {
+    const request = ++orderRequest;
+    orderOutput.textContent = 'Consultando ordem…';
+    try {
+      const { order } = await api(`/api/maintenance/orders/${encodeURIComponent(id)}`);
+      if (request === orderRequest) orderOutput.replaceChildren(element('h4', `Ordem ${id.slice(0, 8).toUpperCase()}`),
+        element('p', `${order.assetCode} · ${order.summary} · ${orderLabels[order.status]}`));
+    } catch (error) { if (request === orderRequest) orderOutput.textContent = error.message; }
+  }
+
+  async function load() {
+    submit.disabled = true;
+    output.textContent = 'Consultando prazos…';
+    orderRequest += 1;
+    orderOutput.replaceChildren();
+    try {
+      const params = new URLSearchParams(new FormData(form));
+      const { deadlines, truncated } = await api(`${base}/deadlines?${params}`);
+      const rows = deadlines.map(row => {
+        let order = 'A gerar';
+        if (row.orderId) order = button(`${orderLabels[row.orderStatus]} · ${row.orderId.slice(0, 8).toUpperCase()}`, () => showOrder(row.orderId));
+        else if (actor.role === 'maintenance_planner' && row.daysUntilDue <= 0) {
+          order = button('Gerar ordem', () => openOperationalForm('Gerar ordem preventiva', `${base}/${encodeURIComponent(row.planId)}/actions/generate`,
+            [{ name: 'reason', label: 'Justificativa' }], '', { version: row.planVersion }));
+        }
+        return [`${row.assetCode} · ${row.assetName}`, row.summary, row.dueOn, row.timeZone, labels[row.deadlineStatus], order];
+      });
+      output.replaceChildren(rows.length ? makeTable(['Ativo', 'Serviço', 'Vencimento', 'Fuso', 'Prazo', 'Ordem'], rows)
+        : element('p', 'Nenhuma ocorrência preventiva no período.'));
+      if (truncated) output.append(element('p', `Exibindo as ${rows.length} ocorrências com prazo mais próximo ou mais atrasado.`));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  section.append(element('h3', 'Prazos de manutenção preventiva'), form, output, orderOutput);
+  void load();
+  return section;
+}

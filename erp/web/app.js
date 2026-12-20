@@ -3,6 +3,8 @@ import { renderAccountingCorrections, renderBudgets, renderConsolidation, render
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
+import { renderDemandBacktest } from './demand-backtest.js';
+import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
@@ -584,7 +586,7 @@ function renderManufacturing(container) {
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderDemandForecast({ api, element, field, makeTable }), renderMaterialsPlanning(),
+  }), renderDemandForecast({ api, element, field, makeTable }), renderDemandBacktest({ api, element, field, makeTable }), renderMaterialsPlanning(),
   renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
     state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
   ), renderReplenishmentProposals(state.replenishmentProposals, {
@@ -816,10 +818,15 @@ function renderProductionOrders() {
       const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
       if (["report", "loss"].includes(key)) fields.unshift({ name: "reference", label: "Referência do apontamento" },
         { name: "quantity", label: key === "loss" ? "Quantidade perdida" : "Quantidade fabricada", options: { type: "number", min: 1, max: order.remainingQuantity } });
-      if (["report", "complete"].includes(key)) fields.unshift({ name: "lotCode", label: "Código do lote (opcional)", options: { optional: true } });
+      if (["report", "complete"].includes(key)) {
+        fields.unshift({ name: "lotCode", label: "Código do lote fabricado", options: { optional: true } });
+        fields.push({ name: "inputLots", label: "Lotes de insumos em JSON (opcional)", jsonArray: true,
+          options: { optional: true, multiline: true, maxLength: 12000, placeholder: '[{"sku":"INSUMO","lotCode":"LOTE-01","quantity":1}]' } });
+      }
       openOperationalForm(actions[key], `${base}/${encodeURIComponent(order.id)}/actions/${key}`, fields,
-        key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes como fabricadas e consome os insumos correspondentes.`
-          : key === "loss" ? "O registro consome os insumos correspondentes e reduz o saldo a apontar." : "");
+        key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes e consome os insumos. Ao informar lotes de insumos, preencha o código do lote fabricado.`
+          : key === "loss" ? "O registro consome os insumos correspondentes e reduz o saldo a apontar."
+            : key === "report" ? "Ao informar lotes de insumos, preencha o código do lote fabricado." : "");
     }));
     if (order.reports?.length) {
       const reports = element("details");
@@ -960,7 +967,7 @@ function renderMaintenance(container) {
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaintenancePlans(plans, assets.assets, {
+  }), renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), work, history);
 }
