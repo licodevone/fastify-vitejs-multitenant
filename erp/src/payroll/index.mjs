@@ -1,0 +1,263 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const preparer = 'payroll_preparer';
+const officer = 'payroll_officer';
+const roles = new Set([preparer, officer]);
+const units = new Set(['hours', 'days', 'units']);
+const actions = {
+  revise: [['version', 'eventDate', 'quantity'], ['note']],
+  submit: [['version'], []],
+  review: [['version', 'decision', 'reason'], []],
+};
+const periodFormat = /^[1-9]\d{3}-(0[1-9]|1[0-2])$/;
+const dateFormat = /^[1-9]\d{3}-\d{2}-\d{2}$/;
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const codes = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+const references = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
+const quantities = /^(?:0|[1-9]\d{0,5})(?:\.\d{1,4})?$/;
+const pageSize = 100;
+const categoryFields = 'code, name, unit, created_by AS "createdBy", created_at AS "createdAt"';
+const inputFields = `entry.id, to_char(entry.period, 'YYYY-MM') AS period, entry.collaborator_id AS "collaboratorId",
+  entry.assignment_id AS "assignmentId", entry.category_code AS "categoryCode", entry.reference, entry.owner_id AS "ownerId",
+  category.name AS "categoryName", category.unit, worker.code AS "collaboratorCode", job.title AS "positionTitle",
+  to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", trim_scale(revision.quantity)::text AS quantity,
+  revision.note, revision.status, revision.version, revision.action, revision.acted_by AS "actedBy",
+  revision.acted_at AS "actedAt", revision.review_reason AS "reviewReason",
+  (assignment.starts_on <= revision.event_date AND (assignment.ends_on IS NULL OR assignment.ends_on > revision.event_date))
+    AS "assignmentValid"`;
+const lookupTables = `JOIN erp_payroll_category category ON category.company_id = entry.company_id
+      AND category.branch_id = entry.branch_id AND category.code = entry.category_code
+   JOIN erp_hr_assignment assignment ON assignment.id = entry.assignment_id
+   JOIN erp_hr_collaborator worker ON worker.id = entry.collaborator_id
+   JOIN erp_hr_position job ON job.id = assignment.position_id`;
+const latestRevision = `JOIN LATERAL (
+      SELECT * FROM erp_payroll_revision stored WHERE stored.input_id = entry.id ORDER BY version DESC LIMIT 1
+   ) revision ON true`;
+
+function requireRead(actor) {
+  if (!roles.has(actor.role)) fail(403, 'Perfil sem acesso aos registros de folha.', 'PAYROLL_ACCESS_DENIED');
+}
+
+function shape(input, required, optional = []) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || required.some(key => !Object.hasOwn(input, key))
+    || Object.keys(input).some(key => !required.includes(key) && !optional.includes(key))) {
+    fail(400, 'Use somente os campos previstos nos apontamentos internos.', 'INVALID_PAYROLL_INPUT');
+  }
+}
+
+function text(value, field, max) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max || /[\u0000-\u001F\u007F]/.test(normalized)) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_PAYROLL_INPUT');
+  }
+  return normalized;
+}
+
+function month(value) {
+  if (typeof value !== 'string' || !periodFormat.test(value)) fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_PAYROLL_PERIOD');
+  return `${value}-01`;
+}
+
+function id(value, statusCode = 400, errorCode = 'INVALID_PAYROLL_ID') {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(statusCode, 'Identificador de folha inválido.', errorCode);
+  return value;
+}
+
+function code(value) {
+  if (typeof value !== 'string' || !codes.test(value)) fail(400, 'Código de categoria inválido.', 'INVALID_PAYROLL_CATEGORY');
+  return value;
+}
+
+function validatedEvent(input, period, unit) {
+  const { eventDate, quantity } = input;
+  if (typeof eventDate !== 'string' || !dateFormat.test(eventDate) || !eventDate.startsWith(period + '-')
+    || !Number.isFinite(Date.parse(eventDate)) || new Date(eventDate).toISOString().slice(0, 10) !== eventDate) {
+    fail(400, 'A data do apontamento deve ser válida e pertencer à competência.', 'INVALID_PAYROLL_DATE');
+  }
+  if (typeof quantity !== 'string' || !quantities.test(quantity) || !/[1-9]/.test(quantity)
+      || (unit === 'units' && quantity.includes('.'))) {
+    fail(400, 'Informe uma quantidade textual positiva. A unidade simples exige inteiro; horas e dias admitem até quatro casas.', 'INVALID_PAYROLL_QUANTITY');
+  }
+  return { eventDate, quantity, note: input.note == null ? null : text(input.note, 'a observação', 400) };
+}
+
+async function requireAssignment(client, actor, assignmentId, collaboratorId, eventDate) {
+  const exists = await client.query(
+    `SELECT id FROM erp_hr_assignment WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND collaborator_id = $4
+       AND starts_on <= $5 AND (ends_on IS NULL OR ends_on > $5) FOR SHARE`,
+    [actor.companyId, actor.branchId, assignmentId, collaboratorId, eventDate],
+  );
+  if (!exists.rowCount) fail(409, 'Confirme o vínculo do colaborador na filial e na data apontada.', 'PAYROLL_ASSIGNMENT_MISMATCH');
+}
+
+function paginated(rows, name, cursorKey = 'id') {
+  return { [name]: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1][cursorKey] : null };
+}
+
+export async function listPayrollCategories(db, actor) {
+  requireRead(actor);
+  const { rows } = await db.query(
+    `SELECT ${categoryFields} FROM erp_payroll_category WHERE company_id = $1 AND branch_id = $2 ORDER BY code`,
+    [actor.companyId, actor.branchId],
+  );
+  return { categories: rows };
+}
+
+export async function createPayrollCategory(client, actor, input) {
+  if (actor.role !== officer) fail(403, 'Somente a revisão de folha pode cadastrar categorias.', 'PAYROLL_ACCESS_DENIED');
+  shape(input, ['code', 'name', 'unit']);
+  if (!units.has(input.unit)) fail(400, 'Selecione a unidade da categoria.', 'INVALID_PAYROLL_UNIT');
+  const { rows: [category] } = await client.query(
+    `INSERT INTO erp_payroll_category (company_id, branch_id, code, name, unit, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING ${categoryFields}`,
+    [actor.companyId, actor.branchId, code(input.code), text(input.name, 'o nome', 120), input.unit, actor.id],
+  );
+  if (!category) fail(409, 'Já existe uma categoria com esse código na filial.', 'DUPLICATE_PAYROLL_CATEGORY');
+  return category;
+}
+
+export async function listPayrollAssignments(db, actor, { period, cursor = null } = {}) {
+  requireRead(actor);
+  const { rows } = await db.query(
+    `SELECT assignment.id AS "assignmentId", worker.id AS "collaboratorId", worker.code AS "collaboratorCode",
+       job.title AS "positionTitle", to_char(assignment.starts_on, 'YYYY-MM-DD') AS "startsOn",
+       to_char(assignment.ends_on, 'YYYY-MM-DD') AS "endsOn"
+     FROM erp_hr_assignment assignment JOIN erp_hr_collaborator worker ON worker.id = assignment.collaborator_id
+     JOIN erp_hr_position job ON job.id = assignment.position_id
+     WHERE assignment.company_id = $1 AND assignment.branch_id = $2
+       AND assignment.starts_on < ($3::date + interval '1 month')
+       AND (assignment.ends_on IS NULL OR assignment.ends_on > $3)
+       AND ($4::uuid IS NULL OR assignment.id > $4) ORDER BY assignment.id LIMIT $5`,
+    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), pageSize + 1],
+  );
+  return paginated(rows, 'assignments', 'assignmentId');
+}
+
+export async function listPayrollInputs(db, actor, { period, cursor = null } = {}) {
+  requireRead(actor);
+  const { rows } = await db.query(
+    `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
+     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+       AND ($4::uuid IS NULL OR entry.id > $4) ORDER BY entry.id LIMIT $5`,
+    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), pageSize + 1],
+  );
+  return paginated(rows, 'inputs');
+}
+
+export async function getPayrollInput(db, actor, inputId) {
+  requireRead(actor);
+  const { rows } = await db.query(
+    `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables}
+     JOIN erp_payroll_revision revision ON revision.input_id = entry.id
+     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3 ORDER BY revision.version DESC LIMIT $4`,
+    [actor.companyId, actor.branchId, id(inputId, 404, 'PAYROLL_INPUT_NOT_FOUND'), pageSize + 1],
+  );
+  if (!rows.length) fail(404, 'Apontamento não encontrado.', 'PAYROLL_INPUT_NOT_FOUND');
+  return { ...rows[0], history: rows.slice(0, pageSize), historyTruncated: rows.length > pageSize };
+}
+
+async function insertRevision(client, actor, inputId, period, version, event, status, action, reviewReason = null) {
+  const { rows: [input] } = await client.query(
+    `WITH revision AS (
+       INSERT INTO erp_payroll_revision
+         (input_id, period, version, event_date, quantity, note, status, action, acted_by, review_reason)
+       VALUES ($3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *
+     )
+     SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} JOIN revision ON revision.input_id = entry.id
+     WHERE entry.company_id = $1 AND entry.branch_id = $2`,
+    [actor.companyId, actor.branchId, inputId, month(period), version, event.eventDate, event.quantity, event.note,
+      status, action, actor.id, reviewReason],
+  );
+  return input;
+}
+
+export async function createPayrollInput(client, actor, input) {
+  if (actor.role !== preparer) fail(403, 'Somente a preparação de folha pode registrar apontamentos.', 'PAYROLL_ACCESS_DENIED');
+  shape(input, ['period', 'collaboratorId', 'assignmentId', 'categoryCode', 'reference', 'eventDate', 'quantity'], ['note']);
+  const firstDay = month(input.period);
+  const collaboratorId = id(input.collaboratorId);
+  const assignmentId = id(input.assignmentId);
+  const selectedCategory = code(input.categoryCode);
+  if (typeof input.reference !== 'string' || !references.test(input.reference)) {
+    fail(400, 'Informe uma referência interna válida e sem espaços.', 'INVALID_PAYROLL_REFERENCE');
+  }
+  const { rows: [category] } = await client.query(
+    'SELECT unit FROM erp_payroll_category WHERE company_id = $1 AND branch_id = $2 AND code = $3',
+    [actor.companyId, actor.branchId, selectedCategory],
+  );
+  if (!category) fail(404, 'Categoria de folha não encontrada na filial.', 'PAYROLL_CATEGORY_NOT_FOUND');
+  const event = validatedEvent(input, input.period, category.unit);
+  await requireAssignment(client, actor, assignmentId, collaboratorId, event.eventDate);
+  const { rows: [header] } = await client.query(
+    `INSERT INTO erp_payroll_input (id, company_id, branch_id, period, collaborator_id, assignment_id, category_code, reference, owner_id)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+    [randomUUID(), actor.companyId, actor.branchId, firstDay, collaboratorId, assignmentId, selectedCategory, input.reference, actor.id],
+  );
+  if (!header) fail(409, 'Já existe um apontamento com essa referência na competência.', 'DUPLICATE_PAYROLL_INPUT');
+  return insertRevision(client, actor, header.id, input.period, 1, event, 'DRAFT', 'create');
+}
+
+export async function applyPayrollAction(client, actor, inputId, action, input) {
+  if (!Object.hasOwn(actions, action)) fail(404, 'Ação de folha não encontrada.', 'PAYROLL_ACTION_NOT_FOUND');
+  if (actor.role !== (action === 'review' ? officer : preparer)) {
+    fail(403, 'Perfil sem permissão para esta ação de folha.', 'PAYROLL_ACCESS_DENIED');
+  }
+  shape(input, ...actions[action]);
+  if (!Number.isSafeInteger(input.version) || input.version < 1 || input.version > 2147483647) {
+    fail(400, 'Informe a versão atual do apontamento.', 'INVALID_PAYROLL_VERSION');
+  }
+  const scope = [actor.companyId, actor.branchId, id(inputId, 404, 'PAYROLL_INPUT_NOT_FOUND')];
+  const locked = await client.query(
+    'SELECT id FROM erp_payroll_input WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+  );
+  if (!locked.rowCount) fail(404, 'Apontamento não encontrado.', 'PAYROLL_INPUT_NOT_FOUND');
+  const { rows: [previous] } = await client.query(
+    `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
+     WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3`, scope,
+  );
+  if (action === 'review' && previous.ownerId === actor.id) {
+    fail(403, 'O preparador não pode revisar o próprio apontamento.', 'PAYROLL_SEGREGATION_REQUIRED');
+  }
+  if (action !== 'review' && previous.ownerId !== actor.id) {
+    fail(403, 'Somente o preparador responsável pode alterar este apontamento.', 'PAYROLL_ASSIGNMENT_REQUIRED');
+  }
+  if (previous.version !== input.version) fail(409, 'O apontamento foi atualizado. Consulte a versão atual.', 'STALE_PAYROLL_VERSION');
+
+  let event = previous;
+  let status;
+  let reason = null;
+  if (action === 'revise') {
+    if (!['DRAFT', 'REJECTED'].includes(previous.status)) fail(409, 'A revisão exige rascunho ou rejeição.', 'PAYROLL_INVALID_STATE');
+    event = validatedEvent(input, previous.period, previous.unit);
+    status = 'DRAFT';
+  } else if (action === 'submit') {
+    if (previous.status !== 'DRAFT') fail(409, 'Envie somente apontamentos em rascunho.', 'PAYROLL_INVALID_STATE');
+    status = 'SUBMITTED';
+  } else {
+    if (previous.status !== 'SUBMITTED') fail(409, 'Decida somente apontamentos submetidos.', 'PAYROLL_INVALID_STATE');
+    if (!['approve', 'reject'].includes(input.decision)) fail(400, 'Informe uma decisão válida.', 'INVALID_PAYROLL_DECISION');
+    reason = text(input.reason, 'a justificativa', 400);
+    status = input.decision === 'approve' ? 'APPROVED' : 'REJECTED';
+  }
+  if (status !== 'REJECTED') await requireAssignment(client, actor, previous.assignmentId, previous.collaboratorId, event.eventDate);
+  return insertRevision(client, actor, previous.id, previous.period, previous.version + 1, event, status, action, reason);
+}
+
+export async function previewPayrollMonth(db, actor, { period } = {}) {
+  requireRead(actor);
+  const { rows: [result] } = await db.query(
+    `WITH current_inputs AS MATERIALIZED (
+       SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
+       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+     ), detail AS (SELECT * FROM current_inputs ORDER BY id LIMIT $4)
+     SELECT jsonb_build_object('DRAFT', count(*) FILTER (WHERE status = 'DRAFT'),
+       'SUBMITTED', count(*) FILTER (WHERE status = 'SUBMITTED'),
+       'APPROVED', count(*) FILTER (WHERE status = 'APPROVED'), 'REJECTED', count(*) FILTER (WHERE status = 'REJECTED')) AS counts,
+       coalesce((SELECT jsonb_agg(to_jsonb(detail) ORDER BY id) FROM detail), '[]') AS inputs,
+       count(*)::int AS total, count(*) FILTER (WHERE NOT "assignmentValid")::int AS "invalidAssignments"
+     FROM current_inputs`, [actor.companyId, actor.branchId, month(period), pageSize],
+  );
+  return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
+    ...result, truncated: result.total > result.inputs.length };
+}

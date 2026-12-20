@@ -3,6 +3,7 @@ import { renderBudgets, renderConsolidation, renderFixedAssets } from './finance
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
+import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -34,6 +35,8 @@ const roleLabels = {
   privacy_intake: "Recepção de privacidade", privacy_officer: "Verificação de privacidade",
   privacy_decider: "Decisão de privacidade", privacy_closer: "Encerramento de privacidade",
   rollout_planner: "Planejamento de implantação", rollout_approver: "Revisão de implantação",
+  payroll_preparer: "Preparação de folha", payroll_officer: "Revisão de folha",
+  transport_fiscal_preparer: "Preparação fiscal de transporte", transport_fiscal_reviewer: "Revisão fiscal de transporte",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -76,6 +79,9 @@ const views = {
   escrituracao: ["Escrituração", "Confira os movimentos contábeis por período."],
   "servicos-fiscais": ["Serviços fiscais", "Prepare e revise dados de serviços para cenários internos."],
   implantacao: ["Implantação", "Registre critérios e evidências para cada onda."],
+  "estoque-inicial": ["Saldos iniciais", "Confira lotes de abertura antes de aplicar quantidades na filial."],
+  folha: ["Folha", "Prepare movimentos internos por competência."],
+  "fiscal-transporte": ["Fiscal de transporte", "Preserve e revise dados de expedições para conferência interna."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -156,7 +162,10 @@ function applySession(session) {
   select("nav-escrituracao").hidden = !canReadAccounting();
   select("nav-servicos-fiscais").hidden = !canReadFiscalOutbound();
   select("nav-implantacao").hidden = !canReadRollout();
-  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy();
+  select("nav-estoque-inicial").hidden = !canReadInventoryCounts();
+  select("nav-folha").hidden = !canReadPayroll();
+  select("nav-fiscal-transporte").hidden = !canReadTransportFiscal();
+  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll();
   updateCreate();
 }
 
@@ -175,9 +184,11 @@ async function loadView() {
     orcamentos: canReadBudgets, patrimonio: canReadFixedAssets, grupo: canReadGroup,
     extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory,
     "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
-    escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout };
+    escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
+    "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
-  const view = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : Object.hasOwn(views, hash) && allowed ? hash : "compras";
+  const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha" : null;
+  const view = dedicated ?? (Object.hasOwn(views, hash) && allowed ? hash : "compras");
   const version = ++state.selectionVersion;
   state.view = view;
   const [title, subtitle] = views[view];
@@ -281,6 +292,16 @@ async function loadView() {
     const data = await api(view === "servicos-fiscais" ? "/api/fiscal/services" : "/api/rollout/waves");
     if (version !== state.selectionVersion) return;
     state.rolloutPilotData = data;
+  } else if (view === "estoque-inicial") {
+    const data = await api("/api/stock/opening-batches");
+    if (version !== state.selectionVersion) return;
+    state.migrationPilotData = data;
+  } else if (view === "fiscal-transporte") {
+    const [{ previews }, { sources }] = await Promise.all([api("/api/fiscal/transport/previews"),
+      state.actor.role === "transport_fiscal_preparer" ? api("/api/fiscal/transport/sources") : { sources: [] },
+    ]);
+    if (version !== state.selectionVersion) return;
+    state.migrationPilotData = { previews, sources };
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -358,6 +379,13 @@ function renderAlternate() {
     if (state.view === "servicos-fiscais") return renderServiceFiscal(container, options);
     return renderRollout(container, options);
   }
+  if (["estoque-inicial", "folha", "fiscal-transporte"].includes(state.view)) {
+    const options = { actor: state.actor, data: state.migrationPilotData, api, element, field, button, makeTable, openOperationalForm,
+      initialMonth: state.payrollPeriod ?? currentAccountingMonth(), periodChanged: period => { state.payrollPeriod = period; }, reload: loadView, feedback };
+    if (state.view === "estoque-inicial") return renderOpeningStock(container, options);
+    if (state.view === "folha") return renderPayroll(container, options);
+    return renderTransportFiscal(container, options);
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -404,6 +432,8 @@ function canReadTaxRules() { return ["tax_rule_maker", "tax_rule_checker", "cont
 function canReadFiscalOutbound() { return ["billing", "fiscal_reviewer"].includes(state.actor?.role); }
 function canReadPrivacy() { return ["privacy_intake", "privacy_officer", "privacy_decider", "privacy_closer"].includes(state.actor?.role); }
 function canReadRollout() { return ["rollout_planner", "rollout_approver"].includes(state.actor?.role); }
+function canReadPayroll() { return ["payroll_preparer", "payroll_officer"].includes(state.actor?.role); }
+function canReadTransportFiscal() { return ["transport_fiscal_preparer", "transport_fiscal_reviewer"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);

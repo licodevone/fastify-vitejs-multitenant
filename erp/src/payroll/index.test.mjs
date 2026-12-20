@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput,
+  listPayrollAssignments, listPayrollInputs, previewPayrollMonth } from './index.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const preparer = { id: 'prep', companyId: 'a', branchId: 'sp', role: 'payroll_preparer' };
+const officer = { ...preparer, id: 'officer', role: 'payroll_officer' };
+const period = '2026-04';
+const category = { code: 'HORAS-PILOTO', unit: 'hours', name: 'Horas conferidas' };
+
+test('protege funções e rejeita valores monetários e competências inválidas', async () => {
+  await assert.rejects(createPayrollCategory(null, preparer, category), { code: 'PAYROLL_ACCESS_DENIED' });
+  await assert.rejects(previewPayrollMonth(null, { ...officer, role: 'requester' }, { period }), { code: 'PAYROLL_ACCESS_DENIED' });
+  await assert.rejects(createPayrollCategory(null, officer, { ...category, unit: 'BRL' }), { code: 'INVALID_PAYROLL_UNIT' });
+  await assert.rejects(listPayrollAssignments({ query() { throw new Error('Banco não deve ser consultado.'); } },
+    preparer, { period: '2026-13' }), { code: 'INVALID_PAYROLL_PERIOD' });
+  await assert.rejects(createPayrollInput(null, preparer, {
+    period, collaboratorId: randomUUID(), assignmentId: randomUUID(), categoryCode: category.code, reference: 'A1',
+    eventDate: '2026-04-10', quantity: '3', grossSalaryMinor: '90000',
+  }), { code: 'INVALID_PAYROLL_INPUT' });
+});
+
+test('folha mensal confere vínculo, competência e revisão independente com versões imutáveis', { skip: !testUrl }, async t => {
+  const schema = `erp_payroll_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await transaction(db, async client => {
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      '../hr/016-hr-registry.sql', './031-payroll-inputs.sql']) {
+      await client.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    }
+    await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
+    await client.query("INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'), ('a','mg','Minas Gerais','BR-MG'), ('b','sp','Externa','BR-SP')");
+  });
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  const [team, position, worker, assignment] = ids;
+  await db.query("INSERT INTO erp_hr_team (id,company_id,branch_id,name,created_by) VALUES ($1,'a','sp','Equipe','rh')", [team]);
+  await db.query(`INSERT INTO erp_hr_position (id,company_id,branch_id,team_id,title,created_by)
+    VALUES ($1,'a','sp',$2,'Operador','rh')`, [position, team]);
+  await db.query(`INSERT INTO erp_hr_collaborator (id,company_id,branch_id,code,name,created_by)
+    VALUES ($1,'a','sp','FUNC-01','Nome restrito ao cadastro','rh')`, [worker]);
+  await db.query(`INSERT INTO erp_hr_assignment (id,company_id,branch_id,collaborator_id,position_id,starts_on,created_by)
+    VALUES ($1,'a','sp',$2,$3,'2026-04-05','rh')`, [assignment, worker, position]);
+
+  const selected = await listPayrollAssignments(db, preparer, { period });
+  assert.deepEqual(selected.assignments, [{ assignmentId: assignment, collaboratorId: worker, collaboratorCode: 'FUNC-01',
+    positionTitle: 'Operador', startsOn: '2026-04-05', endsOn: null }]);
+  assert.deepEqual((await listPayrollAssignments(db, { ...preparer, branchId: 'mg' }, { period })).assignments, []);
+  assert.deepEqual((await listPayrollAssignments(db, preparer, { period: '2026-03' })).assignments, []);
+  await transaction(db, client => createPayrollCategory(client, officer, category));
+  const draft = { period, collaboratorId: worker, assignmentId: assignment, categoryCode: category.code, reference: 'T-1',
+    eventDate: '2026-04-15', quantity: '2.5001' };
+  const create = input => transaction(db, client => createPayrollInput(client, preparer, input));
+  await assert.rejects(create({ ...draft, eventDate: '2026-03-31' }), { code: 'INVALID_PAYROLL_DATE' });
+  await assert.rejects(create({ ...draft, eventDate: '2026-04-04' }), { code: 'PAYROLL_ASSIGNMENT_MISMATCH' });
+  await assert.rejects(create({ ...draft, collaboratorId: randomUUID() }), { code: 'PAYROLL_ASSIGNMENT_MISMATCH' });
+  const initial = await create(draft);
+  assert.equal(initial.status, 'DRAFT');
+  assert.equal(initial.quantity, '2.5001');
+  assert.equal(initial.categoryName, category.name);
+  assert.equal(initial.collaboratorCode, 'FUNC-01');
+  await assert.rejects(create(draft), { code: 'DUPLICATE_PAYROLL_INPUT' });
+  const actions = (actor, action, input) => transaction(db, client => applyPayrollAction(client, actor, initial.id, action, input));
+  await assert.rejects(actions(officer, 'review', { version: 1, decision: 'approve', reason: 'Antes do envio' }), { code: 'PAYROLL_INVALID_STATE' });
+  await actions(preparer, 'submit', { version: 1 });
+  await assert.rejects(actions({ ...officer, id: preparer.id }, 'review', {
+    version: 2, decision: 'approve', reason: 'Autorrevisão',
+  }), { code: 'PAYROLL_SEGREGATION_REQUIRED' });
+  await actions(officer, 'review', { version: 2, decision: 'reject', reason: 'Recontar horas' });
+  const corrected = await actions(preparer, 'revise', { version: 3, eventDate: draft.eventDate, quantity: '2.75' });
+  assert.equal(corrected.version, 4);
+  await actions(preparer, 'submit', { version: 4 });
+  const approvals = await Promise.allSettled([
+    actions(officer, 'review', { version: 5, decision: 'approve', reason: 'Conferido' }),
+    actions(officer, 'review', { version: 5, decision: 'approve', reason: 'Conferido' }),
+  ]);
+  assert.equal(approvals.filter(item => item.status === 'fulfilled').length, 1);
+  assert.equal(approvals.find(item => item.status === 'rejected').reason.code, 'STALE_PAYROLL_VERSION');
+  const preview = await previewPayrollMonth(db, officer, { period });
+  assert.deepEqual(preview.counts, { APPROVED: 1, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
+  assert.equal(preview.readyForSubmission, false);
+  assert.equal(preview.inputs[0].quantity, '2.75');
+  assert.equal(preview.invalidAssignments, 0);
+  const detail = await getPayrollInput(db, officer, initial.id);
+  assert.deepEqual(detail.history.map(version => version.status), ['APPROVED', 'SUBMITTED', 'DRAFT', 'REJECTED', 'SUBMITTED', 'DRAFT']);
+  assert.equal(detail.history.at(-1).quantity, '2.5001');
+  assert.equal((await listPayrollInputs(db, { ...officer, branchId: 'mg' }, { period })).inputs.length, 0);
+  await assert.rejects(getPayrollInput(db, { ...officer, companyId: 'b' }, initial.id), { code: 'PAYROLL_INPUT_NOT_FOUND' });
+  await assert.rejects(db.query('DELETE FROM erp_payroll_revision'), /append-only/);
+  assert.equal((await db.query('SELECT 1 FROM erp_ledger_entry')).rowCount, 0);
+  await db.query(`UPDATE erp_hr_assignment SET ends_on='2026-04-15', ended_by='rh', ended_at=now(),
+    end_reason='Retificação de vínculo' WHERE id = $1`, [assignment]);
+  assert.equal((await previewPayrollMonth(db, officer, { period })).invalidAssignments, 1);
+});

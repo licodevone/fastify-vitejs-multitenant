@@ -701,4 +701,67 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const completedWave = await app.inject({ url: wavePath, headers: { cookie: rolloutPlanner } });
   assert.equal(completedWave.json().wave.status, 'CONCLUDED');
   assert.ok(completedWave.json().wave.history.some(event => event.action === 'pause'));
+
+  const openingUrl = '/api/stock/opening-batches';
+  const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
+  const openingPreview = await post(warehouse, openingUrl + '/preview', opening);
+  assert.equal(openingPreview.statusCode, 200, openingPreview.payload);
+  assert.equal(openingPreview.json().preview.ready, true);
+  const openingBatch = await post(warehouse, openingUrl, opening);
+  assert.equal(openingBatch.statusCode, 201, openingBatch.payload);
+  const applied = await post(controller, openingUrl + '/' + openingBatch.json().batch.id + '/actions/apply', { reason: 'Saldo de corte conciliado' });
+  assert.equal(applied.statusCode, 200, applied.payload);
+  assert.equal(applied.json().batch.status, 'APPLIED');
+  const balances = await app.inject({ url: '/api/stock', headers: { cookie: warehouse } });
+  assert.equal(balances.json().positions.find(row => row.sku === 'CX-01').onHand, 8);
+  const repeatedOpening = await post(warehouse, openingUrl + '/preview', { ...opening, reference: 'CORTE-02' });
+  assert.equal(repeatedOpening.json().preview.ready, false);
+
+  const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
+    ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),
+  );
+  async function get(url, cookie, status = 200) {
+    const response = await app.inject({ url, headers: { cookie } });
+    assert.equal(response.statusCode, status, response.payload);
+    return response.json();
+  }
+  const payrollUrl = '/api/payroll';
+  await get(payrollUrl + '/categories', controller, 403);
+  await get('/api/purchases', payrollPreparer, 403);
+  const category = await post(payrollOfficer, payrollUrl + '/categories', { code: 'H01', name: 'Horas de piloto', unit: 'hours' });
+  assert.equal(category.statusCode, 201, category.payload);
+  const { assignments } = await get(payrollUrl + '/assignments?period=2026-12', payrollPreparer);
+  const assignment = assignments.find(row => row.collaboratorId === hire.json().collaborator.id && row.startsOn === '2026-12-19');
+  assert.ok(assignment);
+  const movement = await post(payrollPreparer, payrollUrl + '/inputs', {
+    period: '2026-12', collaboratorId: assignment.collaboratorId, assignmentId: assignment.assignmentId,
+    categoryCode: 'H01', reference: 'APONT-01', eventDate: '2026-12-20', quantity: '2.5000',
+  });
+  assert.equal(movement.statusCode, 201, movement.payload);
+  assert.equal(movement.json().input.quantity, '2.5');
+  const inputActions = payrollUrl + '/inputs/' + movement.json().input.id + '/actions';
+  const submittedInput = await post(payrollPreparer, inputActions + '/submit', { version: movement.json().input.version });
+  assert.equal(submittedInput.statusCode, 200, submittedInput.payload);
+  const reviewedInput = await post(payrollOfficer, inputActions + '/review', {
+    version: submittedInput.json().input.version, decision: 'approve', reason: 'Apontamento de teste conferido',
+  });
+  assert.equal(reviewedInput.statusCode, 200, reviewedInput.payload);
+  const payrollReport = await get(payrollUrl + '/preview?period=2026-12', payrollOfficer);
+  assert.equal(payrollReport.preview.counts.APPROVED, 1);
+  assert.equal(payrollReport.preview.readyForSubmission, false);
+
+  const transportFiscalUrl = '/api/fiscal/transport';
+  const transportId = createdTransport.json().record.id;
+  const { sources } = await get(transportFiscalUrl + '/sources', transportFiscalPreparer);
+  assert.ok(sources.some(row => row.id === transportId));
+  const stagedTransport = await post(transportFiscalPreparer, transportFiscalUrl + '/previews', {
+    transportId, model: 'CTE', reason: 'Conferência de transporte de teste',
+  });
+  assert.equal(stagedTransport.statusCode, 201, stagedTransport.payload);
+  const transportPreview = transportFiscalUrl + '/previews/' + stagedTransport.json().preview.id;
+  const reviewedTransport = await post(transportFiscalReviewer, transportPreview + '/review', { decision: 'APPROVED', reason: 'Dados do despacho conferidos' });
+  assert.equal(reviewedTransport.statusCode, 200, reviewedTransport.payload);
+  const { preview: approvedTransport } = await get(transportPreview, transportFiscalReviewer);
+  assert.equal(approvedTransport.status, 'APPROVED');
+  assert.equal(approvedTransport.snapshot.shipmentId, 'EXP-1');
 });

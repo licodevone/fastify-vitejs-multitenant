@@ -62,3 +62,4 @@ jobs:
           node --check web/review-pilot.js
           node --check web/compliance.js
           node --check web/rollout-pilot.js
+          node --check web/migration-pilot.js

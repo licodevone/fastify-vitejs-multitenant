@@ -27,6 +27,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
+- `/api/stock/opening-batches` para conferir, registrar e aprovar saldos iniciais quantitativos por SKU. A aplicação exige uma posição sem movimentos e registra toda a carga em uma transação.
 - `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
@@ -43,7 +44,9 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/crm/opportunities` para registrar e evoluir oportunidades até perda ou ganho e vincular pedidos da mesma filial. Para o vínculo ficar disponível, crie a venda selecionando o cliente cadastrado, que grava `customerPartner.id` no pedido.
 - `/api/analytics/operations` para indicadores por filial sobre documentos e operações atuais. Os valores comerciais são separados por moeda e não substituem o razão contábil.
 - `/api/hr/registry`, `/api/hr/teams`, `/api/hr/positions` e `/api/hr/collaborators` para organização e atribuições profissionais por filial, com leitura separada da gestão e histórico de transferências. O piloto não coleta documentos pessoais nem remuneração.
+- `/api/payroll/categories`, `/api/payroll/assignments`, `/api/payroll/inputs` e `/api/payroll/preview?period=AAAA-MM` para preparar e revisar quantidades mensais conforme a atribuição no RH. Consulte os [limites do piloto de folha](src/payroll/README.md).
 - `/api/transport/records` para despacho, ocorrências e entrega vinculados a uma expedição de vendas. A transportadora é um fornecedor ativo do cadastro mestre. O fluxo não emite documentos fiscais nem movimenta estoque ou pagamentos.
+- `/api/fiscal/transport/sources` e `/api/fiscal/transport/previews` para preparar e revisar versões internas de CT-e e MDF-e com o registro de transporte e a expedição vinculada. Consulte os [limites da pré-conferência](src/transport-fiscal/README.md).
 - `/api/governance/risks` para avaliar, mitigar, revisar, encerrar e reabrir riscos da filial. O histórico audita as decisões internas, e a eficácia dos controles exige verificação própria.
 - `/api/consolidation/groups` e `/api/consolidation/groups/:id/trial-balance?period=AAAA-MM` para o balancete de movimentos do grupo sob concessão explícita, com detalhe por empresa, contas mapeadas e moedas separadas. Conversão e eliminações estão pendentes.
 - `/api/budget/registry`, `/api/budget/centers` e `/api/budget/allocations` para centros de custo e aprovação de limites. Uma compra opcionalmente vinculada a um centro e período reserva saldo no envio e confirma o compromisso na aprovação. A revisão ou o cancelamento libera a versão anterior conforme o estado da compra.
