@@ -52,3 +52,9 @@ A gerência de manufatura cadastra recursos identificados por código único da 
 A data e a hora informadas são locais. A aplicação usa o fuso contábil da empresa para filiais brasileiras e o fuso de Lisboa para filiais portuguesas. A resposta inclui o fuso e os instantes em UTC. O PostgreSQL resolve horas locais repetidas e a aplicação rejeita horas locais que não existem. A duração é expressa em minutos decorridos. A consulta de período inclui alocações que atravessam os limites das datas informadas.
 
 O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.
+
+### Sugestão de horário
+
+A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.
+
+A sugestão escolhe o primeiro horário local válido que comporte a duração informada, considerando a ocupação da ordem e dos recursos candidatos. Empates entre recursos seguem a ordem de código. A resposta informa o recurso, a data e a hora locais e os instantes em UTC. Um resultado vazio indica que nenhum intervalo atende aos filtros. A reserva depende de uma solicitação explícita à agenda, que verifica novamente os conflitos no momento da gravação.

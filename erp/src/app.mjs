@@ -115,13 +115,14 @@ export function buildApp({ pool, logger = false }) {
     return {};
   }
 
-  function requireActor(request, { operations = false, group = false, privacy = false, payroll = false, accessReview = false } = {}) {
+  function requireActor(request, { operations = false, group = false, privacy = false, payroll = false, accessReview = false, customerPortal = false } = {}) {
     const { actor } = readSession(request);
     if (!actor) fail(401, 'Inicie a sessão de demonstração.', 'SESSION_REQUIRED');
     if (operations !== (actor.role === 'operations')) fail(403, 'Perfil sem acesso a esta área.', 'OPERATIONS_ACCESS_DENIED');
     if (group !== (actor.role === 'group_controller')) fail(403, 'Perfil sem acesso a esta área.', 'GROUP_ACCESS_DENIED');
     if (privacy !== actor.role.startsWith('privacy_')) fail(403, 'Perfil sem acesso a esta área.', 'PRIVACY_AREA_ACCESS_DENIED');
     if (payroll !== actor.role.startsWith('payroll_')) fail(403, 'Perfil sem acesso a esta área.', 'PAYROLL_AREA_ACCESS_DENIED');
+    if (customerPortal !== (actor.role === 'customer_portal')) fail(403, 'Perfil sem acesso a esta área.', 'CUSTOMER_PORTAL_AREA_DENIED');
     const dedicatedAccessReview = actor.role.startsWith('access_review_');
     if ((accessReview && !dedicatedAccessReview && actor.role !== 'risk_reviewer') || (!accessReview && dedicatedAccessReview)) {
       fail(403, 'Perfil sem acesso a esta área.', 'ACCESS_REVIEW_AREA_DENIED');

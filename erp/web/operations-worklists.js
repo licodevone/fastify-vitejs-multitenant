@@ -453,6 +453,58 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     finally { submit.disabled = false; }
   });
   section.append(header, form, output);
+  if (active.length && resources.length) section.append(renderScheduleSuggestion(active, resourceChoices, today, {
+    actor, api, element, button, field, openOperationalForm,
+  }));
   if (registry.truncated) section.append(element("p", "A lista de recursos apresenta um recorte do cadastro."));
   return section;
+}
+
+function renderScheduleSuggestion(orders, resourceChoices, today, { actor, api, element, button, field, openOperationalForm }) {
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "accounting-section");
+  const output = element("div");
+  const submit = element("button", "Buscar horário", "secondary");
+  submit.type = "submit";
+  output.setAttribute("aria-live", "polite");
+  form.append(field("step", "Ordem e etapa", { choices: orders.flatMap(order => order.routing.steps.map(step => [
+    JSON.stringify({ orderId: order.id, stepSequence: step.sequence }),
+    `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${step.description}`,
+  ])) }), field("resourceIds", "Recursos candidatos", { checklist: resourceChoices }),
+  field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
+  field("dayStartsAt", "Início da janela diária", { type: "time", value: "08:00" }),
+  field("dayEndsAt", "Fim da janela diária", { type: "time", value: "18:00" }),
+  field("minutes", "Duração em minutos", { type: "number", min: 1, max: 1440 }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const { orderId, stepSequence } = JSON.parse(fields.get("step"));
+    const resourceIds = fields.getAll("resourceIds");
+    if (!resourceIds.length || resourceIds.length > 12) {
+      output.textContent = "Selecione de 1 a 12 recursos.";
+      return;
+    }
+    submit.disabled = true;
+    output.textContent = "Buscando horários disponíveis…";
+    try {
+      const { preview } = await api("/api/planning/schedule/suggestion", {
+        orderId, stepSequence, resourceIds, from: fields.get("from"), to: fields.get("to"),
+        dayStartsAt: fields.get("dayStartsAt"), dayEndsAt: fields.get("dayEndsAt"), minutes: Number(fields.get("minutes")),
+      });
+      const slot = preview.suggestion;
+      if (!slot) {
+        output.textContent = "Nenhum horário disponível na janela escolhida.";
+        return;
+      }
+      output.replaceChildren(element("p", `${slot.resourceCode} · ${slot.resourceName} · ${slot.startsOn} às ${slot.startsAt} · ${slot.minutes} min · ${preview.timeZone}`));
+      if (actor.role === "manufacturing_planner") output.append(button("Agendar horário sugerido", () => openOperationalForm("Confirmar agendamento",
+        "/api/planning/schedule", [{ name: "reason", label: "Justificativa" }],
+        "A disponibilidade é conferida novamente ao salvar.", {
+          orderId, stepSequence, resourceId: slot.resourceId, startsOn: slot.startsOn, startsAt: slot.startsAt, minutes: slot.minutes,
+        })));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  details.append(element("summary", "Sugerir próximo horário livre"), form, output);
+  return details;
 }

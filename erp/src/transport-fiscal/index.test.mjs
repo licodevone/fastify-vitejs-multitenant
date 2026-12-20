@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnTransportRecord, createTransportRecord } from '../transport/index.mjs';
+import { actOnTransportLoad, createTransportLoad } from '../transport/loads.mjs';
+import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from './load-packets.mjs';
 import {
   createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews,
   listTransportFiscalSources, reviewTransportFiscalPreview,
@@ -22,7 +24,9 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
-    '../master-data/005-master-data.sql', '../transport/017-transport.sql', './032-transport-fiscal.sql']) {
+    '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../transport/017-transport.sql',
+    './032-transport-fiscal.sql', '../transport/054-transport-loads.sql', '../transport/055-transport-freight.sql',
+    '../transport/059-transport-freight-contracts.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -88,4 +92,50 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
   const rows = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id });
   assert.deepEqual(rows.filter(item => item.isLatest).map(item => item.id).sort(), [manifest.id, revised.id].sort());
   assert.equal((await db.query('SELECT status FROM erp_transport_record WHERE id = $1', [actual.id])).rows[0].status, 'DISPATCHED');
+
+  await t.test('dossiê usa somente transportes da carga e últimas revisões aprovadas na filial', async () => {
+    const included = [await source('main'), await source('main')];
+    const dispatcher = { ...preparer, role: 'transport_dispatcher' };
+    const load = await transaction(db, client => createTransportLoad(client, dispatcher, {
+      reference: 'CARGA-FISCAL', reason: 'Agrupar para conferência', transportIds: included.map(item => item.id),
+    }));
+    const packetFor = actor => buildTransportFiscalLoadPacket(db, actor, load.id);
+    const initial = await packetFor(preparer);
+    assert.equal(initial.kind, 'INTERNAL_TRANSPORT_FISCAL_LOAD_PACKET');
+    assert.equal(initial.ready, false);
+    assert.deepEqual(initial.issues.map(issue => issue.code), [
+      'LOAD_NOT_RELEASED', 'MISSING_PREVIEW', 'MISSING_PREVIEW', 'MISSING_PREVIEW', 'MISSING_PREVIEW',
+    ]);
+    assert.deepEqual(initial.shipments.map(row => row.transportId), included.map(row => row.id));
+    assert.deepEqual((await listTransportFiscalLoads(db, reviewer)).loads.map(row => [row.id, row.shipmentCount]), [[load.id, 2]]);
+    assert.deepEqual((await listTransportFiscalLoads(db, other)).loads, []);
+    await assert.rejects(packetFor(other), { code: 'TRANSPORT_FISCAL_LOAD_NOT_FOUND' });
+    await assert.rejects(packetFor(external), { code: 'TRANSPORT_FISCAL_LOAD_NOT_FOUND' });
+    await assert.rejects(packetFor(dispatcher), { code: 'TRANSPORT_FISCAL_ACCESS_DENIED' });
+
+    await transaction(db, client => actOnTransportLoad(client, dispatcher, load.id, 'release', { reason: 'Expedições conferidas' }));
+    for (const transport of included) {
+      for (const model of ['CTE', 'MDFE']) {
+        const draft = await create(preparer, model, transport.id);
+        await review(reviewer, draft.id);
+      }
+    }
+    const ready = await packetFor(reviewer);
+    assert.equal(ready.ready, true);
+    assert.deepEqual(ready.issues, []);
+    assert.equal(ready.shipments[0].previews.CTE.reviewedBy, reviewer.id);
+    const newer = await create(preparer, 'CTE', included[0].id);
+    const outdated = await packetFor(reviewer);
+    assert.equal(outdated.ready, false);
+    assert.equal(outdated.shipments[0].previews.CTE.id, newer.id);
+    assert.deepEqual(outdated.issues, [{ code: 'PREVIEW_NOT_APPROVED', model: 'CTE', transportId: included[0].id }]);
+    await review(reviewer, newer.id, 'RETURNED');
+    assert.equal((await packetFor(reviewer)).ready, false);
+
+    await transaction(db, client => actOnTransportLoad(client, dispatcher, load.id, 'cancel', { reason: 'Encerrar conferência' }));
+    const cancelled = await packetFor(reviewer);
+    assert.equal(cancelled.load.status, 'CANCELLED');
+    assert.equal(cancelled.issues.filter(issue => issue.code === 'INACTIVE_SHIPMENT_LINK').length, 2);
+    assert.ok(cancelled.shipments.every(row => row.transportStatus === 'READY'));
+  });
 });

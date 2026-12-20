@@ -6,7 +6,8 @@ import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollou
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionSchedule,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
-import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale, renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
+import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
+  renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -40,6 +41,7 @@ const roleLabels = {
   rollout_planner: "Planejamento de implantação", rollout_approver: "Revisão de implantação",
   payroll_preparer: "Preparação de folha", payroll_officer: "Revisão de folha",
   access_review_requester: "Solicitação de revisão de acesso", access_review_reviewer: "Revisão de acesso",
+  customer_portal: "Portal do cliente",
   transport_fiscal_preparer: "Preparação fiscal de transporte", transport_fiscal_reviewer: "Revisão fiscal de transporte",
 };
 const statusLabels = {
@@ -69,6 +71,7 @@ const views = {
   projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
   "revisao-acessos": ["Revisão de acessos", "Confira perfis da filial e registre pareceres."],
+  "portal-cliente": ["Portal do cliente", "Consulte os pedidos e chamados do perfil de demonstração."],
   indicadores: ["Indicadores", "Consulte a situação operacional da filial."],
   rh: ["RH", "Organize equipes, posições e histórico de atribuições."],
   transporte: ["Transporte", "Acompanhe despachos, ocorrências e entregas."],
@@ -153,6 +156,7 @@ function applySession(session) {
   select("nav-projetos").hidden = !canReadProjects();
   select("nav-crm").hidden = !canReadCrm();
   select("nav-revisao-acessos").hidden = !canReadAccessReviews();
+  select("nav-portal-cliente").hidden = !canReadCustomerPortal();
   select("nav-indicadores").hidden = !canReadAccounting();
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
@@ -172,7 +176,8 @@ function applySession(session) {
   select("nav-estoque-inicial").hidden = !canReadInventoryCounts();
   select("nav-folha").hidden = !canReadPayroll();
   select("nav-fiscal-transporte").hidden = !canReadTransportFiscal();
-  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll() || hasDedicatedAccessReview();
+  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll()
+    || hasDedicatedAccessReview() || canReadCustomerPortal();
   updateCreate();
 }
 
@@ -192,9 +197,11 @@ async function loadView() {
     extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory,
     "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
     escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
-    "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal, "revisao-acessos": canReadAccessReviews };
+    "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal,
+    "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
-  const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha" : hasDedicatedAccessReview() ? "revisao-acessos" : null;
+  const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha"
+    : hasDedicatedAccessReview() ? "revisao-acessos" : canReadCustomerPortal() ? "portal-cliente" : null;
   const view = dedicated ?? (Object.hasOwn(views, hash) && allowed ? hash : "compras");
   const version = ++state.selectionVersion;
   state.view = view;
@@ -273,8 +280,9 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const [{ opportunities }, contacts, quotations, serviceTickets, serviceLevels] = await Promise.all([
+    const [{ opportunities }, contacts, quotations, serviceTickets, serviceLevels, portalGrant] = await Promise.all([
       api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"), api("/api/crm/service-levels"),
+      state.actor.role === "crm_manager" ? api("/api/crm/customer-portal/grant") : null,
     ]);
     if (version !== state.selectionVersion) return;
     state.opportunities = opportunities;
@@ -282,6 +290,11 @@ async function loadView() {
     state.commercialQuotations = quotations;
     state.serviceTickets = serviceTickets;
     state.serviceLevels = serviceLevels;
+    state.portalGrant = portalGrant;
+  } else if (view === "portal-cliente") {
+    const data = await api("/api/customer-portal");
+    if (version !== state.selectionVersion) return;
+    state.customerPortal = data;
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -345,11 +358,12 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.migrationPilotData = data;
   } else if (view === "fiscal-transporte") {
-    const [{ previews }, { sources }] = await Promise.all([api("/api/fiscal/transport/previews"),
+    const [{ previews }, { sources }, loads] = await Promise.all([api("/api/fiscal/transport/previews"),
       state.actor.role === "transport_fiscal_preparer" ? api("/api/fiscal/transport/sources") : { sources: [] },
+      api("/api/fiscal/transport/loads"),
     ]);
     if (version !== state.selectionVersion) return;
-    state.migrationPilotData = { previews, sources };
+    state.migrationPilotData = { previews, sources, loads };
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -395,6 +409,9 @@ function renderAlternate() {
   }
   if (state.view === "projetos") return renderProjects(container);
   if (state.view === "crm") return renderCrm(container);
+  if (state.view === "portal-cliente") return renderCustomerPortal(container, state.customerPortal, {
+    element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText,
+  });
   if (state.view === "revisao-acessos") return renderAccessReviews(container, {
     actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
   });
@@ -483,6 +500,7 @@ function canReadProjects() { return ["project_manager", "project_member", "contr
 function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
 function hasDedicatedAccessReview() { return ["access_review_requester", "access_review_reviewer"].includes(state.actor?.role); }
 function canReadAccessReviews() { return hasDedicatedAccessReview() || state.actor?.role === "risk_reviewer"; }
+function canReadCustomerPortal() { return state.actor?.role === "customer_portal"; }
 function canReadHr() { return ["hr_manager", "hr_reader"].includes(state.actor?.role); }
 function canReadTransport() { return ["transport_dispatcher", "transport_receiver"].includes(state.actor?.role); }
 function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
@@ -1045,6 +1063,7 @@ function renderCrm(container) {
     }), renderCommercialContacts(state.commercialContacts, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
+  if (state.portalGrant) container.append(renderCustomerPortalGrant(state.portalGrant.grant, { element, button, openOperationalForm, activityDate }));
 }
 
 function canReadInventoryCounts() {

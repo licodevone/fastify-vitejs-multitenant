@@ -4,6 +4,7 @@ import { createAccessReview, decideAccessReview, listAccessGrants, listAccessRev
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceTickets } from '../crm/service.mjs';
+import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
@@ -14,12 +15,13 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep } from '../planning/resource-schedule.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from '../transport/freight-contracts.mjs';
+import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
@@ -27,6 +29,23 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/customer-portal', async request => getCustomerPortal(pool, requireActor(request, { customerPortal: true })));
+  app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
+  app.post('/api/crm/customer-portal/grant', async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const grant = await mutate(request, actor, { module: 'customer-portal', action: 'assign', payload },
+      client => setCustomerPortalGrant(client, actor, payload));
+    return { grant };
+  });
+  app.get('/api/fiscal/transport/loads', async request => listTransportFiscalLoads(pool, requireActor(request)));
+  app.get('/api/fiscal/transport/loads/:id/packet', async request => ({
+    packet: await buildTransportFiscalLoadPacket(pool, requireActor(request), request.params.id),
+  }));
+  app.post('/api/planning/schedule/suggestion', async request => ({
+    preview: await suggestProductionSlot(pool, requireActor(request), bodyObject(request)),
+  }));
 
   app.post('/api/planning/capacity', async request => {
     const actor = requireActor(request);

@@ -118,7 +118,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   void load();
 }
 
-export function renderTransportFiscal(container, { data, actor, element, button, makeTable, openOperationalForm }) {
+export function renderTransportFiscal(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = '/api/fiscal/transport/previews';
   const header = element('div', undefined, 'panel-head');
   header.append(element('h2', 'Pré-conferência fiscal de transporte'));
@@ -137,5 +137,66 @@ export function renderTransportFiscal(container, { data, actor, element, button,
       preview.originJurisdiction, labels[preview.status] ?? preview.status, actions];
   });
   container.replaceChildren(header, element('p', 'A conferência preserva os dados da operação de transporte. Nenhum documento fiscal é emitido.'),
-    rows.length ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'], rows) : element('p', 'Nenhuma pré-conferência registrada.'));
+    rows.length ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'], rows) : element('p', 'Nenhuma pré-conferência registrada.'),
+    renderFiscalLoadPacket(data.loads, { api, element, field, button, makeTable }));
+}
+
+function renderFiscalLoadPacket(registry, { api, element, field, button, makeTable }) {
+  const section = element('section', undefined, 'accounting-section');
+  section.append(element('h3', 'Dossiê interno de carga'));
+  if (!registry.loads.length) {
+    section.append(element('p', 'Nenhuma carga disponível para conferência nesta filial.'));
+    return section;
+  }
+  const form = element('form', undefined, 'filter');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const submit = element('button', 'Consultar dossiê', 'secondary');
+  submit.type = 'submit';
+  form.append(field('loadId', 'Carga', { choices: registry.loads.map(load => [
+    load.id, `${load.reference} · ${load.carrierName} · ${load.shipmentCount} expedições`,
+  ]) }), submit);
+  section.append(form, output);
+  if (registry.truncated) section.append(element('p', 'Exibindo as cargas mais recentes.'));
+  const states = { DRAFT: 'Em preparação', APPROVED: 'Revisada internamente', RETURNED: 'Devolvida' };
+  const issueText = {
+    UNSUPPORTED_JURISDICTION: 'Jurisdição fora do recorte deste piloto.',
+    LOAD_NOT_RELEASED: 'A carga ainda não está liberada para conferência.',
+    INCOMPLETE_SHIPMENT_GROUP: 'O grupo de expedições está incompleto.',
+    INACTIVE_SHIPMENT_LINK: 'O vínculo com a expedição foi encerrado.',
+    MISSING_PREVIEW: 'Prévia fiscal ausente.',
+    PREVIEW_NOT_APPROVED: 'A versão mais recente aguarda revisão ou foi devolvida.',
+    PREVIEW_SCOPE_MISMATCH: 'Os dados da prévia divergem dos dados da carga.',
+  };
+  const label = preview => preview ? `v${preview.version} · ${states[preview.status] ?? preview.status}` : 'Sem prévia';
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = 'Consultando dossiê…';
+    const id = new FormData(form).get('loadId');
+    try {
+      const { packet } = await api(`/api/fiscal/transport/loads/${encodeURIComponent(id)}/packet`);
+      output.replaceChildren(element('p', packet.ready ? 'Conferência interna completa.' : 'Conferência interna com pendências.'),
+        makeTable(['Expedição', 'CT-e', 'MDF-e'], packet.shipments.map(row => [
+          row.shipmentId, label(row.previews.CTE), label(row.previews.MDFE),
+        ])));
+      if (packet.issues.length) {
+        const shipments = new Map(packet.shipments.map(row => [row.transportId, row.shipmentId]));
+        output.append(makeTable(['Expedição', 'Modelo', 'Pendência'], packet.issues.map(issue => [
+          shipments.get(issue.transportId) ?? '—', issue.model ? (issue.model === 'CTE' ? 'CT-e' : 'MDF-e') : '—',
+          issueText[issue.code] ?? issue.code,
+        ])));
+      }
+      output.append(button('Baixar JSON do dossiê', () => {
+        const link = element('a');
+        const url = URL.createObjectURL(new Blob([JSON.stringify(packet, null, 2)], { type: 'application/json' }));
+        link.href = url;
+        link.download = `dossie-carga-${packet.load.id}.json`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return section;
 }

@@ -65,6 +65,7 @@ const assignments = [
   { role: 'transport_fiscal_reviewer', name: 'Fábio Ribeiro' },
   { role: 'access_review_requester', name: 'Aline Campos' },
   { role: 'access_review_reviewer', name: 'Hugo Barros' },
+  { role: 'customer_portal', name: 'Cliente de demonstração' },
 ];
 
 export const personas = branches.flatMap(branch => assignments.filter(assignment => !assignment.branchId || assignment.branchId === branch.id).map(assignment => ({

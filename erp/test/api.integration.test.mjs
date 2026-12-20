@@ -387,6 +387,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const agendaResponse = await app.inject({ url: agenda + '?from=2026-12-21&to=2026-12-21', headers: { cookie: planner } });
   assert.equal(agendaResponse.statusCode, 200, agendaResponse.payload);
   assert.equal(agendaResponse.json().slots[0].id, scheduledSlot.json().slot.id);
+  const suggestedSlot = await post(planner, agenda + '/suggestion', {
+    orderId: production.id, stepSequence: 2, resourceIds: [slotPayload.resourceId],
+    from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00', minutes: 15,
+  });
+  assert.equal(suggestedSlot.statusCode, 200, suggestedSlot.payload);
+  assert.equal(suggestedSlot.json().preview.suggestion.startsAt, '09:30');
+  const unchangedAgenda = await app.inject({ url: agenda + '?from=2026-12-21&to=2026-12-21', headers: { cookie: planner } });
+  assert.equal(unchangedAgenda.json().slots.length, 1);
   const canceledSlot = await post(planner, agenda + '/' + scheduledSlot.json().slot.id + '/cancel', { reason: 'Replanejar a bancada' });
   assert.equal(canceledSlot.statusCode, 200, canceledSlot.payload);
   assert.equal(canceledSlot.json().slot.status, 'CANCELLED');
@@ -1198,4 +1206,41 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const detailedTicket = await get(ticketPath, crmManager);
   assert.equal(detailedTicket.ticket.salesOrderId, saleForLoad.id);
   assert.ok(detailedTicket.ticket.history.some(event => event.action === 'resolve'));
+
+  const portal = await login('horizonte-sp-customer_portal');
+  const grantUrl = '/api/crm/customer-portal/grant';
+  assert.equal((await get('/api/customer-portal', portal)).customer, null);
+  await get('/api/sales', portal, 403);
+  await get('/api/crm/service-tickets', portal, 403);
+  const grantedPortal = await post(crmManager, grantUrl, { version: 0, partnerId: customerId, reason: 'Vínculo da conta sintética' });
+  assert.equal(grantedPortal.statusCode, 200, grantedPortal.payload);
+  const portalResult = await get('/api/customer-portal?partnerId=' + partner.id, portal);
+  assert.equal(portalResult.customer.id, customerId);
+  assert.ok(portalResult.orders.some(order => order.id === saleForLoad.id));
+  assert.ok(!portalResult.orders.some(order => order.id === domesticId));
+  const portalTicket = portalResult.tickets.find(row => row.id === ticket.id);
+  assert.equal(portalTicket.salesOrderId, saleForLoad.id);
+  assert.equal(portalTicket.description, undefined);
+  const revokedPortal = await post(crmManager, grantUrl, { version: grantedPortal.json().grant.version, partnerId: null, reason: 'Encerrar acesso piloto' });
+  assert.equal(revokedPortal.statusCode, 200, revokedPortal.payload);
+  assert.deepEqual((await get('/api/customer-portal', portal)).orders, []);
+
+  const packetUrl = '/api/fiscal/transport/loads/' + stagedLoad.json().load.id + '/packet';
+  await get(packetUrl, dispatcher, 403);
+  const pendingPacket = (await get(packetUrl, transportFiscalReviewer)).packet;
+  assert.equal(pendingPacket.ready, false);
+  assert.ok(pendingPacket.issues.some(issue => issue.code === 'MISSING_PREVIEW'));
+  for (const sourceTransportId of transportIds) for (const model of ['CTE', 'MDFE']) {
+    const preview = await post(transportFiscalPreparer, transportFiscalUrl + '/previews', {
+      transportId: sourceTransportId, model, reason: 'Preparar dossiê interno da carga',
+    });
+    assert.equal(preview.statusCode, 201, preview.payload);
+    const approved = await post(transportFiscalReviewer, transportFiscalUrl + '/previews/' + preview.json().preview.id + '/review', {
+      decision: 'APPROVED', reason: 'Transporte conferido para o dossiê',
+    });
+    assert.equal(approved.statusCode, 200, approved.payload);
+  }
+  const completePacket = (await get(packetUrl, transportFiscalReviewer)).packet;
+  assert.equal(completePacket.ready, true);
+  assert.deepEqual(completePacket.shipments.map(row => row.transportId), transportIds);
 });

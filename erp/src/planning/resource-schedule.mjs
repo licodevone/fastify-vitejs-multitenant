@@ -160,3 +160,82 @@ export async function cancelProductionSlot(client, actor, id, input = {}) {
   if (existing.rowCount) fail(409, 'A alocação já foi cancelada.', 'PRODUCTION_SLOT_ALREADY_CANCELLED');
   fail(404, 'Alocação não encontrada nesta filial.', 'PRODUCTION_SLOT_NOT_FOUND');
 }
+
+const firstAvailableSlot = `
+  WITH windows AS (
+    SELECT day::date + $4::time AS opening, day::date + $5::time AS closing
+    FROM generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day') day
+  ), minutes AS (
+    SELECT local_start, closing, local_start AT TIME ZONE $1 AS starts_at
+    FROM windows CROSS JOIN LATERAL generate_series(opening, closing - interval '1 minute', interval '1 minute') local_start
+  ), candidates AS (
+    SELECT local_start, closing, starts_at, starts_at + $6 * interval '1 minute' AS ends_at
+    FROM minutes WHERE starts_at AT TIME ZONE $1 = local_start
+  ), blocked AS MATERIALIZED (
+    SELECT resource_id, order_id, starts_at, ends_at
+    FROM erp_production_slot
+    WHERE company_id = $7 AND branch_id = $8 AND status = 'SCHEDULED'
+      AND (order_id = $9 OR resource_id = ANY($10::uuid[]))
+      AND starts_at < (($3::date + 1)::timestamp AT TIME ZONE $1)
+      AND ends_at > ($2::date::timestamp AT TIME ZONE $1)
+  )
+  SELECT resource.id AS "resourceId", resource.code AS "resourceCode", resource.name AS "resourceName",
+         to_char(candidate.local_start, 'YYYY-MM-DD') AS "startsOn",
+         to_char(candidate.local_start, 'HH24:MI') AS "startsAt",
+         candidate.starts_at AS "startsAtUtc", candidate.ends_at AS "endsAtUtc"
+  FROM candidates candidate
+  CROSS JOIN LATERAL (
+    SELECT id, code, name
+    FROM erp_production_resource resource
+    WHERE resource.company_id = $7 AND resource.branch_id = $8 AND resource.id = ANY($10::uuid[])
+      AND NOT EXISTS (
+        SELECT 1 FROM blocked slot
+        WHERE (slot.order_id = $9 OR slot.resource_id = resource.id)
+          AND slot.starts_at < candidate.ends_at AND slot.ends_at > candidate.starts_at
+      )
+    ORDER BY resource.code COLLATE "C", resource.id LIMIT 1
+  ) resource
+  WHERE candidate.ends_at AT TIME ZONE $1 <= candidate.closing
+  ORDER BY candidate.starts_at
+  LIMIT 1
+`;
+
+export async function suggestProductionSlot(db, actor, input = {}) {
+  const scope = authorize(actor);
+  inputFields(input, ['orderId', 'stepSequence', 'resourceIds', 'from', 'to', 'dayStartsAt', 'dayEndsAt', 'minutes']);
+  const { orderId, stepSequence, resourceIds, from, to, dayStartsAt, dayEndsAt, minutes } = input;
+  identifier(orderId, 'Ordem não encontrada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
+  if (!Number.isInteger(stepSequence) || stepSequence < 1 || stepSequence > 50
+      || !isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 30 * 86400000
+      || typeof dayStartsAt !== 'string' || !time.test(dayStartsAt) || typeof dayEndsAt !== 'string' || !time.test(dayEndsAt)
+      || dayStartsAt >= dayEndsAt || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440
+      || !Array.isArray(resourceIds) || resourceIds.length < 1 || resourceIds.length > 12
+      || resourceIds.some(id => typeof id !== 'string' || !uuid.test(id))
+      || new Set(resourceIds.map(id => id.toLowerCase())).size !== resourceIds.length) {
+    fail(400, 'Informe etapa, duração, recursos distintos e uma janela diária em até 31 dias.', 'INVALID_PRODUCTION_SUGGESTION');
+  }
+  const { rows: [order] } = await db.query(
+    `SELECT status, routing_snapshot, EXISTS (
+       SELECT 1 FROM erp_production_slot slot WHERE slot.company_id = orders.company_id AND slot.branch_id = orders.branch_id
+         AND slot.order_id = orders.id AND slot.step_sequence = $4 AND slot.status = 'SCHEDULED'
+     ) AS scheduled
+     FROM erp_production_order orders WHERE orders.company_id = $1 AND orders.branch_id = $2 AND orders.id = $3`,
+    [...scope, orderId, stepSequence],
+  );
+  if (!order) fail(404, 'Ordem não encontrada nesta filial.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
+  if (!['DRAFT', 'RELEASED'].includes(order.status)) fail(409, 'A ordem precisa estar em rascunho ou liberada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_ACTIVE');
+  if (!order.routing_snapshot?.steps.some(step => step.sequence === stepSequence)) {
+    fail(409, 'Selecione uma etapa do roteiro congelado da ordem.', 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE');
+  }
+  if (order.scheduled) fail(409, 'A etapa já está agendada.', 'PRODUCTION_SLOT_CONFLICT');
+  const resources = await db.query(
+    'SELECT id FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 AND id = ANY($3::uuid[])', [...scope, resourceIds],
+  );
+  if (resources.rowCount !== resourceIds.length) fail(404, 'Um dos recursos não foi encontrado nesta filial.', 'PRODUCTION_RESOURCE_NOT_FOUND');
+  const zone = await timeZone(db, scope);
+  const { rows: [slot] } = await db.query(firstAvailableSlot,
+    [zone, from, to, dayStartsAt, dayEndsAt, minutes, ...scope, orderId, resourceIds]);
+  return { timeZone: zone, orderId, stepSequence, suggestion: slot ? {
+    ...slot, startsAtUtc: slot.startsAtUtc.toISOString(), endsAtUtc: slot.endsAtUtc.toISOString(), minutes,
+  } : null };
+}

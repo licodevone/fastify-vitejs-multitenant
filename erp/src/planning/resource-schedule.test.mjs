@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep } from './resource-schedule.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep,
+  suggestProductionSlot } from './resource-schedule.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
@@ -16,6 +17,7 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(createProductionResource(db, manager, { code: 'AA/BB', name: 'Linha' }), { statusCode: 400 });
   await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
+  await assert.rejects(suggestProductionSlot(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
 });
 
 test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { skip: !url }, async t => {
@@ -89,5 +91,30 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.equal(listing.timeZone, 'America/Sao_Paulo');
   assert.equal(listing.slots.filter(slot => slot.status === 'CANCELLED').length, 1);
   assert.equal(listing.slots.filter(slot => slot.status === 'SCHEDULED').length, 2);
+  await t.test('sugere primeiro intervalo local válido sem reservar e respeita conflitos', async () => {
+    const request = { orderId: stored.orderId, stepSequence: 2, resourceIds: [otherMachine.id, machine.id],
+      from: '2026-12-20', to: '2026-12-20', dayStartsAt: '09:00', dayEndsAt: '10:30', minutes: 30 };
+    const preview = await suggestProductionSlot(db, manager, request);
+    assert.deepEqual(preview, { timeZone: 'America/Sao_Paulo', orderId: stored.orderId, stepSequence: 2,
+      suggestion: { resourceId: otherMachine.id, resourceCode: 'LINHA-02', resourceName: 'LINHA-02', startsOn: '2026-12-20',
+        startsAt: '09:30', startsAtUtc: '2026-12-20T12:30:00.000Z', endsAtUtc: '2026-12-20T13:00:00.000Z', minutes: 30 } });
+    assert.deepEqual(await suggestProductionSlot(db, planner, request), preview);
+    const occupied = await suggestProductionSlot(db, planner, { ...request, resourceIds: [machine.id], dayEndsAt: '10:00' });
+    assert.equal(occupied.suggestion, null);
+    const dayTwo = await suggestProductionSlot(db, planner, { ...request, to: '2026-12-21', dayEndsAt: '09:30' });
+    assert.equal(dayTwo.suggestion.startsOn, '2026-12-21');
+    assert.equal(dayTwo.suggestion.resourceId, machine.id);
+    await assert.rejects(suggestProductionSlot(db, planner, { ...request, stepSequence: 1 }), { code: 'PRODUCTION_SLOT_CONFLICT' });
+    await assert.rejects(suggestProductionSlot(db, planner, { ...request, resourceIds: [lisbonMachine.id] }), { statusCode: 404 });
+    const skippedHour = await suggestProductionSlot(db, { ...planner, branchId: 'lisbon' }, {
+      ...request, orderId: lisbon, resourceIds: [lisbonMachine.id], from: '2026-03-29', to: '2026-03-29', dayStartsAt: '01:00', dayEndsAt: '03:00',
+    });
+    assert.equal(skippedHour.suggestion.startsAt, '02:00');
+    assert.equal(skippedHour.suggestion.startsAtUtc, '2026-03-29T01:00:00.000Z');
+    assert.equal((await listProductionSchedule(db, planner, { from: '2026-12-20', to: '2026-12-20' })).slots.length, 3);
+    const { resourceId, startsOn, startsAt, minutes } = preview.suggestion;
+    const accepted = await book({ orderId: stored.orderId, stepSequence: 2, resourceId, startsOn, startsAt, minutes });
+    assert.equal(accepted.startsAt, preview.suggestion.startsAtUtc);
+  });
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
 });

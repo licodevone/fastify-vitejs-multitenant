@@ -7,3 +7,11 @@ Cada par de transporte e modelo tem versões próprias. Um preparador registra n
 Para uma futura integração, consulte os manuais e notas técnicas vigentes do modelo e a autorização aplicável à operação. O Portal Nacional do CT-e descreve o documento e a autorização de uso. O portal do MDF-e da SVRS publica orientações, esquemas e atos. As prévias podem ajudar a conferir a origem dos dados, mas o registro atual tem apenas um transporte de origem e não cobre a composição fiscal de uma carga ou viagem. [Portal Nacional do CT-e](https://www.cte.fazenda.gov.br/portal/perguntasFrequentes.aspx?tipoConteudo=fYFuI10FiqM%3D) · [Portal MDF-e, documentação técnica](https://dfe-portal.svrs.rs.gov.br/MDFE/Documentos) · [Portal MDF-e, legislação](https://dfe-portal.svrs.rs.gov.br/Mdfe/Legislacao)
 
 `createTransportFiscalPreview` e `reviewTransportFiscalPreview` precisam de um cliente PostgreSQL vinculado a uma transação. `listTransportFiscalSources` lista até 100 transportes brasileiros da filial, `listTransportFiscalPreviews` lista até 100 versões no mesmo escopo e `getTransportFiscalPreview` inclui a trilha. A migração `032-transport-fiscal.sql` depende da migração de Transporte.
+
+## Dossiê interno por carga
+
+O dossiê consulta a carga, as expedições vinculadas e a revisão mais recente de cada modelo por transporte em uma única leitura. O acesso é restrito aos perfis fiscais de transporte da filial. A listagem destaca cargas de filiais brasileiras e preserva associações históricas de cargas canceladas no detalhe.
+
+A prontidão representa um critério interno de conferência. Exige carga liberada, vínculos vigentes e a última revisão interna aprovada dos dois modelos para cada transporte. O dossiê sinaliza lacunas, revisões pendentes, vínculos desativados e divergências entre a captura e a origem da carga. A escolha dos dois modelos serve à cobertura da revisão do piloto. A incidência e os documentos exigidos para a operação dependem de validação fiscal própria.
+
+O resultado JSON é uma consulta interna, com data de geração e referência às versões que embasaram a conferência. Uma revisão posterior pode alterar o resultado da consulta seguinte. O dossiê preserva o fluxo separado de autorização fiscal.

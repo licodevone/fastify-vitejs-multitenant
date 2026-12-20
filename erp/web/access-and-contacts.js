@@ -249,3 +249,38 @@ export function renderServiceLevelPolicies({ policies, truncated }, { actor, ele
   if (truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
   return section;
 }
+
+export function renderCustomerPortalGrant(grant, { element, button, openOperationalForm, activityDate }) {
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Acesso ao portal de demonstração"));
+  const base = "/api/crm/customer-portal/grant";
+  const version = grant?.version ?? 0;
+  const reason = { name: "reason", label: "Justificativa" };
+  header.append(button(grant?.active ? "Alterar cliente" : "Vincular cliente", () => openOperationalForm("Vincular perfil de demonstração",
+    base, [{ name: "partnerId", customer: true }, reason], "O perfil da filial poderá consultar pedidos e chamados deste cliente.", { version })));
+  if (grant?.active) header.append(button("Revogar acesso", () => openOperationalForm("Revogar acesso ao portal", base,
+    [reason], "O perfil de demonstração perderá acesso aos dados deste cliente.", { version, partnerId: null })));
+  section.append(header, element("p", grant?.active ? `${grant.partnerName} · versão ${grant.version}` : "Nenhum cliente vinculado ao perfil da filial."));
+  if (grant?.changedAt) section.append(element("p", `${activityDate(grant.changedAt)} · ${grant.reason}`));
+  return section;
+}
+
+export function renderCustomerPortal(container, data, { element, makeTable, activityDate, accountingMoney, purchaseNumber, statusText }) {
+  const header = element("h2", data.customer?.name ?? "Portal do cliente");
+  if (!data.customer) {
+    container.replaceChildren(header, element("p", "O perfil de demonstração ainda não tem acesso a um cliente ativo nesta filial."));
+    return;
+  }
+  const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
+  container.replaceChildren(header, element("h3", "Pedidos"),
+    data.orders.length ? makeTable(["Pedido", "Situação", "Valor", "Atualizado em"], data.orders.map(order => [
+      purchaseNumber(order), statusText(order.status), accountingMoney(order.totalMinor, order.currency), activityDate(order.updatedAt),
+    ])) : element("p", "Nenhum pedido disponível."),
+    element("h3", "Chamados"),
+    data.tickets.length ? makeTable(["Assunto", "Pedido", "Situação", "Atualizado em", "Prazo de resolução"], data.tickets.map(ticket => [
+      ticket.subject, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status],
+      activityDate(ticket.updatedAt), ticket.dueAt ? activityDate(ticket.dueAt) : "—",
+    ])) : element("p", "Nenhum chamado disponível."));
+  if (data.ordersTruncated || data.ticketsTruncated) container.append(element("p", "Exibindo os registros mais recentes."));
+}

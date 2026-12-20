@@ -36,3 +36,9 @@ O agente inicia o atendimento e registra a resolução. A gerência encerra apó
 A gerência publica uma meta de resolução por filial, em minutos corridos, com justificativa e versão esperada. A próxima abertura guarda a revisão vigente e calcula seu prazo a partir do horário registrado no banco. Fins de semana e feriados contam como tempo corrido. O cálculo usa instantes absolutos, e o fuso usado para mostrar a data pode ser escolhido pela interface.
 
 O chamado indica prazo em curso, atraso, meta cumprida ou meta descumprida. A resolução interrompe a medição, e a reabertura volta a usar o prazo original. A revisão da política vale para aberturas futuras. Chamados anteriores à primeira política permanecem sem meta.
+
+### Portal de acompanhamento
+
+O portal usa a identidade sintética dedicada de cada filial. A gerência comercial vincula a identidade a um cliente ativo do cadastro da empresa e pode remover o vínculo. A versão esperada e a justificativa são registradas em uma trilha de alterações imutável. O portal resolve a concessão no servidor a cada consulta, inclusive em sessões já abertas.
+
+A consulta mostra até 100 chamados e 100 pedidos confirmados ou expedidos, com filtro de cliente e filial. Os chamados mostram assunto, situação e prazo disponível. Use assuntos apropriados para leitura pelo cliente. Descrições, comentários de atendimento, autoria interna e rascunhos de pedidos ficam fora da consulta. O piloto usa a autenticação de demonstração e depende de gestão de identidade externa para uma implantação real.
