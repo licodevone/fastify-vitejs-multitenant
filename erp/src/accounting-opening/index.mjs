@@ -1,0 +1,111 @@
+import { randomUUID } from 'node:crypto';
+import { validatePostingAccounts } from '../accounting/chart.mjs';
+import { postJournalDelta } from '../accounting/index.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const columns = `id, reference, to_char(period, 'YYYY-MM') AS period, currency, lines, status,
+  created_by AS "createdBy", created_at AS "createdAt", decided_by AS "decidedBy", decided_at AS "decidedAt", reason`;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+
+function requireRole(actor, roles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de abertura contábil.', 'ACCOUNTING_OPENING_ACCESS_DENIED');
+}
+
+function boundedText(value, max, label) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max || normalized.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_ACCOUNTING_OPENING_TEXT');
+  }
+  return normalized;
+}
+
+function parseBatch({ reference, period, currency, lines }) {
+  if (typeof period !== 'string' || !/^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/.test(period)
+    || typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)
+    || !Array.isArray(lines) || lines.length < 2 || lines.length > 100) {
+    fail(400, 'Informe período, moeda de três letras e entre 2 e 100 linhas.', 'INVALID_ACCOUNTING_OPENING_BATCH');
+  }
+  const accounts = new Set();
+  let debit = 0n;
+  let credit = 0n;
+  const normalized = lines.map(line => {
+    const { account, debitMinor, creditMinor } = line ?? {};
+    if (typeof account !== 'string' || !accountCode.test(account) || accounts.has(account)
+      || !Number.isSafeInteger(debitMinor) || debitMinor < 0 || !Number.isSafeInteger(creditMinor) || creditMinor < 0
+      || (debitMinor > 0) === (creditMinor > 0)) {
+      fail(400, 'Use cada conta uma vez, com valor inteiro positivo em apenas um dos lados.', 'INVALID_ACCOUNTING_OPENING_LINE');
+    }
+    accounts.add(account);
+    debit += BigInt(debitMinor);
+    credit += BigInt(creditMinor);
+    return { account, debitMinor, creditMinor };
+  });
+  if (debit !== credit) fail(422, 'Os débitos e créditos do lote devem ser iguais.', 'UNBALANCED_ACCOUNTING_OPENING');
+  return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
+}
+
+export async function listOpeningBalances(db, actor) {
+  requireRole(actor, ['controller', 'accounting_manager']);
+  const { rows } = await db.query(
+    `SELECT ${columns} FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2
+     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+  );
+  return rows;
+}
+
+export async function createOpeningBalance(client, actor, payload) {
+  requireRole(actor, ['controller']);
+  const batch = parseBatch(payload);
+  await validatePostingAccounts(client, actor, batch.lines);
+  const { rows: [created] } = await client.query(
+    `INSERT INTO erp_accounting_opening (id, company_id, branch_id, reference, period, currency, lines, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+     ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING RETURNING ${columns}`,
+    [randomUUID(), actor.companyId, actor.branchId, batch.reference, `${batch.period}-01`, batch.currency, JSON.stringify(batch.lines), actor.id],
+  );
+  if (!created) fail(409, 'A referência do lote já está cadastrada nesta filial.', 'ACCOUNTING_OPENING_REFERENCE_EXISTS');
+  return created;
+}
+
+export async function actOnOpeningBalance(client, actor, id, action, { reason }) {
+  requireRole(actor, ['accounting_manager']);
+  if (!['apply', 'reject'].includes(action)) fail(400, 'Ação de abertura inválida.', 'INVALID_ACCOUNTING_OPENING_ACTION');
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
+  const decision = boundedText(reason, 400, 'a justificativa da decisão');
+  const scope = [actor.companyId, actor.branchId, id];
+  const { rows: [batch] } = await client.query(
+    `SELECT ${columns} FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!batch) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
+  if (batch.createdBy === actor.id) fail(403, 'O responsável pela preparação não pode decidir o próprio lote.', 'ACCOUNTING_OPENING_SEGREGATION');
+  if (batch.status !== 'DRAFT') fail(409, 'O lote já recebeu uma decisão.', 'ACCOUNTING_OPENING_INVALID_STATE');
+
+  const apply = action === 'apply';
+  let effectiveAt = null;
+  if (apply) {
+    await validatePostingAccounts(client, actor, batch.lines);
+    const { rows: [policy] } = await client.query(
+      `SELECT $2::date::timestamp AT TIME ZONE time_zone AS effective
+       FROM erp_accounting_policy WHERE company_id = $1 FOR SHARE`, [actor.companyId, `${batch.period}-01`],
+    );
+    if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+    effectiveAt = policy.effective.toISOString();
+    await postJournalDelta(client, actor, {
+      module: 'opening_balance', documentId: id,
+      entries: [{ id, sourceType: 'opening_balance', sourceId: batch.reference,
+        occurredAt: effectiveAt, currency: batch.currency, lines: batch.lines }],
+    });
+  }
+  const { rows: [updated] } = await client.query(
+    `UPDATE erp_accounting_opening SET status = $4, decided_by = $5, decided_at = clock_timestamp(),
+       reason = $6, effective_at = $7 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
+    [...scope, apply ? 'APPLIED' : 'REJECTED', actor.id, decision, effectiveAt],
+  ).catch(error => {
+    if (error.code === '23505' && error.constraint === 'erp_accounting_opening_applied_currency') {
+      fail(409, 'A filial já tem um lote de abertura aplicado nesta moeda.', 'ACCOUNTING_OPENING_ALREADY_APPLIED');
+    }
+    throw error;
+  });
+  return updated;
+}

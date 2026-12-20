@@ -4,7 +4,7 @@ const roles = new Map([
   ['create', 'sales'], ['confirm', 'sales_manager'],
   ['cancel', 'sales_manager'], ['allocate', 'warehouse'], ['release', 'warehouse'],
   ['ship', 'warehouse'], ['return', 'warehouse'],
-  ['invoice', 'billing'], ['collect', 'treasury'], ['refund', 'treasury'],
+  ['invoice', 'billing'], ['collect', 'treasury'], ['refund', 'treasury'], ['reconcile', 'controller'],
 ]);
 
 function requireThat(condition, message, statusCode = 400) {
@@ -223,6 +223,17 @@ function collect(order, payload, occurredAt) {
   return id;
 }
 
+function reconcile(order, payload, actor, occurredAt) {
+  requireThat(Object.keys(payload).every(key => ['receiptId', 'statementEntryId', 'reason'].includes(key)), 'Campos inválidos para conciliação.');
+  const receipt = recordById(order.receipts, payload.receiptId, 'Recebimento');
+  requireThat(!receipt.reconciliation, 'Recebimento já conciliado.', 409);
+  receipt.reconciliation = {
+    receiptId: receipt.id, statementEntryId: requiredText(payload.statementEntryId, 'Lançamento bancário', 36),
+    matchedBy: actor.id, matchedAt: occurredAt, reason: requiredText(payload.reason, 'Justificativa', 400),
+  };
+  return receipt.id;
+}
+
 function returnSale(order, payload, occurredAt) {
   const invoice = recordById(order.invoices, payload.invoiceId, 'Fatura');
   const id = newId(order.returns, payload.returnId, 'Devolução');
@@ -270,6 +281,7 @@ function transition(order, action, payload, actor, occurredAt) {
     case 'ship': return ship(order, payload, occurredAt);
     case 'invoice': return invoice(order, payload, occurredAt);
     case 'collect': return collect(order, payload, occurredAt);
+    case 'reconcile': return reconcile(order, payload, actor, occurredAt);
     case 'return': return returnSale(order, payload, occurredAt);
     case 'refund': return refund(order, payload, occurredAt);
     case 'cancel': return cancel(order, payload, occurredAt);

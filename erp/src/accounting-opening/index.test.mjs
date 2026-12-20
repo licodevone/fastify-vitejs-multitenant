@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { changePeriod, listLedger } from '../accounting/index.mjs';
+import { reconcileLedger } from '../accounting/reconcile.mjs';
+import { migrate, transaction } from '../platform/store.mjs';
+import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from './index.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
+const manager = { ...controller, id: 'reviewer', role: 'accounting_manager' };
+const draft = { reference: 'APER-1', period: '2026-05', currency: 'BRL', lines: [
+  { account: 'BANK', debitMinor: 9007199254740991, creditMinor: 0 },
+  { account: 'INVENTORY', debitMinor: 2, creditMinor: 0 },
+  { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 9007199254740990 },
+  { account: 'RECEIPT_CLEARING', debitMinor: 0, creditMinor: 3 },
+] };
+
+test('saldo de abertura rejeita perfis, duplicidade de conta e desequilíbrio antes do banco', async () => {
+  await assert.rejects(createOpeningBalance(null, manager, draft), { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
+  await assert.rejects(createOpeningBalance(null, controller, { ...draft, lines: draft.lines.slice(0, 2) }),
+    { code: 'UNBALANCED_ACCOUNTING_OPENING' });
+  await assert.rejects(createOpeningBalance(null, controller, { ...draft, lines: [...draft.lines, draft.lines[0]] }),
+    { code: 'INVALID_ACCOUNTING_OPENING_LINE' });
+});
+
+test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob concorrência', { skip: !testUrl }, async t => {
+  const schema = `erp_opening_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const pool = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await migrate(pool);
+
+  const create = (input, actor = controller) => transaction(pool, client => createOpeningBalance(client, actor, input));
+  const act = (batch, action, actor = manager) => transaction(pool,
+    client => actOnOpeningBalance(client, actor, batch.id, action, { reason: 'Conferência de migração' }));
+  const ledger = (period = draft.period) => listLedger(pool, controller, { period });
+  const first = await create(draft);
+  const second = await create({ ...draft, reference: 'APER-2' });
+  assert.deepEqual((await ledger()).entries, []);
+  assert.deepEqual(await listOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }), []);
+  await assert.rejects(act(first, 'apply', { ...manager, branchId: 'horizonte-mg' }), { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
+  await assert.rejects(act(first, 'apply', { ...manager, id: controller.id }), { code: 'ACCOUNTING_OPENING_SEGREGATION' });
+  await assert.rejects(create({ ...draft, reference: 'aper-1' }), { code: 'ACCOUNTING_OPENING_REFERENCE_EXISTS' });
+  await assert.rejects(create({ ...draft, reference: 'CONTA-PAI',
+    lines: [{ ...draft.lines[0], account: '1' }, ...draft.lines.slice(1)] }), { code: 'UNAVAILABLE_POSTING_ACCOUNT' });
+
+  const change = action => transaction(pool, client => changePeriod(client, manager,
+    { period: draft.period, action, reason: 'Teste de acesso à abertura' }));
+  await change('close');
+  await assert.rejects(act(first, 'apply'), { code: 'ACCOUNTING_PERIOD_CLOSED' });
+  assert.deepEqual((await ledger()).entries, []);
+  await change('reopen');
+
+  const concurrent = await Promise.allSettled([act(first, 'apply'), act(second, 'apply')]);
+  const [accepted] = concurrent.filter(result => result.status === 'fulfilled');
+  const [rejected] = concurrent.filter(result => result.status === 'rejected');
+  assert.equal(accepted.value.status, 'APPLIED');
+  assert.equal(rejected.reason.code, 'ACCOUNTING_OPENING_ALREADY_APPLIED');
+  const rejectedDraft = accepted.value.id === first.id ? second : first;
+  assert.equal((await act(rejectedDraft, 'reject')).status, 'REJECTED');
+  const { entries } = await ledger();
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].module, 'opening_balance');
+  assert.equal(entries[0].occurredAt, '2026-05-01T03:00:00.000Z');
+  assert.equal(entries[0].lines[0].debitMinor, '9007199254740991');
+  const reconciliation = await reconcileLedger(pool, manager, { period: draft.period });
+  assert.equal(reconciliation.balanced, true);
+  assert.equal(reconciliation.summary.matched, 1);
+  await assert.rejects(act(accepted.value, 'apply'), { code: 'ACCOUNTING_OPENING_INVALID_STATE' });
+  await assert.rejects(pool.query('UPDATE erp_accounting_opening SET reference = $1 WHERE id = $2',
+    ['PERDA-DA-REFERENCIA', accepted.value.id]), /snapshot is immutable/);
+});

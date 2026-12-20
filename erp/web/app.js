@@ -219,12 +219,14 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const [{ bills }, { orders }] = await Promise.all([
+    const [{ bills }, { orders }, policyRegistry] = await Promise.all([
       state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
+      canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
     ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
     state.production = orders;
+    state.materialPolicies = policyRegistry;
   } else if (view === "qualidade") {
     const [{ inspections }, { orders }] = await Promise.all([
       api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
@@ -269,11 +271,12 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.financialView = data;
   } else if (view === "extratos") {
-    const [{ entries }, { purchases }] = await Promise.all([api("/api/bank/statements"),
+    const [{ entries }, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements"),
       state.actor.role === "controller" ? api("/api/purchases") : { purchases: [] },
+      state.actor.role === "controller" ? api("/api/sales") : { orders: [] },
     ]);
     if (version !== state.selectionVersion) return;
-    state.reviewData = { entries, purchases };
+    state.reviewData = { entries, purchases, orders };
   } else if (["cambio", "regulatorio"].includes(view)) {
     const data = await api(view === "cambio" ? "/api/fx/quotes" : "/api/regulatory/changes");
     if (version !== state.selectionVersion) return;
@@ -460,7 +463,7 @@ function renderManufacturing(container) {
   });
   container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
-  if (canPlanMaterials()) container.append(renderMaterialsPlanning());
+  if (canPlanMaterials()) container.append(renderMaterialsPlanning(), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionOrders());
 }
 
@@ -488,12 +491,41 @@ function renderMaterialsPlanning() {
       result.replaceChildren(plan.suggestions.length ? makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Prazo"],
         plan.suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity,
           row.dueDate, row.releaseDate, row.late ? "Em atraso" : "No prazo"])) : element("p", "A demanda informada está coberta pelo cenário."));
+      if (plan.policyVersions.length) result.append(makeTable(["SKU", "Versão da política", "Vigência", "Situação"],
+        plan.policyVersions.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.active ? "Ativa" : "Desativada"])));
     } catch (error) {
       result.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
   });
+  return section;
+}
+
+function renderMaterialPolicies({ policies, truncated }) {
+  const base = "/api/planning/policies";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Políticas de planejamento por SKU"));
+  const manager = state.actor.role === "manufacturing_manager";
+  function edit(policy) {
+    const fields = [
+      { name: "effectiveFrom", label: "Início da vigência", options: { type: "date", value: policy?.effectiveFrom } },
+      { name: "safetyStock", label: "Estoque de segurança", options: { type: "number", min: 0, value: policy?.safetyStock ?? 0 } },
+      { name: "leadTimeDays", label: "Prazo em dias", options: { type: "number", min: 0, value: policy?.leadTimeDays ?? 0 } },
+      { name: "active", label: "Situação", boolean: true, options: { value: String(policy?.active ?? true), choices: [["true", "Ativa"], ["false", "Desativada"]] } },
+      { name: "reason", label: "Justificativa" },
+    ];
+    if (!policy) fields.unshift({ name: "sku", label: "SKU" });
+    openOperationalForm(policy ? `Revisar política de ${policy.sku}` : "Cadastrar política", base, fields, "",
+      policy ? { sku: policy.sku, version: policy.version } : { version: 0 });
+  }
+  if (manager) header.append(button("Cadastrar política", () => edit(null)));
+  section.append(header, policies.length ? makeTable(["SKU", "Versão", "Início da vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Ações"],
+    policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
+      policy.active ? "Ativa" : "Desativada", manager ? button("Revisar política", () => edit(policy)) : "—"]))
+    : element("p", "Nenhuma política registrada nesta filial."));
+  if (truncated) section.append(element("p", "Exibindo as primeiras 100 políticas por SKU."));
   return section;
 }
 
@@ -507,8 +539,11 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   select("command-dialog").showModal();
 }
 
-function openBankMatch(title, statementEntryId, choices) {
-  openOperationalForm(title, null, [{ name: "selectedPurchase", label: "Pagamento disponível", unpack: true, options: { choices } }], "", { statementEntryId });
+function openBankMatch(title, statementEntryId, choices, direction) {
+  const credit = direction === "CREDIT";
+  const fields = [{ name: "document", label: credit ? "Recebimento disponível" : "Pagamento disponível", unpack: true, options: { choices } }];
+  if (credit) fields.push({ name: "reason", label: "Justificativa" });
+  openOperationalForm(title, null, fields, "", { statementEntryId });
 }
 
 function renderProductionOrders() {
@@ -831,12 +866,12 @@ function currentAccountingMonth() {
 async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
   const query = `?period=${encodeURIComponent(month)}`;
-  const [ledger, { periods }, reconciliation, chart] = await Promise.all([
+  const [ledger, { periods }, reconciliation, chart, { batches }] = await Promise.all([
     api(`/api/accounting/ledger${query}`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
-    api("/api/accounting/accounts"),
+    api("/api/accounting/accounts"), api("/api/accounting/opening-balances"),
   ]);
   if (version !== state.selectionVersion) return;
-  state.accounting = { ...ledger, periods, month, reconciliation, chart };
+  state.accounting = { ...ledger, periods, month, reconciliation, chart, batches };
 }
 
 function accountingMoney(minor, code) {
@@ -929,12 +964,13 @@ function renderAccounting(container) {
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [entry.module === "purchase" ? "Compra" : "Venda", entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
+      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura" }[entry.module] ?? entry.module,
+        entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
   const check = element("section", undefined, "accounting-section");
   const { summary, differences } = reconciliation;
-  check.append(element("h3", "Conferência com compras e vendas"), element("p", reconciliation.balanced
+  check.append(element("h3", "Conferência com documentos de origem"), element("p", reconciliation.balanced
     ? `${summary.matched} lançamento(s) coincidem com os documentos deste período.`
     : `${summary.missing} ausente(s), ${summary.extra} excedente(s) e ${summary.mismatched} divergente(s).`));
   if (differences.length) {
@@ -944,7 +980,33 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, entrySection, renderAccounts());
+  container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
+}
+
+function renderOpeningBalances(batches) {
+  const base = "/api/accounting/opening-balances";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Saldos contábeis de abertura"));
+  if (state.actor.role === "controller") header.append(button("Registrar lote JSON", () => openOperationalForm(
+    "Registrar saldos de abertura", base, [{ name: "openingBatch", label: "Arquivo JSON dos saldos", jsonFile: true, options: { type: "file" } }],
+    "Inclua reference, period (AAAA-MM), currency e lines. Cada linha usa account, debitMinor e creditMinor em unidades monetárias mínimas.",
+  )));
+  const statuses = { DRAFT: "Aguardando aprovação", APPLIED: "Aplicado", REJECTED: "Rejeitado" };
+  const rows = batches.map(batch => {
+    const details = element("details");
+    details.append(element("summary", `Ver ${batch.lines.length} contas`), makeTable(["Conta", "Débito", "Crédito"],
+      batch.lines.map(line => [line.account, accountingMoney(line.debitMinor, batch.currency), accountingMoney(line.creditMinor, batch.currency)])));
+    const controls = element("div", undefined, "filter");
+    if (state.actor.role === "accounting_manager" && batch.status === "DRAFT") {
+      for (const [action, label] of [["apply", "Aplicar abertura"], ["reject", "Rejeitar lote"]]) controls.append(button(label,
+        () => openOperationalForm(label, `${base}/${encodeURIComponent(batch.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
+    }
+    return [batch.reference, batch.period, batch.currency, statuses[batch.status], details, batch.reason ?? "—", controls];
+  });
+  section.append(header, rows.length ? makeTable(["Referência", "Competência", "Moeda", "Situação", "Linhas", "Decisão", "Ações"], rows)
+    : element("p", "Nenhum lote registrado nesta filial."));
+  return section;
 }
 
 const accountTypes = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa" };
@@ -1567,6 +1629,7 @@ function field(name, label, options = {}) {
       option.value = value;
       return option;
     }));
+    if (options.value !== undefined) input.value = options.value;
   } else {
     input.type = options.type ?? "text";
     if (options.min !== undefined) input.min = options.min;
@@ -2012,14 +2075,15 @@ async function submitCommand(event) {
           if (!value?.size || value.size > 48 * 1024) throw new Error("Selecione um arquivo JSON de até 48 KiB.");
           let parsed;
           try { parsed = JSON.parse(await value.text()); } catch { throw new Error("O arquivo não contém JSON válido."); }
-          if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("O extrato deve ser um objeto JSON.");
+          if (!parsed || Array.isArray(parsed) || typeof parsed !== "object") throw new Error("O arquivo deve conter um objeto JSON.");
           Object.assign(payload, parsed);
           continue;
         }
         payload[field.name] = field.minor ? asMinor(value) : field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
       }
-      const { purchaseId, ...input } = payload;
-      const path = command.path ?? `/api/purchases/${encodeURIComponent(purchaseId)}/actions/reconcile`;
+      const { purchaseId, saleId, ...input } = payload;
+      const path = command.path ?? (saleId ? `/api/sales/${encodeURIComponent(saleId)}/actions/reconcile`
+        : `/api/purchases/${encodeURIComponent(purchaseId)}/actions/reconcile`);
       await api(path, command.path ? payload : input, stableKey(command, payload));
       select("command-dialog").close();
       await loadView();

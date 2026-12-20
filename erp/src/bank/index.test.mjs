@@ -3,11 +3,12 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
+import { createSalesStore } from '../platform/sales-store.mjs';
 import { transaction } from '../platform/store.mjs';
 import { importBankStatement, listBankStatementEntries, matchBankStatementEntry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
-test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {
+async function bankFixture(t) {
   const schema = `erp_bank_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: url });
   const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
@@ -17,7 +18,7 @@ test('extrato preserva repetições exatas, reverte lote divergente e concilia d
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './022-bank-statement.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql', './034-sale-bank-reconciliation.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -26,6 +27,11 @@ test('extrato preserva repetições exatas, reverte lote divergente e concilia d
   const controller = { ...treasury, id: 'controller', role: 'controller' };
   const remote = { ...controller, branchId: 'other' };
   const external = { ...controller, companyId: 'other' };
+  return { db, treasury, controller, remote, external };
+}
+
+test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
   const raw = { reference: 'A-203', postedOn: '2026-12-21', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER, currency: 'BRL' };
   const account = { accountCode: 'B01', accountLabel: 'Conta operacional de teste' };
   const upload = (actor, entries, opts = account) => transaction(db, client => importBankStatement(client, actor, { ...opts, entries }));
@@ -76,4 +82,59 @@ test('extrato preserva repetições exatas, reverte lote divergente e concilia d
   assert.equal(matched.matchedPaymentId, 'P-1');
   assert.ok([first.id, second.id].includes(matched.matchedPurchaseId));
   assert.equal((await upload(treasury, [raw])).entries[0].matchedPurchaseId, matched.matchedPurchaseId);
+});
+
+test('conciliação de recebimento de venda verifica crédito, moeda, valor, escopo e exclusividade', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const sales = createSalesStore(db);
+  const receiptId = 'REC-1';
+  const credit = { postedOn: '2026-12-21', direction: 'CREDIT', amountMinor: 1500, currency: 'BRL' };
+  const upload = (actor, reference, detail = {}) => transaction(db, client => importBankStatement(client, actor, {
+    accountCode: 'B01', accountLabel: 'Conta de recebimentos', entries: [{ ...credit, reference, ...detail }],
+  })).then(result => result.entries[0]);
+  async function sale(actor) {
+    const snapshot = {
+      id: randomUUID(), companyId: actor.companyId, branchId: actor.branchId, currency: 'BRL', status: 'CONFIRMED',
+      receipts: [{ id: receiptId, invoiceId: 'FAT-1', amountMinor: 1500 }], journal: [], stockEffects: [], timeline: [],
+    };
+    await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+      [snapshot.id, actor.companyId, actor.branchId, snapshot]);
+    return snapshot;
+  }
+  const bind = (actor, snapshot, statementEntryId, key = randomUUID()) => sales.mutate({
+    actor, id: snapshot.id, action: 'reconcile', payload: { receiptId, statementEntryId, reason: 'Crédito conferido' }, key,
+  });
+  const first = await sale(controller);
+  const second = await sale(controller);
+  const elsewhere = await sale(remote);
+  const correct = await upload(treasury, 'C-1');
+  const alternate = await upload(treasury, 'C-2');
+  await assert.rejects(bind(treasury, first, correct.id), { statusCode: 403 });
+  await assert.rejects(bind(remote, elsewhere, correct.id), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+  for (const [reference, detail] of [['DEBIT', { direction: 'DEBIT' }], ['EUR', { currency: 'EUR' }], ['AMOUNT', { amountMinor: 1501 }]]) {
+    const wrong = await upload(treasury, reference, detail);
+    await assert.rejects(bind(controller, first, wrong.id), { code: 'BANK_STATEMENT_RECEIPT_MISMATCH' });
+  }
+
+  const requests = [first, second].map(snapshot => ({ snapshot, key: randomUUID() }));
+  const attempts = await Promise.allSettled(requests.map(request => bind(controller, request.snapshot, correct.id, request.key)));
+  const winner = attempts.findIndex(result => result.status === 'fulfilled');
+  assert.ok(winner >= 0);
+  const loser = attempts[1 - winner];
+  assert.equal(loser.status, 'rejected');
+  assert.equal(loser.reason.code, 'BANK_STATEMENT_ALREADY_MATCHED');
+  const { snapshot, key } = requests[winner];
+  const matched = attempts[winner].value;
+  assert.deepEqual(await bind(controller, snapshot, correct.id, key), matched);
+  await assert.rejects(bind(controller, snapshot, alternate.id), { statusCode: 409 });
+  assert.equal((await sales.get(controller, requests[1 - winner].snapshot.id)).receipts[0].reconciliation, undefined);
+  assert.deepEqual(matched.journal, snapshot.journal);
+  assert.equal(matched.timeline.at(-1).action, 'reconcile');
+  assert.equal(matched.receipts[0].reconciliation.statementEntryId, correct.id);
+  const entries = await listBankStatementEntries(db, controller);
+  const matchedEntry = entries.find(entry => entry.id === correct.id);
+  assert.equal(matchedEntry.matchedSaleId, matched.id);
+  assert.equal(matchedEntry.matchedReceiptId, receiptId);
+  assert.equal(matchedEntry.matchedBy, controller.id);
+  assert.equal(entries.find(entry => entry.id === alternate.id).matchedSaleId, null);
 });

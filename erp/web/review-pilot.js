@@ -7,15 +7,19 @@ export function renderBank(container, context) {
     { name: "statement", label: "Arquivo JSON do extrato", jsonFile: true, options: { type: "file" } },
   ], "Inclua accountCode, accountLabel e entries. Cada linha usa reference, postedOn (AAAA-MM-DD), currency, direction (DEBIT ou CREDIT) e amountMinor.")));
   const rows = data.entries.map(entry => {
-    let control = entry.matchedPurchaseId ? "Conciliado" : "—";
-    if (actor.role === "controller" && !entry.matchedPurchaseId && entry.direction === "DEBIT") {
-      const choices = data.purchases.filter(purchase => purchase.currency === entry.currency).flatMap(purchase =>
+    const matched = entry.matchedPurchaseId || entry.matchedSaleId;
+    let control = matched ? "Conciliado" : "—";
+    if (actor.role === "controller" && !matched) {
+      const choices = entry.direction === "DEBIT" ? data.purchases.filter(purchase => purchase.currency === entry.currency).flatMap(purchase =>
         purchase.payments.filter(payment => payment.status === "RECORDED" && payment.amountMinor === entry.amountMinor).map(payment => [
           JSON.stringify({ purchaseId: purchase.id, paymentId: payment.id }), `${payment.id} · ${purchase.supplier}`,
+        ])) : data.orders.filter(order => order.currency === entry.currency).flatMap(order =>
+        order.receipts.filter(receipt => !receipt.reconciliation && receipt.amountMinor === entry.amountMinor).map(receipt => [
+          JSON.stringify({ saleId: order.id, receiptId: receipt.id }), `${receipt.id} · ${order.customer}`,
         ]));
       if (choices.length) control = button("Conciliar", () => {
         const title = `Conciliar lançamento ${entry.reference}`;
-        context.openBankMatch(title, entry.id, choices);
+        context.openBankMatch(title, entry.id, choices, entry.direction);
       });
     }
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",

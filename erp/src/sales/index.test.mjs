@@ -50,6 +50,10 @@ test('reserva duas posições e expede em partes, prevenindo expedição e fatur
 test('calcula crédito e reembolso depois de recebimento parcial', () => {
   let order = singleInvoice();
   order = apply(order, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C1', amountMinor: 16_000 });
+  order = apply(order, 'reconcile', 'controller', {
+    receiptId: 'C1', statementEntryId: 'e83bfcc6-8fd5-478b-a4df-6ff9e1c7070c', reason: 'Entrada conferida',
+  });
+  const reconciledCredit = order.receipts[0].reconciliation;
   assert.equal(order.invoices[0].outstandingMinor, 4_000);
   const returnPayload = { invoiceId: 'I1', returnId: 'D1', reason: 'Conferência comercial' };
   assert.throws(() => apply(order, 'return', 'warehouse', { ...returnPayload, items: [returnedLine('S1', 'P1', 70), returnedLine('S1', 'P2', 31)] }),
@@ -65,6 +69,7 @@ test('calcula crédito e reembolso depois de recebimento parcial', () => {
   assert.equal(order.invoices[0].refundableMinor, 0);
   assert.equal(order.invoices[0].refundedMinor, 6_000);
   assert.equal(order.invoices[0].status, 'SETTLED');
+  assert.deepEqual(order.receipts[0].reconciliation, reconciledCredit);
   assert.throws(() => apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E3' }), { statusCode: 409 });
   const accounts = {};
   for (const { lines } of order.journal) {

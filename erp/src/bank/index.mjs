@@ -41,7 +41,8 @@ function expose(row) {
     id: row.id, accountCode: row.account_code, accountLabel: row.account_label, reference: row.reference,
     postedOn: row.posted_text, currency: row.currency, direction: row.direction, amountMinor: Number(row.amount_minor),
     importedBy: row.imported_by, importedAt: row.imported_at, matchedPurchaseId: row.matched_purchase_id,
-    matchedPaymentId: row.matched_payment_id, matchedBy: row.matched_by, matchedAt: row.matched_at,
+    matchedPaymentId: row.matched_payment_id, matchedSaleId: row.matched_sale_id, matchedReceiptId: row.matched_receipt_id,
+    matchedBy: row.matched_by ?? row.sale_matched_by, matchedAt: row.matched_at ?? row.sale_matched_at,
   };
 }
 
@@ -124,7 +125,7 @@ export async function matchBankStatementEntry(client, actor, { statementEntryId,
     `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3 FOR UPDATE OF entry`, scope,
   );
   if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
-  if (row.matched_purchase_id) fail(409, 'Lançamento já vinculado a um pagamento.', 'BANK_STATEMENT_ALREADY_MATCHED');
+  if (row.matched_purchase_id || row.matched_sale_id) fail(409, 'Lançamento bancário já conciliado.', 'BANK_STATEMENT_ALREADY_MATCHED');
   if (row.direction !== 'DEBIT' || row.currency !== purchase.currency || Number(row.amount_minor) !== payment.amountMinor) {
     fail(409, 'O lançamento precisa ser um débito com a moeda e o valor exatos do pagamento.', 'BANK_STATEMENT_PAYMENT_MISMATCH');
   }
@@ -134,4 +135,30 @@ export async function matchBankStatementEntry(client, actor, { statementEntryId,
      RETURNING *, to_char(posted_on, 'YYYY-MM-DD') AS posted_text`, [...scope, purchase.id, payment.id, actor.id],
   );
   return expose({ ...matched, account_code: row.account_code, account_label: row.account_label });
+}
+
+export async function matchSaleBankStatementEntry(client, actor, { statementEntryId, order, receiptId }) {
+  authorize(actor, ['controller']);
+  if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || !order
+      || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
+    fail(404, 'Lançamento ou venda não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const receipt = order.receipts.find(record => record.id === receiptId);
+  if (!receipt || receipt.reconciliation) fail(409, 'O recebimento precisa estar pendente de conciliação.', 'BANK_STATEMENT_RECEIPT_UNAVAILABLE');
+  const scope = [actor.companyId, actor.branchId, statementEntryId];
+  const { rows: [row] } = await client.query(
+    'SELECT * FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', scope,
+  );
+  if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  if (row.matched_purchase_id || row.matched_sale_id) fail(409, 'Lançamento bancário já conciliado.', 'BANK_STATEMENT_ALREADY_MATCHED');
+  if (row.direction !== 'CREDIT' || row.currency !== order.currency || Number(row.amount_minor) !== receipt.amountMinor) {
+    fail(409, 'O lançamento precisa ser um crédito com a moeda e o valor exatos do recebimento.', 'BANK_STATEMENT_RECEIPT_MISMATCH');
+  }
+  const { rows: [matched] } = await client.query(
+    `UPDATE erp_bank_statement_entry SET matched_sale_id = $4, matched_receipt_id = $5, sale_matched_by = $6,
+       sale_matched_at = clock_timestamp() WHERE company_id = $1 AND branch_id = $2 AND id = $3
+     RETURNING id AS "statementEntryId", matched_receipt_id AS "receiptId",
+       sale_matched_by AS "matchedBy", sale_matched_at AS "matchedAt"`, [...scope, order.id, receipt.id, actor.id],
+  );
+  return { ...matched, matchedAt: matched.matchedAt.toISOString() };
 }

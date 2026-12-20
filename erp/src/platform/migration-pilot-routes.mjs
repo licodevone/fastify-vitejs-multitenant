@@ -1,5 +1,7 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
+import { listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
@@ -7,6 +9,34 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/accounting/opening-balances', async request => ({
+    batches: await listOpeningBalances(pool, requireActor(request)),
+  }));
+  app.post('/api/accounting/opening-balances', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const batch = await mutate(request, actor, { module: 'accounting-opening', action: 'create', payload },
+      client => createOpeningBalance(client, actor, payload));
+    return reply.code(201).send({ batch });
+  });
+  app.post('/api/accounting/opening-balances/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const batch = await mutate(request, actor, { module: 'accounting-opening', id, action, payload },
+      client => actOnOpeningBalance(client, actor, id, action, payload));
+    return { batch };
+  });
+
+  app.get('/api/planning/policies', async request => listMaterialPolicies(pool, requireActor(request), { sku: request.query.sku }));
+  app.post('/api/planning/policies', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const policy = await mutate(request, actor, { module: 'planning-policy', payload },
+      client => saveMaterialPolicy(client, actor, payload));
+    return reply.code(201).send({ policy });
+  });
 
   app.get('/api/stock/opening-batches', async request => ({ batches: await listOpeningStockBatches(pool, requireActor(request)) }));
   app.post('/api/stock/opening-batches/preview', async request => ({

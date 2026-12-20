@@ -7,3 +7,5 @@ A venda registra pedido, aprovação, reserva por posição, expedição, fatura
 O responsável de estoque pode liberar a parte de uma reserva que ainda não foi expedida. O gestor de vendas pode cancelar um pedido sem expedições, liberando suas reservas. O diário contabiliza receita, contas a receber, entrada de recursos, devolução e reembolso. O escopo ainda depende de custeio e CMV, períodos contábeis, autorização fiscal, integração bancária e tratamento de peças devolvidas que precisam de inspeção. O faturamento é um documento comercial registrado por referência. A emissão fiscal e o recebimento ou reembolso via banco têm integrações próprias.
 
 Execute `node --test src/sales/index.test.mjs` na raiz do ERP.
+
+O controle concilia um recebimento registrado pelo endpoint `POST /api/sales/:id/actions/reconcile`, com `receiptId`, `statementEntryId` e `reason`. O crédito deve pertencer à mesma filial e ter a moeda e o valor integral do recebimento. A conciliação acrescenta uma trilha à venda e preserva o lançamento contábil do recebimento. Um reembolso continua sendo uma saída distinta e preserva a conciliação da entrada.

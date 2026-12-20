@@ -331,6 +331,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { suggestions } = materialPlan.json().plan;
   assert.equal(suggestions.find(row => row.sku === 'KIT').quantity, 120);
   assert.equal(suggestions.find(row => row.sku === 'CAIXA').quantity, 17);
+  const policyUrl = '/api/planning/policies';
+  const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
+  assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
+  const savedPolicy = await post(productionManager, policyUrl, policyInput);
+  assert.equal(savedPolicy.statusCode, 201, savedPolicy.payload);
+  const updatedPlan = await post(planner, '/api/planning/materials', {
+    asOf: '2026-12-20', demands: [{ sku: 'KIT', quantity: 120, dueDate: '2026-12-25' }],
+  });
+  assert.equal(updatedPlan.statusCode, 200, updatedPlan.payload);
+  assert.equal(updatedPlan.json().plan.suggestions.find(row => row.sku === 'CAIXA').quantity, 27);
+  assert.equal(updatedPlan.json().plan.policyVersions[0].version, 1);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const [operator, inspector, qualityManager, qualityOwner, maintenancePlanner, technician] = await Promise.all(
     ['production_operator', 'quality_inspector', 'quality_manager', 'quality_operator', 'maintenance_planner', 'maintenance_technician']
@@ -553,6 +564,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const submittedStatement = { accountCode: 'TES-01', accountLabel: 'Conta de teste', entries: [
     { reference: 'LIMITE-INCORRETO', currency: 'BRL', amountMinor: 2001, direction: 'DEBIT', postedOn: '2026-12-20' },
     { reference: 'RETORNO-P-EXTRATO', currency: 'BRL', amountMinor: 2000, direction: 'DEBIT', postedOn: '2026-12-20' },
+    { reference: 'RETORNO-RC-1', currency: 'BRL', amountMinor: refunded.receipts[0].amountMinor, direction: 'CREDIT', postedOn: '2026-12-20' },
   ] };
   const bankImport = await post(treasury, bankUrl, submittedStatement);
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
@@ -565,9 +577,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const creditEntry = bankEntries.find(row => row.reference === 'RETORNO-RC-1');
+  const settledSale = await saleAction(controller, 'reconcile', {
+    receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Crédito da venda conferido no extrato',
+  });
+  assert.equal(settledSale.receipts[0].reconciliation.statementEntryId, creditEntry.id);
+  assert.equal(settledSale.refunds.length, 1);
   const scopedExtract = await app.inject({ url: bankUrl, headers: { cookie: controller } });
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === correctEntry.id).matchedPurchaseId, linkedPurchase.id);
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === wrongEntry.id).matchedPurchaseId, null);
+  assert.equal(scopedExtract.json().entries.find(entry => entry.id === creditEntry.id).matchedSaleId, refunded.id);
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
@@ -764,4 +783,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { preview: approvedTransport } = await get(transportPreview, transportFiscalReviewer);
   assert.equal(approvedTransport.status, 'APPROVED');
   assert.equal(approvedTransport.snapshot.shipmentId, 'EXP-1');
+
+  const accountingOpeningUrl = '/api/accounting/opening-balances';
+  const accountingOpening = await post(controller, accountingOpeningUrl, {
+    reference: 'ABERTURA-PILOTO', period: '2027-01', currency: 'BRL', lines: [
+      { account: 'INVENTORY', debitMinor: 2000, creditMinor: 0 },
+      { account: 'RECEIPT_CLEARING', debitMinor: 0, creditMinor: 2000 },
+    ],
+  });
+  assert.equal(accountingOpening.statusCode, 201, accountingOpening.payload);
+  const openingApplyUrl = accountingOpeningUrl + '/' + accountingOpening.json().batch.id + '/actions/apply';
+  assert.equal((await post(accountingManager, openingApplyUrl, { reason: 'Tentativa de aplicação em outra filial' })).statusCode, 404);
+  const localAccountingManager = await login('horizonte-sp-accounting_manager');
+  const appliedOpening = await post(localAccountingManager, openingApplyUrl,
+    { reason: 'Conferência independente de abertura' });
+  assert.equal(appliedOpening.statusCode, 200, appliedOpening.payload);
+  assert.equal(appliedOpening.json().batch.status, 'APPLIED');
+  const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
+  assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);
+  const openingReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);
+  assert.equal(openingReconciliation.balanced, true);
 });

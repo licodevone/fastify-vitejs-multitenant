@@ -16,6 +16,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listA
 import { createPartner, createProduct, listActiveCustomers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
+import { resolveMaterialPolicies } from './planning/policies.mjs';
 import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './production/index.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
@@ -47,7 +48,7 @@ const assets = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
-const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel']);
+const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel', 'reconcile']);
 
 function bodyObject(request) {
   const value = request.body ?? {};
@@ -451,7 +452,9 @@ export function buildApp({ pool, logger = false }) {
         fail(400, 'A demanda e os componentes vinculados devem estar ativos no cadastro da empresa.', 'PLANNING_PRODUCT_UNAVAILABLE');
       }
       const stock = (await listStock(client, actor)).filter(position => relevant.has(position.sku));
-      return { plan: planMaterialRequirements({ asOf, demands, stock, boms, policies, scheduledReceipts }) };
+      const resolved = await resolveMaterialPolicies(client, actor, { asOf, skus: [...relevant], policies });
+      const plan = planMaterialRequirements({ asOf, demands, stock, boms, policies: resolved.policies, scheduledReceipts });
+      return { plan: { ...plan, policyVersions: resolved.policyVersions } };
     });
   });
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
