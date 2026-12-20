@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeBrazilianCnpj, isValidBrazilianCnpj } from '../localization/index.mjs';
+import { isValidPortugueseNif, normalizePortugueseNif } from '../localization/portugal.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
-const partnerFields = 'id, name, tax_id AS "taxId", kind, active, version';
+const partnerFields = 'id, name, tax_id AS "taxId", tax_country AS "taxCountry", kind, active, version';
 const productFields = 'sku, name, unit, active, version';
 
 function text(value, label, max) {
@@ -14,7 +15,12 @@ function text(value, label, max) {
   return value.trim().normalize('NFC');
 }
 
-function validateTaxId(value) {
+function validateTaxId(value, country) {
+  if (country === 'PT') {
+    if (!isValidPortugueseNif(value)) fail(400, 'Informe um NIF português válido na verificação estrutural.', 'INVALID_NIF');
+    return normalizePortugueseNif(value);
+  }
+  if (country !== 'BR') fail(400, 'O cadastro fiscal aceita Brasil ou Portugal.', 'INVALID_TAX_COUNTRY');
   if (!isValidBrazilianCnpj(value)) fail(400, 'Informe um CNPJ válido.', 'INVALID_CNPJ');
   return normalizeBrazilianCnpj(value);
 }
@@ -31,7 +37,8 @@ function kind(value) {
 }
 
 export function normalizePartnerDraft(payload) {
-  return { name: text(payload.name, 'a razão social', 160), taxId: validateTaxId(payload.taxId), kind: kind(payload.kind) };
+  const taxCountry = payload.taxCountry ?? 'BR';
+  return { name: text(payload.name, 'a razão social', 160), taxId: validateTaxId(payload.taxId, taxCountry), taxCountry, kind: kind(payload.kind) };
 }
 
 export function normalizeProductDraft(payload) {
@@ -78,13 +85,13 @@ export async function listProducts(pool, actor, cursor = null) {
 
 export async function createPartner(client, actor, payload) {
   allowWrite(actor);
-  const { name, taxId, kind: partnerKind } = normalizePartnerDraft(payload);
+  const { name, taxId, taxCountry, kind: partnerKind } = normalizePartnerDraft(payload);
   const { rows: [partner] } = await client.query(
-    `INSERT INTO erp_partner (id, company_id, name, tax_id, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
+    `INSERT INTO erp_partner (id, company_id, name, tax_id, tax_country, kind) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
      RETURNING ${partnerFields}`,
-    [randomUUID(), actor.companyId, name, taxId, partnerKind],
+    [randomUUID(), actor.companyId, name, taxId, taxCountry, partnerKind],
   );
-  if (!partner) fail(409, 'Já existe um parceiro com este CNPJ na empresa.', 'DUPLICATE_PARTNER');
+  if (!partner) fail(409, 'Já existe um parceiro com este identificador fiscal na empresa.', 'DUPLICATE_PARTNER');
   return audit(client, actor, 'partner', partner.id, null, partner);
 }
 
@@ -139,5 +146,5 @@ export async function findActiveSupplier(client, actor, id) {
   );
   if (!partner) fail(404, 'Fornecedor não encontrado.', 'SUPPLIER_NOT_FOUND');
   if (!partner.active || partner.kind === 'customer') fail(409, 'O parceiro não está disponível como fornecedor.', 'INVALID_SUPPLIER');
-  return { id: partner.id, name: partner.name, taxId: partner.taxId, version: partner.version };
+  return { id: partner.id, name: partner.name, taxId: partner.taxId, taxCountry: partner.taxCountry, version: partner.version };
 }

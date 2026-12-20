@@ -257,4 +257,43 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(report.json().forecast.currencies[0].payableMinor, '6000');
   assert.equal(report.json().forecast.currencies[0].netProjectedMinor, '-6000');
   assert.equal((await app.inject({ url: forecastUrl, headers: { cookie: requester } })).statusCode, 403);
+
+  const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
+  assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
+  const portuguese = await post(masterData, '/api/catalog/partners', { name: 'Fornecedor de teste português', taxCountry: 'PT',
+    taxId: 'PT500000018', kind: 'supplier' });
+  assert.equal(portuguese.statusCode, 201, portuguese.payload);
+  const portugueseSupplier = portuguese.json().partner;
+  assert.equal(portugueseSupplier.taxCountry, 'PT');
+  assert.equal(portugueseSupplier.taxId, '500000018');
+  const foreignPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: portugueseSupplier.id }), 201);
+  const domesticIntake = await post(accounts, fiscalUrl, { purchaseId: foreignPurchase.id, xml });
+  assert.equal(domesticIntake.statusCode, 422, domesticIntake.payload);
+  assert.equal(domesticIntake.json().code, 'NFE_FOREIGN_SUPPLIER');
+
+  const countsUrl = '/api/inventory/counts';
+  const opened = await post(warehouse, countsUrl, { sku: 'CAIXA' });
+  assert.equal(opened.statusCode, 201, opened.payload);
+  const count = opened.json().count;
+  assert.equal(count.expectedOnHand, 105);
+  const countAction = `${countsUrl}/${count.id}/actions`;
+  assert.equal((await post(warehouse, `${countAction}/submit`, { quantity: 103 })).statusCode, 200);
+  const adjusted = await post(controller, `${countAction}/approve`, { reason: 'Recontagem validada' });
+  assert.equal(adjusted.statusCode, 200, adjusted.payload);
+  assert.equal(adjusted.json().count.status, 'APPROVED');
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
+  const reconciliation = await app.inject({ url: `/api/accounting/reconciliation?period=${date}`, headers: { cookie: controller } });
+  assert.equal(reconciliation.statusCode, 200, reconciliation.payload);
+  assert.equal(reconciliation.json().balanced, true, reconciliation.payload);
+  assert.ok(reconciliation.json().summary.matched > 0);
+
+  // Simulate a legacy source document in another branch without its ledger projection.
+  await pool.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+    [randomUUID(), 'horizonte', 'horizonte-mg', { journal: openBill.journal }]);
+  const rejectedClose = await post(accountingManager, `${periodUrl}/close`, { reason: 'Teste de divergência entre filiais' });
+  assert.equal(rejectedClose.statusCode, 409, rejectedClose.payload);
+  assert.equal(rejectedClose.json().code, 'ACCOUNTING_RECONCILIATION_REQUIRED');
+  const { rows: [currentPeriod] } = await pool.query('SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2',
+    ['horizonte', `${date}-01`]);
+  assert.equal(currentPeriod.status, 'OPEN');
 });

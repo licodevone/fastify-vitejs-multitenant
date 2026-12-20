@@ -2,7 +2,7 @@ import { createPartner, createProduct, normalizePartnerDraft, normalizeProductDr
 import { fail } from '../platform/errors.mjs';
 
 const definitions = {
-  partners: { fields: ['name', 'taxId', 'kind'], normalize: normalizePartnerDraft, key: 'taxId',
+  partners: { fields: ['name', 'taxId', 'taxCountry', 'kind'], normalize: normalizePartnerDraft, key: 'taxId',
     duplicate: 'DUPLICATE_PARTNER', create: createPartner },
   products: { fields: ['sku', 'name', 'unit'], normalize: normalizeProductDraft, key: 'sku',
     duplicate: 'DUPLICATE_PRODUCT', create: createProduct },

@@ -16,12 +16,12 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | D05–D11 | Aberto | Emissão e demais documentos, escrituração, obrigações de folha, integrações bancárias e controles de privacidade aplicáveis à empresa piloto. |
 | E01–E02 | Parcial | API e mesa de vendas com estoque compartilhado, expedição, faturamento interno, recebimento, devolução, reembolso, cancelamento sem expedição e liberação de reservas. Faltam faturamento fiscal, custeio de saída, cobrança e conciliação bancária. |
 | E03 | Parcial | Projeção pela carteira atual por filial, moeda e vencimento, com valores bloqueados discriminados. Faltam posições bancárias, transferências, adiantamentos, despesas e orçamento de liquidez. |
-| E04 | Parcial | Razão por filial, balancete de movimentos por moeda e conta, fechamento e reabertura com trilha. Faltam plano configurável, saldos de abertura, conciliação completa dos submódulos e demonstrações. |
+| E04 | Parcial | Razão e balancete por filial, conferência de compras e vendas com o razão e bloqueio de fechamento da empresa se houver divergência em qualquer filial. Faltam plano configurável, saldos de abertura, conciliação dos demais submódulos e demonstrações. |
 | E05–E06 | Aberto | Consolidação, custos, orçamento e ativos. |
-| F01 | Parcial | Posição principal por SKU e por filial com reservas e movimentos. Faltam endereços múltiplos, lotes, série, validade, inventário, separação e embalagem. |
+| F01 | Parcial | Posição principal por SKU e filial, com reservas, movimentos e contagem cíclica com aprovação segregada. Faltam custeio dos ajustes, endereços múltiplos, lotes, série, validade, separação e embalagem. |
 | F02–F10 | Aberto | Transporte e comércio exterior, planejamento, produção, qualidade, manutenção, projetos, RH, CRM, riscos e dados analíticos. |
 | G01 | Desenho | Portugal continental escolhido para piloto B2B de mercadorias. Escopo, requisitos, fontes oficiais e casos de aceite documentados. [Localização portuguesa](localizacao-portugal.md) |
-| G02–G03 | Aberto | Implementação das regras e conectores portugueses, privacidade, validação com emissor e teste transfronteiriço. |
+| G02–G03 | Parcial | Cadastro de parceiro português e verificação estrutural de NIF, com preservação do país na compra. Faltam verificação cadastral oficial, regras e conectores portugueses, validação com emissor e teste transfronteiriço. |
 | H01 | Parcial | Importação transacional de parceiros e produtos com prévia, diagnóstico por linha, detecção de duplicidade, auditoria e repetição segura. Faltam migração de saldos, documentos e vínculos do legado e reconciliação de corte. |
 | H02 | Parcial | Ensaio sintético reproduzível com 100 criações e 100 consultas a compras sob concorrência 8. Faltam volume representativo, picos operacionais, testes prolongados e metas do piloto. [Medição](verificacao.md) |
 | H03 | Parcial | Isolamento e autorização testados na demonstração. Faltam SSO, políticas corporativas, revisão de acesso e avaliação do ambiente real. |
@@ -33,7 +33,7 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
-2. Contabilidade. Implementar plano de contas por entidade, saldos de abertura e conciliação dos submódulos.
-3. Vendas e estoque. Aprofundar devolução e custeio e integrar os documentos projetados à conciliação bancária.
+2. Contabilidade. Implementar plano de contas por entidade e saldos de abertura.
+3. Vendas e estoque. Aprofundar devolução e custeio, contabilizar ajustes de inventário e integrar os documentos projetados à conciliação bancária.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
 5. Operação técnica. Validar recuperação a ponto no tempo e acrescentar alertas para falhas das integrações. Planejar SSO corporativo e calibrar a capacidade com volumes do piloto.

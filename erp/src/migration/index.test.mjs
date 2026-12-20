@@ -36,7 +36,7 @@ async function fixtures(t) {
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql']) {
+  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql']) {
     await pool.query(await readFile(new URL(path, import.meta.url), 'utf8'));
   }
   await pool.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");

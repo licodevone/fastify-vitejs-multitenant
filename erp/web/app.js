@@ -1,6 +1,6 @@
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
-  view: "compras", sales: [], selectedSale: null, stock: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null };
+  view: "compras", sales: [], selectedSale: null, stock: [], inventoryCounts: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
@@ -138,9 +138,11 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "estoque") {
-    const { positions } = await api("/api/stock");
+    const [stock, inventory] = await Promise.all([api("/api/stock"),
+      canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
     if (version !== state.selectionVersion) return;
-    state.stock = positions;
+    state.stock = stock.positions;
+    state.inventoryCounts = inventory.counts;
   } else {
     const { orders } = await api("/api/sales");
     if (version !== state.selectionVersion) return;
@@ -174,6 +176,7 @@ function renderAlternate() {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
     else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Disponível"], state.stock.map((position) =>
       [position.sku, position.onHand, position.reserved, position.onHand - position.reserved])));
+    if (canReadInventoryCounts()) container.append(renderInventoryCounts());
     return;
   }
   if (!state.sales.length) container.append(element("p", "Nenhum pedido de venda nesta filial.", "empty"));
@@ -186,6 +189,35 @@ function renderAlternate() {
 
 function canReadAccounting() {
   return ["controller", "accounting_manager"].includes(state.actor?.role);
+}
+
+function canReadInventoryCounts() {
+  return ["warehouse", "controller"].includes(state.actor?.role);
+}
+
+const countLabels = { open: "Abrir contagem", submit: "Registrar quantidade", approve: "Aprovar ajuste", reject: "Rejeitar contagem" };
+
+function renderInventoryCounts() {
+  const section = element("section", undefined, "accounting-section");
+  const heading = element("div", undefined, "panel-head");
+  heading.append(element("h3", "Contagem cíclica"));
+  if (state.actor.role === "warehouse" && state.stock.length) {
+    heading.append(button(countLabels.open, () => openInventoryCommand("open")));
+  }
+  const labels = { OPEN: "Aguardando contagem", COUNTED: "Aguardando decisão", APPROVED: "Ajuste aprovado", REJECTED: "Rejeitada" };
+  const rows = state.inventoryCounts.map(count => {
+    const controls = element("div", undefined, "filter");
+    const actions = [];
+    if (state.actor.role === "warehouse" && count.status === "OPEN") actions.push("submit");
+    if (state.actor.role === "controller" && count.status === "COUNTED") actions.push("approve");
+    if (state.actor.role === "controller" && ["OPEN", "COUNTED"].includes(count.status)) actions.push("reject");
+    for (const action of actions) controls.append(button(countLabels[action], () => openInventoryCommand(action, count)));
+    return [count.sku, labels[count.status], count.expectedOnHand, count.countedQuantity ?? "—", count.reason ?? "—", controls];
+  });
+  section.append(heading, element("p", "O ajuste altera somente as quantidades da posição principal."),
+    rows.length ? makeTable(["SKU", "Situação", "Saldo na abertura", "Quantidade contada", "Justificativa", "Ações"], rows) :
+      element("p", "Nenhuma contagem nesta filial.", "empty"));
+  return section;
 }
 
 function canReadTreasury() {
@@ -210,9 +242,12 @@ function currentAccountingMonth() {
 
 async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
-  const [ledger, { periods }] = await Promise.all([api(`/api/accounting/ledger?period=${encodeURIComponent(month)}`), api("/api/accounting/periods")]);
+  const query = `?period=${encodeURIComponent(month)}`;
+  const [ledger, { periods }, reconciliation] = await Promise.all([
+    api(`/api/accounting/ledger${query}`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
+  ]);
   if (version !== state.selectionVersion) return;
-  state.accounting = { ...ledger, periods, month };
+  state.accounting = { ...ledger, periods, month, reconciliation };
 }
 
 function accountingMoney(minor, code) {
@@ -226,7 +261,7 @@ function accountingMoney(minor, code) {
 }
 
 function renderAccounting(container) {
-  const { entries, balances, periods, month } = state.accounting;
+  const { entries, balances, periods, month, reconciliation } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
   const header = element("div", undefined, "panel-head");
   const title = element("h2", "Razão da filial");
@@ -274,7 +309,19 @@ function renderAccounting(container) {
       [entry.module === "purchase" ? "Compra" : "Venda", entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
-  container.replaceChildren(header, balanceSection, entrySection);
+  const check = element("section", undefined, "accounting-section");
+  const { summary, differences } = reconciliation;
+  check.append(element("h3", "Conferência com compras e vendas"), element("p", reconciliation.balanced
+    ? `${summary.matched} lançamento(s) coincidem com os documentos deste período.`
+    : `${summary.missing} ausente(s), ${summary.extra} excedente(s) e ${summary.mismatched} divergente(s).`));
+  if (differences.length) {
+    const labels = { MISSING: "Ausente no razão", EXTRA: "Ausente no documento", MISMATCH: "Divergente" };
+    check.append(makeTable(["Documento", "Lançamento", "Situação", "Campos"], differences.map(row => [
+      purchaseNumber({ id: row.documentId }), row.sourceEntryId, labels[row.status], row.fields.join(", ") || "—",
+    ])));
+    if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
+  }
+  container.replaceChildren(header, check, balanceSection, entrySection);
 }
 
 const forecastBuckets = {
@@ -365,10 +412,10 @@ function renderCatalogSection(type) {
   heading.append(element("h3", label), button(`Novo ${singular}`, () => openCatalogCommand(type)));
   const data = state.catalog[type];
   const partner = type === "partners";
-  const cols = partner ? ["Razão social", "CNPJ", "Tipo"] : ["Produto", "SKU", "Unidade"];
+  const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
   const rows = data[type].map((record) => [
     button(record.name, () => openCatalogCommand(type, record), "table-button"),
-    ...(partner ? [record.taxId, partnerKinds[record.kind]] : [record.sku, record.unit]),
+    ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
     record.active ? "Ativo" : "Inativo", record.version,
   ]);
   section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão"], rows) : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
@@ -1117,6 +1164,22 @@ function openAccountingCommand(action, period) {
   select("command-dialog").showModal();
 }
 
+function openInventoryCommand(action, count = null) {
+  state.command = { inventoryAction: action, count };
+  select("command-title").textContent = countLabels[action];
+  select("command-error").textContent = "";
+  const fields = [];
+  if (action === "open") {
+    fields.push(field("sku", "Posição principal do SKU", { choices: state.stock.map(({ sku }) => [sku, sku]) }));
+  } else {
+    fields.push(element("p", `SKU ${count.sku}. Saldo físico na abertura ${count.expectedOnHand}.`));
+    if (action === "submit") fields.push(field("quantity", "Quantidade física contada", { type: "number", min: 0, step: 1 }));
+    else fields.push(field("reason", "Justificativa", { maxLength: 400 }));
+  }
+  select("command-fields").replaceChildren(...fields);
+  select("command-dialog").showModal();
+}
+
 function openNfeCommand(purchase) {
   const command = { action: "register-incoming-nfe", purchase };
   state.command = command;
@@ -1140,7 +1203,8 @@ function openCatalogCommand(type, record = null) {
   select("command-error").textContent = "";
   const fields = [field("name", partner ? "Razão social" : "Nome do produto", { maxLength: 160, value: record?.name })];
   if (partner) {
-    if (!record) fields.push(field("taxId", "CNPJ", { maxLength: 18 }));
+    if (!record) fields.push(field("taxCountry", "País fiscal", { choices: [["BR", "Brasil"], ["PT", "Portugal"]] }),
+      field("taxId", "CNPJ ou NIF", { maxLength: 18 }));
     const kind = field("kind", "Tipo de parceiro", { choices: Object.entries(partnerKinds) });
     if (record) kind.querySelector("select").value = record.kind;
     fields.push(kind);
@@ -1220,6 +1284,19 @@ async function submitCommand(event) {
     }
     if (command.action === "register-incoming-nfe") {
       await submitIncomingNfe(command);
+      return;
+    }
+    if (command.inventoryAction) {
+      const { inventoryAction: action, count } = command;
+      const form = new FormData(select("command-form"));
+      const payload = action === "open" ? { sku: form.get("sku") } : action === "submit" ?
+        { quantity: Number(form.get("quantity")) } : { reason: form.get("reason").trim() };
+      const base = "/api/inventory/counts";
+      const path = count ? `${base}/${encodeURIComponent(count.id)}/actions/${action}` : base;
+      await api(path, payload, stableKey(command, payload));
+      select("command-dialog").close();
+      await loadView();
+      feedback("Contagem atualizada.");
       return;
     }
     if (command.period) {

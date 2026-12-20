@@ -27,12 +27,15 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
+- `/api/inventory/counts` para abrir e listar contagens cíclicas, registrar quantidade física e aprovar ou rejeitar a contagem. O piloto ajusta a quantidade da posição principal; a valoração está pendente.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
 - `/api/fiscal/nfe/incoming` para guardar somente os dados estruturados da pré-entrada de homologação e compará-los ao pedido. A conferência não altera o pedido nem suas posições de estoque ou financeiro.
 - `/api/accounting/ledger?period=AAAA-MM` e `/api/accounting/periods` para razão e balancete por filial e períodos por empresa. O perfil de gerência contábil pode fechar e reabrir períodos; operações com lançamento no período fechado são recusadas na transação original.
+- `/api/accounting/reconciliation?period=AAAA-MM` confere os lançamentos de compras e vendas contra o razão da filial. O fechamento verifica a consistência em todas as filiais da empresa antes de gravar.
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
+- `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.
 - `/api/health` verifica a disponibilidade do banco. `/api/ops/metrics` exige o perfil técnico de demonstração, por exemplo `horizonte-sp-operations`, e expõe somente métricas em memória por padrão de rota desde o início do processo.
 - `/api/treasury/forecast?asOf=AAAA-MM-DD` para projeção dos saldos atuais dos documentos por moeda, filial e faixa de vencimento. O relatório separa títulos bloqueados e não apresenta saldo bancário.

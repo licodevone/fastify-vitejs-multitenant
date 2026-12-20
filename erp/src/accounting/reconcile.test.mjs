@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { migrate, transaction } from '../platform/store.mjs';
+import { postJournalDelta } from './index.mjs';
+import { reconcileLedger } from './reconcile.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const actor = { id: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'controller' };
+
+function entry(id, lines = [{ account: 'A', debitMinor: 20, creditMinor: 0 }, { account: 'B', debitMinor: 0, creditMinor: 20 }]) {
+  return { id, currency: 'BRL', sourceType: 'receipt', sourceId: 'rec-1', occurredAt: '2026-05-01T01:00:00.000Z', lines };
+}
+
+test('reconciliação valida perfil e período antes de consultar o banco', async () => {
+  await assert.rejects(reconcileLedger(null, { ...actor, role: 'requester' }, { period: '2026-04' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(reconcileLedger(null, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+});
+
+test('reconcilia os dois módulos e aponta registros ausentes, órfãos e divergentes por filial', { skip: !testUrl }, async t => {
+  const schema = `erp_rec_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await migrate(db);
+
+  async function seed({ source = [], posted = [], assignee = actor, module = 'purchase' }) {
+    const documentId = randomUUID();
+    await transaction(db, async client => {
+      const table = module === 'purchase' ? 'erp_purchase' : 'erp_sales_order';
+      await client.query(`INSERT INTO ${table} (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)`,
+        [documentId, assignee.companyId, assignee.branchId, { journal: source }]);
+      await postJournalDelta(client, assignee, { module, documentId, entries: posted });
+    });
+    return documentId;
+  }
+
+  const match = entry('J-MATCH');
+  const sale = { ...entry('J-SALE'), sourceType: undefined, sourceId: undefined, kind: 'invoice', reference: 'INV-1' };
+  await seed({ source: [match], posted: [match] });
+  await seed({ source: [sale], posted: [sale], module: 'sales' });
+  const initial = await reconcileLedger(db, actor, { period: '2026-04' });
+  assert.equal(initial.balanced, true);
+  assert.deepEqual(initial.summary, { sourceEntries: 2, ledgerEntries: 2, matched: 2, missing: 0, extra: 0, mismatched: 0 });
+  assert.deepEqual(initial.differences, []);
+
+  const missing = await seed({ source: [entry('J-MISSING')] });
+  const extra = await seed({ posted: [entry('J-EXTRA')] });
+  const driftSource = entry('J-DRIFT', [
+    { account: 'A', debitMinor: 30, creditMinor: 0 },
+    { account: 'B', debitMinor: 0, creditMinor: 20 },
+    { account: 'C', debitMinor: 0, creditMinor: 10 },
+  ]);
+  const drift = await seed({ source: [driftSource], posted: [entry('J-DRIFT')] });
+  await db.query(
+    `INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+     SELECT id, 4, 'D', 1, 0 FROM erp_ledger_entry WHERE document_id = $1`, [drift],
+  );
+  const period = await seed({ source: [entry('J-PERIOD')], posted: [
+    { ...entry('J-PERIOD'), occurredAt: '2026-05-01T12:00:00.000Z' },
+  ] });
+  await seed({ source: [entry('J-PRIVATE')], assignee: { ...actor, branchId: 'horizonte-mg' } });
+  await seed({ source: [entry('J-OTHER')], assignee: { ...actor, companyId: 'vertice', branchId: 'vertice-pr' } });
+
+  const reported = await reconcileLedger(db, actor, { period: '2026-04' });
+  assert.equal(reported.balanced, false);
+  assert.equal(reported.truncated, false);
+  assert.deepEqual(reported.summary, { sourceEntries: 5, ledgerEntries: 5, matched: 2, missing: 1, extra: 1, mismatched: 2 });
+  const diffs = new Map(reported.differences.map(item => [item.documentId, item]));
+  assert.equal(diffs.get(missing).status, 'MISSING');
+  assert.equal(diffs.get(extra).status, 'EXTRA');
+  assert.deepEqual(diffs.get(period).fields, ['period', 'occurredAt']);
+  assert.deepEqual(diffs.get(drift).fields, ['lines']);
+  assert.deepEqual(diffs.get(drift).lineDifferences, [
+    { number: 1, status: 'MISMATCH', fields: ['debitMinor'] },
+    { number: 3, status: 'MISSING', fields: [] },
+    { number: 4, status: 'EXTRA', fields: [] },
+  ]);
+  assert.equal((await reconcileLedger(db, { ...actor, branchId: 'horizonte-mg' }, { period: '2026-04' })).summary.missing, 1);
+  const following = await reconcileLedger(db, actor, { period: '2026-05' });
+  assert.equal(following.summary.extra, 1);
+  assert.equal(following.differences[0].documentId, period);
+});

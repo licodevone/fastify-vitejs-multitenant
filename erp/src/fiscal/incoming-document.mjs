@@ -38,6 +38,9 @@ function checkParty(party, declaration, field, partnerTaxId) {
 }
 
 export function compareIncomingNfe(preview, purchase, { issuerCnpj, recipientCnpj } = {}) {
+  if (purchase.supplierPartner?.taxCountry && purchase.supplierPartner.taxCountry !== 'BR') {
+    fail(422, 'A pré-entrada brasileira do piloto exige fornecedor cadastrado no Brasil.', 'NFE_FOREIGN_SUPPLIER');
+  }
   const issuer = checkParty(preview.issuer, issuerCnpj, 'emitente', purchase.supplierPartner?.taxId);
   const recipient = checkParty(preview.recipient, recipientCnpj, 'destinatário');
   const purchaseLines = new Map(purchase.items.map(item => [item.sku, item]));

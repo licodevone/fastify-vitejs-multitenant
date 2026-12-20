@@ -2,9 +2,12 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, listLedger, listPeriods } from './accounting/index.mjs';
+import { reconcileLedger } from './accounting/reconcile.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
+import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -172,6 +175,23 @@ export function buildApp({ pool, logger = false }) {
 
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request)) }));
 
+  app.get('/api/inventory/counts', async request => ({ counts: await listInventoryCounts(pool, requireActor(request)) }));
+  app.post('/api/inventory/counts', async (request, reply) => {
+    const actor = requireActor(request);
+    const { sku } = bodyObject(request);
+    const count = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory', action: 'open', sku },
+      client => openInventoryCount(client, actor, { sku }));
+    return reply.code(201).send({ count });
+  });
+  app.post('/api/inventory/counts/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { quantity, reason } = bodyObject(request);
+    const count = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory', id, action, quantity, reason },
+      client => applyInventoryCountAction(client, actor, id, action, { quantity, reason }));
+    return { count };
+  });
+
   app.get('/api/treasury/forecast', async request => ({
     forecast: await getCashForecast(pool, requireActor(request), { asOf: request.query.asOf }),
   }));
@@ -214,13 +234,27 @@ export function buildApp({ pool, logger = false }) {
   });
 
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
     const actor = requireActor(request);
     const { period, action } = request.params;
     const { reason } = bodyObject(request);
     const updated = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'accounting', period, action, reason },
-      client => changePeriod(client, actor, { period, action, reason }));
+      async client => {
+        const result = await changePeriod(client, actor, { period, action, reason });
+        if (action === 'close') {
+          // The period row remains locked until the check and the closing commit together.
+          const { rows: branches } = await client.query('SELECT id FROM erp_branch WHERE company_id = $1 ORDER BY id', [actor.companyId]);
+          for (const branch of branches) {
+            const reconciliation = await reconcileLedger(client, { ...actor, branchId: branch.id }, { period });
+            if (!reconciliation.balanced) {
+              fail(409, 'O período tem divergências entre os documentos e o razão da empresa.', 'ACCOUNTING_RECONCILIATION_REQUIRED');
+            }
+          }
+        }
+        return result;
+      });
     return { period: updated };
   });
 
@@ -248,6 +282,13 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/localization/cnpj/validate', async request => {
     requireActor(request);
     return { valid: isValidBrazilianCnpj(bodyObject(request).cnpj) };
+  });
+
+  app.post('/api/localization/nif/validate', async request => {
+    requireActor(request);
+    const { nif } = bodyObject(request);
+    const valid = isValidPortugueseNif(nif);
+    return { valid, normalized: valid ? normalizePortugueseNif(nif) : null, verification: 'structural' };
   });
 
   app.post('/api/localization/simulations', async (request, reply) => {

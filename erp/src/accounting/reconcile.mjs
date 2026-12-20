@@ -1,0 +1,105 @@
+import { fail } from '../platform/errors.mjs';
+
+const allowedRoles = new Set(['controller', 'accounting_manager']);
+const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const detailLimit = 100;
+
+const reportQuery = `
+WITH bounds AS (
+  SELECT $3::date AS period, ($3::date + interval '1 month')::date AS next_period, time_zone
+  FROM erp_accounting_policy WHERE company_id = $1
+), documents AS (
+  SELECT id, 'purchase' AS module, snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
+  UNION ALL
+  SELECT id, 'sales' AS module, snapshot FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2
+), source AS MATERIALIZED (
+  SELECT doc.id AS document_id, doc.module, journal.value->>'id' AS source_entry_id,
+         bounds.period, (journal.value->>'occurredAt')::timestamptz AS occurred_at,
+         journal.value->>'currency' AS currency,
+         coalesce(journal.value->>'sourceType', journal.value->>'kind') AS source_type,
+         coalesce(journal.value->>'sourceId', journal.value->>'reference') AS source_reference,
+         journal.value->>'reversalOf' AS reversal_of,
+         (SELECT jsonb_agg(jsonb_build_object(
+                     'number', item.number, 'account', item.value->>'account',
+                     'debitMinor', item.value->>'debitMinor', 'creditMinor', item.value->>'creditMinor'
+                   ) ORDER BY item.number)
+          FROM jsonb_array_elements(journal.value->'lines') WITH ORDINALITY item(value, number)) AS lines
+  FROM documents doc CROSS JOIN bounds
+  CROSS JOIN LATERAL jsonb_array_elements(doc.snapshot->'journal') journal(value)
+  WHERE (journal.value->>'occurredAt')::timestamptz >= (bounds.period::timestamp AT TIME ZONE bounds.time_zone)
+    AND (journal.value->>'occurredAt')::timestamptz < (bounds.next_period::timestamp AT TIME ZONE bounds.time_zone)
+), posted AS (
+  SELECT entry.*, (SELECT jsonb_agg(jsonb_build_object(
+                       'number', line.line_number, 'account', line.account,
+                       'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text
+                     ) ORDER BY line.line_number)
+                   FROM erp_ledger_line line WHERE line.entry_id = entry.id) AS lines
+  FROM erp_ledger_entry entry
+  WHERE entry.company_id = $1 AND entry.branch_id = $2
+    AND (entry.period = (SELECT period FROM bounds) OR EXISTS (
+      SELECT 1 FROM source
+      WHERE source.document_id = entry.document_id AND source.module = entry.module
+        AND source.source_entry_id = entry.source_entry_id
+    ))
+), compared AS (
+  SELECT module, document_id, source_entry_id,
+         source.document_id IS NOT NULL AS source_exists, posted.id IS NOT NULL AS posted_exists,
+         array_remove(ARRAY[
+           CASE WHEN source.period IS DISTINCT FROM posted.period THEN 'period' END,
+           CASE WHEN source.occurred_at IS DISTINCT FROM posted.occurred_at THEN 'occurredAt' END,
+           CASE WHEN source.currency IS DISTINCT FROM posted.currency THEN 'currency' END,
+           CASE WHEN source.source_type IS DISTINCT FROM posted.source_type THEN 'sourceType' END,
+           CASE WHEN source.source_reference IS DISTINCT FROM posted.source_reference THEN 'sourceReference' END,
+           CASE WHEN source.reversal_of IS DISTINCT FROM posted.reversal_of THEN 'reversalOf' END,
+           CASE WHEN source.lines IS DISTINCT FROM posted.lines THEN 'lines' END
+         ], NULL) AS fields, source.lines AS source_lines, posted.lines AS posted_lines
+  FROM source FULL JOIN posted USING (module, document_id, source_entry_id)
+), totals AS (
+  SELECT count(*) FILTER (WHERE source_exists)::int AS "sourceEntries",
+         count(*) FILTER (WHERE posted_exists)::int AS "ledgerEntries",
+         count(*) FILTER (WHERE source_exists AND posted_exists AND cardinality(fields) = 0)::int AS matched,
+         count(*) FILTER (WHERE source_exists AND NOT posted_exists)::int AS missing,
+         count(*) FILTER (WHERE NOT source_exists AND posted_exists)::int AS extra,
+         count(*) FILTER (WHERE source_exists AND posted_exists AND cardinality(fields) > 0)::int AS mismatched
+  FROM compared
+), details AS (
+  SELECT module, document_id AS "documentId", source_entry_id AS "sourceEntryId",
+         CASE WHEN NOT posted_exists THEN 'MISSING' WHEN NOT source_exists THEN 'EXTRA' ELSE 'MISMATCH' END AS status,
+         CASE WHEN source_exists AND posted_exists THEN fields ELSE ARRAY[]::text[] END AS fields,
+         source_lines, posted_lines
+  FROM compared WHERE NOT source_exists OR NOT posted_exists OR cardinality(fields) > 0
+  ORDER BY module, document_id, source_entry_id
+  LIMIT $4
+)
+SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
+       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
+`;
+
+function compareLines(expected = [], actual = []) {
+  const byNumber = new Map(actual.map(line => [line.number, line]));
+  const differences = expected.flatMap(expectedLine => {
+    const actualLine = byNumber.get(expectedLine.number);
+    if (!actualLine) return [{ number: expectedLine.number, status: 'MISSING', fields: [] }];
+    byNumber.delete(expectedLine.number);
+    const fields = ['account', 'debitMinor', 'creditMinor'].filter(key => expectedLine[key] !== actualLine[key]);
+    return fields.length ? [{ number: expectedLine.number, status: 'MISMATCH', fields }] : [];
+  });
+  for (const number of byNumber.keys()) differences.push({ number, status: 'EXTRA', fields: [] });
+  return differences.sort((a, b) => a.number - b.number);
+}
+
+export async function reconcileLedger(db, actor, { period } = {}) {
+  if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
+  if (typeof period !== 'string' || !periodFormat.test(period)) {
+    fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`, detailLimit]);
+  if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+  const { summary, details } = report;
+  const differenceCount = summary.missing + summary.extra + summary.mismatched;
+  const differences = details.map(({ source_lines, posted_lines, ...entry }) => ({
+    ...entry,
+    lineDifferences: compareLines(source_lines ?? [], posted_lines ?? []),
+  }));
+  return { period, balanced: differenceCount === 0, summary, differences, truncated: differenceCount > details.length };
+}
