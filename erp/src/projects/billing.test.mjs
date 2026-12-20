@@ -1,0 +1,67 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
+import { addProjectMilestone, createProject } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('preparação comercial usa a medição aprovada uma vez e preserva decisões independentes', { skip: !url }, async t => {
+  const schema = `erp_project_billing_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './104-project-contracts.sql', './106-project-billing.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
+  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+  const reviewer = { ...manager, id: 'controller', role: 'controller' };
+  const project = await transaction(db, client => createProject(client, manager, { name: 'Projeto', budgetMinor: 100, currency: 'EUR', dueDate: '2027-12-31' }));
+  const milestone = await transaction(db, client => addProjectMilestone(client, manager, project.id, { name: 'Marco', dueDate: '2027-10-31' }));
+  const amountMinor = '9007199254740991';
+  await transaction(db, client => createProjectContract(client, manager, project.id,
+    { reference: 'CONTRATO-01', agreedMinor: amountMinor, reason: 'Valor pactuado' }));
+  const measurement = await transaction(db, client => createProjectMeasurement(client, manager, project.id, {
+    milestoneId: milestone.id, reference: 'MED-01', measuredOn: '2027-10-30', amountMinor, evidenceReference: 'ACEITE-01', reason: 'Entrega indicada',
+  }));
+  const prepare = (reference, actor = manager) => transaction(db, client => createProjectBilling(client, actor, project.id,
+    { measurementId: measurement.id, reference, reason: 'Separar registro comercial do projeto' }));
+  const decide = (record, decision, actor = reviewer) => transaction(db, client => reviewProjectBilling(client, actor, project.id, record.id,
+    { decision, reason: 'Conferência do valor da medição' }));
+  await assert.rejects(prepare('FAT-00'), { code: 'PROJECT_BILLING_MEASUREMENT_NOT_APPROVED' });
+  await assert.rejects(prepare('FAT-00', reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+  await assert.rejects(listProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await transaction(db, client => reviewProjectMeasurement(client, reviewer, project.id, measurement.id, { decision: 'approve', reason: 'Aceite conferido' }));
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).eligibleMeasurements,
+    [{ id: measurement.id, reference: measurement.reference, currency: 'EUR', amountMinor }]);
+
+  const proposals = await Promise.allSettled([prepare('FAT-01'), prepare('FAT-02')]);
+  const pending = proposals.find(result => result.status === 'fulfilled').value;
+  assert.equal(proposals.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_CONFLICT');
+  assert.equal(pending.status, 'PENDING');
+  assert.equal(pending.amountMinor, amountMinor);
+  assert.deepEqual((await listProjectBilling(db, manager, project.id)).eligibleMeasurements, []);
+  await assert.rejects(decide(pending, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_BILLING_SEGREGATION' });
+  assert.equal((await decide(pending, 'reject')).status, 'REJECTED');
+  await assert.rejects(prepare(pending.reference.toLowerCase()), { code: 'PROJECT_BILLING_CONFLICT' });
+
+  const replacement = await prepare('FAT-03');
+  const reviews = await Promise.allSettled([decide(replacement, 'approve'), decide(replacement, 'approve')]);
+  assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+  assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_ALREADY_REVIEWED');
+  await assert.rejects(prepare('FAT-04'), { code: 'PROJECT_BILLING_CONFLICT' });
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).drafts.map(row => row.status), ['APPROVED', 'REJECTED']);
+  await assert.rejects(db.query('UPDATE erp_project_billing SET reference = $1 WHERE id = $2', ['OUTRA', replacement.id]), { code: '55000' });
+  await assert.rejects(db.query('DELETE FROM erp_project_billing WHERE id = $1', [pending.id]), { code: '55000' });
+});

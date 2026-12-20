@@ -6,7 +6,7 @@ import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollou
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
-  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
+  renderPurchaseQuarantine, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
   renderStockLocations, renderStockSerials, renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
@@ -492,7 +492,7 @@ function renderAlternate() {
   container.replaceChildren(heading);
   if (stock) {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
-    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Em lotes, sem reserva", "Disponível sem lote"], state.stock.map((position) =>
+    else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Protegido, sem reserva", "Disponível genérico"], state.stock.map((position) =>
       [position.sku, position.onHand, position.reserved, position.lotTracked ?? 0, position.onHand - position.reserved - (position.lotTracked ?? 0)])));
     if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderProductionLotStock({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -506,6 +506,9 @@ function renderAlternate() {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    }));
+    if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
     return;
@@ -894,6 +897,9 @@ function renderQuality(container) {
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }));
+  if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderPurchaseQuarantine({
+    actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+  }));
 }
 
 function renderMaintenance(container) {
@@ -1055,7 +1061,49 @@ function renderProjectContract(project) {
         output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma medição registrada."));
         if (truncated) output.append(element("p", "Exibindo as medições mais recentes."));
+        output.append(renderProjectBilling(project));
       }
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
+function renderProjectBilling(project) {
+  const path = `/api/projects/${encodeURIComponent(project.id)}/billing`;
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Preparação de cobrança"), output);
+  const statuses = { PENDING: "Em revisão", APPROVED: "Preparação aprovada", REJECTED: "Rejeitada" };
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  const actor = state.actor;
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando preparações…";
+    try {
+      const { drafts, eligibleMeasurements, truncated } = await api(path);
+      output.replaceChildren();
+      if (actor.role === "project_manager" && eligibleMeasurements.length) output.append(button("Preparar cobrança", () => openOperationalForm(
+        "Preparar cobrança interna", path, [
+          { name: "measurementId", label: "Medição aprovada", options: { choices: eligibleMeasurements.map(row => [row.id,
+            `${row.reference} · ${accountingMoney(row.amountMinor, row.currency)}`]) } },
+          { name: "reference", label: "Referência da preparação", options: { maxLength: 120 } }, reason,
+        ], "A preparação usa o valor integral da medição aprovada.")));
+      const rows = drafts.map(row => {
+        const controls = element("div", undefined, "filter");
+        if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
+            () => openOperationalForm(`${label} preparação`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision })));
+        }
+        return [row.reference, row.measurementReference, accountingMoney(row.amountMinor, row.currency), statuses[row.status],
+          row.reviewReason ?? row.reason, controls];
+      });
+      output.append(rows.length ? makeTable(["Referência", "Medição", "Valor", "Situação", "Justificativa", "Ações"], rows)
+        : element("p", "Nenhuma preparação de cobrança registrada."));
+      if (truncated) output.append(element("p", "Exibindo as preparações mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

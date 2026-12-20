@@ -122,6 +122,8 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
+- `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.
+- `/api/quality/purchase-quarantine` retém quantidades fisicamente separadas de recebimentos ativos de compras. A retenção protege o saldo genérico e a liberação exige outro responsável.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
@@ -131,6 +133,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/orders/:id/part-reversals` registra retorno parcial ou integral de peças consumidas. A aprovação repõe estoque na mesma filial, com limite no consumo original e preservação do histórico.
 - `/api/planning/demand-forecast` projeta a demanda do próximo mês por SKU e filial. A média recente usa meses completos consecutivos. A estimativa sazonal compara o mês-alvo em anos anteriores e exige pelo menos dois períodos com expedições registradas.
 - `/api/tax-rules/publications` registra evidência de publicação de uma versão sintética em ambiente de teste. A confirmação independente pode estar vinculada a uma mudança regulatória aprovada da mesma jurisdição.
+- `/api/regulatory/changes/deadlines` prioriza mudanças em aberto pela vigência registrada no fuso da filial e apresenta as evidências de preparação e simulação do ciclo atual.
 - `/api/planning/materials` estima as necessidades por data a partir da demanda informada, das estruturas ativas e do estoque disponível da filial. Pode receber políticas e recebimentos previstos para o cenário e gera sugestões sem efetuar compras ou abrir ordens.
 - `/api/planning/policies` lista ou versiona estoque de segurança e prazo de reposição por SKU e filial. A simulação devolve as versões vigentes dos SKUs do cenário e dos seus componentes.
 - `/api/planning/capacity` simula a distribuição dos minutos restantes de ordens selecionadas pelos dias de capacidade informados. A consulta usa os roteiros congelados e seus tempos já apontados, sem agendar ordens.

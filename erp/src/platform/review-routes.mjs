@@ -3,7 +3,7 @@ import { listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from '../regulatory/index.mjs';
+import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
@@ -63,6 +63,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.post('/api/fx/conversions', async request => ({ conversion: await convertFx(pool, requireActor(request), bodyObject(request)) }));
 
   app.get('/api/regulatory/changes', async request => ({ changes: await listRegulatoryChanges(pool, requireActor(request)) }));
+  app.get('/api/regulatory/changes/deadlines', async request => listRegulatoryDeadlines(pool, requireActor(request), { days: request.query.days }));
   app.get('/api/regulatory/changes/:id', async request => ({ change: await getRegulatoryChange(pool, requireActor(request), request.params.id) }));
   app.post('/api/regulatory/changes', async (request, reply) => {
     const actor = requireActor(request);

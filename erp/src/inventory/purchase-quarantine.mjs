@@ -1,0 +1,108 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { stockPosition } from '../platform/stock.mjs';
+
+const roles = ['quality_inspector', 'quality_manager', 'controller', 'warehouse'];
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const pageSize = 100;
+const projection = `SELECT hold.id, hold.purchase_id AS "purchaseId", hold.receipt_id AS "receiptId", hold.sku,
+    hold.quantity::double precision AS quantity, hold.evidence_reference AS "evidenceReference", hold.reason,
+    hold.created_by AS "createdBy", hold.created_at AS "createdAt",
+    CASE WHEN release.hold_id IS NULL THEN 'HELD' ELSE 'RELEASED' END AS status,
+    release.released_by AS "releasedBy", release.released_at AS "releasedAt", release.release_reason AS "releaseReason"
+  FROM erp_purchase_quarantine hold LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
+  WHERE hold.company_id = $1 AND hold.branch_id = $2`;
+
+function scope(actor, allowed = roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à retenção de recebimentos.', 'PURCHASE_QUARANTINE_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'PURCHASE_QUARANTINE_INVALID_ID');
+  return value;
+}
+
+function requiredText(value, name, max) {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0') || value.trim().length > max) {
+    fail(400, `Informe ${name} com até ${max} caracteres.`, 'PURCHASE_QUARANTINE_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+async function findPurchase(db, keys, lock = false) {
+  const { rows: [row] } = await db.query(`SELECT snapshot FROM erp_purchase
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, keys);
+  if (!row) fail(404, 'Compra não encontrada nesta filial.', 'PURCHASE_NOT_FOUND');
+  return row.snapshot;
+}
+
+async function findHold(db, keys, id) {
+  const { rows: [hold] } = await db.query(`${projection} AND hold.purchase_id = $3 AND hold.id = $4`, [...keys, id]);
+  if (!hold) fail(404, 'Retenção não encontrada nesta compra.', 'PURCHASE_QUARANTINE_NOT_FOUND');
+  return hold;
+}
+
+export async function listPurchaseQuarantineCandidates(db, actor) {
+  const { rows } = await db.query(`SELECT purchase.id AS "purchaseId", receipt->>'id' AS "receiptId", receipt->>'occurredAt' AS "receivedAt",
+      (SELECT jsonb_agg(jsonb_build_object('sku', item->>'sku', 'quantity', item->'quantity'))
+       FROM jsonb_array_elements(receipt->'items') item) AS items
+    FROM erp_purchase purchase CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'receipts') receipt
+    WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND receipt->>'status' = 'RECORDED'
+    ORDER BY receipt->>'occurredAt' DESC, purchase.id, receipt->>'id' LIMIT $3`, [...scope(actor), pageSize + 1]);
+  return { receipts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listPurchaseQuarantines(db, actor, purchaseId) {
+  const params = scope(actor);
+  const id = purchaseId === undefined ? null : identifier(purchaseId);
+  if (id) await findPurchase(db, [...params, id]);
+  const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR hold.purchase_id = $3)
+    ORDER BY hold.created_at DESC, hold.id DESC LIMIT $4`, [...params, id, pageSize + 1]);
+  return { holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createPurchaseQuarantine(client, actor, purchaseId, input = {}) {
+  const keys = [...scope(actor, ['quality_inspector']), identifier(purchaseId)];
+  const receiptId = requiredText(input.receiptId, 'o recebimento', 120);
+  const sku = requiredText(input.sku, 'o SKU', 120);
+  const evidence = requiredText(input.evidenceReference, 'a referência da conferência física', 160);
+  const reason = requiredText(input.reason, 'a justificativa', 400);
+  const { quantity } = input;
+  if (!Number.isSafeInteger(quantity) || quantity < 1) fail(400, 'Informe a quantidade inteira positiva.', 'PURCHASE_QUARANTINE_INVALID_QUANTITY');
+  const purchase = await findPurchase(client, keys, true);
+  const item = purchase.receipts.find(receipt => receipt.id === receiptId && receipt.status === 'RECORDED')?.items.find(line => line.sku === sku);
+  if (!item) fail(409, 'Informe um item de um recebimento ativo desta compra.', 'PURCHASE_QUARANTINE_RECEIPT_REQUIRED');
+  const position = await stockPosition(client, actor, sku);
+  const { rows: [stock] } = await client.query(`SELECT
+      COALESCE((SELECT sum(quantity) FROM erp_lot_protected_stock WHERE company_id = $1 AND branch_id = $2 AND sku = $5), 0)::text AS protected,
+      COALESCE((SELECT sum(quantity) FROM erp_active_purchase_quarantine
+        WHERE company_id = $1 AND branch_id = $2 AND purchase_id = $3 AND receipt_id = $4 AND sku = $5), 0)::text AS held`,
+  [...keys, receiptId, sku]);
+  if (BigInt(quantity) + BigInt(stock.held) > BigInt(item.quantity)) {
+    fail(409, 'A retenção excede a quantidade recebida disponível para conferência.', 'PURCHASE_QUARANTINE_RECEIPT_LIMIT');
+  }
+  if (BigInt(quantity) + BigInt(stock.protected) > BigInt(position.onHand - position.reserved)) {
+    fail(409, 'A retenção excede o saldo genérico livre da filial.', 'PURCHASE_QUARANTINE_INSUFFICIENT_STOCK');
+  }
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_purchase_quarantine (id, company_id, branch_id, purchase_id, receipt_id, sku, quantity, evidence_reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, ...keys, receiptId, sku, quantity, evidence, reason, actor.id]);
+  return findHold(client, keys, id);
+}
+
+export async function releasePurchaseQuarantine(client, actor, purchaseId, holdId, { reason } = {}) {
+  const keys = [...scope(actor, ['quality_manager']), identifier(purchaseId)];
+  const id = identifier(holdId);
+  const explanation = requiredText(reason, 'a justificativa da liberação', 400);
+  await findPurchase(client, keys, true);
+  const hold = await findHold(client, keys, id);
+  if (hold.status !== 'HELD') fail(409, 'A retenção já foi liberada.', 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
+  if (hold.createdBy === actor.id) fail(403, 'A liberação exige revisão independente.', 'PURCHASE_QUARANTINE_SEGREGATION');
+  await stockPosition(client, actor, hold.sku);
+  await client.query(`INSERT INTO erp_purchase_quarantine_release (hold_id, created_by, released_by, release_reason)
+    VALUES ($1,$2,$3,$4)`, [id, hold.createdBy, actor.id, explanation]);
+  return findHold(client, keys, id);
+}

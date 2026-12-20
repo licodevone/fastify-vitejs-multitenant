@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges } from './index.mjs';
+import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('mudança por filial preserva revisões, evidências e papéis segregados', { skip: !url }, async t => {
@@ -17,7 +17,8 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './024-regulatory-changes.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    './024-regulatory-changes.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -74,4 +75,34 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.deepEqual(registered.history.map(row => row.action),
     ['create', 'prepare', 'simulate', 'submit', 'request_changes', 'revise', 'prepare', 'simulate', 'submit', 'approve', 'record_activation']);
   await assert.rejects(act(release, 'record_activation', { evidenceReference: 'CHANGE-002' }), { code: 'REGULATORY_STATE_CONFLICT' });
+
+  await t.test('fila ordena vigências no fuso da filial e usa evidências do ciclo atual', async () => {
+    await assert.rejects(listRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { days: 181 }), { code: 'INVALID_REGULATORY_DEADLINE_HORIZON' });
+    const baseline = await listRegulatoryDeadlines(db, analyst, { days: '2' });
+    assert.deepEqual(baseline.changes, []);
+    assert.equal(baseline.timeZone, 'America/Sao_Paulo');
+    const date = offset => new Date(Date.parse(`${baseline.asOf}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10);
+    const past = await create(analyst, { ...entry, effectiveDate: date(-2) });
+    const today = await create(analyst, { ...entry, effectiveDate: date(0) });
+    const future = await create(analyst, { ...entry, effectiveDate: date(2) });
+    await create(analyst, { ...entry, effectiveDate: date(3) });
+    await create(other, { ...entry, effectiveDate: date(-3) });
+    await create(external, { ...entry, effectiveDate: date(-4) });
+    const transition = (actor, action, evidenceReference) => transaction(db, client =>
+      actOnRegulatoryChange(client, actor, today.id, action, { reason: 'Conferir fila de vigências', evidenceReference }));
+    await transition(analyst, 'prepare', 'PREP-A');
+    await transition(analyst, 'simulate', 'SIM-A');
+    await transition(analyst, 'submit');
+    const before = await listRegulatoryDeadlines(db, reviewer, { days: 2 });
+    assert.equal(before.through, date(2));
+    assert.deepEqual(before.changes.map(row => [row.id, row.deadlineStatus, row.daysUntilEffective]), [
+      [past.id, 'OVERDUE', -2], [today.id, 'DUE_TODAY', 0], [future.id, 'UPCOMING', 2],
+    ]);
+    assert.deepEqual(before.changes[1].evidence, { preparation: 'PREP-A', simulation: 'SIM-A' });
+    await transition(reviewer, 'request_changes');
+    await transition(analyst, 'prepare', 'PREP-B');
+    const revisedWorklist = await listRegulatoryDeadlines(db, analyst, { days: 2 });
+    assert.deepEqual(revisedWorklist.changes[1].evidence, { preparation: 'PREP-B', simulation: null });
+  });
 });

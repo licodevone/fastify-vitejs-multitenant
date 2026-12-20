@@ -18,3 +18,7 @@ A controladoria aprova ou rejeita a solicitação com justificativa e identidade
 Cada projeto admite um contrato interno com referência, valor acordado e moeda herdada do projeto. A gestão registra medições com referência própria, marco do mesmo projeto, data até o prazo do projeto, valor exato em unidades monetárias mínimas e evidência da entrega. A controladoria aprova ou rejeita cada medição com justificativa e identidade distinta.
 
 Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição libera o valor e preserva a referência já utilizada. Solicitações concorrentes são serializadas por contrato. A consulta mostra valores acordado, em revisão, aprovado e disponível e os registros de medição. O fluxo registra o aceite interno da entrega. Faturamento e contabilização são etapas futuras.
+
+## Preparação comercial de medições
+
+A gestão pode preparar um registro comercial a partir de uma medição aprovada. A preparação conserva o valor integral e a moeda do contrato, além do vínculo com a medição e a referência comercial. A controladoria revisa a preparação com justificativa e identidade distinta. Cada medição admite uma única preparação pendente ou aprovada. Uma rejeição permite uma nova proposta com outra referência e preserva o histórico anterior. O registro serve à preparação interna de cobrança. A emissão, o faturamento e a contabilização seguem pendentes.

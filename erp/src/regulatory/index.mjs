@@ -91,6 +91,45 @@ export async function listRegulatoryChanges(db, actor) {
   return rows.map(serialize);
 }
 
+export async function listRegulatoryDeadlines(db, actor, { days = 30 } = {}) {
+  authorize(actor);
+  const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
+    fail(400, 'Informe um horizonte de 1 a 180 dias.', 'INVALID_REGULATORY_DEADLINE_HORIZON');
+  }
+  const { rows } = await db.query(`WITH zone AS (
+    SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+      ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+        THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS time_zone
+    FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+    WHERE branch.company_id = $1 AND branch.id = $2
+  ), local_clock AS (
+    SELECT time_zone, (statement_timestamp() AT TIME ZONE time_zone)::date AS as_of FROM zone
+  ) SELECT ${columns}, clock.time_zone AS "timeZone", to_char(clock.as_of, 'YYYY-MM-DD') AS "asOf",
+    to_char(clock.as_of + $3::integer, 'YYYY-MM-DD') AS through,
+    c.effective_date - clock.as_of AS "daysUntilEffective", evidence.preparation, evidence.simulation
+    FROM local_clock clock LEFT JOIN LATERAL (
+      SELECT * FROM erp_regulatory_change
+      WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
+        AND effective_date <= clock.as_of + $3::integer
+      ORDER BY effective_date, id LIMIT 101
+    ) c ON true LEFT JOIN LATERAL (
+      SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
+        max(event.evidence_reference) FILTER (WHERE event.action = 'simulate') AS simulation
+      FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
+        AND event.id > (SELECT coalesce(max(reset.id), 0) FROM erp_regulatory_change_event reset
+          WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
+    ) evidence ON true ORDER BY c.effective_date, c.id`, [actor.companyId, actor.branchId, horizon]);
+  if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
+  const { asOf, through, timeZone } = rows[0];
+  const changes = rows[0].id ? rows.slice(0, 100).map(row => ({
+    ...serialize(row), daysUntilEffective: row.daysUntilEffective,
+    deadlineStatus: row.daysUntilEffective < 0 ? 'OVERDUE' : row.daysUntilEffective === 0 ? 'DUE_TODAY' : 'UPCOMING',
+    evidence: { preparation: row.preparation, simulation: row.simulation },
+  })) : [];
+  return { asOf, through, timeZone, days: horizon, changes, truncated: rows.length > 100 };
+}
+
 export async function getRegulatoryChange(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(

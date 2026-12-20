@@ -7,3 +7,7 @@ O analista registra preparação, simulação e envio. Preparação e simulaçã
 O estado **Ativação registrada** indica que a operação foi documentada. O módulo não muda parâmetros, não aciona integrações, não agenda vigências e não certifica conformidade. As evidências são referências fornecidas pelas pessoas responsáveis, como números de revisão ou endereços de repositórios aprovados.
 
 `createRegulatoryChange` e `actOnRegulatoryChange` devem receber um cliente PostgreSQL vinculado a uma transação. A consulta detalhada devolve a trilha. A lista devolve as últimas 100 mudanças da filial. A migração `024-regulatory-changes.sql` depende de empresas e filiais.
+
+## Acompanhamento de vigências
+
+`listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista traz primeiro as vigências mais antigas, inclui todos os registros vencidos e indica quando houver mais de 100 resultados. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.

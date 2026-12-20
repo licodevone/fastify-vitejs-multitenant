@@ -630,6 +630,51 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   return details;
 }
 
+export function renderPurchaseQuarantine({ actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/quality/purchase-quarantine";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Retenção de itens recebidos para inspeção"), output);
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando retenções…";
+    try {
+      const [{ holds, truncated }, candidates] = await Promise.all([
+        api(path), actor.role === "quality_inspector" ? api(`${path}/candidates`) : null,
+      ]);
+      output.replaceChildren();
+      if (candidates?.receipts.length) {
+        const receipts = element("details");
+        receipts.append(element("summary", "Selecionar recebimento para retenção"), makeTable(["Compra", "Recebimento", "Data", "Ações por SKU"],
+          candidates.receipts.map(receipt => {
+            const actions = element("div", undefined, "filter");
+            for (const item of receipt.items) actions.append(button(`Reter ${item.sku}`, () => openOperationalForm(`Reter ${item.sku} para inspeção`, path, [
+              { name: "quantity", label: "Quantidade fisicamente separada", options: { type: "number", min: 1, max: item.quantity } },
+              { name: "evidenceReference", label: "Referência da separação física", options: { maxLength: 160 } }, reason,
+            ], "A retenção protege apenas saldo genérico ainda disponível.", { purchaseId: receipt.purchaseId, receiptId: receipt.receiptId, sku: item.sku })));
+            return [receipt.purchaseId.slice(0, 8).toUpperCase(), receipt.receiptId, activityDate(receipt.receivedAt), actions];
+          })));
+        if (candidates.truncated) receipts.append(element("p", "Exibindo os recebimentos mais recentes."));
+        output.append(receipts);
+      } else if (candidates) output.append(element("p", "Nenhum recebimento ativo elegível neste recorte."));
+      const rows = holds.map(hold => [hold.purchaseId.slice(0, 8).toUpperCase(), hold.receiptId, hold.sku, hold.quantity, hold.evidenceReference,
+        hold.status === "HELD" ? "Retida" : "Liberada", activityDate(hold.createdAt), hold.releaseReason ?? hold.reason,
+        actor.role === "quality_manager" && hold.status === "HELD" && hold.createdBy !== actor.id
+          ? button("Liberar retenção", () => openOperationalForm("Liberar retenção de compra", `${path}/${encodeURIComponent(hold.purchaseId)}/${encodeURIComponent(hold.id)}/release`, [reason])) : "—",
+      ]);
+      output.append(rows.length ? makeTable(["Compra", "Recebimento", "SKU", "Quantidade", "Evidência", "Situação", "Data", "Justificativa", "Ação"], rows)
+        : element("p", "Nenhuma retenção registrada nesta filial."));
+      if (truncated) output.append(element("p", "Exibindo as retenções mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
 export function renderProductionLotQuality(inspections, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = "/api/quality/production-lots";
   const section = element("section", undefined, "accounting-section");

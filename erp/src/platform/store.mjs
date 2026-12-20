@@ -70,6 +70,7 @@ export async function migrate(pool) {
     '../projects/098-project-staffing.sql', '../observability/099-operational-alerts.sql', '../migration/100-master-import-reconciliation.sql',
     '../projects/101-project-labor-costs.sql', '../opening-stock/103-opening-stock-reconciliation.sql',
     '../projects/104-project-contracts.sql', '../observability/105-operational-metrics-history.sql',
+    '../projects/106-project-billing.sql', '../inventory/107-purchase-receipt-quarantine.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -205,7 +206,10 @@ async function mutateWithClient(client, { actor, id, action, payload, key }) {
   }
   if (previous) {
     await client.query('UPDATE erp_purchase SET snapshot = $2, updated_at = clock_timestamp() WHERE id = $1',
-      [purchase.id, purchase]);
+      [purchase.id, purchase]).catch(error => {
+      if (error.code === 'P1071') fail(409, 'O recebimento tem uma retenção de qualidade ativa.', 'PURCHASE_RECEIPT_QUARANTINED');
+      throw error;
+    });
   } else {
     await client.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
       [purchase.id, actor.companyId, actor.branchId, purchase]);

@@ -130,7 +130,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     : element("p", "Nenhuma cotação cadastrada."), element("h3", "Conversão sem lançamento"), form, result);
 }
 
-export function renderRegulatory(container, { data, actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderRegulatory(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/regulatory/changes";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Mudanças regulatórias"));
@@ -145,7 +145,7 @@ export function renderRegulatory(container, { data, actor, api, element, button,
     APPROVED: "Aprovada", ACTIVATION_RECORDED: "Ativação registrada" };
   const actions = { prepare: "Registrar preparação", simulate: "Registrar simulação", submit: "Enviar para revisão", revise: "Revisar rascunho",
     request_changes: "Solicitar ajustes", approve: "Aprovar", record_activation: "Registrar evidência de ativação" };
-  const rows = data.changes.map(change => {
+  function changeRow(change) {
     const path = `${base}/${encodeURIComponent(change.id)}`;
     const tools = element("div", undefined, "filter");
     const history = element("details");
@@ -173,8 +173,37 @@ export function renderRegulatory(container, { data, actor, api, element, button,
       tools.append(button(actions[action], () => openOperationalForm(actions[action], `${path}/actions/${action}`, fields)));
     }
     return [change.title, change.jurisdiction, change.effectiveDate, change.impact, change.sourceUrl, names[change.status], tools];
-  });
+  }
+  const columns = ["Mudança", "Jurisdição", "Vigência", "Impacto", "Fonte", "Etapa", "Ações"];
+  const rows = data.changes.map(changeRow);
+  const deadlines = element("details", undefined, "accounting-section");
+  const deadlineForm = element("form", undefined, "filter");
+  const deadlineSubmit = element("button", "Consultar prazos", "secondary");
+  deadlineSubmit.type = "submit";
+  const deadlineOutput = element("div");
+  deadlineOutput.setAttribute("aria-live", "polite");
+  deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), deadlineSubmit);
+  deadlines.append(element("summary", "Prazos de mudanças em aberto"), deadlineForm, deadlineOutput);
+  const deadlineLabels = { OVERDUE: "Em atraso", DUE_TODAY: "Vigência hoje", UPCOMING: "Próxima" };
+  async function loadDeadlines() {
+    if (deadlineSubmit.disabled) return;
+    deadlineSubmit.disabled = true;
+    deadlineOutput.textContent = "Consultando prazos…";
+    try {
+      const { asOf, through, timeZone, changes, truncated } = await api(`${base}/deadlines?${new URLSearchParams(new FormData(deadlineForm))}`);
+      const rows = changes.map(change => [deadlineLabels[change.deadlineStatus], change.daysUntilEffective, change.evidence.preparation ?? "—",
+        change.evidence.simulation ?? "—", ...changeRow(change)]);
+      deadlineOutput.replaceChildren(element("p", `Consulta em ${asOf} até ${through}, no fuso ${timeZone}. O recorte também inclui mudanças vencidas.`),
+        rows.length ? makeTable(["Prazo", "Dias até a vigência", "Evidência de preparação", "Evidência de simulação", ...columns], rows)
+          : element("p", "Nenhuma mudança em aberto neste horizonte."));
+      if (truncated) deadlineOutput.append(element("p", "Exibindo as mudanças com vigência mais próxima ou vencida primeiro."));
+      deadlines.dataset.loaded = "true";
+    } catch (error) { deadlineOutput.textContent = error.message; }
+    finally { deadlineSubmit.disabled = false; }
+  }
+  deadlineForm.addEventListener("submit", event => { event.preventDefault(); void loadDeadlines(); });
+  deadlines.addEventListener("toggle", () => { if (deadlines.open && !deadlines.dataset.loaded) void loadDeadlines(); });
   container.replaceChildren(header, element("p", "A evidência registrada aqui documenta a decisão. A aplicação das regras nos módulos segue um fluxo próprio."),
-    rows.length ? makeTable(["Mudança", "Jurisdição", "Vigência", "Impacto", "Fonte", "Etapa", "Ações"], rows)
+    deadlines, rows.length ? makeTable(columns, rows)
       : element("p", "Nenhuma mudança registrada nesta filial."));
 }

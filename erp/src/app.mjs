@@ -30,6 +30,7 @@ import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } 
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
+import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
@@ -270,6 +271,27 @@ export function buildApp({ pool, logger = false }) {
     const measurement = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-measurement', action: 'review', id, measurementId, payload },
       client => reviewProjectMeasurement(client, actor, id, measurementId, payload));
     return { measurement };
+  });
+  const billingPath = '/api/projects/:id/billing';
+  app.get(billingPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listProjectBilling(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.post(billingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const draft = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-billing', action: 'create', id, payload },
+      client => createProjectBilling(client, actor, id, payload));
+    return reply.code(201).send({ draft });
+  });
+  app.post(`${billingPath}/:billingId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, billingId } = request.params;
+    const payload = bodyObject(request);
+    const draft = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-billing', action: 'review', id, billingId, payload },
+      client => reviewProjectBilling(client, actor, id, billingId, payload));
+    return { draft };
   });
   const laborCostPath = '/api/projects/:id/labor-costs';
   app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id));

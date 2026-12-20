@@ -9,6 +9,7 @@ import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscal
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantines, releasePurchaseQuarantine } from '../inventory/purchase-quarantine.mjs';
 import { createCustodyRelease, listCustodyReleases, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
@@ -45,6 +46,24 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+  const quarantinePath = '/api/quality/purchase-quarantine';
+  app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId));
+  app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
+  app.post(quarantinePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { purchaseId, ...payload } = bodyObject(request);
+    const hold = await mutate(request, actor, { module: 'purchase-quarantine', action: 'create', purchaseId, payload },
+      client => createPurchaseQuarantine(client, actor, purchaseId, payload));
+    return reply.code(201).send({ hold });
+  });
+  app.post(`${quarantinePath}/:purchaseId/:holdId/release`, async request => {
+    const actor = requireActor(request);
+    const { purchaseId, holdId } = request.params;
+    const payload = bodyObject(request);
+    const hold = await mutate(request, actor, { module: 'purchase-quarantine', action: 'release', purchaseId, holdId, payload },
+      client => releasePurchaseQuarantine(client, actor, purchaseId, holdId, payload));
+    return { hold };
+  });
   const dispatchPackingPath = '/api/sales/:saleId/dispatch-packing';
   app.get(dispatchPackingPath, async request => {
     const actor = requireActor(request);

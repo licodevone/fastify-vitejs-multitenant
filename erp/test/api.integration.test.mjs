@@ -90,6 +90,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await expectPurchase(command(controller, 'reverse', { type: 'payment', id: 'P-1', reason: 'Crédito identificado', reference: 'EXTRATO-EST-001' }));
   await expectPurchase(command(controller, 'reverse', { type: 'invoice', id: invoice.invoiceId, reason: 'Nota cancelada em simulação' }));
   await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: receiptId, reason: 'Devolução integral do recebimento' }));
+  const [receivingInspector, receivingQualityManager] = await Promise.all(['horizonte-sp-quality_inspector', 'horizonte-sp-quality_manager'].map(login));
+  const purchaseQuarantinePath = '/api/quality/purchase-quarantine';
+  const quarantineCandidates = await get(`${purchaseQuarantinePath}/candidates`, receivingInspector);
+  assert.ok(quarantineCandidates.receipts.some(row => row.purchaseId === id && row.receiptId === 'R-80'));
+  const heldReceipt = await post(receivingInspector, purchaseQuarantinePath, {
+    purchaseId: id, receiptId: 'R-80', sku: 'CAIXA', quantity: 1, evidenceReference: 'INSPECAO-R80', reason: 'Peça separada para conferência',
+  });
+  assert.equal(heldReceipt.statusCode, 201, heldReceipt.payload);
+  const heldStock = (await get('/api/stock', warehouse)).positions.find(row => row.sku === 'CAIXA');
+  assert.equal(heldStock.lotTracked, 1);
+  const quarantinedReceiptReversal = await command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Verificar bloqueio da retenção' });
+  assert.equal(quarantinedReceiptReversal.statusCode, 409, quarantinedReceiptReversal.payload);
+  const unlockedReceipt = await post(receivingQualityManager, `${purchaseQuarantinePath}/${id}/${heldReceipt.json().hold.id}/release`, {
+    reason: 'Aprovação independente da conferência física',
+  });
+  assert.equal(unlockedReceipt.statusCode, 200, unlockedReceipt.payload);
+  assert.equal((await get(`${purchaseQuarantinePath}?purchaseId=${id}`, controller)).holds[0].status, 'RELEASED');
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
   assert.equal(final.invoices[0].status, 'REVERSED');
@@ -611,6 +628,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const projectContractRegistry = await get(projectContractPath, controller);
   assert.equal(projectContractRegistry.contract.approvedMinor, '12500');
   assert.equal(projectContractRegistry.contract.availableMinor, '7500');
+  const projectBillingPath = `${projectUrl}/billing`;
+  const billingMeasurementId = requestedMeasurement.json().measurement.id;
+  assert.ok((await get(projectBillingPath, projectManager)).eligibleMeasurements.some(row => row.id === billingMeasurementId));
+  const preparedBilling = await post(projectManager, projectBillingPath, {
+    measurementId: billingMeasurementId, reference: 'COBRANCA-PILOTO-01', reason: 'Preparação a partir da medição aprovada',
+  });
+  assert.equal(preparedBilling.statusCode, 201, preparedBilling.payload);
+  assert.equal(preparedBilling.json().draft.amountMinor, '12500');
+  const reviewedProjectBilling = await post(controller, `${projectBillingPath}/${preparedBilling.json().draft.id}/review`, {
+    decision: 'approve', reason: 'Medição e valor comercial verificados',
+  });
+  assert.equal(reviewedProjectBilling.statusCode, 200, reviewedProjectBilling.payload);
+  assert.equal((await get(projectBillingPath, projectManager)).eligibleMeasurements.length, 0);
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -957,7 +987,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
-    effectiveDate: '2027-01-01', sourceUrl: 'https://example.com/synthetic', impact: 'Alteração de campos no cenário de teste' });
+    effectiveDate: localDay.format(new Date()), sourceUrl: 'https://example.com/synthetic', impact: 'Alteração de campos no cenário de teste' });
   assert.equal(submittedChange.statusCode, 201, submittedChange.payload);
   const changePath = `${regulatoryUrl}/${submittedChange.json().change.id}`;
   for (const [actor, action, fields] of [
@@ -967,9 +997,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]) {
     const advanced = await post(actor, `${changePath}/actions/${action}`, { ...fields, reason: 'Decisão do piloto' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
+    if (action === 'simulate') {
+      const deadlines = await get(`${regulatoryUrl}/deadlines?days=30`, regulatoryAnalyst);
+      const inQueue = deadlines.changes.find(change => change.id === submittedChange.json().change.id);
+      assert.ok(['DUE_TODAY', 'OVERDUE'].includes(inQueue.deadlineStatus));
+      assert.deepEqual(inQueue.evidence, { preparation: 'PREP-01', simulation: 'SIM-01' });
+    }
   }
   const historyChange = await app.inject({ url: changePath, headers: { cookie: regulatoryRelease } });
   assert.equal(historyChange.json().change.status, 'ACTIVATION_RECORDED');
+  assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 
   const [taxMaker, taxChecker, fiscalReviewer, privacyIntake, privacyOfficer, privacyDecider, privacyCloser] = await Promise.all([

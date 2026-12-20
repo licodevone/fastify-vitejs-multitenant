@@ -1,0 +1,84 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const pageSize = 100;
+const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
+    measurement.reference AS "measurementReference", draft.reference, contract.currency, measurement.amount_minor::text AS "amountMinor",
+    draft.reason, draft.status, draft.created_by AS "createdBy", draft.created_at AS "createdAt",
+    draft.reviewed_by AS "reviewedBy", draft.reviewed_at AS "reviewedAt", draft.review_reason AS "reviewReason"
+  FROM erp_project_billing draft
+  JOIN erp_project_measurement measurement ON measurement.id = draft.measurement_id
+  JOIN erp_project_contract contract ON contract.id = measurement.contract_id
+  WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.project_id = $3`;
+
+function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à preparação comercial do projeto.', 'PROJECT_BILLING_ACCESS_DENIED');
+  }
+  if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return [actor.companyId, actor.branchId, projectId];
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_PROJECT_BILLING_INPUT');
+  }
+  return value.trim();
+}
+
+async function findDraft(db, keys, id, lock = false) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Preparação comercial não encontrada neste projeto.', 'PROJECT_BILLING_NOT_FOUND');
+  const { rows: [draft] } = await db.query(`${draftsQuery} AND draft.id = $4${lock ? ' FOR UPDATE OF draft' : ''}`, [...keys, id]);
+  if (!draft) fail(404, 'Preparação comercial não encontrada neste projeto.', 'PROJECT_BILLING_NOT_FOUND');
+  return draft;
+}
+
+export async function listProjectBilling(db, actor, projectId) {
+  const keys = scope(actor, projectId);
+  const { rowCount } = await db.query(`SELECT 1 FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, keys);
+  if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  const [drafts, measurements] = await Promise.all([
+    db.query(`${draftsQuery} ORDER BY draft.created_at DESC, draft.id DESC LIMIT $4`, [...keys, pageSize + 1]),
+    db.query(`SELECT measurement.id, measurement.reference, measurement.amount_minor::text AS "amountMinor", contract.currency
+      FROM erp_project_measurement measurement JOIN erp_project_contract contract ON contract.id = measurement.contract_id
+      WHERE measurement.company_id = $1 AND measurement.branch_id = $2 AND measurement.project_id = $3 AND measurement.status = 'APPROVED'
+        AND NOT EXISTS (SELECT 1 FROM erp_project_billing draft WHERE draft.measurement_id = measurement.id AND draft.status <> 'REJECTED')
+      ORDER BY measurement.measured_on DESC, measurement.id DESC LIMIT $4`, [...keys, pageSize + 1]),
+  ]);
+  return { drafts: drafts.rows.slice(0, pageSize), eligibleMeasurements: measurements.rows.slice(0, pageSize),
+    truncated: drafts.rowCount > pageSize || measurements.rowCount > pageSize };
+}
+
+export async function createProjectBilling(client, actor, projectId, { measurementId, reference, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  if (typeof measurementId !== 'string' || !uuid.test(measurementId)) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  const document = requiredText(reference, 'a referência comercial', 120);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  const { rows: [measurement] } = await client.query(`SELECT status FROM erp_project_measurement
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4`, [...keys, measurementId]);
+  if (!measurement) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  if (measurement.status !== 'APPROVED') fail(409, 'A preparação comercial exige uma medição aprovada.', 'PROJECT_BILLING_MEASUREMENT_NOT_APPROVED');
+
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_project_billing
+    (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by)
+    VALUES ($5,$1,$2,$3,$4,$6,$7,$8) ON CONFLICT DO NOTHING`, [...keys, measurementId, id, document, justification, actor.id]);
+  if (!rowCount) fail(409, 'Já existe preparação em revisão ou aprovada para a medição, ou a referência comercial está em uso.', 'PROJECT_BILLING_CONFLICT');
+  return findDraft(client, keys, id);
+}
+
+export async function reviewProjectBilling(client, actor, projectId, billingId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição da preparação.', 'INVALID_PROJECT_BILLING_DECISION');
+  const justification = requiredText(reason, 'a justificativa da revisão', 400);
+  const draft = await findDraft(client, keys, billingId, true);
+  if (draft.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem registrou a preparação.', 'PROJECT_BILLING_SEGREGATION');
+  if (draft.status !== 'PENDING') fail(409, 'A preparação já foi revisada.', 'PROJECT_BILLING_ALREADY_REVIEWED');
+
+  await client.query(`UPDATE erp_project_billing SET status = $5, reviewed_by = $6,
+    reviewed_at = GREATEST(clock_timestamp(), created_at), review_reason = $7
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4`,
+  [...keys, billingId, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, justification]);
+  return findDraft(client, keys, billingId);
+}
