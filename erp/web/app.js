@@ -80,7 +80,7 @@ async function api(path, body, key) {
 
 function applySession(session) {
   state.actor = session.actor;
-  const personas = session.personas || [];
+  const personas = (session.personas || []).filter(person => person.role !== 'operations');
   select("persona-area").hidden = !personas.length;
   const profiles = personas.map((person) => {
     const option = element("option", `${person.name} · ${roleLabels[person.role] ?? person.role} · ${person.branchName ?? person.branchId}`);

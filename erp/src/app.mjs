@@ -8,6 +8,7 @@ import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnp
 import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { fail } from './platform/errors.mjs';
+import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -50,6 +51,7 @@ export function buildApp({ pool, logger = false }) {
   const sales = createSalesStore(pool);
   const sessions = new Map();
   const localization = new LocalizationRegistry({ rules: syntheticRules });
+  const metrics = createMetrics();
 
   function readSession(request) {
     const token = /(?:^|;\s*)erp_demo=([0-9a-f-]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -59,9 +61,10 @@ export function buildApp({ pool, logger = false }) {
     return {};
   }
 
-  function requireActor(request) {
+  function requireActor(request, { operations = false } = {}) {
     const { actor } = readSession(request);
     if (!actor) fail(401, 'Inicie a sessão de demonstração.', 'SESSION_REQUIRED');
+    if (operations !== (actor.role === 'operations')) fail(403, 'Perfil sem acesso a esta área.', 'OPERATIONS_ACCESS_DENIED');
     return actor;
   }
 
@@ -82,12 +85,17 @@ export function buildApp({ pool, logger = false }) {
       'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
+      'X-Request-Id': request.id,
     });
     if (request.headers['sec-fetch-site'] === 'cross-site') fail(403, 'Acesso entre sites bloqueado.', 'ORIGIN_DENIED');
     const origin = request.headers.origin;
     if (request.method === 'POST' && origin && origin !== `http://${request.headers.host}`) {
       fail(403, 'Origem não autorizada.', 'ORIGIN_DENIED');
     }
+  });
+
+  app.addHook('onResponse', async (request, reply) => {
+    metrics.observe(request.method, request.routeOptions.url, reply.statusCode, reply.elapsedTime);
   });
 
   app.setErrorHandler((error, request, reply) => {
@@ -101,9 +109,19 @@ export function buildApp({ pool, logger = false }) {
     app.get(pathname, async (_request, reply) => reply.type(contentType).send(await readFile(new URL(`../web/${filename}`, import.meta.url))));
   }
 
-  app.get('/api/health', async () => {
-    await pool.query('SELECT 1');
-    return { status: 'ok', mode: 'demo' };
+  app.get('/api/health', async (request, reply) => {
+    try {
+      await pool.query('SELECT 1');
+      return { status: 'ok', mode: 'demo' };
+    } catch (error) {
+      request.log.warn({ code: error.code }, 'Banco de dados indisponível');
+      return reply.code(503).send({ status: 'unavailable', mode: 'demo' });
+    }
+  });
+
+  app.get('/api/ops/metrics', async request => {
+    requireActor(request, { operations: true });
+    return metrics.snapshot();
   });
 
   function sessionPayload(actor) { return { actor, personas, demo: true }; }

@@ -34,6 +34,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/ledger?period=AAAA-MM` e `/api/accounting/periods` para razão e balancete por filial e períodos por empresa. O perfil de gerência contábil pode fechar e reabrir períodos; operações com lançamento no período fechado são recusadas na transação original.
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.
+- `/api/health` verifica a disponibilidade do banco. `/api/ops/metrics` exige o perfil técnico de demonstração, por exemplo `horizonte-sp-operations`, e expõe somente métricas em memória por padrão de rota desde o início do processo.
 - `/api/treasury/forecast?asOf=AAAA-MM-DD` para projeção dos saldos atuais dos documentos por moeda, filial e faixa de vencimento. O relatório separa títulos bloqueados e não apresenta saldo bancário.
 
 As mutações de compras e vendas exigem `Idempotency-Key`. Repetir a operação com a mesma chave, escopo e conteúdo devolve o primeiro resultado. O mesmo identificador com conteúdo diferente gera conflito. As mudanças de estoque e de documentos são transacionais.

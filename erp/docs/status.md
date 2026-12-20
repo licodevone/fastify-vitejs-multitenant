@@ -20,10 +20,13 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | E05–E06 | Aberto | Consolidação, custos, orçamento e ativos. |
 | F01 | Parcial | Posição principal por SKU e por filial com reservas e movimentos. Faltam endereços múltiplos, lotes, série, validade, inventário, separação e embalagem. |
 | F02–F10 | Aberto | Transporte e comércio exterior, planejamento, produção, qualidade, manutenção, projetos, RH, CRM, riscos e dados analíticos. |
-| G01–G03 | Parcial | Modelo para mapear nova jurisdição e contrato testado com duas localizações sintéticas. Seleção de um país real, regras, conectores, privacidade e homologação transfronteiriça pendentes. |
+| G01 | Desenho | Portugal continental escolhido para piloto B2B de mercadorias. Escopo, requisitos, fontes oficiais e casos de aceite documentados. [Localização portuguesa](localizacao-portugal.md) |
+| G02–G03 | Aberto | Implementação das regras e conectores portugueses, privacidade, validação com emissor e teste transfronteiriço. |
 | H01 | Parcial | Importação transacional de parceiros e produtos com prévia, diagnóstico por linha, detecção de duplicidade, auditoria e repetição segura. Faltam migração de saldos, documentos e vínculos do legado e reconciliação de corte. |
 | H02 | Parcial | Ensaio sintético reproduzível com 100 criações e 100 consultas a compras sob concorrência 8. Faltam volume representativo, picos operacionais, testes prolongados e metas do piloto. [Medição](verificacao.md) |
-| H03–H05 | Aberto | Segurança para produção, recuperação e observabilidade. A demonstração conta com teste de isolamento e uma verificação de disponibilidade do banco. |
+| H03 | Parcial | Isolamento e autorização testados na demonstração. Faltam SSO, políticas corporativas, revisão de acesso e avaliação do ambiente real. |
+| H04 | Parcial | Backup e restauração em PostgreSQL isolado, com conferência de compras, auditoria, idempotência, estoque e razão. Faltam metas verificadas com volume real e recuperação a ponto no tempo. [Ensaio de recuperação](recuperacao.md) |
+| H05 | Parcial | Identificador de requisição, saúde do banco com HTTP 503 em caso de indisponibilidade e métricas por rota para perfil técnico. Faltam persistência de métricas, alertas e integração com a operação. |
 | H06 | Parcial | Testes pela API com PostgreSQL e workflow de CI dedicado. Aceite de usuários, autoridades, bancos e evidência do piloto corporativo real pendentes. |
 | H07–H10 | Aberto | Transição e operação paralela, implantação por ondas e manutenção regulatória. Guia para nova capacidade já consta no catálogo. |
 
@@ -33,4 +36,4 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 2. Contabilidade. Implementar plano de contas por entidade, saldos de abertura e conciliação dos submódulos.
 3. Vendas e estoque. Aprofundar devolução e custeio e integrar os documentos projetados à conciliação bancária.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
-5. Operação técnica. Ensaiar recuperação com restauração e consistência de registros. Planejar SSO corporativo com um provedor de identidade real e calibrar a capacidade com volumes do piloto.
+5. Operação técnica. Validar recuperação a ponto no tempo e acrescentar alertas para falhas das integrações. Planejar SSO corporativo e calibrar a capacidade com volumes do piloto.
