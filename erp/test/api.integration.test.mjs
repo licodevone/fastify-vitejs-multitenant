@@ -190,6 +190,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(imported.statusCode, 201, imported.payload);
   assert.equal(imported.json().imported.created[0].record.sku, 'IMPORT-01');
   assert.deepEqual((await post(masterData, importUrl, cleanImport, importKey)).json(), imported.json());
+  const importBatchPath = `${importUrl}/batches/${imported.json().imported.batchId}`;
+  const importedBatch = (await get(importBatchPath, controller)).batch;
+  assert.equal(importedBatch.status, 'PENDING');
+  assert.equal(importedBatch.total, imported.json().imported.total);
+  assert.equal(importedBatch.rows[0].recordVersion, 1);
+  const reviewedImport = await post(controller, `${importBatchPath}/review`, {
+    decision: 'approve', reason: 'Linhas da importação conferidas', evidenceReference: 'CONFERENCIA-CAD-01',
+  });
+  assert.equal(reviewedImport.statusCode, 200, reviewedImport.payload);
+  assert.equal(reviewedImport.json().batch.status, 'APPROVED');
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -642,6 +652,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const registry = await app.inject({ url: `${hr}/registry`, headers: { cookie: hrReader } });
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
+  const staffingPath = `${projectUrl}/staffing`;
+  const staffingDates = { startsOn: '2026-12-20', endsOn: '2026-12-24' };
+  const eligibleStaff = await get(`${staffingPath}/candidates?${new URLSearchParams(staffingDates)}`, projectManager);
+  const assignedCollaborator = eligibleStaff.collaborators.find(row => row.id === hire.json().collaborator.id);
+  assert.ok(assignedCollaborator);
+  const staffingDraft = await post(projectManager, staffingPath, {
+    collaboratorId: assignedCollaborator.id, ...staffingDates, weeklyMinutes: 600, reason: 'Planejamento da implantação',
+  });
+  assert.equal(staffingDraft.statusCode, 201, staffingDraft.payload);
+  const staffed = (await get(staffingPath, controller)).allocations[0];
+  assert.equal(staffed.collaboratorId, assignedCollaborator.id);
+  const staffingRelease = await post(projectManager, `${staffingPath}/${staffed.id}/release`, { reason: 'Alocação replanejada' });
+  assert.equal(staffingRelease.statusCode, 200, staffingRelease.payload);
+  assert.equal(staffingRelease.json().allocation.status, 'RELEASED');
 
   const transport = '/api/transport';
   const carriers = await app.inject({ url: `${transport}/carriers?search=Fornecedor`, headers: { cookie: dispatcher } });
@@ -1761,4 +1785,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(historicalAnalytics.months.map(row => [row.month, row.complete, row.hasEvents, row.quality.inspections]), [
     ['2025-01', true, false, '0'], ['2025-02', true, false, '0'],
   ]);
+  const operationalAlertsPath = '/api/ops/alerts';
+  const technicalActor = await login('horizonte-sp-operations');
+  await get('/api/purchases', technicalActor, 403);
+  await get(operationalAlertsPath, requester, 403);
+  const observedAlert = await post(technicalActor, operationalAlertsPath, {
+    reference: 'OPS-PILOTO-01', category: 'INTEGRATION', severity: 'HIGH', summary: 'Fila de demonstração acima do normal',
+    evidenceReference: 'OBS-OP-01',
+  });
+  assert.equal(observedAlert.statusCode, 201, observedAlert.payload);
+  const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;
+  const acknowledgedAlert = await post(controller, `${operationalAlertPath}/acknowledge`, { reason: 'Sintoma conferido na filial' });
+  assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);
+  const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
+  assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
+  assert.equal((await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor)).alerts[0].history.length, 2);
 });

@@ -17,4 +17,10 @@ O piloto importa até 100 linhas de parceiros e produtos por lote JSON. O perfil
 - Corrija a origem e reenvie até que a prévia aceite o lote. A aplicação valida novamente e grava por meio dos mesmos caminhos do cadastro manual, com trilha de auditoria. Conflitos concorrentes abortam toda a importação. Chaves existentes nunca são sobrescritas.
 - Compare o relatório de registros criados com as linhas de origem. A repetição da mesma operação segue a regra de idempotência da API. Um novo lote que contenha cadastros já importados é bloqueado pela chave cadastral.
 
+## Conferência independente
+
+Cada nova importação grava o identificador do lote, as contagens por coleção e a referência da primeira versão de cadastro produzida por cada linha. A trilha contém posição, coleção, SKU ou identificador interno do parceiro. Preserve o arquivo original no processo de migração e use a referência correspondente na decisão de conferência.
+
+A controladoria pode aprovar ou rejeitar o lote da própria filial, com justificativa e referência de evidência. A aprovação verifica a correspondência de todas as referências com a trilha de inserção do cadastro. Revisões posteriores do cadastro não alteram a evidência de origem do lote. A decisão registra o resultado da conferência, e correções cadastrais seguem o fluxo de dados mestres.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.

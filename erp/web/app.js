@@ -31,6 +31,7 @@ const roleLabels = {
   production_operator: "Produção", quality_inspector: "Inspeção", quality_manager: "Gestão da qualidade",
   quality_operator: "Tratamento de qualidade", maintenance_planner: "Planejamento de manutenção", maintenance_technician: "Manutenção técnica",
   project_manager: "Gestão de projetos", project_member: "Equipe de projeto", crm_agent: "Atendimento comercial", crm_manager: "Gestão de relacionamento",
+  operations: "Operação técnica",
   hr_manager: "Gestão de pessoas", hr_reader: "Consulta de RH", transport_dispatcher: "Despacho", transport_receiver: "Entrega",
   risk_owner: "Responsável de risco", risk_reviewer: "Revisão de riscos",
   budget_manager: "Gestão orçamentária", budget_approver: "Aprovação de orçamento", asset_registrar: "Cadastro patrimonial",
@@ -71,6 +72,7 @@ const views = {
   qualidade: ["Qualidade", "Registre inspeções e acompanhe ações corretivas."],
   manutencao: ["Manutenção", "Acompanhe ativos, ordens de serviço e indisponibilidade."],
   projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
+  "alertas-operacionais": ["Alertas operacionais", "Registre, reconheça e encerre alertas da filial."],
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
   "revisao-acessos": ["Revisão de acessos", "Confira perfis da filial e registre pareceres."],
   "portal-cliente": ["Portal do cliente", "Consulte os pedidos e chamados do perfil de demonstração."],
@@ -139,7 +141,7 @@ async function api(path, body, key) {
 
 function applySession(session) {
   state.actor = session.actor;
-  const personas = (session.personas || []).filter(person => person.role !== 'operations');
+  const personas = session.personas || [];
   state.personas = personas;
   select("persona-area").hidden = !personas.length;
   const profiles = personas.map((person) => {
@@ -162,6 +164,7 @@ function applySession(session) {
   select("nav-portal-cliente").hidden = !canReadCustomerPortal();
   select("nav-operacoes-internacionais").hidden = !canReadAccounting();
   select("nav-indicadores").hidden = !canReadAccounting();
+  select("nav-alertas-operacionais").hidden = !canReadOperationalAlerts();
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
   select("nav-riscos").hidden = !canReadRisks();
@@ -181,7 +184,7 @@ function applySession(session) {
   select("nav-folha").hidden = !canReadPayroll();
   select("nav-fiscal-transporte").hidden = !canReadTransportFiscal();
   for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll()
-    || hasDedicatedAccessReview() || canReadCustomerPortal();
+    || hasDedicatedAccessReview() || canReadCustomerPortal() || state.actor.role === "operations";
   updateCreate();
 }
 
@@ -202,10 +205,12 @@ async function loadView() {
     "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
     escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
     "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal,
-    "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal, "operacoes-internacionais": canReadAccounting };
+    "revisao-acessos": canReadAccessReviews, "portal-cliente": canReadCustomerPortal, "operacoes-internacionais": canReadAccounting,
+    "alertas-operacionais": canReadOperationalAlerts };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha"
-    : hasDedicatedAccessReview() ? "revisao-acessos" : canReadCustomerPortal() ? "portal-cliente" : null;
+    : hasDedicatedAccessReview() ? "revisao-acessos" : canReadCustomerPortal() ? "portal-cliente"
+      : state.actor.role === "operations" ? "alertas-operacionais" : null;
   const view = dedicated ?? (Object.hasOwn(views, hash) && allowed ? hash : "compras");
   const version = ++state.selectionVersion;
   state.view = view;
@@ -311,6 +316,10 @@ async function loadView() {
     const { analytics } = await api("/api/analytics/operations");
     if (version !== state.selectionVersion) return;
     state.analytics = analytics;
+  } else if (view === "alertas-operacionais") {
+    const registry = await api("/api/ops/alerts");
+    if (version !== state.selectionVersion) return;
+    state.operationalAlerts = registry;
   } else if (view === "rh") {
     const registry = await api("/api/hr/registry");
     if (version !== state.selectionVersion) return;
@@ -427,6 +436,7 @@ function renderAlternate() {
     actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
   });
   if (state.view === "indicadores") return renderAnalytics(container);
+  if (state.view === "alertas-operacionais") return renderOperationalAlerts(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
@@ -519,6 +529,7 @@ function canReadManufacturing() {
 function canReadQuality() { return ["quality_inspector", "quality_manager", "quality_operator"].includes(state.actor?.role); }
 function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
 function canReadProjects() { return ["project_manager", "project_member", "controller"].includes(state.actor?.role); }
+function canReadOperationalAlerts() { return ["operations", "controller"].includes(state.actor?.role); }
 function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
 function hasDedicatedAccessReview() { return ["access_review_requester", "access_review_reviewer"].includes(state.actor?.role); }
 function canReadAccessReviews() { return hasDedicatedAccessReview() || state.actor?.role === "risk_reviewer"; }
@@ -985,9 +996,70 @@ function renderProjects(container) {
       return [entry.workDate, milestone?.name ?? "—", entry.description, entry.minutes, labels[entry.status] ?? entry.status, entry.reviewReason || "—", actions];
     });
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
+    if (["project_manager", "controller"].includes(state.actor.role)) section.append(renderProjectStaffing(project));
     container.append(section);
   }
   if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
+}
+
+function renderProjectStaffing(project) {
+  const path = `/api/projects/${encodeURIComponent(project.id)}/staffing`;
+  const details = element("details", undefined, "accounting-section");
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Alocação de colaboradores"), result);
+  const manager = state.actor.role === "project_manager";
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = "true";
+    result.textContent = "Consultando alocações…";
+    try {
+      const { allocations, truncated } = await api(path);
+      result.replaceChildren();
+      if (manager) result.append(renderCandidates());
+      const rows = allocations.map(record => [record.collaboratorName, record.collaboratorCode, record.startsOn, record.endsOn,
+        record.weeklyMinutes, record.status === "ALLOCATED" ? "Alocado" : "Liberado", record.releaseReason ?? record.reason,
+        manager && record.status === "ALLOCATED" ? button("Liberar alocação", () => openOperationalForm("Liberar alocação",
+          `${path}/${encodeURIComponent(record.id)}/release`, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }])) : "—",
+      ]);
+      result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
+        : element("p", "Nenhuma alocação neste projeto."));
+      if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { result.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  function renderCandidates() {
+    const panel = element("details");
+    const form = element("form", undefined, "filter");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    const submit = element("button", "Consultar colaboradores disponíveis", "secondary");
+    submit.type = "submit";
+    form.append(field("startsOn", "Início da alocação", { type: "date", max: project.dueDate }),
+      field("endsOn", "Fim da alocação", { type: "date", max: project.dueDate }), submit);
+    form.addEventListener("change", () => { output.replaceChildren(); });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const period = Object.fromEntries(new FormData(form));
+      submit.disabled = true;
+      output.textContent = "Consultando colaboradores…";
+      try {
+        const { collaborators, truncated } = await api(`${path}/candidates?${new URLSearchParams(period)}`);
+        if (Object.entries(period).some(([key, value]) => new FormData(form).get(key) !== value)) return;
+        output.replaceChildren(collaborators.length ? button(`Alocar entre ${period.startsOn} e ${period.endsOn}`, () => openOperationalForm(
+          "Alocar colaborador", path, [
+            { name: "collaboratorId", label: "Colaborador", options: { choices: collaborators.map(row => [row.id, `${row.code} · ${row.name}`]) } },
+            { name: "weeklyMinutes", label: "Minutos planejados por semana", options: { type: "number", min: 1, max: 2400 } },
+            { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+          ], "A alocação é exclusiva no intervalo selecionado.", period)) : element("p", "Nenhum colaborador elegível neste intervalo."));
+        if (truncated) output.append(element("p", "Exibindo um recorte dos colaboradores disponíveis."));
+      } catch (error) { output.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    panel.append(element("summary", "Planejar nova alocação"), form, output);
+    return panel;
+  }
 }
 
 function partnerPicker(name, optional = false, country, kind = "customer") {
@@ -1196,6 +1268,61 @@ function renderAnalytics(container) {
   for (const definition of Object.values(definitions)) list.append(element("li", definition));
   sources.append(element("summary", "Origem e critérios dos indicadores"), list);
   container.append(renderAnalyticsHistory(), sources);
+  if (state.actor.role === "controller") container.append(renderMasterImportBatches());
+}
+
+function renderOperationalAlerts(container) {
+  const path = "/api/ops/alerts";
+  const actor = state.actor;
+  const header = element("div", undefined, "panel-head");
+  const filter = element("form", undefined, "filter");
+  const result = element("section", undefined, "accounting-section");
+  result.setAttribute("aria-live", "polite");
+  const categories = { DATABASE: "Banco de dados", HTTP: "HTTP", INTEGRATION: "Integração", PROCESS: "Processo" };
+  const severities = { LOW: "Baixa", MEDIUM: "Média", HIGH: "Alta", CRITICAL: "Crítica" };
+  const statuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
+  const actions = { acknowledge: "Reconhecer", close: "Encerrar" };
+  header.append(element("h2", "Alertas da filial"));
+  if (actor.role === "operations") header.append(button("Registrar alerta", () => openOperationalForm("Registrar alerta operacional", path, [
+    { name: "reference", label: "Referência do alerta", options: { maxLength: 120 } },
+    { name: "category", label: "Categoria", options: { choices: Object.entries(categories) } },
+    { name: "severity", label: "Gravidade", options: { choices: Object.entries(severities) } },
+    { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
+    { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
+  ])));
+  function display({ alerts, truncated }) {
+    const rows = alerts.map(alert => {
+      const history = element("details");
+      history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
+        ["Registro", activityDate(alert.createdAt), alert.createdBy, "—", alert.evidenceReference],
+        ...alert.history.map(event => [actions[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason, event.evidenceReference ?? "—"]),
+      ]));
+      const action = ({ OPEN: "acknowledge", ACKNOWLEDGED: "close" })[alert.status];
+      const control = actor.role === "controller" && actor.id !== alert.createdBy && action ? button(actions[action], () => {
+        const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
+        if (action === "close") fields.push({ name: "evidenceReference", label: "Referência da evidência de encerramento", options: { maxLength: 160 } });
+        openOperationalForm(`${actions[action]} alerta`, `${path}/${encodeURIComponent(alert.id)}/actions/${action}`, fields);
+      }) : "—";
+      return [alert.reference, categories[alert.category], severities[alert.severity], alert.summary, statuses[alert.status], history, control];
+    });
+    result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Histórico", "Ação"], rows)
+      : element("p", "Nenhum alerta no recorte selecionado."));
+    if (truncated) result.append(element("p", "Exibindo os alertas mais recentes do recorte."));
+  }
+  const submit = element("button", "Consultar", "secondary");
+  submit.type = "submit";
+  filter.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filter.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    const status = new FormData(filter).get("status");
+    result.textContent = "Consultando alertas…";
+    try { display(await api(status ? `${path}?${new URLSearchParams({ status })}` : path)); }
+    catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  container.replaceChildren(header, filter, result);
+  display(state.operationalAlerts);
 }
 
 function renderAnalyticsHistory() {
@@ -1444,7 +1571,7 @@ function renderCatalog(container) {
   heading.append(title);
   container.replaceChildren(heading);
   for (const type of Object.keys(catalogTypes)) container.append(renderCatalogSection(type));
-  container.append(renderCatalogImport());
+  container.append(renderCatalogImport(), renderMasterImportBatches());
 }
 
 function renderCatalogSection(type) {
@@ -1486,6 +1613,58 @@ function renderCatalogSection(type) {
   return section;
 }
 
+function renderMasterImportBatches() {
+  const path = "/api/catalog/imports/batches";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Conferência de lotes de importação cadastral"), output);
+  const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando lotes de importação…";
+    try {
+      const { batches, truncated } = await api(path);
+      const rows = batches.map(batch => {
+        const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
+        const audit = element("details");
+        const lines = element("div");
+        audit.append(element("summary", "Ver registros de origem"), lines);
+        audit.addEventListener("toggle", async () => {
+          if (!audit.open || audit.dataset.loading || audit.dataset.loaded) return;
+          audit.dataset.loading = "true";
+          lines.textContent = "Consultando registros da importação…";
+          try {
+            const { batch: record } = await api(batchPath);
+            lines.replaceChildren(makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada"], record.rows.map(row => [
+              catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
+            ])));
+            audit.dataset.loaded = "true";
+          } catch (error) { lines.textContent = error.message; }
+          finally { delete audit.dataset.loading; }
+        });
+        const controls = element("div", undefined, "filter");
+        if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
+          for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,
+            () => openOperationalForm(title, `${batchPath}/review`, [
+              { name: "reason", label: "Parecer", options: { maxLength: 400 } },
+              { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
+            ], "", { decision })));
+        }
+        return [batch.id.slice(0, 8).toUpperCase(), activityDate(batch.createdAt), batch.partnerCount, batch.productCount, labels[batch.status],
+          batch.evidenceReference ?? "—", batch.reviewReason ?? "—", audit, controls];
+      });
+      output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Origem", "Ações"], rows)
+        : element("p", "Nenhum lote com evidência nesta filial."));
+      if (truncated) output.append(element("p", "Exibindo os lotes mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
 function renderCatalogImport() {
   const section = element("section", undefined, "accounting-section catalog-import");
   const template = { partners: [{ name: "Fornecedor Exemplo", taxId: "<CNPJ>", kind: "supplier" }],
@@ -1519,7 +1698,7 @@ function renderCatalogImport() {
       if (version !== state.selectionVersion) return;
       renderCatalog(select("alternate-view"));
       select("alternate-title").focus();
-      feedback(`${receipt.total} cadastros importados.`);
+      feedback(`${receipt.total} cadastros importados${receipt.batchId ? ` · lote ${receipt.batchId.slice(0, 8).toUpperCase()}` : ""}.`);
     } catch (error) {
       if (section.isConnected) status.textContent = error.message;
     } finally {

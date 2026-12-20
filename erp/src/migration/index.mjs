@@ -1,5 +1,6 @@
 import { createPartner, createProduct, normalizePartnerDraft, normalizeProductDraft } from '../master-data/index.mjs';
 import { fail } from '../platform/errors.mjs';
+import { recordMasterImportBatch } from './reconciliation.mjs';
 
 const definitions = {
   partners: { fields: ['name', 'taxId', 'taxCountry', 'kind'], normalize: normalizePartnerDraft, key: 'taxId',
@@ -128,5 +129,7 @@ export async function applyMasterImport(client, actor, payload) {
       failImport(rows, 409, 'MASTER_IMPORT_CONFLICT');
     }
   }
-  return { total: rows.length, created: rows.map(row => created.get(`${row.collection}:${row.key}`)) };
+  const records = rows.map(row => created.get(`${row.collection}:${row.key}`));
+  const batchId = await recordMasterImportBatch(client, actor, records);
+  return { batchId, total: rows.length, created: records };
 }

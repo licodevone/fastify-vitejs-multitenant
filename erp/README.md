@@ -119,6 +119,9 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/planning/resource-calendar` registra revisões diárias de horários e dias fechados por recurso. As datas configuradas limitam reservas e sugestões, e uma revisão que conflita com reservas ativas é bloqueada.
 - `/api/planning/resource-calendar/weekly` registra regras por dia da semana e vigência. Configurações de data específica prevalecem, e a agenda recusa revisões incompatíveis com reservas ativas.
 - `/api/analytics/operations/history` apresenta séries mensais por filial de produção, qualidade, solicitações de manutenção e movimentos de caixa por moeda. O mês atual aparece como parcial.
+- `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
+- `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
+- `/api/catalog/imports/batches` mostra contagens, linhas de origem e versões registradas nos novos lotes de importação. A controladoria registra a decisão de conferência com evidência.
 - `/api/maintenance/orders/:id/part-reversals` registra retorno parcial ou integral de peças consumidas. A aprovação repõe estoque na mesma filial, com limite no consumo original e preservação do histórico.
 - `/api/planning/demand-forecast` projeta a demanda do próximo mês por SKU e filial. A média recente usa meses completos consecutivos. A estimativa sazonal compara o mês-alvo em anos anteriores e exige pelo menos dois períodos com expedições registradas.
 - `/api/tax-rules/publications` registra evidência de publicação de uma versão sintética em ambiente de teste. A confirmação independente pode estar vinculada a uma mudança regulatória aprovada da mesma jurisdição.

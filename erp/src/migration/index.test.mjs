@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
+import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -36,10 +37,11 @@ async function fixtures(t) {
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql']) {
+  for (const path of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', '../master-data/008-partner-tax-country.sql', './100-master-import-reconciliation.sql']) {
     await pool.query(await readFile(new URL(path, import.meta.url), 'utf8'));
   }
   await pool.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
+  await pool.query("INSERT INTO erp_branch VALUES ('a', 'sp', 'São Paulo', 'BR-SP'), ('a', 'mg', 'Minas Gerais', 'BR-MG'), ('b', 'sp', 'São Paulo', 'BR-SP')");
   return pool;
 }
 
@@ -111,8 +113,41 @@ test('um conflito concorrente reverte as linhas anteriores do mesmo lote', { ski
     const { rows } = await db.query("SELECT sku FROM erp_product WHERE company_id = 'a' ORDER BY sku");
     assert.deepEqual(rows, [{ sku: 'Z-CONTENDED' }]);
     assert.equal((await db.query("SELECT * FROM erp_master_change WHERE company_id = 'a'")).rowCount, 1);
+    assert.deepEqual(await listMasterImportBatches(db, actor), { batches: [], truncated: false });
   } finally {
     await concurrent.query('ROLLBACK');
     concurrent.release();
   }
+});
+
+test('concilia o lote pela trilha original, preserva o escopo e exige uma decisão independente', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const { batchId, created } = await withTransaction(db, client => applyMasterImport(client, actor, {
+    partners: [supplier], products: [product('MOTOR-01')],
+  }));
+  const detail = await getMasterImportBatch(db, reviewer, batchId);
+  assert.equal(detail.total, 2);
+  assert.equal(detail.partnerCount, 1);
+  assert.equal(detail.productCount, 1);
+  assert.deepEqual(detail.rows, [
+    { collection: 'partners', row: 1, entityId: created[0].record.id, recordVersion: 1 },
+    { collection: 'products', row: 1, entityId: 'MOTOR-01', recordVersion: 1 },
+  ]);
+  const foreignBranch = { ...reviewer, branchId: 'mg' };
+  assert.deepEqual(await listMasterImportBatches(db, foreignBranch), { batches: [], truncated: false });
+  for (const outsider of [foreignBranch, { ...reviewer, companyId: 'b' }]) {
+    await assert.rejects(getMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  }
+  const payload = { decision: 'approve', reason: 'Conferência com fonte aprovada', evidenceReference: 'LISTA-REV-1' };
+  await assert.rejects(withTransaction(db, client => reviewMasterImportBatch(client, { ...reviewer, id: actor.id }, batchId, payload)),
+    { code: 'MASTER_IMPORT_RECONCILIATION_SEGREGATION' });
+  const reviews = await Promise.allSettled([reviewer, { ...reviewer, id: 'controller-2' }].map(identity =>
+    withTransaction(db, client => reviewMasterImportBatch(client, identity, batchId, payload))));
+  const confirmed = reviews.find(result => result.status === 'fulfilled');
+  assert.equal(confirmed.value.status, 'APPROVED');
+  assert.equal(confirmed.value.evidenceReference, 'LISTA-REV-1');
+  assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
+  await assert.rejects(db.query('UPDATE erp_master_import_batch SET created_at = now() WHERE id = $1', [batchId]), /evidence is immutable/);
+  await assert.rejects(db.query('DELETE FROM erp_master_import_review WHERE batch_id = $1', [batchId]), /evidence is immutable/);
 });

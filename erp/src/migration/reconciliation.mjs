@@ -1,0 +1,79 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const readers = ['master_data', 'controller'];
+const pageSize = 100;
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const columns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
+  (batch.partner_count + batch.product_count) AS total, batch.created_by AS "createdBy", batch.created_at AS "createdAt",
+  CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END AS status,
+  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason",
+  review.evidence_reference AS "evidenceReference"`;
+const scopeQuery = `FROM erp_master_import_batch batch LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id
+  WHERE batch.company_id = $1 AND batch.branch_id = $2`;
+
+function scope(actor, roles = readers) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à conciliação de importações.', 'MASTER_IMPORT_RECONCILIATION_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function reference(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'MASTER_IMPORT_RECONCILIATION_INVALID');
+  }
+  return value.trim();
+}
+
+async function readBatch(db, keys, id, lock = false) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um identificador de lote válido.', 'INVALID_MASTER_IMPORT_BATCH');
+  const { rows: [batch] } = await db.query(`SELECT ${columns}, batch.lines AS rows ${scopeQuery} AND batch.id = $3${lock ? ' FOR UPDATE OF batch' : ''}`,
+    [...keys, id]);
+  if (!batch) fail(404, 'Lote de importação não encontrado nesta filial.', 'MASTER_IMPORT_BATCH_NOT_FOUND');
+  return batch;
+}
+
+export async function recordMasterImportBatch(client, actor, created) {
+  const keys = scope(actor, ['master_data']);
+  const lines = created.map(({ collection, row, record }) => ({ collection, row,
+    entityId: collection === 'partners' ? record.id : record.sku, recordVersion: record.version }));
+  const partnerCount = lines.filter(line => line.collection === 'partners').length;
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, ...keys, partnerCount, lines.length - partnerCount, JSON.stringify(lines), actor.id]);
+  return id;
+}
+
+export async function listMasterImportBatches(db, actor) {
+  const { rows } = await db.query(`SELECT ${columns} ${scopeQuery} ORDER BY batch.created_at DESC, batch.id DESC LIMIT $3`,
+    [...scope(actor), pageSize + 1]);
+  return { batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function getMasterImportBatch(db, actor, id) {
+  return readBatch(db, scope(actor), id);
+}
+
+export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
+  const keys = scope(actor, ['controller']);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');
+  const justification = reference(reason, 'a justificativa', 400);
+  const evidence = reference(evidenceReference, 'a referência da conferência', 160);
+  const batch = await readBatch(client, keys, id, true);
+  if (batch.createdBy === actor.id) fail(403, 'A conferência exige um responsável independente.', 'MASTER_IMPORT_RECONCILIATION_SEGREGATION');
+  if (batch.status !== 'PENDING') fail(409, 'Este lote já recebeu uma decisão.', 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
+  if (decision === 'approve') {
+    const { rows: [result] } = await client.query(`SELECT count(DISTINCT (source.entity, source.entity_id))::integer AS matched
+      FROM jsonb_to_recordset($2::jsonb) AS line(collection text, "entityId" text, "recordVersion" integer)
+      JOIN erp_master_change source ON source.company_id = $1 AND source.entity_id = line."entityId"
+        AND source.entity = CASE line.collection WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
+        AND source.version = line."recordVersion" AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = $3`,
+    [actor.companyId, JSON.stringify(batch.rows), batch.createdBy]);
+    if (result.matched !== batch.total) fail(409, 'A trilha cadastral não confere com todas as linhas importadas.', 'MASTER_IMPORT_AUDIT_MISMATCH');
+  }
+  const { rowCount } = await client.query(`INSERT INTO erp_master_import_review (batch_id, decision, reason, evidence_reference, reviewed_by)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (batch_id) DO NOTHING`, [id, decision, justification, evidence, actor.id]);
+  if (!rowCount) fail(409, 'Este lote já recebeu uma decisão.', 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
+  return readBatch(client, keys, id);
+}

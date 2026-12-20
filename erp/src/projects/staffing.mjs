@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const limit = 100;
+const projection = `SELECT staffing.id, staffing.project_id AS "projectId", staffing.collaborator_id AS "collaboratorId",
+    collaborator.code AS "collaboratorCode", collaborator.name AS "collaboratorName",
+    to_char(staffing.starts_on, 'YYYY-MM-DD') AS "startsOn", to_char(staffing.ends_on, 'YYYY-MM-DD') AS "endsOn",
+    staffing.weekly_minutes AS "weeklyMinutes", staffing.reason, staffing.created_by AS "createdBy", staffing.created_at AS "createdAt",
+    CASE WHEN release.staffing_id IS NULL THEN 'ALLOCATED' ELSE 'RELEASED' END AS status,
+    release.released_by AS "releasedBy", release.released_at AS "releasedAt", release.reason AS "releaseReason"
+  FROM erp_project_staffing staffing
+  JOIN erp_hr_collaborator collaborator ON collaborator.company_id = staffing.company_id
+    AND collaborator.branch_id = staffing.branch_id AND collaborator.id = staffing.collaborator_id
+  LEFT JOIN erp_project_staffing_release release ON release.staffing_id = staffing.id
+  WHERE staffing.company_id = $1 AND staffing.branch_id = $2 AND staffing.project_id = $3`;
+
+function scoped(actor, projectId, roles = ['project_manager', 'controller']) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à alocação de colaboradores.', 'PROJECT_STAFFING_ACCESS_DENIED');
+  }
+  if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado.', 'PROJECT_NOT_FOUND');
+  return [actor.companyId, actor.branchId, projectId];
+}
+
+async function findProject(db, scope) {
+  const { rows: [project] } = await db.query(`SELECT to_char(due_date, 'YYYY-MM-DD') AS "dueDate"
+    FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope);
+  if (!project) fail(404, 'Projeto não encontrado.', 'PROJECT_NOT_FOUND');
+  return project;
+}
+
+function period(input) {
+  const { startsOn, endsOn } = input;
+  if (!isBusinessDate(startsOn) || !isBusinessDate(endsOn) || endsOn < startsOn) {
+    fail(400, 'Informe datas válidas de início e fim da alocação.', 'INVALID_PROJECT_STAFFING_PERIOD');
+  }
+  return [startsOn, endsOn];
+}
+
+function justification(reason) {
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || reason.includes('\0')) {
+    fail(400, 'Informe a justificativa da alocação com até 400 caracteres.', 'INVALID_PROJECT_STAFFING_REASON');
+  }
+  return reason.trim();
+}
+
+async function getAllocation(db, scope, id) {
+  const { rows: [row] } = await db.query(`${projection} AND staffing.id = $4`, [...scope, id]);
+  if (!row) fail(404, 'Alocação não encontrada neste projeto.', 'PROJECT_STAFFING_NOT_FOUND');
+  return row;
+}
+
+export async function listProjectStaffing(db, actor, projectId) {
+  const scope = scoped(actor, projectId);
+  await findProject(db, scope);
+  const { rows } = await db.query(`${projection} ORDER BY staffing.created_at DESC, staffing.id DESC LIMIT $4`, [...scope, limit + 1]);
+  return { allocations: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
+const availablePerson = `NOT EXISTS (SELECT 1 FROM erp_project_staffing staffing
+  LEFT JOIN erp_project_staffing_release release ON release.staffing_id = staffing.id
+  WHERE staffing.company_id = collaborator.company_id AND staffing.branch_id = collaborator.branch_id
+    AND staffing.collaborator_id = collaborator.id AND staffing.starts_on <= $4 AND staffing.ends_on >= $3 AND release.staffing_id IS NULL)`;
+
+export async function listProjectStaffingCandidates(db, actor, projectId, filter = {}) {
+  const scope = scoped(actor, projectId, ['project_manager']);
+  const dates = period(filter);
+  const project = await findProject(db, scope);
+  if (dates[1] > project.dueDate) fail(409, 'A alocação não pode se estender após o prazo do projeto.', 'PROJECT_STAFFING_DEADLINE');
+  const { rows } = await db.query(`SELECT collaborator.id, collaborator.code, collaborator.name
+    FROM erp_hr_collaborator collaborator
+    WHERE collaborator.company_id = $1 AND collaborator.branch_id = $2
+      AND EXISTS (SELECT 1 FROM erp_hr_assignment assignment WHERE assignment.company_id = $1 AND assignment.branch_id = $2
+        AND assignment.collaborator_id = collaborator.id AND assignment.starts_on <= $3 AND (assignment.ends_on IS NULL OR assignment.ends_on > $4))
+      AND ${availablePerson}
+    ORDER BY collaborator.name, collaborator.code, collaborator.id LIMIT $5`, [...scope.slice(0, 2), ...dates, limit + 1]);
+  return { collaborators: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
+export async function createProjectStaffing(client, actor, projectId, input = {}) {
+  const scope = scoped(actor, projectId, ['project_manager']);
+  const [startsOn, endsOn] = period(input);
+  const { collaboratorId, weeklyMinutes } = input;
+  if (typeof collaboratorId !== 'string' || !uuid.test(collaboratorId) || !Number.isInteger(weeklyMinutes) || weeklyMinutes < 1 || weeklyMinutes > 2400) {
+    fail(400, 'Informe o colaborador e uma carga de 1 a 2400 minutos semanais.', 'INVALID_PROJECT_STAFFING_INPUT');
+  }
+  const reason = justification(input.reason);
+  const project = await findProject(client, scope);
+  if (endsOn > project.dueDate) fail(409, 'A alocação não pode se estender após o prazo do projeto.', 'PROJECT_STAFFING_DEADLINE');
+  // Use the same collaborator lock as HR assignments and serialize concurrent placements across projects.
+  const personScope = [...scope.slice(0, 2), collaboratorId];
+  const { rowCount } = await client.query(`SELECT id FROM erp_hr_collaborator
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, personScope);
+  if (!rowCount) fail(404, 'Colaborador não encontrado nesta filial.', 'PROJECT_STAFFING_COLLABORATOR_NOT_FOUND');
+  const { rows: [assignment] } = await client.query(`SELECT id FROM erp_hr_assignment
+    WHERE company_id = $1 AND branch_id = $2 AND collaborator_id = $3 AND starts_on <= $4 AND (ends_on IS NULL OR ends_on > $5)
+    ORDER BY starts_on DESC, id DESC LIMIT 1`, [...personScope, startsOn, endsOn]);
+  if (!assignment) fail(409, 'A atribuição de RH deve cobrir todo o período da alocação.', 'PROJECT_STAFFING_INACTIVE_COLLABORATOR');
+  const { rows: [availability] } = await client.query(`SELECT ${availablePerson} AS available FROM erp_hr_collaborator collaborator
+    WHERE collaborator.company_id = $1 AND collaborator.branch_id = $2 AND collaborator.id = $5`,
+  [...scope.slice(0, 2), startsOn, endsOn, collaboratorId]);
+  if (!availability.available) fail(409, 'O colaborador já está alocado em parte deste período.', 'PROJECT_STAFFING_OVERLAP');
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_project_staffing (id, company_id, branch_id, project_id, collaborator_id,
+    assignment_id, starts_on, ends_on, weekly_minutes, reason, created_by) VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9,$10,$11)`,
+  [...scope, id, collaboratorId, assignment.id, startsOn, endsOn, weeklyMinutes, reason, actor.id]);
+  return getAllocation(client, scope, id);
+}
+
+export async function releaseProjectStaffing(client, actor, projectId, allocationId, { reason } = {}) {
+  const scope = scoped(actor, projectId, ['project_manager']);
+  if (typeof allocationId !== 'string' || !uuid.test(allocationId)) fail(404, 'Alocação não encontrada neste projeto.', 'PROJECT_STAFFING_NOT_FOUND');
+  const explanation = justification(reason);
+  const allocation = await getAllocation(client, scope, allocationId);
+  const personScope = [...scope.slice(0, 2), allocation.collaboratorId];
+  await client.query(`SELECT id FROM erp_hr_collaborator WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, personScope);
+  const { rowCount } = await client.query(`INSERT INTO erp_project_staffing_release (staffing_id, released_by, reason)
+    VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [allocationId, actor.id, explanation]);
+  if (!rowCount) fail(409, 'A alocação já foi liberada.', 'PROJECT_STAFFING_ALREADY_RELEASED');
+  return getAllocation(client, scope, allocationId);
+}

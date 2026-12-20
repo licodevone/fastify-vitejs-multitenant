@@ -26,6 +26,9 @@ import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.
 import { registerMigrationPilotRoutes } from './platform/migration-pilot-routes.mjs';
 import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
+import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
+import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
+import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -186,6 +189,24 @@ export function buildApp({ pool, logger = false }) {
     requireActor(request, { operations: true });
     return metrics.snapshot();
   });
+  const alertPath = '/api/ops/alerts';
+  const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
+  app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), { status: request.query.status }));
+  app.post(alertPath, async (request, reply) => {
+    const actor = requireActor(request, { operations: true });
+    const payload = bodyObject(request);
+    const alert = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'operational-alert', action: 'create', payload },
+      client => createOperationalAlert(client, actor, payload));
+    return reply.code(201).send({ alert });
+  });
+  app.post(`${alertPath}/:id/actions/:action`, async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = { ...bodyObject(request), action };
+    const alert = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'operational-alert', id, payload },
+      client => actOnOperationalAlert(client, actor, id, payload));
+    return { alert };
+  });
 
   function sessionPayload(actor) { return { actor, personas, demo: true }; }
 
@@ -209,6 +230,25 @@ export function buildApp({ pool, logger = false }) {
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
   app.get('/api/analytics/operations/history', async request => ({ history: await getHistoricalAnalytics(pool, requireActor(request), request.query) }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  const staffingPath = '/api/projects/:id/staffing';
+  app.get(staffingPath, async request => listProjectStaffing(pool, requireActor(request), request.params.id));
+  app.get(`${staffingPath}/candidates`, async request => listProjectStaffingCandidates(pool, requireActor(request), request.params.id, request.query));
+  app.post(staffingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const allocation = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-staffing', action: 'create', id, payload },
+      client => createProjectStaffing(client, actor, id, payload));
+    return reply.code(201).send({ allocation });
+  });
+  app.post(`${staffingPath}/:allocationId/release`, async request => {
+    const actor = requireActor(request);
+    const { id, allocationId } = request.params;
+    const payload = bodyObject(request);
+    const allocation = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-staffing', action: 'release', id, allocationId, payload },
+      client => releaseProjectStaffing(client, actor, id, allocationId, payload));
+    return { allocation };
+  });
   app.post('/api/projects', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -282,6 +322,17 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/catalog/imports/preview', async request => ({
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
   }));
+  const masterImportBatchPath = '/api/catalog/imports/batches';
+  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request)));
+  app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
+  app.post(`${masterImportBatchPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const batch = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master-import-reconciliation', id, payload },
+      client => reviewMasterImportBatch(client, actor, id, payload));
+    return { batch };
+  });
   app.post('/api/catalog/imports', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
