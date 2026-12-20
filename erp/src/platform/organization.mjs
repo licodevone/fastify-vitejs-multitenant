@@ -19,6 +19,8 @@ const assignments = [
   { role: 'sales', name: 'Fernanda Santos' },
   { role: 'sales_manager', name: 'Gabriel Moraes' },
   { role: 'billing', name: 'Helena Dias' },
+  { role: 'master_data', name: 'Isabela Martins' },
+  { role: 'accounting_manager', name: 'João Pereira' },
 ];
 
 export const personas = branches.flatMap(branch => assignments.map(assignment => ({

@@ -1,0 +1,162 @@
+import { isDeepStrictEqual } from 'node:util';
+import { fail } from '../platform/errors.mjs';
+
+const readRoles = new Set(['controller', 'accounting_manager']);
+const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const entryModules = new Set(['purchase', 'sales']);
+
+function periodDate(period) {
+  if (typeof period !== 'string' || !periodFormat.test(period)) {
+    fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  return `${period}-01`;
+}
+
+function requireRead(actor) {
+  if (!readRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
+}
+
+function nonempty(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function exactAmount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function normalizeEntry(entry) {
+  const { id, currency, occurredAt, lines, reversalOf = null } = entry;
+  const sourceType = entry.sourceType ?? entry.kind;
+  const sourceReference = entry.sourceId ?? entry.reference;
+  if (!nonempty(id) || !nonempty(sourceType) || !nonempty(sourceReference)
+    || !/^[A-Z]{3}$/.test(currency) || !nonempty(occurredAt) || !Number.isFinite(Date.parse(occurredAt))
+    || !Array.isArray(lines) || lines.length < 2 || (reversalOf !== null && !nonempty(reversalOf))) {
+    fail(500, 'Lançamento contábil inválido.', 'INVALID_JOURNAL_ENTRY');
+  }
+
+  let debits = 0n;
+  let credits = 0n;
+  for (const { account, debitMinor, creditMinor } of lines) {
+    if (!nonempty(account) || !exactAmount(debitMinor) || !exactAmount(creditMinor)
+      || (debitMinor > 0) === (creditMinor > 0)) {
+      fail(500, 'Linha contábil inválida.', 'INVALID_JOURNAL_LINE');
+    }
+    debits += BigInt(debitMinor);
+    credits += BigInt(creditMinor);
+  }
+  if (debits !== credits) fail(500, 'Lançamento contábil desbalanceado.', 'UNBALANCED_JOURNAL');
+  return { id, currency, occurredAt, lines, reversalOf, sourceType, sourceReference };
+}
+
+async function ensurePeriod(client, companyId, date) {
+  await client.query(
+    'INSERT INTO erp_accounting_period (company_id, period) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+    [companyId, date],
+  );
+}
+
+export async function postJournalDelta(client, actor, { module, documentId, previousEntries = [], entries }) {
+  if (!entryModules.has(module) || !Array.isArray(entries) || entries.length < previousEntries.length
+    || previousEntries.some((entry, index) => !isDeepStrictEqual(entry, entries[index]))) {
+    fail(500, 'O histórico contábil deve ser preservado.', 'JOURNAL_HISTORY_CHANGE');
+  }
+
+  const pending = entries.slice(previousEntries.length).map(normalizeEntry);
+  if (pending.length === 0) return;
+  const periods = await client.query(
+    `SELECT to_char(date_trunc('month', entry.timestamp AT TIME ZONE policy.time_zone), 'YYYY-MM-DD') AS period
+     FROM erp_accounting_policy policy
+     CROSS JOIN unnest($2::timestamptz[]) WITH ORDINALITY AS entry(timestamp, ordinal)
+     WHERE policy.company_id = $1 ORDER BY entry.ordinal`,
+    [actor.companyId, pending.map(entry => entry.occurredAt)],
+  );
+  if (periods.rowCount !== pending.length) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+
+  for (const period of [...new Set(periods.rows.map(row => row.period))].sort()) {
+    await ensurePeriod(client, actor.companyId, period);
+    const { rows: [row] } = await client.query(
+      'SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2 FOR SHARE',
+      [actor.companyId, period],
+    );
+    if (row.status === 'CLOSED') fail(409, `O período contábil ${period.slice(0, 7)} está fechado.`, 'ACCOUNTING_PERIOD_CLOSED');
+  }
+
+  for (const [index, entry] of pending.entries()) {
+    const { rows: [posted] } = await client.query(
+      `INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
+                                    source_type, source_reference, reversal_of, currency, occurred_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+      [actor.companyId, actor.branchId, periods.rows[index].period, module, documentId, entry.id,
+        entry.sourceType, entry.sourceReference, entry.reversalOf, entry.currency, entry.occurredAt],
+    );
+    await client.query(
+      `INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+       SELECT $1, line.ordinal, line.account, line.debit, line.credit
+       FROM unnest($2::text[], $3::bigint[], $4::bigint[]) WITH ORDINALITY AS line(account, debit, credit, ordinal)`,
+      [posted.id, entry.lines.map(line => line.account), entry.lines.map(line => line.debitMinor),
+        entry.lines.map(line => line.creditMinor)],
+    );
+  }
+}
+
+export async function changePeriod(client, actor, { period, action, reason }) {
+  if (actor.role !== 'accounting_manager') {
+    fail(403, 'Somente a gestão contábil pode alterar o período.', 'ACCOUNTING_ACCESS_DENIED');
+  }
+  const date = periodDate(period);
+  if (!['close', 'reopen'].includes(action) || !nonempty(reason) || reason.trim().length > 400) {
+    fail(400, 'Informe uma ação válida e uma justificativa de até 400 caracteres.', 'INVALID_ACCOUNTING_PERIOD_ACTION');
+  }
+  const status = action === 'close' ? 'CLOSED' : 'OPEN';
+  await ensurePeriod(client, actor.companyId, date);
+  const updated = await client.query(
+    `UPDATE erp_accounting_period SET status = $3
+     WHERE company_id = $1 AND period = $2 AND status <> $3`,
+    [actor.companyId, date, status],
+  );
+  if (!updated.rowCount) fail(409, 'O período já está no estado solicitado.', 'ACCOUNTING_PERIOD_UNCHANGED');
+  await client.query(
+    'INSERT INTO erp_accounting_period_action (company_id, period, actor_id, action, reason) VALUES ($1, $2, $3, $4, $5)',
+    [actor.companyId, date, actor.id, action, reason.trim()],
+  );
+  return { period, status };
+}
+
+export async function listPeriods(pool, actor) {
+  requireRead(actor);
+  const { rows } = await pool.query(
+    `SELECT to_char(period, 'YYYY-MM') AS period, status
+     FROM erp_accounting_period WHERE company_id = $1 ORDER BY period DESC`, [actor.companyId],
+  );
+  return rows;
+}
+
+export async function listLedger(pool, actor, { period } = {}) {
+  requireRead(actor);
+  const { rows: [result] } = await pool.query(
+    `WITH scoped AS (
+       SELECT entry.* FROM erp_ledger_entry entry
+       WHERE company_id = $1 AND branch_id = $2 AND period = $3
+     ), details AS (
+       SELECT entry.id, entry.occurred_at, jsonb_build_object(
+         'id', entry.id::text, 'module', entry.module, 'documentId', entry.document_id, 'sourceEntryId', entry.source_entry_id,
+         'sourceType', entry.source_type, 'sourceReference', entry.source_reference, 'reversalOf', entry.reversal_of,
+         'currency', entry.currency, 'occurredAt', to_char(entry.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
+         'lines', jsonb_agg(jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text,
+                   'creditMinor', line.credit_minor::text) ORDER BY line.line_number)
+       ) AS data
+       FROM scoped entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+       GROUP BY entry.id, entry.occurred_at, entry.module, entry.document_id, entry.source_entry_id, entry.source_type,
+                entry.source_reference, entry.reversal_of, entry.currency
+     ), totals AS (
+       SELECT entry.currency, line.account, sum(line.debit_minor)::text AS "debitMinor",
+              sum(line.credit_minor)::text AS "creditMinor", (sum(line.debit_minor) - sum(line.credit_minor))::text AS "netMinor"
+       FROM scoped entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+       GROUP BY entry.currency, line.account
+     )
+     SELECT coalesce((SELECT jsonb_agg(data ORDER BY occurred_at, id) FROM details), '[]') AS entries,
+            coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances`,
+    [actor.companyId, actor.branchId, periodDate(period)],
+  );
+  return result;
+}

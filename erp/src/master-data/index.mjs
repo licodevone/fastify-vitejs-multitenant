@@ -1,0 +1,133 @@
+import { randomUUID } from 'node:crypto';
+import { normalizeBrazilianCnpj, isValidBrazilianCnpj } from '../localization/index.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const partnerFields = 'id, name, tax_id AS "taxId", kind, active, version';
+const productFields = 'sku, name, unit, active, version';
+
+function text(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_MASTER_DATA');
+  }
+  return value.trim().normalize('NFC');
+}
+
+function validateTaxId(value) {
+  if (!isValidBrazilianCnpj(value)) fail(400, 'Informe um CNPJ válido.', 'INVALID_CNPJ');
+  return normalizeBrazilianCnpj(value);
+}
+
+function validateSku(value) {
+  const sku = text(value, 'o SKU', 80);
+  if (!skuFormat.test(sku)) fail(400, 'Use letras maiúsculas, dígitos e os separadores permitidos no SKU.', 'INVALID_SKU');
+  return sku;
+}
+
+function kind(value) {
+  if (!['supplier', 'customer', 'both'].includes(value)) fail(400, 'Informe o tipo do parceiro.', 'INVALID_PARTNER_KIND');
+  return value;
+}
+
+function allowWrite(actor) {
+  if (actor.role !== 'master_data') fail(403, 'Perfil sem permissão para alterar os cadastros.', 'MASTER_DATA_ACCESS_DENIED');
+}
+
+function revision(payload, previous) {
+  if (payload.version !== previous.version) fail(409, 'O cadastro mudou. Recarregue os dados e tente novamente.', 'STALE_MASTER_DATA');
+  if (Object.hasOwn(payload, 'active') && typeof payload.active !== 'boolean') {
+    fail(400, 'Informe se o cadastro deve permanecer ativo.', 'INVALID_MASTER_DATA');
+  }
+}
+
+async function audit(client, actor, entity, entityId, before, after) {
+  await client.query(
+    `INSERT INTO erp_master_change (company_id, entity, entity_id, version, actor_id, before_snapshot, after_snapshot)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [actor.companyId, entity, entityId, after.version, actor.id, before, after],
+  );
+  return after;
+}
+
+export async function listPartners(pool, actor, cursor = null) {
+  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  const { rows } = await pool.query(
+    `SELECT ${partnerFields} FROM erp_partner WHERE company_id = $1 AND ($2::uuid IS NULL OR id > $2)
+     ORDER BY id LIMIT 101`, [actor.companyId, cursor],
+  );
+  return { partners: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].id : null };
+}
+
+export async function listProducts(pool, actor, cursor = null) {
+  if (cursor !== null) validateSku(cursor);
+  const { rows } = await pool.query(
+    `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND ($2::text IS NULL OR sku > $2)
+     ORDER BY sku LIMIT 101`, [actor.companyId, cursor],
+  );
+  return { products: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].sku : null };
+}
+
+export async function createPartner(client, actor, payload) {
+  allowWrite(actor);
+  const { rows: [partner] } = await client.query(
+    `INSERT INTO erp_partner (id, company_id, name, tax_id, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
+     RETURNING ${partnerFields}`,
+    [randomUUID(), actor.companyId, text(payload.name, 'a razão social', 160), validateTaxId(payload.taxId), kind(payload.kind)],
+  );
+  if (!partner) fail(409, 'Já existe um parceiro com este CNPJ na empresa.', 'DUPLICATE_PARTNER');
+  return audit(client, actor, 'partner', partner.id, null, partner);
+}
+
+export async function revisePartner(client, actor, id, payload) {
+  allowWrite(actor);
+  if (!uuid.test(id)) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
+  const { rows: [previous] } = await client.query(
+    `SELECT ${partnerFields} FROM erp_partner WHERE company_id = $1 AND id = $2 FOR UPDATE`, [actor.companyId, id],
+  );
+  if (!previous) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
+  revision(payload, previous);
+  const { rows: [partner] } = await client.query(
+    `UPDATE erp_partner SET name = $3, kind = $4, active = $5, version = version + 1, updated_at = clock_timestamp()
+     WHERE company_id = $1 AND id = $2 RETURNING ${partnerFields}`,
+    [actor.companyId, id, text(payload.name ?? previous.name, 'a razão social', 160), kind(payload.kind ?? previous.kind), payload.active ?? previous.active],
+  );
+  return audit(client, actor, 'partner', id, previous, partner);
+}
+
+export async function createProduct(client, actor, payload) {
+  allowWrite(actor);
+  const { rows: [product] } = await client.query(
+    `INSERT INTO erp_product (company_id, sku, name, unit) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
+     RETURNING ${productFields}`,
+    [actor.companyId, validateSku(payload.sku), text(payload.name, 'o nome', 160), text(payload.unit, 'a unidade', 12)],
+  );
+  if (!product) fail(409, 'Já existe um produto com este SKU na empresa.', 'DUPLICATE_PRODUCT');
+  return audit(client, actor, 'product', product.sku, null, product);
+}
+
+export async function reviseProduct(client, actor, sku, payload) {
+  allowWrite(actor);
+  sku = validateSku(sku);
+  const { rows: [previous] } = await client.query(
+    `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND sku = $2 FOR UPDATE`, [actor.companyId, sku],
+  );
+  if (!previous) fail(404, 'Produto não encontrado.', 'PRODUCT_NOT_FOUND');
+  revision(payload, previous);
+  const { rows: [product] } = await client.query(
+    `UPDATE erp_product SET name = $3, active = $4, version = version + 1, updated_at = clock_timestamp()
+     WHERE company_id = $1 AND sku = $2 RETURNING ${productFields}`,
+    [actor.companyId, sku, text(payload.name ?? previous.name, 'o nome', 160), payload.active ?? previous.active],
+  );
+  return audit(client, actor, 'product', sku, previous, product);
+}
+
+export async function findActiveSupplier(client, actor, id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um fornecedor cadastrado válido.', 'INVALID_SUPPLIER_ID');
+  const { rows: [partner] } = await client.query(
+    `SELECT ${partnerFields} FROM erp_partner WHERE company_id = $1 AND id = $2 FOR SHARE`, [actor.companyId, id],
+  );
+  if (!partner) fail(404, 'Fornecedor não encontrado.', 'SUPPLIER_NOT_FOUND');
+  if (!partner.active || partner.kind === 'customer') fail(409, 'O parceiro não está disponível como fornecedor.', 'INVALID_SUPPLIER');
+  return { id: partner.id, name: partner.name, taxId: partner.taxId, version: partner.version };
+}

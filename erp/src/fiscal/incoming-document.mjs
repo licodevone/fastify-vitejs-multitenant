@@ -1,0 +1,138 @@
+import { randomUUID } from 'node:crypto';
+import { normalizeBrazilianCnpj } from '../localization/brasil.mjs';
+import { fail } from '../platform/errors.mjs';
+import { parseNfePreview } from './nfe.mjs';
+
+const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
+const selectColumns = 'id, purchase_id, access_key, preview, comparison, xml_bytes, source, imported_by, imported_at';
+
+function requireRole(actor) {
+  if (!['accounts', 'controller'].includes(actor?.role) || !actor?.companyId || !actor?.branchId || !actor?.id) {
+    fail(403, 'O perfil não pode acessar a pré-entrada fiscal.', 'FISCAL_ACCESS_DENIED');
+  }
+}
+
+function checkId(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um identificador válido.', 'INVALID_ID');
+}
+
+function scaled(value, digits) {
+  const [whole, fractional = ''] = value.split('.');
+  return BigInt(whole + fractional.padEnd(digits, '0'));
+}
+
+function checkParty(party, declaration, field, partnerTaxId) {
+  const hasDeclaration = declaration !== undefined && declaration !== null && declaration !== '';
+  const declared = hasDeclaration ? normalizeBrazilianCnpj(declaration) : null;
+  if (hasDeclaration && declared === null) fail(400, `Informe o CNPJ esperado do ${field} no formato numérico ou alfanumérico.`, 'INVALID_EXPECTED_CNPJ');
+  const hasPartner = partnerTaxId !== undefined && partnerTaxId !== null;
+  const master = hasPartner ? normalizeBrazilianCnpj(partnerTaxId) : null;
+  if (hasPartner && master === null) fail(409, 'O CNPJ mestre vinculado à compra precisa ser corrigido.', 'INVALID_PARTNER_CNPJ');
+  if (master && declared && declared !== master) fail(422, 'O CNPJ informado pelo operador diverge do cadastro vinculado à compra.', 'NFE_PARTNER_DECLARATION_CONFLICT');
+  const expected = master ?? declared;
+  if (expected === null) return { status: 'NOT_DECLARED' };
+  if (party.identifier.type !== 'CNPJ' || normalizeBrazilianCnpj(party.identifier.value) !== expected) {
+    fail(422, `O CNPJ declarado no XML diverge do CNPJ esperado do ${field}.`, 'NFE_PARTY_MISMATCH');
+  }
+  return { status: master ? 'MATCHES_PARTNER_MASTER' : 'MATCHES_OPERATOR_DECLARATION', expected };
+}
+
+export function compareIncomingNfe(preview, purchase, { issuerCnpj, recipientCnpj } = {}) {
+  const issuer = checkParty(preview.issuer, issuerCnpj, 'emitente', purchase.supplierPartner?.taxId);
+  const recipient = checkParty(preview.recipient, recipientCnpj, 'destinatário');
+  const purchaseLines = new Map(purchase.items.map(item => [item.sku, item]));
+  const totalsByProduct = new Map();
+  let declaredProductTotalMinor = 0n;
+
+  const lines = preview.items.map(item => {
+    const quantity = scaled(item.quantity, 4);
+    const lineTotal = scaled(item.productTotal, 2);
+    const xmlUnit = scaled(item.unitPrice, 10);
+    const purchaseLine = purchaseLines.get(item.productCode);
+    declaredProductTotalMinor += lineTotal;
+    totalsByProduct.set(item.productCode, (totalsByProduct.get(item.productCode) ?? 0n) + quantity);
+    const issues = [];
+    if (quantity === 0n) issues.push('ZERO_QUANTITY');
+    if (!purchaseLine) {
+      issues.push('UNMAPPED_PRODUCT_CODE');
+    } else if (purchase.currency !== 'BRL') {
+      issues.push('CURRENCY_REVIEW_REQUIRED');
+    } else {
+      const purchaseUnitMinor = BigInt(purchaseLine.unitPriceMinor);
+      if (xmlUnit !== purchaseUnitMinor * 100000000n) issues.push('UNIT_PRICE_MISMATCH');
+      if ((quantity * purchaseUnitMinor + 5000n) / 10000n !== lineTotal) issues.push('PRODUCT_TOTAL_MISMATCH');
+    }
+    return { number: item.number, productCode: item.productCode, purchaseSku: purchaseLine?.sku ?? null, issues };
+  });
+
+  const quantities = purchase.items.map(({ sku, quantity }) => {
+    const declared = totalsByProduct.get(sku) ?? 0n;
+    const ordered = BigInt(quantity) * 10000n;
+    const status = declared > ordered ? 'EXCEEDS_ORDER' : declared < ordered ? 'BELOW_ORDER' : 'MATCHES_ORDER';
+    return { sku, status, declaredScaled4: String(declared), orderedScaled4: String(ordered) };
+  });
+  const mismatch = lines.some(line => line.issues.length) || quantities.some(line => line.status === 'EXCEEDS_ORDER');
+  const partial = quantities.some(line => line.status === 'BELOW_ORDER');
+  return {
+    verification: 'unverified',
+    status: mismatch ? 'REVIEW_REQUIRED' : partial ? 'PARTIAL_ORDER_QUANTITY' : 'MATCHES_ORDER_FIELDS',
+    purchaseRevision: purchase.revision ?? null,
+    details: { reference: 'CURRENT_PURCHASE_SNAPSHOT', mapping: 'EXACT_PRODUCT_CODE_TO_SKU', declaredProductTotalMinor: String(declaredProductTotalMinor) },
+    issuer, recipient, lines, quantities,
+  };
+}
+
+function toDocument(row) {
+  return {
+    id: row.id, purchaseId: row.purchase_id, accessKey: row.access_key, preview: row.preview, comparison: row.comparison,
+    provenance: { source: row.source, xmlBytes: row.xml_bytes, importedBy: row.imported_by, importedAt: row.imported_at },
+  };
+}
+
+export async function registerIncomingNfe(client, actor, { purchaseId, xml, issuerCnpj, recipientCnpj }) {
+  requireRole(actor);
+  checkId(purchaseId);
+  const preview = parseNfePreview(xml);
+  if (preview.environment !== '2') {
+    fail(422, 'A pré-entrada do piloto aceita somente documentos com ambiente de homologação declarado.', 'NFE_DEMO_ENVIRONMENT_REQUIRED');
+  }
+
+  const scope = [actor.companyId, actor.branchId];
+  const purchase = await client.query(
+    'SELECT snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE',
+    [...scope, purchaseId],
+  );
+  if (purchase.rowCount === 0) fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+  const comparison = compareIncomingNfe(preview, purchase.rows[0].snapshot, { issuerCnpj, recipientCnpj });
+  const xmlBytes = typeof xml === 'string' ? Buffer.byteLength(xml, 'utf8') : xml.byteLength;
+  const inserted = await client.query(
+    `INSERT INTO erp_incoming_nfe (id, company_id, branch_id, purchase_id, access_key, preview, comparison, xml_bytes, source, imported_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'manual-homologation-upload', $9)
+     ON CONFLICT (company_id, access_key) DO NOTHING RETURNING ${selectColumns}`,
+    [randomUUID(), ...scope, purchaseId, preview.accessKey, preview, comparison, xmlBytes, actor.id],
+  );
+  if (inserted.rowCount === 0) fail(409, 'Já existe pré-entrada para a chave informada nesta empresa.', 'NFE_DUPLICATE_ACCESS_KEY');
+  return toDocument(inserted.rows[0]);
+}
+
+export async function getIncomingNfe(pool, actor, id) {
+  requireRole(actor);
+  checkId(id);
+  const result = await pool.query(
+    `SELECT ${selectColumns} FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [actor.companyId, actor.branchId, id],
+  );
+  if (result.rowCount === 0) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
+  return toDocument(result.rows[0]);
+}
+
+export async function listIncomingNfe(pool, actor, { purchaseId } = {}) {
+  requireRole(actor);
+  if (purchaseId !== undefined) checkId(purchaseId);
+  const result = await pool.query(
+    `SELECT ${selectColumns} FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
+     ${purchaseId === undefined ? '' : 'AND purchase_id = $3'} ORDER BY imported_at DESC, id DESC LIMIT 100`,
+    purchaseId === undefined ? [actor.companyId, actor.branchId] : [actor.companyId, actor.branchId, purchaseId],
+  );
+  return result.rows.map(toDocument);
+}

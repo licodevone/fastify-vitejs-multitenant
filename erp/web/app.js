@@ -1,9 +1,10 @@
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
-  view: "compras", sales: [], selectedSale: null, stock: [] };
+  view: "compras", sales: [], selectedSale: null, stock: [], accounting: null, accountingPeriod: null };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
+const accountingLabels = { close: "Fechar período", reopen: "Reabrir período" };
 const roleLabels = {
   requester: "Solicitação",
   approver: "Aprovação",
@@ -11,6 +12,7 @@ const roleLabels = {
   accounts: "Contas a pagar",
   treasury: "Tesouraria",
   controller: "Controladoria",
+  accounting_manager: "Gerência contábil", master_data: "Cadastros mestres",
   sales: "Vendas", sales_manager: "Gestão de vendas", billing: "Faturamento",
 };
 const statusLabels = {
@@ -24,12 +26,13 @@ const statusLabels = {
 const salesLabels = {
   create: "Nova venda", confirm: "Confirmar pedido", allocate: "Reservar estoque", ship: "Registrar expedição",
   invoice: "Registrar fatura comercial", collect: "Registrar recebimento", return: "Registrar devolução",
-  refund: "Registrar reembolso",
+  refund: "Registrar reembolso", release: "Liberar reserva", cancel: "Cancelar venda",
 };
 const views = {
   compras: ["Compras", "Acompanhe pedidos, recebimentos e pagamentos."],
   estoque: ["Estoque", "Consulte os saldos físicos e as reservas da filial."],
   vendas: ["Vendas", "Acompanhe pedidos, expedição e recebimentos comerciais."],
+  contabilidade: ["Contabilidade", "Consulte lançamentos e acompanhe o fechamento mensal."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -85,6 +88,7 @@ function applySession(session) {
   select("persona").replaceChildren(...profiles);
   select("persona").value = state.actor.id;
   select("scope").textContent = [state.actor.companyName ?? state.actor.companyId, state.actor.branchName ?? state.actor.branchId].filter(Boolean).join(" / ");
+  select("nav-contabilidade").hidden = !canReadAccounting();
   updateCreate();
 }
 
@@ -97,7 +101,7 @@ function updateCreate() {
 
 async function loadView() {
   const hash = location.hash.slice(1);
-  const view = Object.hasOwn(views, hash) ? hash : "compras";
+  const view = Object.hasOwn(views, hash) && (hash !== "contabilidade" || canReadAccounting()) ? hash : "compras";
   const version = ++state.selectionVersion;
   state.view = view;
   const [title, subtitle] = views[view];
@@ -121,7 +125,9 @@ async function loadView() {
   }
   select("detail").hidden = true;
   select("alternate-view").replaceChildren(element("p", "Carregando…", "empty"));
-  if (view === "estoque") {
+  if (view === "contabilidade") {
+    await loadAccounting(version);
+  } else if (view === "estoque") {
     const { positions } = await api("/api/stock");
     if (version !== state.selectionVersion) return;
     state.stock = positions;
@@ -130,11 +136,16 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.sales = orders;
   }
+  if (version !== state.selectionVersion) return;
   renderAlternate();
 }
 
 function renderAlternate() {
   const container = select("alternate-view");
+  if (state.view === "contabilidade") {
+    renderAccounting(container);
+    return;
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -153,6 +164,85 @@ function renderAlternate() {
     order.customer, statusText(order.status), money(order.totalMinor),
   ])));
   renderSale();
+}
+
+function canReadAccounting() {
+  return ["controller", "accounting_manager"].includes(state.actor?.role);
+}
+
+function currentAccountingMonth() {
+  const parts = new Intl.DateTimeFormat("pt-BR", { month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" })
+    .formatToParts(new Date());
+  return `${parts.find(({ type }) => type === "year").value}-${parts.find(({ type }) => type === "month").value}`;
+}
+
+async function loadAccounting(version) {
+  const month = state.accountingPeriod ?? currentAccountingMonth();
+  const [ledger, { periods }] = await Promise.all([api(`/api/accounting/ledger?period=${encodeURIComponent(month)}`), api("/api/accounting/periods")]);
+  if (version !== state.selectionVersion) return;
+  state.accounting = { ...ledger, periods, month };
+}
+
+function accountingMoney(minor, code) {
+  const amount = BigInt(minor);
+  const absolute = amount < 0n ? -amount : amount;
+  const units = absolute / 100n;
+  const signed = amount < 0n ? (units ? -units : -0) : units;
+  const cents = String(absolute % 100n).padStart(2, "0");
+  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    .formatToParts(signed).map(({ type, value }) => type === "fraction" ? cents : value).join("");
+}
+
+function renderAccounting(container) {
+  const { entries, balances, periods, month } = state.accounting;
+  const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
+  const header = element("div", undefined, "panel-head");
+  const title = element("h2", "Razão da filial");
+  title.id = "alternate-title";
+  title.tabIndex = -1;
+  const filter = element("form", undefined, "filter");
+  const input = field("month", "Período", { type: "month", value: month, min: "1000-01", max: "9999-12" });
+  const search = element("button", "Consultar", "secondary");
+  search.type = "submit";
+  filter.append(input, search);
+  filter.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const requestedMonth = new FormData(filter).get("month");
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(requestedMonth)) {
+      feedback("Informe o mês no formato AAAA-MM.", true);
+      return;
+    }
+    const version = ++state.selectionVersion;
+    search.disabled = true;
+    state.accountingPeriod = requestedMonth;
+    try {
+      await loadAccounting(version);
+      if (version !== state.selectionVersion) return;
+      renderAccounting(container);
+      select("alternate-title").focus();
+      feedback();
+    } catch (error) {
+      if (version === state.selectionVersion) feedback(error.message, true);
+    } finally {
+      search.disabled = false;
+    }
+  });
+  header.append(title, filter, element("span", closed ? "Período fechado" : "Período aberto", "status"));
+  if (state.actor.role === "accounting_manager") {
+    const action = closed ? "reopen" : "close";
+    header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
+  }
+  const balanceSection = element("div", undefined, "accounting-section");
+  balanceSection.append(element("h3", "Saldos por conta"), balances.length ? makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"],
+    balances.map((row) => [row.account, row.currency, accountingMoney(row.debitMinor, row.currency),
+      accountingMoney(row.creditMinor, row.currency), accountingMoney(row.netMinor, row.currency)])) : element("p", "Nenhum saldo neste período.", "empty"));
+  const entrySection = element("div", undefined, "accounting-section");
+  entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
+    entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
+      [entry.module === "purchase" ? "Compra" : "Venda", entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
+      purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
+      accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
+  container.replaceChildren(header, balanceSection, entrySection);
 }
 
 async function openSale(id) {
@@ -189,6 +279,14 @@ function renderSale(focus = false) {
         money(record.totalMinor ?? record.amountMinor) : "—", statusText(record.status),
     ])));
   }
+  if (order.releases?.length) {
+    records.append(element("h3", "Liberações de reserva"),
+      makeTable(["Registro", "Data", "Reserva", "SKU", "Posição", "Quantidade", "Justificativa"],
+        order.releases.flatMap((release) => release.items.map((item) => [
+          release.id, activityDate(release.occurredAt), item.allocationId, item.sku, item.positionId, item.quantity, release.reason,
+        ]))));
+  }
+  if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
   body.append(records, renderTimeline(order, salesLabels));
   const actions = element("div", undefined, "actions");
   actions.append(...saleActions(order).map((action) => button(salesLabels[action], () => openCommand(action, order, true))));
@@ -281,6 +379,9 @@ function renderTimeline(purchase, labels = actionLabels) {
 
 function makeTable(headers, values) {
   const frame = element("div", undefined, "table-frame");
+  frame.tabIndex = 0;
+  frame.setAttribute("role", "region");
+  frame.setAttribute("aria-label", `Tabela com rolagem horizontal. Colunas: ${headers.join(", ")}.`);
   const table = element("table");
   const head = table.createTHead();
   const header = head.insertRow();
@@ -323,6 +424,7 @@ function renderDetail(focus = false) {
     item.description ?? item.sku ?? item.id, item.quantity, item.receivedQuantity, money(item.unitPriceMinor),
   ])));
   appendOperationalRecords(records, purchase);
+  if (["accounts", "controller"].includes(state.actor?.role)) records.append(incomingNfeSection(purchase));
   body.append(records, renderTimeline(purchase));
 
   const actions = element("div", undefined, "actions");
@@ -331,6 +433,68 @@ function renderDetail(focus = false) {
   actions.hidden = !actions.children.length;
   detail.replaceChildren(heading, body, actions);
   if (focus) title.focus();
+}
+
+const nfeLabels = {
+  REVIEW_REQUIRED: "Divergências para revisão", PARTIAL_ORDER_QUANTITY: "Quantidade parcial",
+  MATCHES_ORDER_FIELDS: "Campos confrontados sem divergência", EXCEEDS_ORDER: "Acima do pedido",
+  BELOW_ORDER: "Abaixo do pedido", MATCHES_ORDER: "Igual ao pedido", NOT_DECLARED: "CNPJ esperado não informado",
+  MATCHES_PARTNER_MASTER: "Confere com o cadastro", MATCHES_OPERATOR_DECLARATION: "Confere com o CNPJ informado",
+  ZERO_QUANTITY: "Quantidade zerada", UNMAPPED_PRODUCT_CODE: "Código sem SKU correspondente",
+  CURRENCY_REVIEW_REQUIRED: "Moeda requer conferência", UNIT_PRICE_MISMATCH: "Preço unitário divergente",
+  PRODUCT_TOTAL_MISMATCH: "Total do produto divergente",
+};
+
+function incomingNfeSection(purchase) {
+  const section = element("details");
+  section.id = "incoming-nfe";
+  const documents = element("div");
+  documents.setAttribute("aria-live", "polite");
+  section.append(element("summary", "Pré-entrada de NF-e"),
+    element("p", "Vincule um XML de homologação para comparar os dados declarados com o pedido. O registro não valida a NF-e nem movimenta estoque ou financeiro."),
+    button("Vincular XML de NF-e", () => openNfeCommand(purchase)), documents);
+  section.addEventListener("toggle", () => {
+    if (section.open) void loadIncomingNfe(section, documents, purchase.id);
+  });
+  return section;
+}
+
+async function loadIncomingNfe(section, container, purchaseId) {
+  container.replaceChildren(element("p", "Carregando pré-entradas…"));
+  try {
+    const { documents } = await api(`/api/fiscal/nfe/incoming?purchaseId=${encodeURIComponent(purchaseId)}`);
+    if (!section.isConnected) return;
+    container.replaceChildren(...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhum XML vinculado.")]));
+  } catch (error) {
+    if (section.isConnected) container.replaceChildren(element("p", error.message, "feedback error"));
+  }
+}
+
+function renderIncomingNfe(document) {
+  const { preview, comparison, provenance } = document;
+  const result = element("details");
+  result.append(element("summary", `NF-e ${preview.number} · ${nfeLabels[comparison.status] ?? comparison.status}`));
+  const description = element("dl");
+  for (const [label, value] of [
+    ["Verificação", "Não verificada"], ["Chave de acesso", document.accessKey], ["Protocolo declarado", preview.protocol.number],
+    ["Emitente", `${preview.issuer.name} · ${preview.issuer.identifier.value} · ${nfeLabels[comparison.issuer.status]}`],
+    ["Destinatário", `${preview.recipient.name} · ${preview.recipient.identifier.value} · ${nfeLabels[comparison.recipient.status]}`],
+    ["Importada em", activityDate(provenance.importedAt)],
+    ["Valor declarado em produtos", accountingMoney(comparison.details.declaredProductTotalMinor, "BRL")],
+  ]) {
+    description.append(element("dt", label), element("dd", value));
+  }
+  result.append(description);
+  const quantities = (value) => {
+    const amount = BigInt(value);
+    return `${amount / 10000n},${String(amount % 10000n).padStart(4, "0")}`;
+  };
+  if (comparison.quantities.length) result.append(makeTable(["SKU", "Quantidade declarada", "Quantidade pedida", "Conferência"],
+    comparison.quantities.map((row) => [row.sku, quantities(row.declaredScaled4), quantities(row.orderedScaled4), nfeLabels[row.status]])));
+  const issues = comparison.lines.filter((line) => line.issues.length);
+  if (issues.length) result.append(makeTable(["Item da NF-e", "Código", "Divergências"],
+    issues.map((line) => [line.number, line.productCode, line.issues.map((issue) => nfeLabels[issue] ?? issue).join(" · ")])));
+  return result;
 }
 
 async function openPurchase(id) {
@@ -530,7 +694,8 @@ function commandFields(action, purchase) {
     case "receive":
       return [field("receiptId", "Identificador do recebimento", { maxLength: 120 }), lineEditor(action, purchase)];
     case "invoice":
-      return [field("invoiceId", "Identificador da nota", { maxLength: 120 }), lineEditor(action, purchase)];
+      return [field("invoiceId", "Identificador da nota", { maxLength: 120 }),
+        field("dueDate", "Vencimento", { type: "date", optional: true }), lineEditor(action, purchase)];
     case "resolve":
       return [recordField("invoiceId", "Nota com divergência", purchase.invoices.filter(({ status }) => status === "BLOCKED")), reason()];
     case "pay":
@@ -565,7 +730,7 @@ function asMinor(raw) {
 function commandPayload(action, form) {
   const values = new FormData(form);
   const payload = {};
-  for (const name of ["supplier", "receiptId", "invoiceId", "paymentId", "reason", "reference"]) {
+  for (const name of ["supplier", "receiptId", "invoiceId", "paymentId", "reason", "reference", "dueDate"]) {
     const value = values.get(name)?.trim();
     if (value) payload[name] = value;
   }
@@ -583,19 +748,23 @@ function commandPayload(action, form) {
 
 function saleLines(order, action) {
   const lines = [];
+  const released = (order.releases ?? []).flatMap((entry) => entry.items);
   if (action === "allocate") {
     for (const { sku, quantity } of order.items) {
-      const available = quantity - order.allocations.flatMap((entry) => entry.items).filter((item) => item.sku === sku)
+      const reserved = order.allocations.flatMap((entry) => entry.items).filter((item) => item.sku === sku)
         .reduce((sum, item) => sum + item.quantity, 0);
+      const releasedQuantity = released.filter((item) => item.sku === sku).reduce((sum, item) => sum + item.quantity, 0);
+      const available = quantity - reserved + releasedQuantity;
       lines.push({ label: sku, sku, positionId: "principal", available });
     }
-  } else if (action === "ship") {
+  } else if (action === "ship" || action === "release") {
+    const consumed = [...order.shipments.flatMap((entry) => entry.items), ...released];
     for (const allocation of order.allocations) {
       for (const { sku, positionId, quantity } of allocation.items) {
-        const available = quantity - order.shipments.flatMap((entry) => entry.items)
+        const available = quantity - consumed
           .filter((item) => item.sku === sku && item.allocationId === allocation.id && item.positionId === positionId)
           .reduce((sum, item) => sum + item.quantity, 0);
-        lines.push({ label: `${allocation.id} · ${sku}`, sku, positionId, allocationId: allocation.id, available });
+        lines.push({ label: `${allocation.id} · ${sku} · ${positionId}`, sku, positionId, allocationId: allocation.id, available });
       }
     }
   } else if (action === "invoice") {
@@ -631,9 +800,10 @@ function saleActions(order) {
   const { role, id } = state.actor;
   const actions = [];
   if (role === "sales_manager" && order.status === "DRAFT" && id !== order.creatorId) actions.push("confirm");
+  if (role === "sales_manager" && ["DRAFT", "CONFIRMED"].includes(order.status) && !order.shipments.length) actions.push("cancel");
   if (role === "warehouse" && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) {
     if (saleLines(order, "allocate").length) actions.push("allocate");
-    if (saleLines(order, "ship").length) actions.push("ship");
+    if (saleLines(order, "ship").length) actions.push("ship", "release");
   }
   if (role === "warehouse" && saleLines(order, "return").length) actions.push("return");
   if (role === "billing" && saleLines(order, "invoice").length) actions.push("invoice");
@@ -644,8 +814,10 @@ function saleActions(order) {
 
 function saleFields(action, order) {
   const reference = (name, label) => field(name, label, { maxLength: 120 });
+  const reason = () => field("reason", "Justificativa", { maxLength: 400 });
   if (action === "create") return [reference("customer", "Cliente"), lineEditor(action, null)];
   if (action === "confirm") return [element("p", `Confirme o pedido ${purchaseNumber(order)}.`)];
+  if (action === "cancel") return [element("p", "O cancelamento libera as reservas restantes."), reason()];
   if (action === "collect") {
     return [recordField("invoiceId", "Fatura", order.invoices.filter((item) => item.outstandingMinor > 0),
       (item) => `${item.id} · saldo de ${money(item.outstandingMinor)}`),
@@ -657,19 +829,26 @@ function saleFields(action, order) {
   }
   const references = {
     allocate: ["allocationId", "Identificador da reserva"], ship: ["shipmentId", "Identificador da expedição"],
+    release: ["releaseId", "Identificador da liberação"],
     invoice: ["invoiceId", "Identificador da fatura comercial"], return: ["returnId", "Identificador da devolução"],
   };
-  const choices = saleLines(order, action).map(({ label, available, ...value }) => [JSON.stringify(value), `${label} · saldo ${available}`]);
-  const result = [reference(...references[action]), field("saleLine", "Item", { choices }),
-    field("lineQuantity", "Quantidade", { type: "number", min: 1 })];
-  if (action === "return") result.push(field("reason", "Justificativa", { maxLength: 400 }));
+  const lines = saleLines(order, action);
+  const choices = lines.map(({ label, available, ...value }) => [JSON.stringify(value), `${label} · saldo ${available}`]);
+  const itemField = field("saleLine", "Item", { choices });
+  const quantityField = field("lineQuantity", "Quantidade", { type: "number", min: 1, max: lines[0].available });
+  const item = itemField.querySelector("select");
+  const quantity = quantityField.querySelector("input");
+  item.addEventListener("change", () => { quantity.max = lines[item.selectedIndex].available; });
+  const result = [reference(...references[action]), itemField, quantityField];
+  if (action === "invoice") result.push(field("dueDate", "Vencimento", { type: "date", optional: true }));
+  if (action === "return" || action === "release") result.push(reason());
   return result;
 }
 
 function salePayload(action, form) {
   const values = new FormData(form);
   const payload = commandPayload(action, form);
-  for (const name of ["customer", "allocationId", "shipmentId", "returnId", "refundId"]) {
+  for (const name of ["customer", "allocationId", "shipmentId", "returnId", "refundId", "releaseId"]) {
     const value = values.get(name)?.trim();
     if (value) payload[name] = value;
   }
@@ -692,6 +871,54 @@ function openCommand(action, purchase = null, sales = false) {
   select("command-dialog").showModal();
 }
 
+function openAccountingCommand(action, period) {
+  state.command = { action, period };
+  select("command-title").textContent = accountingLabels[action];
+  select("command-error").textContent = "";
+  select("command-fields").replaceChildren(element("p", `A alteração do período ${period} vale para todas as filiais da empresa.`),
+    field("reason", "Justificativa", { maxLength: 400 }));
+  select("command-dialog").showModal();
+}
+
+function openNfeCommand(purchase) {
+  const command = { action: "register-incoming-nfe", purchase };
+  state.command = command;
+  const xml = field("xml", "Arquivo XML de homologação", { type: "file" });
+  const input = xml.querySelector("input");
+  input.accept = ".xml,text/xml,application/xml";
+  input.addEventListener("change", () => { command.serialized = undefined; });
+  select("command-title").textContent = "Vincular XML de NF-e";
+  select("command-error").textContent = "";
+  select("command-fields").replaceChildren(xml,
+    field("issuerCnpj", "CNPJ esperado do emitente", { maxLength: 18, optional: true }),
+    field("recipientCnpj", "CNPJ esperado do destinatário", { maxLength: 18, optional: true }));
+  select("command-dialog").showModal();
+}
+
+async function submitIncomingNfe(command) {
+  const fields = new FormData(select("command-form"));
+  const file = fields.get("xml");
+  if (!file?.size || file.size > 512 * 1024) throw new Error("Escolha um arquivo XML de até 512 KiB.");
+  let xml;
+  try {
+    xml = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    throw new Error("O arquivo precisa ser um XML em UTF-8 válido.");
+  }
+  const intent = { purchaseId: command.purchase.id,
+    issuerCnpj: fields.get("issuerCnpj").trim() || undefined,
+    recipientCnpj: fields.get("recipientCnpj").trim() || undefined };
+  const { document } = await api("/api/fiscal/nfe/incoming", { ...intent, xml }, stableKey(command, intent));
+  select("command-dialog").close();
+  feedback(`Pré-entrada da NF-e ${document.preview.number} vinculada. Documento não verificado.`);
+  if (state.view === "compras" && state.selected?.id === intent.purchaseId) {
+    const section = select("incoming-nfe");
+    if (section.open) await loadIncomingNfe(section, section.lastElementChild, intent.purchaseId);
+    else section.open = true;
+    section.querySelector("summary").focus();
+  }
+}
+
 async function submitCommand(event) {
   event.preventDefault();
   const command = state.command;
@@ -700,6 +927,22 @@ async function submitCommand(event) {
   controls.forEach((control) => { control.disabled = true; });
   try {
     errorNode.textContent = "";
+    if (command.action === "register-incoming-nfe") {
+      await submitIncomingNfe(command);
+      return;
+    }
+    if (command.period) {
+      const payload = commandPayload(command.action, select("command-form"));
+      const path = `/api/accounting/periods/${encodeURIComponent(command.period)}/actions/${command.action}`;
+      const result = await api(path, payload, stableKey(command, { ...payload, period: command.period }));
+      const accounting = state.accounting;
+      accounting.periods = [...accounting.periods.filter((period) => period.period !== result.period.period), result.period];
+      select("command-dialog").close();
+      renderAccounting(select("alternate-view"));
+      select("alternate-title").focus();
+      feedback("Período atualizado.");
+      return;
+    }
     const payload = (command.sales ? salePayload : commandPayload)(command.action, select("command-form"));
     const endpoint = command.sales ? "/api/sales" : "/api/purchases";
     const path = command.purchase ?
@@ -730,6 +973,10 @@ async function submitCommand(event) {
 }
 
 select("search").addEventListener("input", renderList);
+document.querySelector(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  select("main").focus();
+});
 select("create").addEventListener("click", () => openCommand("create", null, state.view === "vendas"));
 select("close-dialog").addEventListener("click", () => select("command-dialog").close());
 select("cancel-dialog").addEventListener("click", () => select("command-dialog").close());
@@ -751,6 +998,8 @@ select("persona").addEventListener("change", async (event) => {
     state.purchases = [];
     state.sales = [];
     state.stock = [];
+    state.accounting = null;
+    state.accountingPeriod = null;
     renderDetail();
     renderList();
     const session = switched.actor && switched.personas ? switched : await api("/api/session");

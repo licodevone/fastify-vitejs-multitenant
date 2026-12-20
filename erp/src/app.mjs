@@ -1,11 +1,14 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
+import { changePeriod, listLedger, listPeriods } from './accounting/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
+import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
+import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { personas } from './platform/organization.mjs';
-import { createPurchaseStore } from './platform/store.mjs';
+import { createPurchaseStore, idempotentMutation } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
 import { createSalesStore } from './platform/sales-store.mjs';
 
@@ -112,6 +115,29 @@ export function buildApp({ pool, logger = false }) {
 
   app.get('/api/purchases', async request => ({ purchases: await purchases.list(requireActor(request)) }));
 
+  for (const [collection, resource, list, create, revise] of [
+    ['partners', 'partner', listPartners, createPartner, revisePartner],
+    ['products', 'product', listProducts, createProduct, reviseProduct],
+  ]) {
+    const base = `/api/catalog/${collection}`;
+    app.get(base, async request => list(pool, requireActor(request), request.query.cursor ?? null));
+    app.post(base, async (request, reply) => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const result = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master', resource, payload },
+        client => create(client, actor, payload));
+      return reply.code(201).send({ [resource]: result });
+    });
+    app.post(`${base}/:id/revisions`, async request => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const { id } = request.params;
+      const result = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master', resource, id, payload },
+        client => revise(client, actor, id, payload));
+      return { [resource]: result };
+    });
+  }
+
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request)) }));
 
   app.get('/api/sales', async request => ({ orders: await sales.list(requireActor(request)) }));
@@ -131,6 +157,35 @@ export function buildApp({ pool, logger = false }) {
     const actor = requireActor(request);
     if (!['accounts', 'controller'].includes(actor.role)) fail(403, 'Perfil sem acesso à prévia fiscal.', 'FISCAL_ACCESS_DENIED');
     return { preview: parseNfePreview(bodyObject(request).xml) };
+  });
+
+  app.get('/api/fiscal/nfe/incoming', async request => ({
+    documents: await listIncomingNfe(pool, requireActor(request), { purchaseId: request.query.purchaseId }),
+  }));
+  app.get('/api/fiscal/nfe/incoming/:id', async request => ({
+    document: await getIncomingNfe(pool, requireActor(request), request.params.id),
+  }));
+  app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
+    const actor = requireActor(request);
+    const { purchaseId, issuerCnpj, recipientCnpj, xml } = bodyObject(request);
+    if (typeof xml !== 'string') fail(400, 'Envie o XML como texto.', 'INVALID_NFE_XML');
+    // Compare upload retries without retaining the raw fiscal document in the request ledger.
+    const xmlHash = createHash('sha256').update(xml, 'utf8').digest('hex');
+    const document = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'fiscal.incoming', purchaseId, issuerCnpj, recipientCnpj, xmlHash },
+      client => registerIncomingNfe(client, actor, { purchaseId, issuerCnpj, recipientCnpj, xml }));
+    return reply.code(201).send({ document });
+  });
+
+  app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
+  app.post('/api/accounting/periods/:period/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { period, action } = request.params;
+    const { reason } = bodyObject(request);
+    const updated = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'accounting', period, action, reason },
+      client => changePeriod(client, actor, { period, action, reason }));
+    return { period: updated };
   });
 
   app.get('/api/purchases/:id', async request => ({ purchase: await purchases.get(requireActor(request), purchaseId(request)) }));

@@ -156,4 +156,77 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(simulation.json().output.taxMinor, 38);
   const unsupported = await post(accounts, '/api/localization/simulations', { country: 'BR', baseMinor: 1000 });
   assert.equal(unsupported.statusCode, 422, unsupported.payload);
+
+  const [masterData, accountingManager, remoteController, externalController] = await Promise.all(
+    ['horizonte-sp-master_data', 'horizonte-mg-accounting_manager', 'horizonte-mg-controller', 'vertice-pr-controller'].map(login),
+  );
+  const catalog = { name: 'Fornecedor cadastrado de teste', taxId: '04.252.011/0001-10', kind: 'supplier' };
+  assert.equal((await post(requester, '/api/catalog/partners', catalog)).statusCode, 403);
+  const partnerResponse = await post(masterData, '/api/catalog/partners', catalog);
+  assert.equal(partnerResponse.statusCode, 201, partnerResponse.payload);
+  const { partner } = partnerResponse.json();
+  assert.equal(partner.taxId, '04252011000110');
+  assert.equal((await post(masterData, '/api/catalog/partners', { ...catalog, taxId: partner.taxId })).statusCode, 409);
+  const partnerRevisions = `/api/catalog/partners/${partner.id}/revisions`;
+  assert.equal((await post(masterData, partnerRevisions, { name: 'Fornecedor alterado', version: 0 })).statusCode, 409);
+  const revised = await post(masterData, partnerRevisions, { name: 'Fornecedor alterado', version: 1 });
+  assert.equal(revised.statusCode, 200, revised.payload);
+  assert.equal(revised.json().partner.version, 2);
+  const productResponse = await post(masterData, '/api/catalog/products', { sku: 'CX-01', name: 'Caixa', unit: 'UN' });
+  assert.equal(productResponse.statusCode, 201, productResponse.payload);
+  const products = await app.inject({ url: '/api/catalog/products', headers: { cookie: otherBranch } });
+  assert.equal(products.json().products[0].sku, 'CX-01');
+  assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
+  const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
+  assert.equal(linkedPurchase.supplier, 'Fornecedor alterado');
+  assert.equal(linkedPurchase.supplierPartner.version, 2);
+  const linkedCommand = (cookie, action, payload) => post(cookie, `/api/purchases/${linkedPurchase.id}/actions/${action}`, payload);
+  assert.equal((await linkedCommand(requester, 'amend', { ...input, reason: 'Remoção indevida do vínculo' })).statusCode, 400);
+  await expectPurchase(linkedCommand(requester, 'submit'));
+  await expectPurchase(linkedCommand(approver, 'approve'));
+
+  const issuer = partner.taxId;
+  const recipient = '00000000000000';
+  const accessKey = `352612${issuer}55${'0'.repeat(22)}`;
+  const xml = `<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+    <NFe><infNFe Id="NFe${accessKey}" versao="4.00"><ide><mod>55</mod><nNF>123</nNF><serie>1</serie>
+    <dhEmi>2026-12-20T10:00:00-03:00</dhEmi><tpAmb>2</tpAmb></ide>
+    <emit><CNPJ>${issuer}</CNPJ><xNome>Fornecedor alterado</xNome></emit><dest><CNPJ>${recipient}</CNPJ><xNome>Destinatário de teste</xNome></dest>
+    <det nItem="1"><prod><cProd>CAIXA</cProd><xProd>Caixa de teste</xProd><NCM>00000000</NCM><CFOP>0000</CFOP>
+    <uCom>UN</uCom><qCom>100.0000</qCom><vUnCom>12.0000000000</vUnCom><vProd>1200.00</vProd></prod></det></infNFe></NFe>
+    <protNFe versao="4.00"><infProt><tpAmb>2</tpAmb><chNFe>${accessKey}</chNFe>
+    <nProt>000000000000000</nProt><cStat>100</cStat></infProt></protNFe></nfeProc>`;
+  const fiscalUrl = '/api/fiscal/nfe/incoming';
+  const fiscalKey = randomUUID();
+  const uploaded = await post(accounts, fiscalUrl, { purchaseId: linkedPurchase.id, xml }, fiscalKey);
+  assert.equal(uploaded.statusCode, 201, uploaded.payload);
+  const incoming = uploaded.json().document;
+  assert.equal(incoming.comparison.verification, 'unverified');
+  assert.equal(incoming.comparison.issuer.status, 'MATCHES_PARTNER_MASTER');
+  assert.equal((await post(accounts, fiscalUrl, { purchaseId: linkedPurchase.id, xml }, fiscalKey)).json().document.id, incoming.id);
+  assert.equal((await post(accounts, fiscalUrl, { purchaseId: linkedPurchase.id, xml })).statusCode, 409);
+  assert.equal((await app.inject({ url: `${fiscalUrl}/${incoming.id}`, headers: { cookie: remoteController } })).statusCode, 404);
+  const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
+  assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
+  assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
+
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit' }).format(new Date());
+  const periodUrl = `/api/accounting/periods/${date}/actions`;
+  const ledgerUrl = `/api/accounting/ledger?period=${date}`;
+  const ledger = await app.inject({ url: ledgerUrl, headers: { cookie: controller } });
+  assert.equal(ledger.statusCode, 200, ledger.payload);
+  assert.ok(ledger.json().entries.some(row => row.module === 'purchase'));
+  assert.ok(ledger.json().entries.some(row => row.module === 'sales'));
+  assert.deepEqual((await app.inject({ url: ledgerUrl, headers: { cookie: externalController } })).json().balances, []);
+  assert.equal((await post(controller, `${periodUrl}/close`, { reason: 'Tentativa sem alçada' })).statusCode, 403);
+  const closed = await post(accountingManager, `${periodUrl}/close`, { reason: 'Fechamento mensal' });
+  assert.equal(closed.statusCode, 200, closed.payload);
+  const receivePayload = { receiptId: 'EM-PERIODO-FECHADO', items: [{ sku: 'CAIXA', quantity: 5 }] };
+  const failedReceipt = await linkedCommand(warehouse, 'receive', receivePayload);
+  assert.equal(failedReceipt.statusCode, 409, failedReceipt.payload);
+  assert.equal(failedReceipt.json().code, 'ACCOUNTING_PERIOD_CLOSED');
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 100, reserved: 0 });
+  assert.equal((await post(accountingManager, `${periodUrl}/reopen`, { reason: 'Revisão contábil autorizada' })).statusCode, 200);
+  await expectPurchase(linkedCommand(warehouse, 'receive', receivePayload));
+  assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 105, reserved: 0 });
 });

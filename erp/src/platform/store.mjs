@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { applyPurchaseAction } from '../procurement/index.mjs';
+import { postJournalDelta } from '../accounting/index.mjs';
+import { findActiveSupplier } from '../master-data/index.mjs';
 import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
 import { moveStock, purchaseStockChanges } from './stock.mjs';
@@ -22,7 +24,10 @@ export async function transaction(pool, execute) {
 }
 
 export async function migrate(pool) {
-  const migrationFiles = ['001-initial.sql', '002-stock-and-sales.sql', '003-sales-references.sql'];
+  const migrationFiles = [
+    '001-initial.sql', '002-stock-and-sales.sql', '003-sales-references.sql',
+    '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../fiscal/006-incoming-nfe.sql',
+  ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
     await client.query('CREATE TABLE IF NOT EXISTS erp_migration (version integer PRIMARY KEY)');
@@ -130,7 +135,19 @@ export function createPurchaseStore(pool) {
           previous = current.rows[0].snapshot;
         }
 
-        const purchase = await applyPurchaseAction(previous, action, { ...payload, ...(id ? {} : { id: randomUUID() }) }, actor);
+        const input = { ...payload, ...(id ? {} : { id: randomUUID() }) };
+        delete input.supplierPartner;
+        if (['create', 'amend'].includes(action) && actor.role === 'requester') {
+          if (payload.supplierId !== undefined) {
+            input.supplierPartner = await findActiveSupplier(client, actor, payload.supplierId);
+            input.supplier = input.supplierPartner.name;
+          } else if (previous?.supplierPartner && typeof input.supplier === 'string' && input.supplier.trim() !== previous.supplier) {
+            fail(400, 'Selecione o cadastro do novo fornecedor para alterar uma compra vinculada.', 'SUPPLIER_LINK_REQUIRED');
+          }
+        }
+        const purchase = await applyPurchaseAction(previous, action, input, actor);
+        await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,
+          previousEntries: previous?.journal, entries: purchase.journal });
         if (action === 'receive' || action === 'reverse') {
           await moveStock(client, actor, 'purchase', purchase.id, purchaseStockChanges(previous, purchase));
         }

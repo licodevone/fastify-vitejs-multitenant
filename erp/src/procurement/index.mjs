@@ -1,3 +1,5 @@
+import { readDueDate } from '../platform/business-date.mjs';
+
 const actionRoles = new Map([
   ['create', 'requester'], ['amend', 'requester'], ['submit', 'requester'],
   ['approve', 'approver'], ['reject', 'approver'],
@@ -130,7 +132,8 @@ function createPurchase(payload, actor) {
     id: label(payload.id, 'Identificador do pedido'),
     companyId: label(actor.companyId, 'Empresa'),
     branchId: label(actor.branchId, 'Filial'),
-    supplier: label(payload.supplier, 'Fornecedor'),
+    supplier: label(payload.supplier, 'Fornecedor', 160),
+    ...(payload.supplierPartner ? { supplierPartner: payload.supplierPartner } : {}),
     requesterId: actor.id,
     currency, items,
     status: 'DRAFT', revision: 1,
@@ -196,7 +199,9 @@ function invoicePurchase(purchase, payload, occurredAt) {
   requireApproved(purchase);
   const id = unusedId(purchase.invoices, payload.invoiceId, 'Identificador da nota');
   const items = lines(payload.items, true);
-  const invoice = { id, items, totalMinor: sum(items.map((item) => item.totalMinor)), paidMinor: 0, occurredAt, status: 'BLOCKED' };
+  const dueDate = readDueDate(payload.dueDate);
+  const invoice = { id, items, totalMinor: sum(items.map((item) => item.totalMinor)), paidMinor: 0, occurredAt,
+    status: 'BLOCKED', ...(dueDate ? { dueDate } : {}) };
   invoice.issues = matchInvoice(purchase, invoice);
   if (invoice.issues.length === 0) {
     postInvoice(purchase, invoice, occurredAt);
@@ -302,12 +307,14 @@ function transition(purchase, action, payload, actor, occurredAt) {
       const previous = {
         revision: purchase.revision ?? 1,
         supplier: purchase.supplier,
+        ...(purchase.supplierPartner ? { supplierPartner: purchase.supplierPartner } : {}),
         items: purchase.items,
         totalMinor: purchase.totalMinor,
         status: purchase.status,
         approverId: purchase.approverId,
       };
-      purchase.supplier = payload.supplier === undefined ? purchase.supplier : label(payload.supplier, 'Fornecedor');
+      purchase.supplier = payload.supplier === undefined ? purchase.supplier : label(payload.supplier, 'Fornecedor', 160);
+      if (payload.supplierPartner) purchase.supplierPartner = payload.supplierPartner;
       purchase.items = lines(payload.items, true).map((item) => ({ ...item, receivedQuantity: 0 }));
       purchase.totalMinor = sum(purchase.items.map((item) => item.totalMinor));
       purchase.revision = previous.revision + 1;

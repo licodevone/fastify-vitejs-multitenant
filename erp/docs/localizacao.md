@@ -45,6 +45,14 @@ As localizações fictícias `XZ` e `XY` usam valores de teste. O registro recus
 
 `isValidBrazilianCnpj` verifica formato e dígitos locais sem consultar a situação cadastral. `normalizeBrazilianCnpj` preserva zeros à esquerda e retorna o identificador textual compacto. O manual oficial cobre os pesos e a conversão ASCII usados no cálculo. [Receita Federal — cálculo do DV do CNPJ alfanumérico](https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/documentos-tecnicos/cnpj/)
 
+## Pré-entrada de NF-e em homologação
+
+Contas a pagar e Controladoria podem vincular uma prévia de NF-e com `tpAmb=2` declarado a uma compra da própria filial. A mesma chave é aceita uma vez por empresa. O registro conserva a prévia estruturada, participantes e protocolo declarados, autor e data do envio, quantidade de bytes e revisão da compra usada na conferência. O XML original fica fora do armazenamento de pré-entrada. Quando a compra contém um CNPJ mestre do fornecedor, ele é a referência para conferir o emitente. Nos demais casos o operador pode informar o CNPJ esperado. O destinatário pode ser comparado com o valor esperado informado pelo operador. A evidência registra a origem de cada comparação.
+
+A conferência preliminar usa igualdade exata entre `cProd` e SKU, acumula as quantidades por produto e verifica preços em BRL e totais por linha com arredondamento de meio centavo para cima. O total exibido é a soma dos valores declarados de produtos, com frete, desconto e outros componentes fora do cálculo. Resultado parcial indica quantidade inferior à comprada. Divergências nas quantidades, produtos e valores ficam disponíveis para revisão. A conferência usa a revisão registrada do pedido e deve ser refeita quando a decisão depender de recebimentos, notas anteriores ou alterações posteriores no pedido.
+
+A pré-entrada preserva `verification: unverified`. Para homologar entrada fiscal real, associe identificadores aos cadastros da filial e do fornecedor, valide leiaute e situação com o ambiente oficial, trate distribuição e eventos e estabeleça guarda do original conforme o caso aprovado. Os efeitos de estoque, valor a pagar e escrituração continuam nos respectivos fluxos de negócio. [Manual de Orientação ao Contribuinte da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D)
+
 ## O que exige homologação por operação
 
 | Prompt | Dependência para produção | Evidência esperada |

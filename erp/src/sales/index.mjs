@@ -1,3 +1,5 @@
+import { readDueDate } from '../platform/business-date.mjs';
+
 const roles = new Map([
   ['create', 'sales'], ['confirm', 'sales_manager'],
   ['cancel', 'sales_manager'], ['allocate', 'warehouse'], ['release', 'warehouse'],
@@ -180,8 +182,10 @@ function invoice(order, payload, occurredAt) {
     return { unitPriceMinor, totalMinor: integer(unitPriceMinor * item.quantity, 'Total do item') };
   });
   const totalMinor = sum(items.map((item) => item.totalMinor));
+  const dueDate = readDueDate(payload.dueDate);
   order.invoices.push({
     id, items, totalMinor, occurredAt, status: 'OPEN', outstandingMinor: totalMinor, refundableMinor: 0,
+    ...(dueDate ? { dueDate } : {}),
   });
   entry(order, 'INVOICE', id, 'ACCOUNTS_RECEIVABLE', 'SALES', totalMinor, occurredAt);
   return id;

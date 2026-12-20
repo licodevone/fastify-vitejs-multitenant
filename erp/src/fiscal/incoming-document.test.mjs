@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { compareIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
+import { parseNfePreview } from './nfe.mjs';
+
+const issuer = 'ZZZZZZZZZZZZ00';
+const recipient = 'AAAAAAAAAAAA00';
+const accessKey = `352612${issuer}55${'0'.repeat(22)}`;
+const xmlLine = (number, code = 'VALVE', quantity = '1.5000', total = '1.85') =>
+  `<det nItem="${number}"><prod><cProd>${code}</cProd><xProd>Válvula</xProd><NCM>00000000</NCM><CFOP>0000</CFOP>
+    <uCom>UN</uCom><qCom>${quantity}</qCom><vUnCom>1.2300000000</vUnCom><vProd>${total}</vProd></prod></det>`;
+const xmlDocument = (details, environment = '2') =>
+  `<nfeProc xmlns="http://www.portalfiscal.inf.br/nfe" versao="4.00">
+    <NFe><infNFe Id="NFe${accessKey}" versao="4.00"><ide><mod>55</mod><nNF>123</nNF><serie>1</serie>
+    <dhEmi>2026-12-20T10:00:00-03:00</dhEmi><tpAmb>${environment}</tpAmb></ide>
+    <emit><CNPJ>${issuer}</CNPJ><xNome>Emitente sintético</xNome></emit>
+    <dest><CNPJ>${recipient}</CNPJ><xNome>Destinatário sintético</xNome></dest>${details}</infNFe></NFe>
+    <protNFe versao="4.00"><infProt><tpAmb>${environment}</tpAmb><chNFe>${accessKey}</chNFe>
+    <nProt>000000000000000</nProt><cStat>100</cStat></infProt></protNFe></nfeProc>`;
+const purchase = { revision: 2, currency: 'BRL', items: [{ sku: 'VALVE', quantity: 3, unitPriceMinor: 123 }] };
+
+test('confere quantidade por SKU e arredondamento por linha sem afirmar validade fiscal', () => {
+  const comparison = compareIncomingNfe(parseNfePreview(xmlDocument(xmlLine(1) + xmlLine(2))), purchase,
+    { issuerCnpj: 'ZZ.ZZZ.ZZZ/ZZZZ-00', recipientCnpj: recipient });
+  assert.equal(comparison.status, 'MATCHES_ORDER_FIELDS');
+  assert.equal(comparison.verification, 'unverified');
+  assert.equal(comparison.purchaseRevision, 2);
+  assert.equal(comparison.details.declaredProductTotalMinor, '370');
+  assert.equal(comparison.quantities[0].declaredScaled4, '30000');
+  assert.equal(comparison.recipient.status, 'MATCHES_OPERATOR_DECLARATION');
+});
+
+test('relata parcial, quantidades agregadas acima do pedido, divergência decimal e SKU desconhecido', () => {
+  const partial = compareIncomingNfe(parseNfePreview(xmlDocument(xmlLine(1))), purchase);
+  assert.equal(partial.status, 'PARTIAL_ORDER_QUANTITY');
+  const mixed = compareIncomingNfe(parseNfePreview(xmlDocument(xmlLine(1, 'VALVE', '2', '2.46') +
+    xmlLine(2, 'VALVE', '2', '2.50') + xmlLine(3, 'valve'))), purchase);
+  assert.equal(mixed.quantities[0].status, 'EXCEEDS_ORDER');
+  assert.equal(mixed.status, 'REVIEW_REQUIRED');
+  assert.deepEqual(mixed.lines[1].issues, ['PRODUCT_TOTAL_MISMATCH']);
+  assert.deepEqual(mixed.lines[2].issues, ['UNMAPPED_PRODUCT_CODE']);
+});
+
+test('rejeita vínculo com CNPJ esperado divergente e não compara preço em moeda estrangeira', () => {
+  const preview = parseNfePreview(xmlDocument(xmlLine(1)));
+  assert.throws(() => compareIncomingNfe(preview, purchase, { recipientCnpj: issuer }), { code: 'NFE_PARTY_MISMATCH' });
+  assert.equal(compareIncomingNfe(preview, { ...purchase, currency: 'USD' }).lines[0].issues[0], 'CURRENCY_REVIEW_REQUIRED');
+});
+
+test('cadastro mestre no pedido prevalece sobre declaração do operador', () => {
+  const preview = parseNfePreview(xmlDocument(xmlLine(1)));
+  const linked = { ...purchase, supplierPartner: { taxId: issuer } };
+  assert.deepEqual(compareIncomingNfe(preview, linked).issuer, { status: 'MATCHES_PARTNER_MASTER', expected: issuer });
+  assert.throws(() => compareIncomingNfe(preview, linked, { issuerCnpj: recipient }), { code: 'NFE_PARTNER_DECLARATION_CONFLICT' });
+  assert.throws(() => compareIncomingNfe(preview, { ...purchase, supplierPartner: { taxId: recipient } }), { code: 'NFE_PARTY_MISMATCH' });
+});
+
+const databaseUrl = process.env.ERP_TEST_DATABASE_URL;
+test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem efeitos na compra', { skip: !databaseUrl }, async () => {
+  const schema = `erp_nfe_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: databaseUrl });
+  const db = new pg.Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
+  const actor = { id: 'fiscal-1', role: 'accounts', companyId: 'a', branchId: 'sp' };
+  const other = { ...actor, branchId: 'mg' };
+  const purchaseId = randomUUID();
+  const otherId = randomUUID();
+  const xml = xmlDocument(xmlLine(1) + xmlLine(2));
+  try {
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await db.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('./006-incoming-nfe.sql', import.meta.url), 'utf8'));
+    await db.query("INSERT INTO erp_company VALUES ('a', 'Companhia A'); INSERT INTO erp_branch VALUES ('a', 'sp', 'Filial SP', 'BR-SP'), ('a', 'mg', 'Filial MG', 'BR-MG')");
+    await db.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, 'a', 'sp', $3), ($2, 'a', 'mg', $3)", [purchaseId, otherId, purchase]);
+    await assert.rejects(registerIncomingNfe(db, other, { purchaseId, xml }), { code: 'PURCHASE_NOT_FOUND' });
+    await assert.rejects(registerIncomingNfe(db, actor, { purchaseId, xml: xmlDocument(xmlLine(1), '1') }), { code: 'NFE_DEMO_ENVIRONMENT_REQUIRED' });
+    const results = await Promise.allSettled([registerIncomingNfe(db, actor, { purchaseId, xml }), registerIncomingNfe(db, actor, { purchaseId, xml })]);
+    const [stored] = results.filter(result => result.status === 'fulfilled').map(result => result.value);
+    assert.ok(stored);
+    assert.equal(results.filter(result => result.status === 'rejected' && result.reason.code === 'NFE_DUPLICATE_ACCESS_KEY').length, 1);
+    assert.equal(stored.provenance.xmlBytes, Buffer.byteLength(xml));
+    assert.equal(stored.preview.verification, 'unverified');
+    assert.deepEqual(await listIncomingNfe(db, actor, { purchaseId }), [stored]);
+    assert.deepEqual(await listIncomingNfe(db, other), []);
+    await assert.rejects(getIncomingNfe(db, other, stored.id), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(registerIncomingNfe(db, other, { purchaseId: otherId, xml }), { code: 'NFE_DUPLICATE_ACCESS_KEY' });
+    await assert.rejects(listIncomingNfe(db, { ...actor, role: 'warehouse' }), { code: 'FISCAL_ACCESS_DENIED' });
+    assert.deepEqual((await db.query('SELECT snapshot FROM erp_purchase WHERE id = $1', [purchaseId])).rows[0].snapshot, purchase);
+  } finally {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  }
+});

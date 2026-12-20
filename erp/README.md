@@ -30,6 +30,9 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
+- `/api/fiscal/nfe/incoming` para guardar somente os dados estruturados da pré-entrada de homologação e compará-los ao pedido. A conferência não altera o pedido nem suas posições de estoque ou financeiro.
+- `/api/accounting/ledger?period=AAAA-MM` e `/api/accounting/periods` para razão e balancete por filial e períodos por empresa. O perfil de gerência contábil pode fechar e reabrir períodos; operações com lançamento no período fechado são recusadas na transação original.
+- `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 
 As mutações de compras e vendas exigem `Idempotency-Key`. Repetir a operação com a mesma chave, escopo e conteúdo devolve o primeiro resultado. O mesmo identificador com conteúdo diferente gera conflito. As mudanças de estoque e de documentos são transacionais.
 
