@@ -30,6 +30,14 @@ function kind(value) {
   return value;
 }
 
+export function normalizePartnerDraft(payload) {
+  return { name: text(payload.name, 'a razão social', 160), taxId: validateTaxId(payload.taxId), kind: kind(payload.kind) };
+}
+
+export function normalizeProductDraft(payload) {
+  return { sku: validateSku(payload.sku), name: text(payload.name, 'o nome', 160), unit: text(payload.unit, 'a unidade', 12) };
+}
+
 function allowWrite(actor) {
   if (actor.role !== 'master_data') fail(403, 'Perfil sem permissão para alterar os cadastros.', 'MASTER_DATA_ACCESS_DENIED');
 }
@@ -70,10 +78,11 @@ export async function listProducts(pool, actor, cursor = null) {
 
 export async function createPartner(client, actor, payload) {
   allowWrite(actor);
+  const { name, taxId, kind: partnerKind } = normalizePartnerDraft(payload);
   const { rows: [partner] } = await client.query(
     `INSERT INTO erp_partner (id, company_id, name, tax_id, kind) VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING
      RETURNING ${partnerFields}`,
-    [randomUUID(), actor.companyId, text(payload.name, 'a razão social', 160), validateTaxId(payload.taxId), kind(payload.kind)],
+    [randomUUID(), actor.companyId, name, taxId, partnerKind],
   );
   if (!partner) fail(409, 'Já existe um parceiro com este CNPJ na empresa.', 'DUPLICATE_PARTNER');
   return audit(client, actor, 'partner', partner.id, null, partner);
@@ -97,10 +106,11 @@ export async function revisePartner(client, actor, id, payload) {
 
 export async function createProduct(client, actor, payload) {
   allowWrite(actor);
+  const { sku, name, unit } = normalizeProductDraft(payload);
   const { rows: [product] } = await client.query(
     `INSERT INTO erp_product (company_id, sku, name, unit) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING
      RETURNING ${productFields}`,
-    [actor.companyId, validateSku(payload.sku), text(payload.name, 'o nome', 160), text(payload.unit, 'a unidade', 12)],
+    [actor.companyId, sku, name, unit],
   );
   if (!product) fail(409, 'Já existe um produto com este SKU na empresa.', 'DUPLICATE_PRODUCT');
   return audit(client, actor, 'product', product.sku, null, product);

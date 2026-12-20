@@ -1,6 +1,6 @@
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
-  view: "compras", sales: [], selectedSale: null, stock: [], accounting: null, accountingPeriod: null };
+  view: "compras", sales: [], selectedSale: null, stock: [], accounting: null, accountingPeriod: null, treasury: null, catalog: null };
 const currency = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const dateTime = new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" });
 const money = (minor = 0) => currency.format(minor / 100);
@@ -33,6 +33,8 @@ const views = {
   estoque: ["Estoque", "Consulte os saldos físicos e as reservas da filial."],
   vendas: ["Vendas", "Acompanhe pedidos, expedição e recebimentos comerciais."],
   contabilidade: ["Contabilidade", "Consulte lançamentos e acompanhe o fechamento mensal."],
+  tesouraria: ["Tesouraria", "Consulte contas a pagar e a receber por vencimento."],
+  cadastros: ["Cadastros", "Gerencie os parceiros e produtos da empresa."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -89,6 +91,8 @@ function applySession(session) {
   select("persona").value = state.actor.id;
   select("scope").textContent = [state.actor.companyName ?? state.actor.companyId, state.actor.branchName ?? state.actor.branchId].filter(Boolean).join(" / ");
   select("nav-contabilidade").hidden = !canReadAccounting();
+  select("nav-tesouraria").hidden = !canReadTreasury();
+  select("nav-cadastros").hidden = !canManageCatalog();
   updateCreate();
 }
 
@@ -101,7 +105,9 @@ function updateCreate() {
 
 async function loadView() {
   const hash = location.hash.slice(1);
-  const view = Object.hasOwn(views, hash) && (hash !== "contabilidade" || canReadAccounting()) ? hash : "compras";
+  const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog };
+  const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
+  const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
   state.view = view;
   const [title, subtitle] = views[view];
@@ -127,6 +133,10 @@ async function loadView() {
   select("alternate-view").replaceChildren(element("p", "Carregando…", "empty"));
   if (view === "contabilidade") {
     await loadAccounting(version);
+  } else if (view === "tesouraria") {
+    await loadTreasury(version, state.treasury?.asOf);
+  } else if (view === "cadastros") {
+    await loadCatalog(version);
   } else if (view === "estoque") {
     const { positions } = await api("/api/stock");
     if (version !== state.selectionVersion) return;
@@ -144,6 +154,14 @@ function renderAlternate() {
   const container = select("alternate-view");
   if (state.view === "contabilidade") {
     renderAccounting(container);
+    return;
+  }
+  if (state.view === "tesouraria") {
+    renderTreasury(container);
+    return;
+  }
+  if (state.view === "cadastros") {
+    renderCatalog(container);
     return;
   }
   const heading = element("div", undefined, "panel-head");
@@ -168,6 +186,20 @@ function renderAlternate() {
 
 function canReadAccounting() {
   return ["controller", "accounting_manager"].includes(state.actor?.role);
+}
+
+function canReadTreasury() {
+  return canReadAccounting() || state.actor?.role === "treasury";
+}
+
+function canManageCatalog() {
+  return state.actor?.role === "master_data";
+}
+
+async function loadTreasury(version, asOf) {
+  const query = asOf ? `?asOf=${encodeURIComponent(asOf)}` : "";
+  const response = await api(`/api/treasury/forecast${query}`);
+  if (version === state.selectionVersion) state.treasury = response.forecast ?? response;
 }
 
 function currentAccountingMonth() {
@@ -243,6 +275,211 @@ function renderAccounting(container) {
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
       accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
   container.replaceChildren(header, balanceSection, entrySection);
+}
+
+const forecastBuckets = {
+  overdue: "Vencido", dueToday: "Na data de referência", next7Days: "Próximos 7 dias",
+  next30Days: "De 8 a 30 dias", later: "Mais de 30 dias", unknownDueDate: "Sem vencimento",
+};
+
+const forecastAmounts = {
+  payableMinor: "A pagar", blockedPayableMinor: "A pagar bloqueado", collectibleMinor: "A receber",
+  refundableMinor: "A reembolsar", netProjectedMinor: "Projeção líquida",
+};
+
+function forecastMoney(amount, code) {
+  return code ? accountingMoney(amount, code) : `${amount} unidades monetárias mínimas`;
+}
+
+function renderTreasury(container) {
+  const { asOf, currencies, documents } = state.treasury;
+  const title = element("h2", "Projeção por vencimento");
+  title.id = "alternate-title";
+  title.tabIndex = -1;
+  const header = element("div", undefined, "panel-head");
+  const filter = element("form", undefined, "filter");
+  const input = field("asOf", "Data de referência", { type: "date", value: asOf });
+  const search = element("button", "Consultar", "secondary");
+  search.type = "submit";
+  filter.append(input, search);
+  filter.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const version = ++state.selectionVersion;
+    search.disabled = true;
+    try {
+      await loadTreasury(version, new FormData(filter).get("asOf"));
+      if (version !== state.selectionVersion) return;
+      renderTreasury(container);
+      select("alternate-title").focus();
+      feedback();
+    } catch (error) {
+      if (version === state.selectionVersion) feedback(error.message, true);
+    } finally {
+      search.disabled = false;
+    }
+  });
+  header.append(title, filter);
+  container.replaceChildren(header, element("p", "A projeção usa os saldos atuais de documentos em aberto. A data organiza os vencimentos. Os valores bloqueados ficam fora da projeção líquida.", "forecast-note"));
+  const fields = Object.keys(forecastAmounts);
+  for (const group of currencies) {
+    const section = element("section", undefined, "accounting-section");
+    const buckets = Object.entries(forecastBuckets).map(([key, label]) => [label, ...fields.map((field) => forecastMoney(group.buckets[key][field], group.currency))]);
+    buckets.push(["Total", ...fields.map((field) => forecastMoney(group[field], group.currency))]);
+    section.append(element("h3", group.currency ?? "Moeda não identificada"), makeTable(["Vencimento", ...Object.values(forecastAmounts)], buckets));
+    container.append(section);
+  }
+  const details = element("section", undefined, "accounting-section");
+  details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Tipo", "Vencimento", "Faixa", "Valor"],
+    documents.map((record) => [purchaseNumber({ id: record.documentId }), record.invoiceId, forecastAmounts[record.field],
+      record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
+    element("p", "Nenhum documento em aberto nesta filial.", "empty"));
+  container.append(details);
+}
+
+const catalogTypes = {
+  partners: { label: "Parceiros", singular: "parceiro", resource: "partner", key: "id" },
+  products: { label: "Produtos", singular: "produto", resource: "product", key: "sku" },
+};
+const partnerKinds = { supplier: "Fornecedor", customer: "Cliente", both: "Fornecedor e cliente" };
+
+async function loadCatalog(version) {
+  const result = await Promise.all(Object.keys(catalogTypes).map(async (type) => [type, await api(`/api/catalog/${type}`)]));
+  if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
+}
+
+function renderCatalog(container) {
+  const heading = element("div", undefined, "panel-head");
+  const title = element("h2", "Cadastros da empresa");
+  title.id = "alternate-title";
+  title.tabIndex = -1;
+  heading.append(title);
+  container.replaceChildren(heading);
+  for (const type of Object.keys(catalogTypes)) container.append(renderCatalogSection(type));
+  container.append(renderCatalogImport());
+}
+
+function renderCatalogSection(type) {
+  const section = element("section", undefined, "accounting-section");
+  const heading = element("div", undefined, "panel-head");
+  const { label, singular } = catalogTypes[type];
+  heading.append(element("h3", label), button(`Novo ${singular}`, () => openCatalogCommand(type)));
+  const data = state.catalog[type];
+  const partner = type === "partners";
+  const cols = partner ? ["Razão social", "CNPJ", "Tipo"] : ["Produto", "SKU", "Unidade"];
+  const rows = data[type].map((record) => [
+    button(record.name, () => openCatalogCommand(type, record), "table-button"),
+    ...(partner ? [record.taxId, partnerKinds[record.kind]] : [record.sku, record.unit]),
+    record.active ? "Ativo" : "Inativo", record.version,
+  ]);
+  section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão"], rows) : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
+  if (data.nextCursor) {
+    const more = button(`Carregar mais ${label.toLowerCase()}`, async () => {
+      more.disabled = true;
+      try {
+        const next = await api(`/api/catalog/${type}?cursor=${encodeURIComponent(data.nextCursor)}`);
+        if (!section.isConnected || state.catalog[type] !== data) return;
+        state.catalog[type] = { [type]: [...data[type], ...next[type]], nextCursor: next.nextCursor };
+        const updated = renderCatalogSection(type);
+        section.replaceWith(updated);
+        updated.querySelector("h3").tabIndex = -1;
+        updated.querySelector("h3").focus();
+        feedback(`${next[type].length} registros carregados.`);
+      } catch (error) {
+        if (section.isConnected) feedback(error.message, true);
+      } finally {
+        more.disabled = false;
+      }
+    });
+    const controls = element("div", undefined, "panel-head");
+    controls.append(more);
+    section.append(controls);
+  }
+  return section;
+}
+
+function renderCatalogImport() {
+  const section = element("section", undefined, "accounting-section catalog-import");
+  const template = { partners: [{ name: "Fornecedor Exemplo", taxId: "<CNPJ>", kind: "supplier" }],
+    products: [{ sku: "EXEMPLO-01", name: "Produto Exemplo", unit: "UN" }] };
+  const format = element("details");
+  format.append(element("summary", "Formato do arquivo"), element("p", "Envie até 100 registros no total. Substitua os dados de exemplo pelos dados do cadastro."),
+    element("pre", JSON.stringify(template, null, 2)));
+  const form = element("form");
+  const upload = field("catalogFile", "Arquivo JSON", { type: "file" });
+  const fileInput = upload.querySelector("input");
+  fileInput.accept = ".json,application/json";
+  const actions = element("div", undefined, "catalog-import-actions");
+  const status = element("p", undefined, "feedback");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  const preview = element("button", "Validar arquivo", "secondary");
+  preview.type = "submit";
+  let pending = null;
+  const apply = button("Importar cadastros", async () => {
+    if (!pending) return;
+    apply.disabled = true;
+    preview.disabled = true;
+    fileInput.disabled = true;
+    try {
+      const result = await api("/api/catalog/imports", pending.payload, pending.key);
+      const receipt = result.imported;
+      pending = null;
+      if (!section.isConnected) return;
+      const version = ++state.selectionVersion;
+      await loadCatalog(version);
+      if (version !== state.selectionVersion) return;
+      renderCatalog(select("alternate-view"));
+      select("alternate-title").focus();
+      feedback(`${receipt.total} cadastros importados.`);
+    } catch (error) {
+      if (section.isConnected) status.textContent = error.message;
+    } finally {
+      apply.disabled = !pending;
+      preview.disabled = false;
+      fileInput.disabled = false;
+    }
+  }, "primary");
+  apply.disabled = true;
+  fileInput.addEventListener("change", () => {
+    pending = null;
+    apply.disabled = true;
+    status.textContent = "";
+    results.replaceChildren();
+  });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    pending = null;
+    apply.disabled = true;
+    preview.disabled = true;
+    fileInput.disabled = true;
+    results.replaceChildren();
+    status.textContent = "Validando o arquivo…";
+    try {
+      const file = fileInput.files[0];
+      if (!file?.size || file.size > 64 * 1024) throw new Error("Escolha um arquivo JSON de até 64 KiB.");
+      let payload;
+      try { payload = JSON.parse(await file.text()); }
+      catch { throw new Error("O arquivo precisa conter JSON válido."); }
+      const response = await api("/api/catalog/imports/preview", payload);
+      const report = response.preview ?? response;
+      if (!section.isConnected) return;
+      if (report.ready) pending = { payload, key: crypto.randomUUID() };
+      status.textContent = report.ready ? `${report.total} registros prontos para importar.` : "Corrija as linhas indicadas e valide o arquivo novamente.";
+      results.replaceChildren(makeTable(["Cadastro", "Linha", "Chave", "Validação"], report.rows.map((row) => [
+        catalogTypes[row.collection]?.label ?? row.collection, row.row, row.key ?? "—", row.issues.map((issue) => issue.message).join(" · ") || "Pronto",
+      ])));
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      apply.disabled = !pending;
+      preview.disabled = false;
+      fileInput.disabled = false;
+    }
+  });
+  actions.append(preview, apply);
+  form.append(upload, actions, status, results);
+  section.append(element("h3", "Importar cadastros"), format, form);
+  return section;
 }
 
 async function openSale(id) {
@@ -895,6 +1132,56 @@ function openNfeCommand(purchase) {
   select("command-dialog").showModal();
 }
 
+function openCatalogCommand(type, record = null) {
+  const partner = type === "partners";
+  state.command = { catalogType: type, catalogRecord: record };
+  const caption = catalogTypes[type].singular;
+  select("command-title").textContent = `${record ? "Revisar" : "Cadastrar"} ${caption}`;
+  select("command-error").textContent = "";
+  const fields = [field("name", partner ? "Razão social" : "Nome do produto", { maxLength: 160, value: record?.name })];
+  if (partner) {
+    if (!record) fields.push(field("taxId", "CNPJ", { maxLength: 18 }));
+    const kind = field("kind", "Tipo de parceiro", { choices: Object.entries(partnerKinds) });
+    if (record) kind.querySelector("select").value = record.kind;
+    fields.push(kind);
+  } else if (!record) {
+    const sku = field("sku", "SKU", { maxLength: 80 });
+    sku.querySelector("input").pattern = "[A-Z0-9][A-Z0-9._/\\-]{0,79}";
+    fields.push(sku, field("unit", "Unidade", { maxLength: 12 }));
+  }
+  if (record) {
+    const active = field("active", "Situação", { choices: [["true", "Ativo"], ["false", "Inativo"]] });
+    active.querySelector("select").value = String(record.active);
+    fields.push(active);
+  }
+  select("command-fields").replaceChildren(...fields);
+  select("command-dialog").showModal();
+}
+
+async function submitCatalogCommand(command) {
+  const { catalogType: type, catalogRecord: record } = command;
+  const descriptor = catalogTypes[type];
+  const fields = new FormData(select("command-form"));
+  const payload = Object.fromEntries([...fields].filter(([name]) => name !== "active").map(([name, value]) => [name, value.trim()]));
+  const base = `/api/catalog/${type}`;
+  if (record) {
+    payload.version = record.version;
+    payload.active = fields.get("active") === "true";
+  }
+  const path = record ? `${base}/${encodeURIComponent(record[descriptor.key])}/revisions` : base;
+  const result = await api(path, payload, stableKey(command, payload));
+  const saved = result[descriptor.resource];
+  select("command-dialog").close();
+  if (state.view !== "cadastros" || !state.catalog) return;
+  const data = state.catalog[type];
+  const index = data[type].findIndex((row) => row[descriptor.key] === saved[descriptor.key]);
+  if (index < 0) data[type].unshift(saved);
+  else data[type][index] = saved;
+  renderCatalog(select("alternate-view"));
+  select("alternate-title").focus();
+  feedback("Cadastro salvo.");
+}
+
 async function submitIncomingNfe(command) {
   const fields = new FormData(select("command-form"));
   const file = fields.get("xml");
@@ -927,6 +1214,10 @@ async function submitCommand(event) {
   controls.forEach((control) => { control.disabled = true; });
   try {
     errorNode.textContent = "";
+    if (command.catalogType) {
+      await submitCatalogCommand(command);
+      return;
+    }
     if (command.action === "register-incoming-nfe") {
       await submitIncomingNfe(command);
       return;
@@ -1000,6 +1291,8 @@ select("persona").addEventListener("change", async (event) => {
     state.stock = [];
     state.accounting = null;
     state.accountingPeriod = null;
+    state.treasury = null;
+    state.catalog = null;
     renderDetail();
     renderList();
     const session = switched.actor && switched.personas ? switched : await api("/api/session");

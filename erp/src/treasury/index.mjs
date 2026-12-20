@@ -1,0 +1,119 @@
+import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
+
+const millisPerDay = 86_400_000;
+const roles = new Set(['treasury', 'controller', 'accounting_manager']);
+const buckets = ['overdue', 'dueToday', 'next7Days', 'next30Days', 'later', 'unknownDueDate'];
+const amountFields = ['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor'];
+
+function dateMillis(value) {
+  return isBusinessDate(value) ? Date.parse(`${value}T00:00:00Z`) : null;
+}
+
+function today(timeZone = 'America/Sao_Paulo') {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+function maturity(dueDate, referenceMillis) {
+  const due = dateMillis(dueDate);
+  if (due === null) return { dueDate: null, bucket: 'unknownDueDate' };
+  const days = (due - referenceMillis) / millisPerDay;
+  const bucket = days < 0 ? 'overdue' : days === 0 ? 'dueToday' : days <= 7 ? 'next7Days' : days <= 30 ? 'next30Days' : 'later';
+  return { dueDate, bucket };
+}
+
+function toMinor(value) {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) return BigInt(value);
+  if (typeof value === 'string' && /^\d{1,30}$/.test(value)) return BigInt(value);
+  throw new Error('O documento contém um saldo monetário inválido.');
+}
+
+function currencyOf(document) {
+  return typeof document.currency === 'string' && /^[A-Z]{3}$/.test(document.currency) ? document.currency : null;
+}
+
+function position(document, invoice, field, amount, dueDate, reference) {
+  return {
+    documentId: document.id, invoiceId: invoice.id, currency: currencyOf(document), field, amount,
+    ...maturity(dueDate, reference),
+  };
+}
+
+function purchasePositions(purchase, reference) {
+  const result = [];
+  for (const invoice of purchase.invoices ?? []) {
+    if (!['OPEN', 'PARTIALLY_PAID', 'BLOCKED'].includes(invoice.status)) continue;
+    const amount = toMinor(invoice.totalMinor) - toMinor(invoice.paidMinor ?? 0);
+    if (amount <= 0n) continue;
+    const field = invoice.status === 'BLOCKED' ? 'blockedPayableMinor' : 'payableMinor';
+    result.push(position(purchase, invoice, field, amount, invoice.dueDate, reference));
+  }
+  return result;
+}
+
+function salesPositions(sale, reference) {
+  const result = [];
+  for (const invoice of sale.invoices ?? []) {
+    const receivable = toMinor(invoice.outstandingMinor ?? 0);
+    const refund = toMinor(invoice.refundableMinor ?? 0);
+    if (receivable > 0n) result.push(position(sale, invoice, 'collectibleMinor', receivable, invoice.dueDate, reference));
+    if (refund > 0n) result.push(position(sale, invoice, 'refundableMinor', refund, invoice.refundDueDate, reference));
+  }
+  return result;
+}
+
+function emptyAmounts() { return Object.fromEntries(amountFields.map(field => [field, 0n])); }
+
+function amountStrings(values) {
+  const net = values.collectibleMinor - values.payableMinor - values.refundableMinor;
+  return { ...Object.fromEntries(amountFields.map(field => [field, String(values[field])])), netProjectedMinor: String(net) };
+}
+
+export function buildCashForecast({ purchases, sales, asOf = today() }) {
+  const reference = dateMillis(asOf);
+  if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
+  const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
+    ...sales.flatMap(sale => salesPositions(sale, reference))];
+  const grouped = new Map();
+  for (const { currency, field, amount, bucket } of positions) {
+    if (!grouped.has(currency)) grouped.set(currency, {
+      totals: emptyAmounts(), buckets: Object.fromEntries(buckets.map(name => [name, emptyAmounts()])),
+    });
+    const group = grouped.get(currency);
+    group.totals[field] += amount;
+    group.buckets[bucket][field] += amount;
+  }
+
+  return {
+    asOf, basis: 'OPEN_DOCUMENTS_CURRENT_BALANCES',
+    currencies: [...grouped].sort(([left], [right]) => (left ?? '').localeCompare(right ?? '')).map(([currency, values]) => ({
+      currency, ...amountStrings(values.totals),
+      buckets: Object.fromEntries(buckets.map(bucket => [bucket, amountStrings(values.buckets[bucket])])),
+    })),
+    documents: positions.map(({ amount, ...record }) => ({ ...record, amountMinor: String(amount) })),
+  };
+}
+
+export async function getCashForecast(pool, actor, { asOf } = {}) {
+  if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
+    fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
+  }
+  const reference = asOf === undefined ? today(actor.timeZone) : asOf;
+  if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
+  const result = await pool.query(
+    `SELECT id, 'purchase' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
+       FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
+     UNION ALL
+     SELECT id, 'sales' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
+       FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2
+     ORDER BY source, id`, [actor.companyId, actor.branchId],
+  );
+  return buildCashForecast({
+    asOf: reference,
+    purchases: result.rows.filter(row => row.source === 'purchase'),
+    sales: result.rows.filter(row => row.source === 'sales'),
+  });
+}

@@ -33,3 +33,21 @@ Use um ambiente isolado com dados sintéticos representativos, e registre versã
 3. Observe espera por locks, uso do pool de conexões, consumo de memória, CPU e crescimento de banco. Para consultas lentas, capture o plano no banco de ensaio e repita com a mesma massa após ajustes.
 4. Comprove que estoque, razão, documentos e referências externas continuam conciliados depois de expedições simultâneas, tentativas repetidas e fechamento de período. Registre os bloqueios de negócio esperados à parte das falhas técnicas.
 5. Preserve os dados de cenário, os comandos e o intervalo da medição para repetir os testes. A suíte funcional cobre exemplos de concorrência. A capacidade operacional depende desse ensaio com volumes definidos.
+
+### Ensaio sintético de referência
+
+Execute na pasta `erp` após subir o PostgreSQL local. Os argumentos opcionais informam quantidade de requisições por fase e concorrência. Por padrão, o script cria 100 pedidos e depois consulta 100 detalhes, com até 8 requisições simultâneas por fase. O script usa a sessão autenticada de um solicitante do piloto, executa migrações em um esquema descartável e o remove ao término. A verificação final compara o número de compras persistidas e o de ações de criação auditadas.
+
+```powershell
+$env:ERP_TEST_DATABASE_URL = 'postgresql://erp_local:erp_local@127.0.0.1:5442/erp_local'
+node scripts/bench-purchases.mjs 100 8
+```
+
+Resultado de uma execução local em 20 de dezembro de 2026, em Windows x64, Intel Core i7-7700HQ com 8 CPUs lógicas, Node.js 24.22.2, PostgreSQL 17.12 no Docker e pool de até 8 conexões.
+
+| Fase | Requisições | p50 | p95 | Máxima | Requisições por segundo | Erros |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Criar pedido | 100 | 107,69 ms | 200,71 ms | 236,69 ms | 67,58 | 0 |
+| Consultar detalhe | 100 | 14,63 ms | 50,19 ms | 70,35 ms | 378,40 | 0 |
+
+O banco registrou 100 compras e 100 ações de criação. A consulta posterior confirmou a remoção do esquema do ensaio. A latência é medida depois que o trabalhador admite a requisição, e a vazão usa o tempo total da fase. Os números refletem um único teste com dados sintéticos, um usuário, uma filial e banco recém-migrado. O Fastify executa as requisições em processo. Capacidade corporativa exige testes com volume acumulado, tráfego de rede real, usuários e filiais simultâneos, disputa de estoque, fechamento e integrações externas.

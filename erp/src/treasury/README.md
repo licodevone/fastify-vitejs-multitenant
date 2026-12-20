@@ -1,0 +1,7 @@
+# Projeção de tesouraria
+
+`getCashForecast(pool, actor, { asOf })` consulta compras e vendas em um único snapshot de leitura do PostgreSQL para a filial do perfil. Tesouraria, Controladoria e Gestão Contábil têm acesso. A data de referência agrupa os saldos em atraso, com vencimento hoje, em até sete dias, entre oito e 30 dias, após 30 dias ou sem vencimento conhecido. A base é o estado atual dos documentos. Selecionar uma data anterior compara os vencimentos com essa data e mantém os saldos atuais.
+
+O cálculo deduz pagamentos das contas a pagar e usa os saldos de fatura de venda depois de recebimentos, devoluções e reembolsos. As notas bloqueadas aparecem como exposição separada. O valor líquido projetado corresponde ao saldo a receber menos os valores a pagar e reembolsar. O vencimento do reembolso usa `refundDueDate`, quando presente. O vencimento comercial da fatura usa `dueDate`. Valores sem vencimento continuam nos totais e ficam destacados no agrupamento próprio.
+
+Todos os valores retornam em unidades monetárias mínimas como texto decimal. Cada código de moeda tem seu próprio total. Documentos antigos sem moeda válida são exibidos separadamente com `currency: null`. A projeção usa compromissos internos e ainda depende de saldos bancários conciliados, câmbio, parcelas, autorizações e retornos dos bancos para compor uma posição de caixa efetiva.

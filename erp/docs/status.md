@@ -8,27 +8,29 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | --- | --- | --- |
 | A01–A04 | Parcial | Piloto corporativo sintético com matriz em SP, filial em MG e segunda empresa no PR. Projeto independente, decisões e catálogo presentes. Identificar empresa usuária, aplicar matriz de capacidades por setor e fechar escopo e volumes com o negócio. |
 | A05 | Piloto | Mesa de compras com filas, filtros, detalhes e linha do tempo. Estender a validação de acessibilidade e a experiência aos demais módulos. |
-| B01–B06 | Parcial | Unidades piloto, isolamento, alçada, valores em centavos e auditoria. APIs de parceiros e produtos por empresa com revisão, histórico e vínculo de fornecedor a compras. Calendário contábil por empresa. Faltam hierarquia completa, SSO, delegação, câmbio, gestão de cadastros pela interface e contratos de eventos externos. |
+| B01–B06 | Parcial | Unidades piloto, isolamento, alçada, valores em centavos e auditoria. Cadastros de parceiros e produtos por empresa com revisão, histórico e vínculo de fornecedor a compras. Calendário contábil por empresa. Faltam hierarquia completa, SSO, delegação, câmbio e contratos de eventos externos. |
 | B07–B08 | Parcial | Contrato de localização, vigência, adoção, histórico, simulação e duas localizações sintéticas. Faltam catálogo persistente de regras, fluxo de aprovação e ativação controlada em produção. |
 | C01–C08 | Piloto | Compra ao pagamento testada por API com recebimentos de 80 e 20, nota bloqueada, liberação, pagamento, conciliação, estorno, reenvio concorrente e isolamento. Lançamentos chegam ao razão e recebimento que exige contabilização é bloqueado no período fechado. Faltam dados reais, autorizações bancárias, efeitos externos e plano de contas configurável. |
 | D01–D02 | Parcial | [Matriz brasileira e fontes](localizacao.md), validação estrutural de CNPJ e vínculo do fornecedor cadastrado à compra. Faltam inscrições específicas, situação cadastral perante a autoridade e cobertura por operação. |
 | D03–D04 | Parcial | Simuladores sintéticos e pré-entrada de XML NF-e de homologação vinculada à compra. Conferência contra itens e CNPJ mestre quando presente, deduplicação e auditoria por empresa. Faltam validação oficial, guarda fiscal de XML autorizado, credenciamento, cálculo e contabilização fiscal. |
 | D05–D11 | Aberto | Emissão e demais documentos, escrituração, obrigações de folha, integrações bancárias e controles de privacidade aplicáveis à empresa piloto. |
 | E01–E02 | Parcial | API e mesa de vendas com estoque compartilhado, expedição, faturamento interno, recebimento, devolução, reembolso, cancelamento sem expedição e liberação de reservas. Faltam faturamento fiscal, custeio de saída, cobrança e conciliação bancária. |
-| E03 | Aberto | Tesouraria corporativa, transferências, adiantamentos, despesas e projeção pela carteira. |
+| E03 | Parcial | Projeção pela carteira atual por filial, moeda e vencimento, com valores bloqueados discriminados. Faltam posições bancárias, transferências, adiantamentos, despesas e orçamento de liquidez. |
 | E04 | Parcial | Razão por filial, balancete de movimentos por moeda e conta, fechamento e reabertura com trilha. Faltam plano configurável, saldos de abertura, conciliação completa dos submódulos e demonstrações. |
 | E05–E06 | Aberto | Consolidação, custos, orçamento e ativos. |
 | F01 | Parcial | Posição principal por SKU e por filial com reservas e movimentos. Faltam endereços múltiplos, lotes, série, validade, inventário, separação e embalagem. |
 | F02–F10 | Aberto | Transporte e comércio exterior, planejamento, produção, qualidade, manutenção, projetos, RH, CRM, riscos e dados analíticos. |
 | G01–G03 | Parcial | Modelo para mapear nova jurisdição e contrato testado com duas localizações sintéticas. Seleção de um país real, regras, conectores, privacidade e homologação transfronteiriça pendentes. |
-| H01–H05 | Aberto | Migração de legado, testes de capacidade com carga realista, segurança para produção, recuperação e observabilidade. A demonstração conta com teste de isolamento e uma verificação de disponibilidade do banco. |
-| H06 | Parcial | Testes de módulos e integração em PostgreSQL. Aceite de usuários, autoridades, bancos e explicitação de evidência do piloto corporativo real pendentes. |
+| H01 | Parcial | Importação transacional de parceiros e produtos com prévia, diagnóstico por linha, detecção de duplicidade, auditoria e repetição segura. Faltam migração de saldos, documentos e vínculos do legado e reconciliação de corte. |
+| H02 | Parcial | Ensaio sintético reproduzível com 100 criações e 100 consultas a compras sob concorrência 8. Faltam volume representativo, picos operacionais, testes prolongados e metas do piloto. [Medição](verificacao.md) |
+| H03–H05 | Aberto | Segurança para produção, recuperação e observabilidade. A demonstração conta com teste de isolamento e uma verificação de disponibilidade do banco. |
+| H06 | Parcial | Testes pela API com PostgreSQL e workflow de CI dedicado. Aceite de usuários, autoridades, bancos e evidência do piloto corporativo real pendentes. |
 | H07–H10 | Aberto | Transição e operação paralela, implantação por ondas e manutenção regulatória. Guia para nova capacidade já consta no catálogo. |
 
 ## Próximas frentes independentes
 
 1. Produto e operação. Fechar matriz de papéis, política de conferência, casos de estorno e dados mestres, refinar critérios de estoque e desligamento de acesso.
 2. Contabilidade. Implementar plano de contas por entidade, saldos de abertura e conciliação dos submódulos.
-3. Vendas e estoque. Aprofundar devolução e custeio, completar vencimentos e integrar a projeção de tesouraria.
+3. Vendas e estoque. Aprofundar devolução e custeio e integrar os documentos projetados à conciliação bancária.
 4. Localização. Preparar casos oficiais de NF-e de entrada, credenciamento e guarda documental após verificação fiscal.
-5. Operação técnica. Automatizar integração no CI e executar ensaios de concorrência, recuperação local e migração inicial. Planejar SSO corporativo com um provedor de identidade real.
+5. Operação técnica. Ensaiar recuperação com restauração e consistência de registros. Planejar SSO corporativo com um provedor de identidade real e calibrar a capacidade com volumes do piloto.

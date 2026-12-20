@@ -6,11 +6,13 @@ import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
+import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
 import { createSalesStore } from './platform/sales-store.mjs';
+import { getCashForecast } from './treasury/index.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const keyPattern = /^[a-zA-Z0-9._:-]{1,128}$/;
@@ -91,7 +93,8 @@ export function buildApp({ pool, logger = false }) {
   app.setErrorHandler((error, request, reply) => {
     const status = Number.isInteger(error.statusCode) && error.statusCode >= 400 ? error.statusCode : 500;
     if (status >= 500) request.log.error({ err: error }, 'Falha interna no ERP');
-    reply.code(status).send(status >= 500 ? { error: 'Não foi possível concluir a operação.' } : { error: error.message, code: error.code });
+    const details = ['MASTER_IMPORT_CONFLICT', 'INVALID_MASTER_IMPORT_ROWS'].includes(error.code) ? { details: error.details } : {};
+    reply.code(status).send(status >= 500 ? { error: 'Não foi possível concluir a operação.' } : { error: error.message, code: error.code, ...details });
   });
 
   for (const [pathname, [filename, contentType]] of Object.entries(assets)) {
@@ -138,7 +141,22 @@ export function buildApp({ pool, logger = false }) {
     });
   }
 
+  app.post('/api/catalog/imports/preview', async request => ({
+    preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
+  }));
+  app.post('/api/catalog/imports', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const imported = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'master.import', payload },
+      client => applyMasterImport(client, actor, payload));
+    return reply.code(201).send({ imported });
+  });
+
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request)) }));
+
+  app.get('/api/treasury/forecast', async request => ({
+    forecast: await getCashForecast(pool, requireActor(request), { asOf: request.query.asOf }),
+  }));
 
   app.get('/api/sales', async request => ({ orders: await sales.list(requireActor(request)) }));
   app.get('/api/sales/:id', async request => ({ order: await sales.get(requireActor(request), purchaseId(request)) }));

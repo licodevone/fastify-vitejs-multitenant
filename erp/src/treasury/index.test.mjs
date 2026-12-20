@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { buildCashForecast, getCashForecast } from './index.mjs';
+
+const asOf = '2026-12-20';
+
+test('projeta por moeda, por vencimento e separa valor bloqueado sem confundir vencimento de reembolso', () => {
+  const purchases = [
+    { id: 'P1', currency: 'BRL', invoices: [
+      { id: 'A', status: 'PARTIALLY_PAID', totalMinor: 600, paidMinor: 100, dueDate: '2026-12-19' },
+      { id: 'B', status: 'BLOCKED', totalMinor: 10_000, paidMinor: 0, dueDate: asOf },
+      { id: 'C', status: 'PAID', totalMinor: 20, paidMinor: 20 },
+      { id: 'D', status: 'REVERSED', totalMinor: 15, paidMinor: 0 },
+      { id: 'E', status: 'OPEN', totalMinor: 10, paidMinor: 0 },
+    ] },
+    { id: 'P2', currency: 'USD', invoices: [{ id: 'F', status: 'OPEN', totalMinor: 75, dueDate: '2027-01-20' }] },
+    { id: 'legacy', invoices: [{ id: 'G', status: 'OPEN', totalMinor: 7, dueDate: '2026-11-31' }] },
+  ];
+  const sales = [{ id: 'S1', currency: 'BRL', invoices: [
+    { id: 'X', outstandingMinor: 800, refundableMinor: 0, dueDate: '2026-12-27' },
+    { id: 'Y', outstandingMinor: 0, refundableMinor: 125, dueDate: '2026-12-22' },
+    { id: 'Z', outstandingMinor: 0, refundableMinor: 25, refundDueDate: '2026-12-28' },
+  ] }];
+  const forecast = buildCashForecast({ purchases, sales, asOf });
+  const brl = forecast.currencies.find(row => row.currency === 'BRL');
+  assert.equal(forecast.basis, 'OPEN_DOCUMENTS_CURRENT_BALANCES');
+  assert.equal(brl.payableMinor, '510');
+  assert.equal(brl.blockedPayableMinor, '10000');
+  assert.equal(brl.collectibleMinor, '800');
+  assert.equal(brl.refundableMinor, '150');
+  assert.equal(brl.netProjectedMinor, '140');
+  assert.equal(brl.buckets.overdue.payableMinor, '500');
+  assert.equal(brl.buckets.dueToday.blockedPayableMinor, '10000');
+  assert.equal(brl.buckets.next7Days.collectibleMinor, '800');
+  assert.equal(brl.buckets.next30Days.refundableMinor, '25');
+  assert.equal(brl.buckets.unknownDueDate.refundableMinor, '125');
+  assert.equal(forecast.currencies.find(row => row.currency === 'USD').buckets.later.netProjectedMinor, '-75');
+  assert.equal(forecast.currencies.find(row => row.currency === null).buckets.unknownDueDate.payableMinor, '7');
+  assert.equal(forecast.documents.length, 8);
+});
+
+test('preserva centavos em totais agregados maiores que a precisão inteira de Number', () => {
+  const sales = [{ id: 'S', currency: 'BRL', invoices: [
+    { id: 'A', outstandingMinor: Number.MAX_SAFE_INTEGER }, { id: 'B', outstandingMinor: '2' },
+  ] }];
+  assert.equal(buildCashForecast({ purchases: [], sales, asOf }).currencies[0].collectibleMinor, '9007199254740993');
+  assert.throws(() => buildCashForecast({ purchases: [], sales, asOf: '2026-02-29' }), { code: 'INVALID_FORECAST_DATE' });
+});
+
+const connectionString = process.env.ERP_TEST_DATABASE_URL;
+test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionString }, async () => {
+  const schema = `erp_cash_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString });
+  const pool = new pg.Pool({ connectionString, options: `-c search_path=${schema}` });
+  const treasury = { role: 'treasury', companyId: 'comp1', branchId: 'sp' };
+  try {
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    await pool.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
+    await pool.query(await readFile(new URL('../platform/002-stock-and-sales.sql', import.meta.url), 'utf8'));
+    await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
+    const payable = { currency: 'BRL', invoices: [{ id: 'P', status: 'OPEN', paidMinor: 0, totalMinor: 100, dueDate: asOf }] };
+    const receivable = { currency: 'USD', invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: 50, refundableMinor: 0 }] };
+    const purchaseId = randomUUID();
+    const saleId = randomUUID();
+    await pool.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$4),($2,'comp1','mg',$4),($3,'comp2','sp',$4)",
+      [purchaseId, randomUUID(), randomUUID(), payable]);
+    await pool.query("INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$3),($2,'comp2','sp',$3)",
+      [saleId, randomUUID(), receivable]);
+    const forecast = await getCashForecast(pool, treasury, { asOf });
+    assert.deepEqual(forecast.documents.map(doc => doc.documentId), [purchaseId, saleId]);
+    assert.deepEqual(forecast.currencies.map(row => row.netProjectedMinor), ['-100', '50']);
+    assert.deepEqual(await getCashForecast(pool, { ...treasury, role: 'accounting_manager' }, { asOf }), forecast);
+    await assert.rejects(getCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
+  } finally {
+    await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  }
+});
