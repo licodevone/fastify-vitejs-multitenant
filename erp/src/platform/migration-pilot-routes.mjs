@@ -22,13 +22,15 @@ import { getRouteExecution, recordRouteExecution } from '../production/route-exe
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
+import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
-  scheduleProductionStep, setProductionCalendarDay, simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
+  listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
+  simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
@@ -272,6 +274,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/resource-calendar', async request => {
     const { resourceId, from, to } = request.query;
     return listProductionCalendar(pool, requireActor(request), { resourceId, from, to });
+  });
+  const weeklyCalendarPath = '/api/planning/resource-calendar/weekly';
+  app.get(weeklyCalendarPath, async request => listProductionWeeklyCalendar(pool, requireActor(request), { resourceId: request.query.resourceId }));
+  app.post(weeklyCalendarPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const rule = await mutate(request, actor, { module: 'production-weekly-calendar', action: 'set-weekday', payload },
+      client => setProductionCalendarWeekday(client, actor, payload));
+    return reply.code(201).send({ rule });
   });
   app.post('/api/planning/resource-calendar', async (request, reply) => {
     const actor = requireActor(request);
@@ -593,6 +604,25 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
+  const partReversalPath = '/api/maintenance/orders/:id/part-reversals';
+  app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(pool, requireActor(request)));
+  app.get(partReversalPath, async request => listMaintenancePartReversals(pool, requireActor(request), request.params.id));
+  app.post(`${partReversalPath}/:partId`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, partId } = request.params;
+    const payload = bodyObject(request);
+    const reversal = await mutate(request, actor, { module: 'maintenance-part-reversal', action: 'create', id, partId, payload },
+      client => createMaintenancePartReversal(client, actor, id, partId, payload));
+    return reply.code(201).send({ reversal });
+  });
+  app.post(`${partReversalPath}/:reversalId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, reversalId } = request.params;
+    const payload = bodyObject(request);
+    const reversal = await mutate(request, actor, { module: 'maintenance-part-reversal', action: 'review', id, reversalId, payload },
+      client => reviewMaintenancePartReversal(client, actor, id, reversalId, payload));
+    return { reversal };
+  });
   app.post('/api/maintenance/orders/:id/parts', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

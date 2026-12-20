@@ -2,14 +2,19 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
-import { migrate } from '../platform/store.mjs';
-import { getOperationalAnalytics } from './index.mjs';
+import { postJournalDelta } from '../accounting/index.mjs';
+import { migrate, transaction } from '../platform/store.mjs';
+import { getHistoricalAnalytics, getOperationalAnalytics } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
 
 test('reserva o painel aos perfis de controle e gestão contábil', async () => {
   await assert.rejects(getOperationalAnalytics(null, { ...actor, role: 'requester' }), { code: 'ANALYTICS_ACCESS_DENIED' });
+  await assert.rejects(getHistoricalAnalytics(null, { ...actor, role: 'requester' }, { from: '2025-01', to: '2025-12' }), { code: 'ANALYTICS_ACCESS_DENIED' });
+  for (const filter of [{ from: '2025-10', to: '2025-09' }, { from: '2025-13', to: '2025-12' }, { from: '2025-01', to: '2027-01' }]) {
+    await assert.rejects(getHistoricalAnalytics(null, actor, filter), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
+  }
 });
 
 test('indicadores operacionais separam filiais, estados, moedas e valores além do limite numérico do JavaScript', { skip: !testUrl }, async t => {
@@ -23,6 +28,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   await migrate(db);
+  const beforeLocalMidnight = '2026-01-01T02:59:59.999Z';
+  const afterLocalMidnight = '2026-01-01T03:00:00.000Z';
   const empty = await getOperationalAnalytics(db, actor);
   assert.deepEqual(empty.purchases, { total: 0, byStatus: {}, byCurrency: [] });
   assert.deepEqual(empty.quality, { total: 0, byResult: {}, byTreatment: {}, inspectedQuantity: '0', defectiveQuantity: '0' });
@@ -77,8 +84,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   const inspection = randomUUID();
   await db.query(
     `INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
-                                          inspected_quantity, defective_quantity, inspector_id)
-     VALUES ($1,'horizonte','horizonte-sp',$2,'SKU',80,15,3,'inspector')`, [inspection, completed],
+                                          inspected_quantity, defective_quantity, inspector_id, inspected_at)
+     VALUES ($1,'horizonte','horizonte-sp',$2,'SKU',80,15,3,'inspector',$3)`, [inspection, completed, beforeLocalMidnight],
   );
   await db.query("INSERT INTO erp_quality_treatment (inspection_id, status) VALUES ($1, 'OPEN')", [inspection]);
 
@@ -89,8 +96,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   await db.query(
     `INSERT INTO erp_maintenance_order (id, company_id, branch_id, asset_code, type, summary, status,
                                         requested_by, requested_at, started_by, started_at, downtime)
-     VALUES ($1,'horizonte','horizonte-sp','M-1','corrective','Teste','IN_PROGRESS','planner',now(),'tech',now(),true)`,
-    [randomUUID()],
+     VALUES ($1,'horizonte','horizonte-sp','M-1','corrective','Teste','IN_PROGRESS','planner',$2,'tech',now(),true)`,
+    [randomUUID(), afterLocalMidnight],
   );
   const report = await getOperationalAnalytics(db, { ...actor, role: 'accounting_manager' });
   assert.ok(report.updatedAt instanceof Date);
@@ -108,4 +115,54 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   assert.deepEqual(report.quality, { total: 1, byResult: { FAIL: 1 }, byTreatment: { OPEN: 1 },
     inspectedQuantity: '15', defectiveQuantity: '3' });
   assert.deepEqual(report.maintenance, { total: 1, byStatus: { IN_PROGRESS: 1 }, assets: 1, activeDowntimes: 1 });
+
+  const reportProduction = (orderId, quantity, instant) => db.query(`INSERT INTO erp_production_report
+    (id, company_id, order_id, quantity, reported_by, reported_at, reason) VALUES ($1,$2,$3,$4,'operator',$5,'Contagem histórica')`,
+  [randomUUID(), actor.companyId, orderId, quantity, instant]);
+  await reportProduction(completed, 5, beforeLocalMidnight);
+  for (let index = 0; index < 2; index++) {
+    const orderId = randomUUID();
+    await db.query(`INSERT INTO erp_production_order
+      (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by, released_by, released_at,
+       release_reason, completed_by, completed_at, completion_reason, produced_quantity)
+      VALUES ($1,$2,$3,'SKU',$4,1,$5,'COMPLETED','planner','manager',$6,'Planejado','operator',$6,'Produzido',$5)`,
+    [orderId, actor.companyId, actor.branchId, bom, Number.MAX_SAFE_INTEGER, afterLocalMidnight]);
+    await reportProduction(orderId, Number.MAX_SAFE_INTEGER, afterLocalMidnight);
+  }
+
+  async function postCash({ module, type, currency, amount, scope = actor, occurredAt = afterLocalMidnight }) {
+    const incoming = type === 'COLLECTION';
+    const offset = module === 'purchase' ? 'ACCOUNTS_PAYABLE' : 'ACCOUNTS_RECEIVABLE';
+    await transaction(db, client => postJournalDelta(client, scope, { module, documentId: randomUUID(),
+      entries: [{ id: 'J-1', sourceType: type, sourceId: type, occurredAt, currency, lines: [
+        { account: 'BANK', debitMinor: incoming ? amount : 0, creditMinor: incoming ? 0 : amount },
+        { account: offset, debitMinor: incoming ? 0 : amount, creditMinor: incoming ? amount : 0 },
+      ] }],
+    }));
+  }
+  await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 25, occurredAt: beforeLocalMidnight });
+  await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER });
+  await postCash({ module: 'sales', type: 'COLLECTION', currency: 'USD', amount: Number.MAX_SAFE_INTEGER });
+  await postCash({ module: 'sales', type: 'REFUND', currency: 'USD', amount: 17 });
+  await postCash({ module: 'purchase', type: 'payment', currency: 'USD', amount: 100, scope: { ...actor, branchId: 'horizonte-mg' } });
+  await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 200, scope: { companyId: 'vertice', branchId: 'vertice-pr' } });
+
+  const historical = await getHistoricalAnalytics(db, actor, { from: '2025-11', to: '2026-01' });
+  assert.equal(historical.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(historical.months, [
+    { month: '2025-11', complete: true, hasEvents: false, production: [], cash: [],
+      quality: { inspections: '0', inspectedQuantity: '0', defectiveQuantity: '0' }, maintenance: { requestedOrders: '0' } },
+    { month: '2025-12', complete: true, hasEvents: true, production: [{ sku: 'SKU', producedQuantity: '5' }],
+      cash: [{ currency: 'BRL', purchasePaidMinor: '25', salesCollectedMinor: '0', salesRefundedMinor: '0' }],
+      quality: { inspections: '1', inspectedQuantity: '15', defectiveQuantity: '3' }, maintenance: { requestedOrders: '0' } },
+    { month: '2026-01', complete: true, hasEvents: true, production: [{ sku: 'SKU', producedQuantity: '18014398509481982' }],
+      cash: [{ currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' }],
+      quality: { inspections: '0', inspectedQuantity: '0', defectiveQuantity: '0' }, maintenance: { requestedOrders: '1' } },
+  ]);
+
+  const { rows: [calendar] } = await db.query(`SELECT to_char(statement_timestamp() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM') AS current,
+    to_char((statement_timestamp() AT TIME ZONE 'America/Sao_Paulo') + interval '1 month', 'YYYY-MM') AS future`);
+  const current = await getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current });
+  assert.equal(current.months[0].complete, false);
+  await assert.rejects(getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.future }), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
 });

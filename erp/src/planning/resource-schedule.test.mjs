@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
-  scheduleProductionStep, setProductionCalendarDay, simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
+  listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
+  simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
@@ -37,7 +38,8 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   await admin.query('CREATE SCHEMA ' + schema);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
-    '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql', './070-production-resource-calendar.sql']) {
+    '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql', './070-production-resource-calendar.sql',
+    './095-production-weekly-calendar.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   const bill = randomUUID();
@@ -186,6 +188,57 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
       code: 'PRODUCTION_SLOT_CONFLICT',
     });
     assert.equal((await listProductionSchedule(db, planner, { from: input.from, to: input.to })).slots.length, 0);
+  });
+  await t.test('seleciona o padrão semanal vigente e permite sobreposição explícita por data', async () => {
+    const edit = (input, actor = manager) => transaction(db, client => setProductionCalendarWeekday(client, actor, {
+      resourceId: machine.id, effectiveFrom: '2026-12-28', weekday: 1, status: 'OPEN',
+      opensAt: '10:00', closesAt: '12:00', reason: 'Turno de segunda-feira', ...input,
+    }));
+    await assert.rejects(edit({}, planner), { statusCode: 403 });
+    await assert.rejects(edit({ weekday: 0 }), { code: 'INVALID_PRODUCTION_WEEKLY_CALENDAR' });
+    await assert.rejects(edit({ resourceId: lisbonMachine.id }), { statusCode: 404 });
+    assert.equal((await edit({})).revision, 1);
+    const candidate = await order('main');
+    const suggestion = (from, to = from) => suggestProductionSlot(db, planner, {
+      orderId: candidate, stepSequence: 1, resourceIds: [machine.id], from, to, dayStartsAt: '09:00', dayEndsAt: '13:00', minutes: 30,
+    });
+    assert.equal((await suggestion('2026-12-21')).suggestion.startsAt, '09:00');
+    assert.equal((await suggestion('2026-12-28')).suggestion.startsAt, '10:00');
+    assert.equal((await edit({ opensAt: '11:00' })).revision, 2);
+    assert.equal((await suggestion('2026-12-28')).suggestion.startsAt, '11:00');
+    await assert.rejects(book({ orderId: candidate, startsOn: '2026-12-28', startsAt: '10:59' }), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    await assert.rejects(book({ orderId: candidate, startsOn: '2026-12-27', startsAt: '23:45' }), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    await book({ orderId: candidate, stepSequence: 2, startsOn: '2026-12-28', startsAt: '11:00' });
+    await assert.rejects(edit({ status: 'CLOSED', opensAt: undefined, closesAt: undefined }), { code: 'PRODUCTION_CALENDAR_SLOT_CONFLICT' });
+    await edit({ effectiveFrom: '2027-01-04', status: 'CLOSED', opensAt: undefined, closesAt: undefined });
+    assert.equal((await suggestion('2027-01-04')).suggestion, null);
+    await transaction(db, client => setProductionCalendarDay(client, manager, {
+      resourceId: machine.id, date: '2027-01-04', status: 'OPEN', opensAt: '09:00', closesAt: '10:00', reason: 'Exceção de calendário',
+    }));
+    assert.equal((await suggestion('2027-01-04')).suggestion.startsAt, '09:00');
+    assert.equal((await suggestion('2027-01-11')).suggestion, null);
+    const weeklyBatch = await simulateProductionSchedule(db, planner, {
+      resourceIds: [machine.id], from: '2027-01-11', to: '2027-01-12', dayStartsAt: '09:00', dayEndsAt: '10:00',
+      requests: [{ orderId: candidate, stepSequence: 1, minutes: 30 }],
+    });
+    assert.equal(weeklyBatch.results[0].suggestion.startsOn, '2027-01-12');
+    await book({ orderId: candidate, startsOn: '2027-01-04' });
+    await edit({ effectiveFrom: '2027-01-04', status: 'CLOSED', opensAt: undefined, closesAt: undefined });
+    const { rules } = await listProductionWeeklyCalendar(db, planner, { resourceId: machine.id });
+    assert.deepEqual(rules.map(row => [row.effectiveFrom, row.revision]), [
+      ['2027-01-04', 2], ['2027-01-04', 1], ['2026-12-28', 2], ['2026-12-28', 1],
+    ]);
+    await assert.rejects(listProductionWeeklyCalendar(db, { ...planner, branchId: 'other' }, { resourceId: machine.id }), { statusCode: 404 });
+    await assert.rejects(db.query('DELETE FROM erp_production_resource_weekly_calendar WHERE resource_id = $1', [machine.id]), { code: 'P0001' });
+    await edit({ resourceId: lisbonMachine.id, effectiveFrom: '2026-03-01', weekday: 7, opensAt: '01:30', closesAt: '04:00' },
+      { ...manager, branchId: 'lisbon' });
+    const lisbonPlanner = { ...planner, branchId: 'lisbon' };
+    await assert.rejects(book({ resourceId: lisbonMachine.id, orderId: lisbon, startsOn: '2026-03-29', startsAt: '03:00' },
+      lisbonPlanner), { code: 'PRODUCTION_SLOT_OUTSIDE_CALENDAR' });
+    assert.equal((await suggestProductionSlot(db, lisbonPlanner, {
+      orderId: lisbon, stepSequence: 1, resourceIds: [lisbonMachine.id], from: '2026-03-29', to: '2026-03-29',
+      dayStartsAt: '02:00', dayEndsAt: '04:00', minutes: 30,
+    })).suggestion, null);
   });
   assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
 });

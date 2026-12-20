@@ -1,6 +1,6 @@
 # Indicadores operacionais por filial
 
-`getOperationalAnalytics(db, actor)` retorna a posição atual da filial para os perfis de controle e gestão contábil. Empresa e filial vêm da sessão. Uma única consulta PostgreSQL lê os módulos e calcula os totais sob a mesma visão dos dados. `updatedAt` registra o início dessa consulta em UTC quando serializado na API. O relatório não calcula séries históricas.
+`getOperationalAnalytics(db, actor)` retorna a posição atual da filial para os perfis de controle e gestão contábil. Empresa e filial vêm da sessão. Uma única consulta PostgreSQL lê os módulos e calcula os totais sob a mesma visão dos dados. `updatedAt` registra o início dessa consulta em UTC quando serializado na API.
 
 | Área | Indicadores do piloto |
 | --- | --- |
@@ -13,3 +13,16 @@
 Valores de compras e vendas ficam separados por moeda. Todos os valores monetários são strings de inteiros em unidades monetárias mínimas. Rascunhos entram no valor de pedidos e pedidos cancelados ficam fora. O valor de pedido é distinto de faturamento, e recebimentos brutos de vendas permanecem antes dos reembolsos. Quantidades agregadas também usam strings de inteiros, para preservar precisão abaixo e acima do limite do JavaScript.
 
 Ausência de movimentos aparece como contadores zerados, objetos de status vazios ou listas vazias. O catálogo `definitions` retorna o significado das métricas junto dos dados. Os resultados conferem estados operacionais persistidos. Conciliação bancária externa, relatórios contábeis oficiais, consolidação entre empresas e desempenho em escala corporativa exigem verificação própria.
+
+## Série histórica mensal
+
+`getHistoricalAnalytics(db, actor, { from, to })` consulta até 24 meses inclusivos informados como `AAAA-MM`. A consulta usa os mesmos perfis e escopo do painel atual, uma única visão dos dados e limites mensais no fuso da filial. A competência atual tem `complete: false`. A API rejeita competências futuras.
+
+| Medida | Origem e data |
+| --- | --- |
+| Produção por SKU | Quantidade declarada em apontamentos de produção na data do apontamento. |
+| Inspeções e unidades avaliadas ou defeituosas | Inspeção registrada pela qualidade na data da execução. |
+| Ordens de manutenção solicitadas | Data da solicitação registrada na ordem. |
+| Pagamentos de compras, recebimentos e reembolsos de vendas | Valores brutos lançados na conta `BANK` para cada tipo de evento no razão, separados por moeda e data do lançamento. |
+
+A série usa contagens e valores inteiros exatos em strings. Um mês com `hasEvents: false` indica ausência de eventos incluídos no sistema. Uma lista vazia por moeda ou SKU tem o mesmo significado para aquela dimensão. Reembolsos aparecem em medida própria. Estornos, posições bancárias e saldos por competência demandam consultas próprias.

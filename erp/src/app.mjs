@@ -4,7 +4,7 @@ import Fastify from 'fastify';
 import { changePeriod, listLedger, listPeriodBalances, listPeriods } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { reconcileLedger } from './accounting/reconcile.mjs';
-import { getOperationalAnalytics } from './analytics/index.mjs';
+import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
@@ -207,6 +207,7 @@ export function buildApp({ pool, logger = false }) {
   }));
 
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
+  app.get('/api/analytics/operations/history', async request => ({ history: await getHistoricalAnalytics(pool, requireActor(request), request.query) }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
   app.post('/api/projects', async (request, reply) => {
     const actor = requireActor(request);

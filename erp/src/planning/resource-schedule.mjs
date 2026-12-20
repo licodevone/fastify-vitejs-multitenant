@@ -10,6 +10,9 @@ const resourceColumns = 'id, code, name, created_by AS "createdBy", created_at A
 const calendarColumns = `resource_id AS "resourceId", to_char(work_date, 'YYYY-MM-DD') AS date,
   status, left(opens_at::text, 5) AS "opensAt", left(closes_at::text, 5) AS "closesAt", revision,
   reason, created_by AS "createdBy", created_at AS "createdAt"`;
+const weeklyColumns = `resource_id AS "resourceId", to_char(effective_from, 'YYYY-MM-DD') AS "effectiveFrom",
+  weekday, status, left(opens_at::text, 5) AS "opensAt", left(closes_at::text, 5) AS "closesAt", revision,
+  reason, created_by AS "createdBy", created_at AS "createdAt"`;
 const slotColumns = `slot.id, slot.order_id AS "orderId", slot.sku, slot.step_sequence AS "stepSequence",
   slot.step_description AS "stepDescription", slot.resource_id AS "resourceId", resource.code AS "resourceCode",
   resource.name AS "resourceName", slot.minutes, slot.starts_at AS "startsAt", slot.ends_at AS "endsAt",
@@ -102,14 +105,76 @@ export async function listProductionCalendar(db, actor, { resourceId, from, to }
   return { days, timeZone: zone };
 }
 
+export async function listProductionWeeklyCalendar(db, actor, { resourceId } = {}) {
+  const scope = authorize(actor);
+  await getResource(db, scope, resourceId);
+  const zone = await resolvePlanningTimeZone(db, scope);
+  const { rows } = await db.query(
+    `SELECT ${weeklyColumns} FROM erp_production_resource_weekly_calendar
+      WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3
+      ORDER BY effective_from DESC, weekday, revision DESC LIMIT 101`, [...scope, resourceId],
+  );
+  return { rules: rows.slice(0, 100), truncated: rows.length > 100, timeZone: zone };
+}
+
+function validCalendarWindow(status, opensAt, closesAt) {
+  return (status === 'OPEN' && typeof opensAt === 'string' && typeof closesAt === 'string'
+    && time.test(opensAt) && (time.test(closesAt) || closesAt === '24:00') && opensAt < closesAt)
+    || (status === 'CLOSED' && opensAt === undefined && closesAt === undefined);
+}
+
+export async function setProductionCalendarWeekday(client, actor, input = {}) {
+  const scope = authorize(actor, ['manufacturing_manager']);
+  inputFields(input, ['resourceId', 'effectiveFrom', 'weekday', 'status', 'opensAt', 'closesAt', 'reason']);
+  const { resourceId, effectiveFrom, weekday, status, opensAt, closesAt } = input;
+  const reason = text(input.reason, 'a justificativa', 400);
+  if (!isBusinessDate(effectiveFrom) || !Number.isInteger(weekday) || weekday < 1 || weekday > 7
+    || !validCalendarWindow(status, opensAt, closesAt)) {
+    fail(400, 'Informe a vigência, o dia semanal e a janela ou indique que o dia é fechado.', 'INVALID_PRODUCTION_WEEKLY_CALENDAR');
+  }
+  await getResource(client, scope, resourceId, true);
+  const zone = await resolvePlanningTimeZone(client, scope);
+  const values = [...scope, resourceId, effectiveFrom, weekday, status, opensAt ?? null, closesAt ?? null];
+  const { rowCount } = await client.query(`
+    WITH effective AS (
+      SELECT min(effective_from) AS until_date FROM erp_production_resource_weekly_calendar
+      WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3 AND weekday = $5 AND effective_from > $4
+    ), affected AS (
+      SELECT d.day::date AS day, slot.starts_at, slot.ends_at FROM erp_production_slot slot CROSS JOIN effective
+      CROSS JOIN LATERAL generate_series((slot.starts_at AT TIME ZONE $9)::date::timestamp,
+        (slot.ends_at AT TIME ZONE $9)::date::timestamp, interval '1 day') d(day)
+      WHERE slot.company_id = $1 AND slot.branch_id = $2 AND slot.resource_id = $3 AND slot.status = 'SCHEDULED'
+        AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $9)
+        AND (effective.until_date IS NULL OR slot.starts_at < (effective.until_date::timestamp AT TIME ZONE $9))
+        AND d.day::date >= $4 AND (effective.until_date IS NULL OR d.day::date < effective.until_date)
+        AND extract(isodow FROM d.day)::integer = $5
+        AND NOT EXISTS (SELECT 1 FROM erp_production_resource_calendar daily
+          WHERE daily.company_id = $1 AND daily.branch_id = $2 AND daily.resource_id = $3 AND daily.work_date = d.day::date)
+    ), bounds AS (
+      SELECT *, day::timestamp AT TIME ZONE $9 AS first, (day + 1)::timestamp AT TIME ZONE $9 AS last,
+        (day + $7::time) AT TIME ZONE $9 AS opening, (day + $8::time) AT TIME ZONE $9 AS closing
+      FROM affected
+    )
+    SELECT 1 FROM bounds WHERE starts_at < last AND ends_at > first AND ($6 = 'CLOSED'
+      OR opening AT TIME ZONE $9 <> day + $7::time OR closing AT TIME ZONE $9 <> day + $8::time
+      OR greatest(starts_at, first) < opening OR least(ends_at, last) > closing) LIMIT 1`, [...values, zone]);
+  if (rowCount) fail(409, 'A regra semanal conflita com uma alocação existente.', 'PRODUCTION_CALENDAR_SLOT_CONFLICT');
+  const { rows: [rule] } = await client.query(`
+    INSERT INTO erp_production_resource_weekly_calendar
+      (company_id, branch_id, resource_id, effective_from, weekday, status, opens_at, closes_at, reason, created_by, revision)
+    SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, coalesce(max(revision), 0) + 1
+    FROM erp_production_resource_weekly_calendar WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3
+      AND effective_from = $4 AND weekday = $5
+    RETURNING ${weeklyColumns}`, [...values, reason, actor.id]);
+  return rule;
+}
+
 export async function setProductionCalendarDay(client, actor, input = {}) {
   const scope = authorize(actor, ['manufacturing_manager']);
   inputFields(input, ['resourceId', 'date', 'status', 'opensAt', 'closesAt', 'reason']);
   const { resourceId, date, status, opensAt, closesAt } = input;
   const reason = text(input.reason, 'a justificativa', 400);
-  const validWindow = status === 'OPEN' && typeof opensAt === 'string' && typeof closesAt === 'string'
-    && time.test(opensAt) && (time.test(closesAt) || closesAt === '24:00') && opensAt < closesAt;
-  if (!isBusinessDate(date) || !(validWindow || (status === 'CLOSED' && opensAt === undefined && closesAt === undefined))) {
+  if (!isBusinessDate(date) || !validCalendarWindow(status, opensAt, closesAt)) {
     fail(400, 'Informe uma data local e uma janela válida ou indique o dia como fechado.', 'INVALID_PRODUCTION_CALENDAR_DAY');
   }
   await getResource(client, scope, resourceId, true);
@@ -185,17 +250,18 @@ export async function scheduleProductionStep(client, actor, input = {}) {
   if (!interval.valid) fail(400, 'A hora informada não existe no fuso da filial.', 'PRODUCTION_SLOT_LOCAL_TIME_INVALID');
   const calendarConflict = await client.query(`
     WITH calendar AS (
-      SELECT DISTINCT ON (work_date) work_date, status, opens_at, closes_at
-      FROM erp_production_resource_calendar
-      WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3
-        AND work_date BETWEEN ($4::timestamptz AT TIME ZONE $6)::date AND ($5::timestamptz AT TIME ZONE $6)::date
-      ORDER BY work_date, revision DESC
+      SELECT day::date AS work_date, effective.*
+      FROM generate_series(($4::timestamptz AT TIME ZONE $6)::date::timestamp,
+        ($5::timestamptz AT TIME ZONE $6)::date::timestamp, interval '1 day') day
+      CROSS JOIN LATERAL erp_production_effective_calendar($1, $2, $3, day::date) effective
     ), bounds AS (
       SELECT status, work_date::timestamp AT TIME ZONE $6 AS first, (work_date + 1)::timestamp AT TIME ZONE $6 AS last,
+        work_date + opens_at AS local_open, work_date + closes_at AS local_close,
         (work_date + opens_at) AT TIME ZONE $6 AS opening, (work_date + closes_at) AT TIME ZONE $6 AS closing FROM calendar
     )
     SELECT 1 FROM bounds WHERE $4 < last AND $5 > first
-      AND (status = 'CLOSED' OR greatest($4, first) < opening OR least($5, last) > closing) LIMIT 1`,
+      AND (status = 'CLOSED' OR opening AT TIME ZONE $6 <> local_open OR closing AT TIME ZONE $6 <> local_close
+        OR greatest($4, first) < opening OR least($5, last) > closing) LIMIT 1`,
   [...scope, resourceId, interval.first, interval.last, zone]);
   if (calendarConflict.rowCount) fail(409, 'A alocação está fora do calendário operacional do recurso.', 'PRODUCTION_SLOT_OUTSIDE_CALENDAR');
   const conflict = await client.query(
@@ -245,11 +311,12 @@ const firstAvailableSlot = `
     SELECT local_start, closing, starts_at, starts_at + $6 * interval '1 minute' AS ends_at
     FROM minutes WHERE starts_at AT TIME ZONE $1 = local_start
   ), calendar AS MATERIALIZED (
-    SELECT DISTINCT ON (resource_id, work_date) resource_id, work_date, status,
-      (work_date + opens_at) AT TIME ZONE $1 AS opening, (work_date + closes_at) AT TIME ZONE $1 AS closing
-    FROM erp_production_resource_calendar
-    WHERE company_id = $7 AND branch_id = $8 AND resource_id = ANY($10::uuid[]) AND work_date BETWEEN $2::date AND $3::date
-    ORDER BY resource_id, work_date, revision DESC
+    SELECT resource_id, day::date AS work_date, status,
+      day::date + opens_at AS local_open, day::date + closes_at AS local_close,
+      (day::date + opens_at) AT TIME ZONE $1 AS opening, (day::date + closes_at) AT TIME ZONE $1 AS closing
+    FROM unnest($10::uuid[]) resource_id
+    CROSS JOIN generate_series($2::date::timestamp, $3::date::timestamp, interval '1 day') day
+    CROSS JOIN LATERAL erp_production_effective_calendar($7, $8, resource_id, day::date)
   ), blocked AS MATERIALIZED (
     SELECT resource_id, order_id, starts_at, ends_at
     FROM erp_production_slot
@@ -272,7 +339,9 @@ const firstAvailableSlot = `
     FROM erp_production_resource resource
     LEFT JOIN calendar ON calendar.resource_id = resource.id AND calendar.work_date = candidate.local_start::date
     WHERE resource.company_id = $7 AND resource.branch_id = $8 AND resource.id = ANY($10::uuid[])
-      AND (calendar.status IS NULL OR (calendar.status = 'OPEN' AND candidate.starts_at >= calendar.opening AND candidate.ends_at <= calendar.closing))
+      AND (calendar.status IS NULL OR (calendar.status = 'OPEN' AND calendar.opening AT TIME ZONE $1 = calendar.local_open
+        AND calendar.closing AT TIME ZONE $1 = calendar.local_close
+        AND candidate.starts_at >= calendar.opening AND candidate.ends_at <= calendar.closing))
       AND NOT EXISTS (
         SELECT 1 FROM blocked slot
         WHERE (slot.order_id = $9 OR slot.resource_id = resource.id)

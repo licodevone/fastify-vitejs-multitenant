@@ -4,7 +4,7 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
+import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
   renderStockLocations, renderStockSerials, renderStockTransfers } from './operations-worklists.js';
@@ -491,6 +491,9 @@ function renderAlternate() {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+    }));
+    if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
     return;
   }
@@ -1192,7 +1195,41 @@ function renderAnalytics(container) {
   const list = element("ul");
   for (const definition of Object.values(definitions)) list.append(element("li", definition));
   sources.append(element("summary", "Origem e critérios dos indicadores"), list);
-  container.append(sources);
+  container.append(renderAnalyticsHistory(), sources);
+}
+
+function renderAnalyticsHistory() {
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const month = currentAccountingMonth();
+  const [year, period] = month.split("-").map(Number);
+  const first = new Date(Date.UTC(year, period - 6, 1)).toISOString().slice(0, 7);
+  const submit = element("button", "Consultar histórico", "secondary");
+  submit.type = "submit";
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  form.append(field("from", "Mês inicial", { type: "month", value: first }), field("to", "Mês final", { type: "month", value: month }), submit);
+  section.append(element("h3", "Histórico mensal da filial"), form, result);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    result.textContent = "Consultando histórico…";
+    try {
+      const { history } = await api(`/api/analytics/operations/history?${new URLSearchParams(new FormData(form))}`);
+      const cash = history.months.flatMap(row => row.cash.map(entry => [row.month, entry.currency,
+        ...[entry.purchasePaidMinor, entry.salesCollectedMinor, entry.salesRefundedMinor].map(amount => accountingMoney(amount, entry.currency)),
+      ]));
+      const production = history.months.flatMap(row => row.production.map(entry => [row.month, entry.sku, entry.producedQuantity]));
+      result.replaceChildren(element("p", `Competências no fuso ${history.timeZone}. Meses em andamento exibem dados parciais.`),
+        makeTable(["Mês", "Competência", "Eventos registrados", "Inspeções", "Unidades inspecionadas", "Com defeito", "Manutenções solicitadas"],
+          history.months.map(row => [row.month, row.complete ? "Completa" : "Em andamento", row.hasEvents ? "Sim" : "Sem eventos",
+            row.quality.inspections, row.quality.inspectedQuantity, row.quality.defectiveQuantity, row.maintenance.requestedOrders])));
+      if (production.length) result.append(element("h4", "Produção por SKU"), makeTable(["Mês", "SKU", "Quantidade produzida"], production));
+      if (cash.length) result.append(element("h4", "Movimentos de caixa por moeda"), makeTable(["Mês", "Moeda", "Compras pagas", "Vendas recebidas", "Vendas reembolsadas"], cash));
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return section;
 }
 
 function renderAccounting(container) {

@@ -79,6 +79,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
         opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais",
         stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
+        maintenance_part_reversal: "Estorno de consumo de peça",
         maintenance_order_close: "Encerramento da manutenção" };
       const rows = registry.movements.map(movement => [
         activityDate(movement.occurredAt), sourceLabels[movement.sourceType] ?? movement.sourceType, movement.sourceId,
@@ -209,6 +210,7 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
 
 export function renderMaintenanceParts(order, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
   const path = `/api/maintenance/orders/${encodeURIComponent(order.id)}/parts`;
+  const reversalPath = `/api/maintenance/orders/${encodeURIComponent(order.id)}/part-reversals`;
   const details = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -225,22 +227,70 @@ export function renderMaintenanceParts(order, { actor, api, element, button, mak
     if (!details.open || details.dataset.loaded) return;
     output.textContent = "Carregando peças…";
     try {
-      const { parts, truncated } = await api(path);
+      const [{ parts, truncated }, reversalRegistry] = await Promise.all([api(path), api(reversalPath)]);
       const labels = { RESERVED: "Reservada", CONSUMED: "Consumida", RELEASED: "Liberada" };
       const rows = parts.map(part => {
         const action = part.status !== "RESERVED" || !open ? null : planner ? "release" : order.status === "IN_PROGRESS" ? "consume" : null;
         const label = action === "release" ? "Liberar" : "Consumir";
-        const controls = action ? button(label, () => openOperationalForm(`${label} peça ${part.sku}`,
-          `${path}/${encodeURIComponent(part.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])) : "—";
+        const controls = element("div", undefined, "filter");
+        if (action) controls.append(button(label, () => openOperationalForm(`${label} peça ${part.sku}`,
+          `${path}/${encodeURIComponent(part.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
+        const requests = reversalRegistry.reversals.filter(row => row.partId === part.id);
+        const available = Number(part.quantity) - requests.filter(row => row.status === "APPROVED").reduce((sum, row) => sum + Number(row.quantity), 0);
+        if (planner && part.status === "CONSUMED" && available > 0 && !requests.some(row => row.status === "PENDING")) controls.append(button(
+          "Solicitar estorno", () => openOperationalForm(`Solicitar estorno de ${part.sku}`, `${reversalPath}/${encodeURIComponent(part.id)}`, [
+            { name: "quantity", label: "Quantidade devolvida", options: { type: "number", min: 1, max: available, value: available } },
+            { name: "evidenceReference", label: "Referência da conferência física", options: { maxLength: 160 } },
+            { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+          ], "A aprovação repõe a quantidade conferida no estoque da filial."),
+        ));
         return [part.sku, part.quantity, labels[part.status], activityDate(part.reservedAt), part.reserveReason, part.decisionReason ?? "—", controls];
       });
       output.replaceChildren(rows.length ? makeTable(["SKU", "Quantidade", "Situação", "Reserva", "Justificativa", "Decisão", "Ações"], rows)
         : element("p", "Nenhuma peça registrada nesta ordem."));
       if (truncated) output.append(element("p", "Exibindo as reservas mais recentes."));
+      if (reversalRegistry.reversals.length) output.append(element("h4", "Estornos de consumo"),
+        maintenanceReversalTable(reversalRegistry.reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }));
+      if (reversalRegistry.truncated) output.append(element("p", "Exibindo as solicitações de estorno mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
   });
   return details;
+}
+
+export function renderMaintenanceReversalQueue({ actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Revisão de estornos de manutenção"), output);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando estornos…";
+    try {
+      const { reversals, truncated } = await api("/api/maintenance/part-reversals");
+      output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate })
+        : element("p", "Nenhuma solicitação de estorno na filial."));
+      if (truncated) output.append(element("p", "Exibindo as pendências e os registros recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
+function maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+  const states = { PENDING: "Em revisão", APPROVED: "Estornado", REJECTED: "Rejeitado" };
+  return makeTable(["Ordem", "SKU", "Quantidade", "Evidência", "Solicitada em", "Situação", "Parecer", "Ações"], reversals.map(row => {
+    const actions = element("div", undefined, "filter");
+    if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
+      const path = `/api/maintenance/orders/${encodeURIComponent(row.orderId)}/part-reversals/${encodeURIComponent(row.id)}/review`;
+      for (const [decision, title] of [["approve", "Aprovar estorno"], ["reject", "Rejeitar estorno"]]) actions.append(button(title,
+        () => openOperationalForm(title, path, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
+    }
+    return [row.orderId.slice(0, 8).toUpperCase(), row.sku, row.quantity, row.evidenceReference, activityDate(row.createdAt), states[row.status],
+      row.reviewReason ?? row.reason, actions];
+  }));
 }
 
 export function renderQualitySpecifications(registry, { actor, element, button, makeTable, openOperationalForm }) {
@@ -944,6 +994,8 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
 
 function renderResourceCalendar(resourceChoices, today, { actor, api, element, button, field, makeTable, openOperationalForm }) {
   const path = "/api/planning/resource-calendar";
+  const weeklyPath = `${path}/weekly`;
+  const weekdays = ["Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado", "Domingo"];
   const details = element("details", undefined, "accounting-section");
   details.append(element("summary", "Calendário operacional dos recursos"));
   const form = element("form", undefined, "filter");
@@ -958,11 +1010,20 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
     submit.disabled = true;
     output.textContent = "Consultando calendário…";
     try {
-      const { days, timeZone } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
-      output.replaceChildren(element("p", `Horários no fuso ${timeZone}. Dias sem configuração seguem a janela da consulta de agenda.`),
+      const selection = new URLSearchParams(new FormData(form));
+      const [{ days, timeZone }, { rules, truncated }] = await Promise.all([
+        api(`${path}?${selection}`), api(`${weeklyPath}?${new URLSearchParams({ resourceId: selection.get("resourceId") })}`),
+      ]);
+      output.replaceChildren(element("p", `Horários no fuso ${timeZone}. A configuração por data tem prioridade sobre a regra semanal.`),
+        element("h4", "Datas configuradas"),
         days.length ? makeTable(["Data", "Situação", "Abertura", "Fechamento", "Revisão", "Justificativa"], days.map(day => [
           day.date, day.status === "OPEN" ? "Aberto" : "Fechado", day.opensAt ?? "—", day.closesAt ?? "—", day.revision, day.reason,
-        ])) : element("p", "Nenhum dia configurado neste período."));
+        ])) : element("p", "Nenhum dia configurado neste período."), element("h4", "Regras semanais"),
+        rules.length ? makeTable(["Dia da semana", "Vigência a partir de", "Situação", "Abertura", "Fechamento", "Revisão", "Justificativa"], rules.map(rule => [
+          weekdays[rule.weekday - 1], rule.effectiveFrom, rule.status === "OPEN" ? "Aberto" : "Fechado", rule.opensAt ?? "—", rule.closesAt ?? "—",
+          rule.revision, rule.reason,
+        ])) : element("p", "Nenhuma regra semanal para este recurso."));
+      if (truncated) output.append(element("p", "Exibindo as revisões semanais mais recentes."));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -976,6 +1037,14 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
       if (status === "OPEN") fields.push({ name: "opensAt", label: "Abertura", options: { type: "time" } },
         { name: "closesAt", label: "Fechamento (HH:mm)", options: { placeholder: "17:00", maxLength: 5 } });
       controls.append(button(label, () => openOperationalForm(label, path, [...fields, reason], "", { status })));
+    }
+    for (const [status, label] of [["OPEN", "Definir horário semanal"], ["CLOSED", "Fechar dia da semana"]]) {
+      const fields = [{ name: "resourceId", label: "Recurso", options: { choices: resourceChoices } },
+        { name: "weekdayChoice", label: "Dia da semana", unpack: true, options: { choices: weekdays.map((name, index) => [JSON.stringify({ weekday: index + 1 }), name]) } },
+        { name: "effectiveFrom", label: "Vigência a partir de", options: { type: "date", value: today } }];
+      if (status === "OPEN") fields.push({ name: "opensAt", label: "Abertura", options: { type: "time" } },
+        { name: "closesAt", label: "Fechamento (HH:mm)", options: { placeholder: "17:00", maxLength: 5 } });
+      controls.append(button(label, () => openOperationalForm(label, weeklyPath, [...fields, reason], "Datas configuradas individualmente têm prioridade.", { status })));
     }
     details.prepend(details.firstChild, controls);
   }

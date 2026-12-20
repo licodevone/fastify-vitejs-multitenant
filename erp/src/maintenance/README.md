@@ -14,10 +14,16 @@ O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas 
 
 O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.
 
-Ao concluir ou cancelar a ordem, o sistema libera todas as reservas que sobraram. As baixas já registradas ficam no histórico. Autor, data e justificativa acompanham a reserva e a decisão. Compras, vendas e manutenção compartilham a posição de estoque da filial. O custo das peças e o estorno de consumos continuam pendentes.
+Ao concluir ou cancelar a ordem, o sistema libera todas as reservas que sobraram. As baixas já registradas ficam no histórico. Autor, data e justificativa acompanham a reserva e a decisão. Compras, vendas e manutenção compartilham a posição de estoque da filial. O custeio das peças continua pendente.
 
 ## Vínculo patrimonial
 
 O planejador de manutenção solicita a associação entre um ativo operacional e um bem patrimonial ativo da mesma filial. A gerência patrimonial decide com justificativa e identidade diferente. A aprovação exige que ambos ainda estejam disponíveis para associação. Cada equipamento e cada bem podem participar de um único vínculo atual.
 
 A desassociação segue a mesma revisão e preserva todas as solicitações e decisões anteriores. A baixa patrimonial mantém a associação visível, com a situação atual do bem, até a equipe aprovar sua desassociação. A depreciação, o cadastro operacional e as ordens de manutenção seguem seus próprios fluxos.
+
+## Estorno de peças consumidas
+
+O planejamento solicita estorno integral ou parcial de peça com consumo confirmado no estoque. O registro exige quantidade, justificativa e referência da conferência física. A controladoria independente revisa a devolução inclusive após o encerramento da ordem. A aprovação recompõe o saldo genérico na mesma filial e preserva o consumo original, os pareceres e o vínculo com cada movimentação de retorno. A soma das aprovações fica limitada à quantidade consumida. Uma rejeição permite uma nova solicitação.
+
+O procedimento registra somente o retorno físico. Custos e lançamentos contábeis da manutenção seguem a política do módulo financeiro.

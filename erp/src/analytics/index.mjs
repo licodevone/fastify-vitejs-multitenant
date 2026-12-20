@@ -112,3 +112,90 @@ export async function getOperationalAnalytics(db, actor) {
   const { rows: [snapshot] } = await db.query(analyticsQuery, [actor.companyId, actor.branchId]);
   return { ...snapshot, definitions };
 }
+
+const historyQuery = `
+WITH scope AS MATERIALIZED (
+  SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+    ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+      THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
+  FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+  WHERE branch.company_id = $1 AND branch.id = $2
+), bounds AS MATERIALIZED (
+  SELECT zone, $3::date::timestamp AT TIME ZONE zone AS first_instant,
+    ($4::date + interval '1 month') AT TIME ZONE zone AS after_last_instant,
+    date_trunc('month', statement_timestamp() AT TIME ZONE zone) AS current_month
+  FROM scope
+), months AS (
+  SELECT month FROM bounds CROSS JOIN LATERAL generate_series($3::date::timestamp, $4::date::timestamp, interval '1 month') AS dates(month)
+  WHERE $4::date <= current_month
+), produced_sku AS (
+  SELECT date_trunc('month', report.reported_at AT TIME ZONE span.zone) AS month,
+    production.sku, sum(report.quantity)::text AS "producedQuantity"
+  FROM erp_production_order production JOIN erp_production_report report
+    ON report.company_id = production.company_id AND report.order_id = production.id
+  CROSS JOIN bounds span
+  WHERE production.company_id = $1 AND production.branch_id = $2 AND $4::date <= span.current_month
+    AND report.reported_at >= span.first_instant AND report.reported_at < span.after_last_instant
+  GROUP BY 1, production.sku
+), produced AS (
+  SELECT month, jsonb_agg(jsonb_build_object('sku', sku, 'producedQuantity', "producedQuantity") ORDER BY sku) AS items
+  FROM produced_sku GROUP BY month
+), quality AS (
+  SELECT date_trunc('month', inspection.inspected_at AT TIME ZONE span.zone) AS month, count(*)::text AS inspections,
+    sum(inspection.inspected_quantity)::text AS inspected, sum(inspection.defective_quantity)::text AS defective
+  FROM erp_quality_inspection inspection CROSS JOIN bounds span
+  WHERE inspection.company_id = $1 AND inspection.branch_id = $2 AND $4::date <= span.current_month
+    AND inspection.inspected_at >= span.first_instant AND inspection.inspected_at < span.after_last_instant
+  GROUP BY 1
+), maintenance AS (
+  SELECT date_trunc('month', work.requested_at AT TIME ZONE span.zone) AS month, count(*)::text AS requested
+  FROM erp_maintenance_order work CROSS JOIN bounds span
+  WHERE work.company_id = $1 AND work.branch_id = $2 AND $4::date <= span.current_month
+    AND work.requested_at >= span.first_instant AND work.requested_at < span.after_last_instant
+  GROUP BY 1
+), cash_currency AS (
+  SELECT date_trunc('month', entry.occurred_at AT TIME ZONE span.zone) AS month, entry.currency,
+    coalesce(sum(line.credit_minor) FILTER (WHERE entry.module = 'purchase'), 0)::text AS "purchasePaidMinor",
+    coalesce(sum(line.debit_minor) FILTER (WHERE entry.module = 'sales' AND entry.source_type = 'COLLECTION'), 0)::text AS "salesCollectedMinor",
+    coalesce(sum(line.credit_minor) FILTER (WHERE entry.module = 'sales' AND entry.source_type = 'REFUND'), 0)::text AS "salesRefundedMinor"
+  FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id AND line.account = 'BANK'
+  CROSS JOIN bounds span
+  WHERE entry.company_id = $1 AND entry.branch_id = $2 AND $4::date <= span.current_month
+    AND entry.occurred_at >= span.first_instant AND entry.occurred_at < span.after_last_instant AND entry.reversal_of IS NULL
+    AND ((entry.module = 'purchase' AND entry.source_type = 'payment')
+      OR (entry.module = 'sales' AND entry.source_type IN ('COLLECTION', 'REFUND')))
+  GROUP BY 1, entry.currency
+), cash AS (
+  SELECT month, jsonb_agg(to_jsonb(cash_currency) - 'month' ORDER BY currency) AS items
+  FROM cash_currency GROUP BY month
+), monthly AS (
+  SELECT months.month, jsonb_build_object('month', to_char(months.month, 'YYYY-MM'), 'complete', months.month < bounds.current_month,
+      'hasEvents', coalesce(produced.month, quality.month, maintenance.month, cash.month) IS NOT NULL,
+      'production', coalesce(produced.items, '[]'), 'cash', coalesce(cash.items, '[]'),
+      'quality', jsonb_build_object('inspections', coalesce(quality.inspections, '0'),
+        'inspectedQuantity', coalesce(quality.inspected, '0'), 'defectiveQuantity', coalesce(quality.defective, '0')),
+      'maintenance', jsonb_build_object('requestedOrders', coalesce(maintenance.requested, '0'))) AS summary
+  FROM months CROSS JOIN bounds
+  LEFT JOIN produced USING (month) LEFT JOIN quality USING (month) LEFT JOIN maintenance USING (month) LEFT JOIN cash USING (month)
+)
+SELECT zone AS "timeZone", $4::date > current_month AS "futureMonth",
+  coalesce((SELECT jsonb_agg(summary ORDER BY month) FROM monthly), '[]') AS months FROM bounds
+`;
+
+const monthPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+
+function monthIndex(month) {
+  return Number(month.slice(0, 4)) * 12 + Number(month.slice(5));
+}
+
+export async function getHistoricalAnalytics(db, actor, { from, to } = {}) {
+  if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso aos indicadores operacionais.', 'ANALYTICS_ACCESS_DENIED');
+  if (typeof from !== 'string' || typeof to !== 'string' || !monthPattern.test(from) || !monthPattern.test(to)
+    || from > to || monthIndex(to) - monthIndex(from) >= 24) {
+    fail(400, 'Informe um intervalo de até 24 competências mensais em ordem crescente.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
+  }
+  const { rows: [report] } = await db.query(historyQuery, [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`]);
+  if (!report) fail(404, 'Filial não encontrada.', 'ANALYTICS_BRANCH_NOT_FOUND');
+  if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
+  return { from, to, timeZone: report.timeZone, months: report.months };
+}

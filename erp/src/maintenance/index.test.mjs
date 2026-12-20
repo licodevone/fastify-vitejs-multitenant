@@ -8,6 +8,7 @@ import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
+import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -35,7 +36,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
       '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
-      './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql']) {
+      './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -173,6 +174,36 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(cancelledParts.find(row => row.id === cancelled.id).decisionReason, 'Trabalho cancelado');
     await assert.rejects(reserve(planner, active.id, { ...item, quantity: 1 }), { code: 'MAINTENANCE_PART_ORDER_CLOSED' });
     await assert.rejects(db.query("UPDATE erp_maintenance_part SET reserve_reason = 'Alteração' WHERE id = $1", [part.id]), /cannot be rewritten/);
+    const controller = { ...planner, id: 'control', role: 'controller' };
+    const request = (quantity, source = part.id) => transaction(db, client => createMaintenancePartReversal(client, planner, active.id, source, {
+      quantity, evidenceReference: 'Conferência de retorno no estoque', reason: 'Retorno de peça não utilizada',
+    }));
+    const review = (person, id, decision) => transaction(db, client => reviewMaintenancePartReversal(client, person, active.id, id, {
+      decision, reason: 'Conferência do consumo e devolução',
+    }));
+    await assert.rejects(request(1, unused.id), { code: 'MAINTENANCE_PART_NOT_CONSUMED' });
+    await assert.rejects(request(4), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
+    const attempts = await Promise.allSettled([request(2), request(2)]);
+    const reversal = attempts.find(result => result.status === 'fulfilled').value;
+    assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_PENDING');
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
+    assert.equal((await listMaintenancePartReversals(db, { ...controller, branchId: 'mg' })).reversals.length, 0);
+    assert.equal((await listMaintenancePartReversals(db, controller)).reversals[0].id, reversal.id);
+    await assert.rejects(review({ ...controller, id: planner.id }, reversal.id, 'approve'), { code: 'MAINTENANCE_PART_REVERSAL_SEGREGATION' });
+    const approvals = await Promise.allSettled([review(controller, reversal.id, 'approve'), review(controller, reversal.id, 'approve')]);
+    assert.equal(approvals.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(approvals.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_ALREADY_REVIEWED');
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
+    await assert.rejects(request(2), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
+    const rejected = await request(1);
+    assert.equal((await review(controller, rejected.id, 'reject')).status, 'REJECTED');
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
+    const last = await request(1);
+    await review(controller, last.id, 'approve');
+    await assert.rejects(request(1), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
+    assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 5, reserved: 0 }]);
+    await assert.rejects(db.query("UPDATE erp_maintenance_part_reversal_review SET reason = 'Alteração' WHERE reversal_id = $1", [last.id]), /cannot be rewritten/);
+    assert.equal((await listMaintenanceParts(db, planner, active.id)).parts.find(row => row.id === part.id).status, 'CONSUMED');
     const { rows: [{ count }] } = await db.query('SELECT count(*) FROM erp_ledger_entry');
     assert.equal(count, '0');
   });

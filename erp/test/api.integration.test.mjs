@@ -431,6 +431,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(calendarOpen.statusCode, 201, calendarOpen.payload);
   const calendar = await get(`${calendarPath}?resourceId=${slotPayload.resourceId}&from=${calendarDate}&to=${calendarDate}`, planner);
   assert.deepEqual(calendar.days.map(({ revision, opensAt, closesAt }) => [revision, opensAt, closesAt]), [[2, '10:00', '12:00']]);
+  const weeklyCalendarPath = `${calendarPath}/weekly`;
+  const weeklyClosure = await post(productionManager, weeklyCalendarPath, {
+    resourceId: slotPayload.resourceId, effectiveFrom: '2026-12-01', weekday: 2, status: 'CLOSED', reason: 'Parada semanal da bancada',
+  });
+  assert.equal(weeklyClosure.statusCode, 201, weeklyClosure.payload);
+  assert.equal((await get(`${weeklyCalendarPath}?resourceId=${slotPayload.resourceId}`, planner)).rules[0].weekday, 2);
+  const blockedTuesday = await post(planner, agenda, { ...slotPayload, startsOn: '2026-12-29', startsAt: '10:00' });
+  assert.equal(blockedTuesday.statusCode, 409, blockedTuesday.payload);
+  const TuesdayOverride = await post(planner, agenda, { ...slotPayload, startsOn: calendarDate, startsAt: '10:00' });
+  assert.equal(TuesdayOverride.statusCode, 201, TuesdayOverride.payload);
+  assert.equal((await post(planner, `${agenda}/${TuesdayOverride.json().slot.id}/cancel`, { reason: 'Encerrar reserva usada para conferência' })).statusCode, 200);
   const executionUrl = `${productionUrl}/${production.id}/route-execution`;
   const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
   const loggedExecution = await post(operator, executionUrl, executionInput);
@@ -1730,4 +1741,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(serialReturnsPath, warehouse)).returns[0].status, 'APPROVED');
   assert.equal((await stock()).onHand, originBefore - 2);
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
+  const reversalPath = `${workOrder}/part-reversals`;
+  const requestedPartReversal = await post(maintenancePlanner, `${reversalPath}/${consumedPart.json().part.id}`, {
+    quantity: 1, reason: 'Peça retirada em condição de devolução', evidenceReference: 'PECA-DEV-01',
+  });
+  assert.equal(requestedPartReversal.statusCode, 201, requestedPartReversal.payload);
+  const reversalIdForPart = requestedPartReversal.json().reversal.id;
+  assert.ok((await get('/api/maintenance/part-reversals', controller)).reversals.some(row => row.id === reversalIdForPart));
+  assert.equal((await stock()).onHand, originBefore - 2);
+  const approvedPartReversal = await post(controller, `${reversalPath}/${reversalIdForPart}/review`, {
+    decision: 'approve', reason: 'Origem do consumo e peça retornada verificadas',
+  });
+  assert.equal(approvedPartReversal.statusCode, 200, approvedPartReversal.payload);
+  assert.equal((await get(reversalPath, maintenancePlanner)).reversals[0].status, 'APPROVED');
+  assert.equal((await stock()).onHand, originBefore - 1);
+  const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
+  assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);
+  const { history: historicalAnalytics } = await get(historicalPath, controller);
+  assert.deepEqual(historicalAnalytics.months.map(row => [row.month, row.complete, row.hasEvents, row.quality.inspections]), [
+    ['2025-01', true, false, '0'], ['2025-02', true, false, '0'],
+  ]);
 });

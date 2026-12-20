@@ -67,9 +67,11 @@ A consulta exige etapas de ordens em rascunho ou liberadas e recusa uma etapa j�
 
 ### Calendário operacional
 
-A gerência de manufatura registra, com justificativa, uma janela local de funcionamento ou o fechamento de um recurso em uma data. Cada alteração preserva a revisão anterior. Uma revisão que conflita com uma alocação ativa exige o cancelamento ou reagendamento da alocação antes da mudança do calendário.
+A gerência de manufatura registra, com justificativa, uma janela local de funcionamento ou o fechamento de um recurso em uma data. Também pode registrar o padrão de um dia da semana a partir de uma data local de vigência. O dia semanal usa numeração ISO, de segunda-feira (1) a domingo (7). Cada alteração preserva a revisão anterior.
 
-Nas datas configuradas, as sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A confirmação verifica também as datas atravessadas pela alocação. Nas datas sem configuração, o planejamento segue as janelas da consulta e as alocações existentes. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
+A agenda usa primeiro a configuração explícita da data, inclusive quando ela libera um recurso fechado no padrão semanal. Em sua ausência, seleciona a regra semanal mais recente com vigência iniciada para aquele dia da semana. Datas sem configuração seguem a janela da consulta e as alocações existentes. Uma janela semanal com limite inexistente por mudança do relógio local bloqueia a data até que a equipe cadastre uma exceção diária válida.
+
+As sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A reserva verifica cada data atravessada pela alocação. Uma mudança de calendário que conflita com uma reserva ativa exige cancelar ou reagendar a reserva antes da mudança. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
 
 ## Previsão de demanda por SKU
 
