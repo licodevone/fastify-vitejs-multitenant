@@ -10,6 +10,7 @@ import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, 
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
+import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 
@@ -203,14 +204,26 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const propose = () => transaction(db, client => createMaintenancePartCostBasis(client, planner, active.id, costInput));
     const reviewBasis = (actor, id, decision) => transaction(db, client => reviewMaintenancePartCostBasis(client, actor, active.id, id,
       { decision, reason: 'Parecer de custo' }));
+    const postingPreview = async () => (await transaction(db, client => getMaintenancePartPostingPreview(client, controller, active.id),
+      { consistentSnapshot: true })).rows[0];
+    await assert.rejects(getMaintenancePartPostingPreview(db, { ...controller, branchId: 'mg' }, active.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    assert.equal((await postingPreview()).status, 'NO_COST_BASIS');
     const costRace = await Promise.allSettled([propose(), propose()]);
     const basis = costRace.find(result => result.status === 'fulfilled').value;
     assert.equal(costRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_BASIS_CONFLICT');
     assert.equal(basis.costMinor, '27021597764222979');
     assert.equal((await listMaintenancePartCostBasisQueue(db, controller)).entries[0].id, basis.id);
+    assert.deepEqual((await postingPreview()).candidateLines, []);
     await assert.rejects(reviewBasis({ ...controller, id: planner.id }, basis.id, 'approve'), { code: 'MAINTENANCE_PART_BASIS_SEGREGATION' });
     assert.equal((await reviewBasis(controller, basis.id, 'approve')).status, 'APPROVED');
     assert.equal((await listMaintenancePartCostBasis(db, tech, active.id)).entries[0].basisStatus, 'CURRENT');
+    const preview = await postingPreview();
+    assert.equal(preview.status, 'MAPPING_REQUIRED');
+    assert.equal(preview.basis.id, basis.id);
+    assert.deepEqual(preview.candidateLines, [
+      { side: 'DEBIT', role: 'MAINTENANCE_EXPENSE', amountMinor: '27021597764222979' },
+      { side: 'CREDIT', role: 'INVENTORY_VALUATION', amountMinor: '27021597764222979' },
+    ]);
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_cost_basis WHERE id = $1', [basis.id]), { code: '55000' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
     assert.equal((await listMaintenancePartReversals(db, { ...controller, branchId: 'mg' })).reversals.length, 0);
@@ -222,6 +235,11 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '2', netQuantity: '1',
       consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
     assert.equal((await listMaintenancePartCostBasis(db, tech, active.id)).entries[0].basisStatus, 'STALE');
+    const stalePreview = await postingPreview();
+    assert.equal(stalePreview.status, 'BASIS_STALE');
+    assert.equal(stalePreview.basis.netQuantity, '3');
+    assert.equal(stalePreview.netQuantity, '1');
+    assert.deepEqual(stalePreview.candidateLines, []);
     const updatedBasis = await propose();
     assert.equal(updatedBasis.netQuantity, '1');
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
@@ -247,6 +265,9 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);
       assert.equal(divergent.status, 'DIVERGENT');
       assert.equal(divergent.reversalMismatches, '1');
+      const { rows: [divergentPreview] } = await getMaintenancePartPostingPreview(probe, controller, active.id);
+      assert.equal(divergentPreview.status, 'DIVERGENT');
+      assert.deepEqual(divergentPreview.candidateLines, []);
     } finally {
       await probe.query('ROLLBACK');
       probe.release();

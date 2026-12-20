@@ -45,7 +45,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'custody-issue-reversals.js',
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
     'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js',
-    'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js']) {
+    'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js',
+    'maintenance-part-posting-preview.js', 'supplier-corrective-actions.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -118,14 +119,39 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(quarantinedReceiptReversal.statusCode, 409, quarantinedReceiptReversal.payload);
   const heldReceiptPath = `${purchaseQuarantinePath}/${id}/${heldReceipt.json().hold.id}`;
   const purchaseSamplesPath = `${heldReceiptPath}/samples`;
-  const recordedSample = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 0,
+  const recordedSample = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 1,
     method: 'Inspeção visual da unidade separada', evidenceReference: 'AMOSTRA-R80-01' });
   assert.equal(recordedSample.statusCode, 201, recordedSample.payload);
   assert.equal(recordedSample.json().sample.status, 'PENDING');
   const prematurelyReleased = await post(receivingQualityManager, `${heldReceiptPath}/release`, { reason: 'Teste de liberação antes da revisão' });
   assert.equal(prematurelyReleased.statusCode, 409, prematurelyReleased.payload);
   assert.equal(prematurelyReleased.json().code, 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED');
-  const reviewedSample = await post(receivingQualityManager, `${purchaseSamplesPath}/${recordedSample.json().sample.id}/review`, {
+  const rejectedSample = await post(receivingQualityManager, `${purchaseSamplesPath}/${recordedSample.json().sample.id}/review`, {
+    decision: 'reject', reason: 'Inspeção fora do limite de defeitos da operação',
+  });
+  assert.equal(rejectedSample.statusCode, 200, rejectedSample.payload);
+  const supplierActionsPath = '/api/quality/supplier-corrective-actions';
+  const supplierOperatorId = 'horizonte-sp-quality_operator';
+  const supplierOperator = await login(supplierOperatorId);
+  const supplierAction = await post(receivingQualityManager, supplierActionsPath, { sampleId: recordedSample.json().sample.id,
+    assigneeId: supplierOperatorId, reason: 'Apurar defeito observado no recebimento' });
+  assert.equal(supplierAction.statusCode, 201, supplierAction.payload);
+  const supplierActionId = supplierAction.json().action.id;
+  const treatedSupplierAction = await post(supplierOperator, `${supplierActionsPath}/${supplierActionId}/treat`, {
+    description: 'Unidade reinspecionada com procedimento e evidência registrados', evidenceReference: 'ACAO-FORNECEDOR-01',
+  });
+  assert.equal(treatedSupplierAction.statusCode, 200, treatedSupplierAction.payload);
+  const reviewedSupplierAction = await post(receivingQualityManager, `${supplierActionsPath}/${supplierActionId}/review`, {
+    decision: 'approve', reason: 'Evidência da tratativa conferida',
+  });
+  assert.equal(reviewedSupplierAction.statusCode, 200, reviewedSupplierAction.payload);
+  assert.ok((await get(supplierActionsPath, supplierOperator)).actions.some(row => row.id === supplierActionId && row.status === 'CLOSED'));
+  const afterTreatmentRelease = await post(receivingQualityManager, `${heldReceiptPath}/release`, { reason: 'Tratativa conferida sem aprovação de nova amostra' });
+  assert.equal(afterTreatmentRelease.statusCode, 409, afterTreatmentRelease.payload);
+  const resampledReceipt = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 0,
+    method: 'Reinspeção visual da unidade separada após tratativa', evidenceReference: 'AMOSTRA-R80-02' });
+  assert.equal(resampledReceipt.statusCode, 201, resampledReceipt.payload);
+  const reviewedSample = await post(receivingQualityManager, `${purchaseSamplesPath}/${resampledReceipt.json().sample.id}/review`, {
     decision: 'approve', reason: 'Amostra e evidência conferidas de forma independente',
   });
   assert.equal(reviewedSample.statusCode, 200, reviewedSample.payload);
@@ -144,6 +170,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const samplingRow = (await get(supplierSamplingPath, receivingQualityManager)).rows.find(row => row.sku === 'CAIXA');
   assert.ok(samplingRow, 'A amostra revisada deve aparecer no relatório do fornecedor');
   assert.deepEqual([samplingRow.reviewedHolds, samplingRow.approvedHolds, samplingRow.sampleSize, samplingRow.defectiveCount], ['1', '1', '1', '0']);
+  assert.equal(samplingRow.outsideLimitAttempts, '1');
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
   assert.equal(final.invoices[0].status, 'REVERSED');
@@ -646,6 +673,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedPartCost.statusCode, 200, approvedPartCost.payload);
   assert.equal(approvedPartCost.json().entry.costMinor, '1234');
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
+  const postingPreviewPath = `${workOrder}/part-posting-preview`;
+  await get(postingPreviewPath, requester, 403);
+  const postingCandidate = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
+  assert.equal(postingCandidate.status, 'MAPPING_REQUIRED');
+  assert.equal(postingCandidate.candidateLines.length, 2);
+  assert.ok(postingCandidate.candidateLines.every(row => row.amountMinor === '1234'));
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
@@ -1440,6 +1473,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(frozenAttestation.bundle.gaps.includes('INTERRUPTION_IN_EFFECT'));
   assert.ok(frozenAttestation.bundle.gaps.includes('SEVERE_ISSUES_OPEN'));
   assert.ok((await get(attestationPath, rolloutApprover)).attestations.some(row => row.id === attestationId && row.status === 'CONFIRMED'));
+  const attestationComparisonPath = `${attestationPath}/${attestationId}/comparison`;
+  await get(attestationComparisonPath, requester, 403);
+  const { comparison } = await get(attestationComparisonPath, rolloutApprover);
+  assert.equal(comparison.status, 'OUTDATED');
+  assert.ok(comparison.changedSections.includes('SUPPORT'));
+  assert.ok(comparison.resolvedGaps.includes('INTERRUPTION_IN_EFFECT'));
+  assert.ok(comparison.resolvedGaps.includes('SEVERE_ISSUES_OPEN'));
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -2125,6 +2165,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual([restoredPiece.consumedQuantity, restoredPiece.reversedQuantity, restoredPiece.netQuantity, restoredPiece.status],
     ['1', '1', '0', 'NO_NET_CONSUMPTION']);
   assert.equal((await get(partCostBasisPath, controller)).entries.find(row => row.id === costBasisId).basisStatus, 'STALE');
+  const stalePostingCandidate = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
+  assert.equal(stalePostingCandidate.status, 'BASIS_STALE');
+  assert.deepEqual(stalePostingCandidate.candidateLines, []);
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);

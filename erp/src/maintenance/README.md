@@ -41,3 +41,9 @@ Consumos líquidos com movimentos conferidos aparecem como pendentes de base de 
 Após concluir a ordem, o planejador pode propor uma base de custo unitário documentada para um SKU com consumo líquido positivo e conciliado. A proposta congela a quantidade e calcula o valor exato em unidades monetárias mínimas. A controladoria revisa a proposta de forma independente; a aprovação revalida o consumo antes de registrar a decisão.
 
 O histórico distingue a base vigente de uma quantidade alterada por estorno ou de movimentos divergentes. A apuração é interna, preserva a base original e dispensa lançamentos contábeis. Um SKU com nova quantidade líquida conciliada pode receber outra proposta.
+
+## Prévia contábil de peças
+
+`GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas e da competência antes de uma eventual contabilização.
+
+Consumos divergentes, bases ausentes ou desatualizadas e custos iguais a zero aparecem sem partidas indicativas. A consulta preserva o saldo e o razão.

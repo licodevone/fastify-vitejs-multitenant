@@ -82,6 +82,7 @@ export async function migrate(pool) {
     '../inventory/125-purchase-quarantine-sampling.sql',
     '../maintenance/126-maintenance-part-cost-basis.sql',
     '../rollout/128-rollout-evidence-attestations.sql',
+    '../inventory/130-supplier-corrective-actions.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

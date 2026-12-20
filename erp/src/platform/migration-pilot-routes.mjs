@@ -12,6 +12,7 @@ import { listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
+import { createSupplierCorrectiveAction, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction, treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
@@ -32,6 +33,7 @@ import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } fr
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
+import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
@@ -55,6 +57,28 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
   const quarantinePath = '/api/quality/purchase-quarantine';
+  const correctivePath = '/api/quality/supplier-corrective-actions';
+  app.get(correctivePath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listSupplierCorrectiveActions(client, actor), { consistentSnapshot: true });
+  });
+  app.post(correctivePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const action = await mutate(request, actor, { module: 'supplier-corrective-action', operation: 'create', payload },
+      client => createSupplierCorrectiveAction(client, actor, payload));
+    return reply.code(201).send({ action });
+  });
+  for (const [operation, execute] of [['treat', treatSupplierCorrectiveAction], ['review', reviewSupplierCorrectiveAction]]) {
+    app.post(`${correctivePath}/:id/${operation}`, async request => {
+      const actor = requireActor(request);
+      const { id } = request.params;
+      const payload = bodyObject(request);
+      const action = await mutate(request, actor, { module: 'supplier-corrective-action', operation, id, payload },
+        client => execute(client, actor, id, payload));
+      return { action };
+    });
+  }
   app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId));
   app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
   app.get(`${quarantinePath}/suppliers`, async request => listPurchaseQuarantineSuppliers(pool, requireActor(request)));
@@ -697,6 +721,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
   app.get('/api/maintenance/orders/:id/part-cost-evidence', async request => getMaintenancePartCostEvidence(pool, requireActor(request), request.params.id));
+  app.get('/api/maintenance/orders/:id/part-posting-preview', async request => {
+    const actor = requireActor(request);
+    const preview = await transaction(pool, client => getMaintenancePartPostingPreview(client, actor, request.params.id), { consistentSnapshot: true });
+    return preview;
+  });
   const partCostBasisPath = '/api/maintenance/orders/:id/part-cost-basis';
   app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request)));
   app.get(partCostBasisPath, async request => {

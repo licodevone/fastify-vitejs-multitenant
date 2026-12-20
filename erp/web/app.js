@@ -7,6 +7,8 @@ import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
 import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
+import { renderMaintenancePartPostingPreview } from './maintenance-part-posting-preview.js';
+import { renderSupplierCorrectiveActions } from './supplier-corrective-actions.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
@@ -946,6 +948,9 @@ function renderQuality(container) {
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), renderPurchaseQuarantineSampling({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }),
   renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
+  container.append(renderSupplierCorrectiveActions({
+    api, actor: state.actor, personas: state.personas, element, button, field, makeTable, openOperationalForm, activityDate,
+  }));
 }
 
 function renderMaintenance(container) {
@@ -981,6 +986,7 @@ function renderMaintenance(container) {
     controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+    controls.append(renderMaintenancePartPostingPreview(order, { api, element, makeTable }));
     controls.append(button("Histórico", async () => {
       history.textContent = "Carregando histórico…";
       try {

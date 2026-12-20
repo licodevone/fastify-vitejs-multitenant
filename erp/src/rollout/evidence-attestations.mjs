@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 
@@ -44,6 +45,30 @@ export async function listEvidenceAttestations(db, actor, waveId) {
 
 export async function getEvidenceAttestation(db, actor, waveId, id) {
   return findAttestation(db, scope(actor, waveId), id);
+}
+
+function evidenceSections(bundle) {
+  const { checklist, ...wave } = bundle.wave;
+  return {
+    WAVE: wave, CHECKLIST: checklist, PARALLEL_RUN: bundle.parallelRun, REHEARSALS: bundle.rehearsals,
+    CUTOVER_WINDOWS: bundle.cutoverWindows, SUPPORT: bundle.support, EXCEPTIONS: bundle.exceptions, SUMMARY: bundle.summary,
+  };
+}
+
+// Compare the JSON representation that was frozen with a single current read snapshot.
+export async function compareEvidenceAttestation(client, actor, waveId, id) {
+  const attestation = await getEvidenceAttestation(client, actor, waveId, id);
+  const current = JSON.parse(JSON.stringify(await getCutoverEvidenceBundle(client, actor, waveId)));
+  const frozenSections = evidenceSections(attestation.bundle);
+  const currentSections = evidenceSections(current);
+  const changedSections = Object.keys(currentSections).filter(key => !isDeepStrictEqual(frozenSections[key], currentSections[key]));
+  const partialSections = Object.keys(currentSections).filter(key => frozenSections[key]?.truncated || currentSections[key]?.truncated);
+  const addedGaps = current.gaps.filter(gap => !attestation.gaps.includes(gap));
+  const resolvedGaps = attestation.gaps.filter(gap => !current.gaps.includes(gap));
+  const changed = changedSections.length || addedGaps.length || resolvedGaps.length;
+  return { attestationId: attestation.id, waveId: attestation.waveId, attestationStatus: attestation.status,
+    status: changed ? 'OUTDATED' : partialSections.length ? 'INDETERMINATE' : 'CURRENT',
+    changedSections, partialSections, addedGaps, resolvedGaps };
 }
 
 // The caller opens a repeatable-read transaction before freezing the bundle.

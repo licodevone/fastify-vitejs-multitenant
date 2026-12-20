@@ -5,6 +5,8 @@ import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
+import { createSupplierCorrectiveAction, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
+  treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
 
@@ -76,6 +78,42 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(review(firstSample.id, 'reject', { ...manager, id: inspector.id }), { code: 'PURCHASE_QUARANTINE_SAMPLE_SEGREGATION' });
   await assert.rejects(review(firstSample.id, 'approve'), { code: 'PURCHASE_QUARANTINE_SAMPLE_OUTSIDE_LIMIT' });
   await review(firstSample.id, 'reject');
+  await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
+  await assert.rejects(pool.query(`INSERT INTO erp_supplier_corrective_action
+    (id,sample_id,company_id,branch_id,supplier_name,assignee_id,reason,created_by)
+    VALUES ($1,$2,'horizonte','horizonte-mg','Fornecedor sintético','operador','Origem divergente','gestor')`,
+  [randomUUID(), firstSample.id]), { code: '55000' });
+  const operator = { ...actor('quality_operator'), id: 'horizonte-sp-quality_operator' };
+  const proposedAction = { sampleId: firstSample.id, assigneeId: operator.id, reason: 'Investigar defeitos observados no recebimento' };
+  const assign = (assignee = manager, payload = proposedAction) => transaction(pool, db => createSupplierCorrectiveAction(db, assignee, payload));
+  const eligibleAction = (await listSupplierCorrectiveActions(pool, manager)).eligibleSamples.find(row => row.sampleId === firstSample.id);
+  assert.equal(eligibleAction.outsideLimit, true);
+  await assert.rejects(assign(manager, { ...proposedAction, assigneeId: 'horizonte-mg-quality_operator' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE' });
+  const assignments = await Promise.allSettled([assign(), assign()]);
+  const corrective = assignments.find(result => result.status === 'fulfilled').value;
+  assert.equal(corrective.status, 'ASSIGNED');
+  assert.equal(assignments.find(result => result.status === 'rejected').reason.code, 'SUPPLIER_CORRECTIVE_CONFLICT');
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, outsider)).actions, []);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, actor('quality_operator'))).actions, []);
+  assert.equal((await listSupplierCorrectiveActions(pool, operator)).actions[0].id, corrective.id);
+  assert.equal((await listSupplierCorrectiveActions(pool, manager)).eligibleSamples.length, 0);
+  const treat = (reference, user = operator) => transaction(pool, db => treatSupplierCorrectiveAction(db, user, corrective.id, {
+    description: 'Tratativa documentada no recebimento', evidenceReference: reference,
+  }));
+  const decide = (decision, reviewer = manager) => transaction(pool, db => reviewSupplierCorrectiveAction(db, reviewer, corrective.id, {
+    decision, reason: 'Parecer sobre a tratativa',
+  }));
+  await assert.rejects(treat('ACAO-01', actor('quality_operator')), { code: 'SUPPLIER_CORRECTIVE_ASSIGNMENT_REQUIRED' });
+  assert.equal((await treat('ACAO-01')).status, 'PENDING_REVIEW');
+  await assert.rejects(decide('approve', { ...manager, id: operator.id }), { code: 'SUPPLIER_CORRECTIVE_SEGREGATION' });
+  assert.equal((await decide('rework')).status, 'REWORK');
+  assert.equal((await treat('ACAO-02')).status, 'PENDING_REVIEW');
+  const decisions = await Promise.allSettled([decide('approve'), decide('approve')]);
+  const closedAction = decisions.find(result => result.status === 'fulfilled').value;
+  assert.equal(closedAction.status, 'CLOSED');
+  assert.deepEqual(closedAction.treatments.map(row => [row.revision, row.decision]), [[2, 'APPROVED'], [1, 'REWORK']]);
+  assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'SUPPLIER_CORRECTIVE_BAD_STATE');
+  await assert.rejects(pool.query('DELETE FROM erp_supplier_corrective_action WHERE id = $1', [corrective.id]));
   await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
   await assert.rejects(sample({ ...evidence, defectiveCount: 0 }), { code: 'PURCHASE_QUARANTINE_SAMPLE_REWORK_REQUIRED' });
   const newSample = await sample({ ...evidence, defectiveCount: 0, evidenceReference: 'AMOSTRA-02' });

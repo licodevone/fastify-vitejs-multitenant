@@ -11,7 +11,7 @@ import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '..
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
-import { createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
+import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -191,6 +191,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
   app.get(attestationPath, async request => listEvidenceAttestations(pool, requireActor(request), request.params.id));
+  app.get(`${attestationPath}/:attestationId/comparison`, async request => {
+    const actor = requireActor(request);
+    const { id, attestationId } = request.params;
+    const comparison = await transaction(pool, client => compareEvidenceAttestation(client, actor, id, attestationId), { consistentSnapshot: true });
+    return { comparison };
+  });
   app.get(`${attestationPath}/:attestationId`, async (request, reply) => {
     const { id, attestationId } = request.params;
     const attestation = await getEvidenceAttestation(pool, requireActor(request), id, attestationId);

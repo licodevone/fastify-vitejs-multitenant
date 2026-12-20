@@ -14,6 +14,7 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
     output.textContent = 'Consultando conferências…';
     try {
       const { attestations, truncated } = await api(path);
+      const latestConfirmed = attestations.find(item => item.status === 'CONFIRMED');
       const toolbar = element('div', undefined, 'filter');
       if (actor.role === 'rollout_planner' && !attestations.some(item => item.status === 'PENDING')) {
         toolbar.append(button('Enviar dossiê para conferência', () => openOperationalForm('Enviar dossiê para conferência', path, [reason],
@@ -24,7 +25,7 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
         const actions = element('div', undefined, 'filter');
         const download = element('a', 'Baixar retrato JSON');
         download.href = `${itemPath}?download=1`;
-        actions.append(download);
+        actions.append(download, renderEvidenceComparison(itemPath, item, item.id === latestConfirmed?.id, { api, element }));
         if (actor.role === 'rollout_approver' && item.status === 'PENDING' && item.createdBy !== actor.id) {
           for (const [decision, label] of [['confirm', 'Confirmar conferência'], ['return', 'Devolver']]) {
             actions.append(button(label, () => openOperationalForm(label, `${itemPath}/review`, [reason],
@@ -41,4 +42,38 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
     finally { loading = false; }
   });
   return panel;
+}
+const sectionLabels = {
+  WAVE: 'Estado e histórico da onda', CHECKLIST: 'Checklist', PARALLEL_RUN: 'Operação paralela e critérios de corte',
+  REHEARSALS: 'Ensaios', CUTOVER_WINDOWS: 'Janelas de corte', SUPPORT: 'Suporte',
+  EXCEPTIONS: 'Interrupção e retomada', SUMMARY: 'Resumo das ocorrências e dos ensaios',
+};
+
+function renderEvidenceComparison(path, attestation, open, { api, element }) {
+  const details = element('details');
+  const title = element('summary', 'Comparar com o dossiê atual');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  details.append(title, output);
+  let loading = false;
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    output.textContent = 'Comparando o retrato com as evidências atuais…';
+    try {
+      const { comparison } = await api(`${path}/comparison`);
+      const label = { CURRENT: 'Retrato atualizado', OUTDATED: attestation.status === 'CONFIRMED' ? 'Conferência desatualizada' : 'Retrato desatualizado',
+        INDETERMINATE: 'Comparação parcial' }[comparison.status];
+      title.textContent = label;
+      output.replaceChildren(element('p', label));
+      if (comparison.changedSections.length) output.append(element('p', `Seções alteradas: ${comparison.changedSections.map(key => sectionLabels[key]).join(', ')}.`));
+      if (comparison.addedGaps.length || comparison.resolvedGaps.length) output.append(element('p',
+        `${comparison.addedGaps.length} lacunas novas e ${comparison.resolvedGaps.length} resolvidas.`));
+      if (comparison.partialSections.length) output.append(element('p',
+        `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  details.open = open;
+  return details;
 }

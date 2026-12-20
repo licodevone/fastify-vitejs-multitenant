@@ -1,0 +1,128 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { personas } from '../platform/organization.mjs';
+
+const roles = ['quality_inspector', 'quality_manager', 'quality_operator', 'controller'];
+const pageSize = 100;
+const historySize = 20;
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const sources = `erp_purchase_quarantine_sample sample
+  JOIN erp_purchase_quarantine_sample_review inspection ON inspection.sample_id = sample.id AND inspection.decision = 'REJECTED'
+  JOIN erp_purchase_quarantine hold ON hold.id = sample.hold_id
+  JOIN erp_purchase purchase ON purchase.id = hold.purchase_id AND purchase.company_id = hold.company_id AND purchase.branch_id = hold.branch_id`;
+const sourceFields = `sample.id AS "sampleId", hold.id AS "holdId", hold.purchase_id AS "purchaseId", hold.sku,
+  sample.revision AS "sampleRevision", sample.evidence_reference AS "sampleEvidenceReference",
+  (sample.defective_count > sample.max_defective) AS "outsideLimit"`;
+const history = `SELECT treatment.id, treatment.revision, treatment.description, treatment.evidence_reference AS "evidenceReference",
+    treatment.actor_id AS "actorId", treatment.recorded_at AS "recordedAt",
+    review.decision, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"
+  FROM erp_supplier_corrective_treatment treatment LEFT JOIN erp_supplier_corrective_review review ON review.treatment_id = treatment.id
+  WHERE treatment.action_id = action.id ORDER BY treatment.revision DESC LIMIT ${historySize + 1}`;
+const actionRows = `SELECT action.id, ${sourceFields}, action.supplier_name AS "supplierName", action.assignee_id AS "assigneeId",
+    action.reason, action.created_by AS "createdBy", action.created_at AS "createdAt",
+    CASE WHEN jsonb_array_length(evidence.treatments) = 0 THEN 'ASSIGNED'
+         WHEN evidence.treatments->0->>'decision' IS NULL THEN 'PENDING_REVIEW'
+         WHEN evidence.treatments->0->>'decision' = 'REWORK' THEN 'REWORK' ELSE 'CLOSED' END AS status,
+    evidence.treatments
+  FROM erp_supplier_corrective_action action
+  JOIN (${sources}) ON sample.id = action.sample_id AND hold.company_id = action.company_id AND hold.branch_id = action.branch_id
+  CROSS JOIN LATERAL (
+    SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry.revision DESC), '[]') AS treatments FROM (${history}) entry
+  ) evidence
+  WHERE action.company_id = $1 AND action.branch_id = $2`;
+
+function scope(actor, allowed = roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso às ações corretivas de fornecedores.', 'SUPPLIER_CORRECTIVE_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'SUPPLIER_CORRECTIVE_INVALID_ID');
+  return value;
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'SUPPLIER_CORRECTIVE_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+function expose({ treatments, ...action }) {
+  return { ...action, treatments: treatments.slice(0, historySize), historyTruncated: treatments.length > historySize };
+}
+
+async function getAction(db, keys, id) {
+  const { rows: [action] } = await db.query(`${actionRows} AND action.id = $3`, [...keys, id]);
+  if (!action) fail(404, 'Ação corretiva não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_NOT_FOUND');
+  return expose(action);
+}
+
+async function lockAction(client, keys, id) {
+  const { rowCount } = await client.query(
+    'SELECT id FROM erp_supplier_corrective_action WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', [...keys, id]);
+  if (!rowCount) fail(404, 'Ação corretiva não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_NOT_FOUND');
+  return getAction(client, keys, id);
+}
+
+export async function listSupplierCorrectiveActions(db, actor) {
+  const keys = scope(actor);
+  const { rows } = await db.query(`${actionRows} AND ($3::text IS NULL OR action.assignee_id = $3)
+    ORDER BY action.created_at DESC, action.id DESC LIMIT $4`, [...keys, actor.role === 'quality_operator' ? actor.id : null, pageSize + 1]);
+  const { rows: candidates } = actor.role === 'quality_manager' ? await db.query(`SELECT ${sourceFields},
+    purchase.snapshot->>'supplier' AS "supplierName" FROM ${sources}
+    WHERE hold.company_id = $1 AND hold.branch_id = $2
+      AND NOT EXISTS (SELECT 1 FROM erp_supplier_corrective_action action WHERE action.sample_id = sample.id)
+    ORDER BY inspection.reviewed_at DESC, sample.id DESC LIMIT $3`, [...keys, pageSize + 1]) : { rows: [] };
+  return { actions: rows.slice(0, pageSize).map(expose), eligibleSamples: candidates.slice(0, pageSize),
+    truncated: rows.length > pageSize || candidates.length > pageSize };
+}
+
+export async function createSupplierCorrectiveAction(client, actor, { sampleId, assigneeId, reason } = {}) {
+  const keys = scope(actor, ['quality_manager']);
+  identifier(sampleId);
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  if (!personas.some(person => person.id === assigneeId && person.role === 'quality_operator'
+    && person.companyId === actor.companyId && person.branchId === actor.branchId && person.id !== actor.id)) {
+    fail(400, 'Selecione um operador de qualidade desta filial.', 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE');
+  }
+  const { rows: [source] } = await client.query(`SELECT purchase.snapshot->>'supplier' AS supplier FROM ${sources}
+    WHERE hold.company_id = $1 AND hold.branch_id = $2 AND sample.id = $3`, [...keys, sampleId]);
+  if (!source) fail(404, 'Amostra rejeitada não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_SAMPLE_NOT_FOUND');
+  const id = randomUUID();
+  const result = await client.query(`INSERT INTO erp_supplier_corrective_action
+      (company_id,branch_id,sample_id,id,supplier_name,assignee_id,reason,created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (sample_id) DO NOTHING`,
+  [...keys, sampleId, id, source.supplier, assigneeId, explanation, actor.id]);
+  if (!result.rowCount) fail(409, 'A amostra já tem uma ação corretiva.', 'SUPPLIER_CORRECTIVE_CONFLICT');
+  return getAction(client, keys, id);
+}
+
+export async function treatSupplierCorrectiveAction(client, actor, id, { description, evidenceReference } = {}) {
+  const keys = scope(actor, ['quality_operator']);
+  identifier(id);
+  const treatment = requiredText(description, 'a descrição da tratativa', 400);
+  const evidence = requiredText(evidenceReference, 'a referência da evidência', 160);
+  const action = await lockAction(client, keys, id);
+  if (action.assigneeId !== actor.id) fail(403, 'A tratativa exige o operador designado.', 'SUPPLIER_CORRECTIVE_ASSIGNMENT_REQUIRED');
+  if (!['ASSIGNED', 'REWORK'].includes(action.status)) fail(409, 'A ação corretiva não aceita nova tratativa neste estado.', 'SUPPLIER_CORRECTIVE_BAD_STATE');
+  await client.query(`INSERT INTO erp_supplier_corrective_treatment (id,action_id,revision,description,evidence_reference,actor_id)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [randomUUID(), id, (action.treatments[0]?.revision ?? 0) + 1, treatment, evidence, actor.id]);
+  return getAction(client, keys, id);
+}
+
+export async function reviewSupplierCorrectiveAction(client, actor, id, { decision, reason } = {}) {
+  const keys = scope(actor, ['quality_manager']);
+  identifier(id);
+  if (!['approve', 'rework'].includes(decision)) fail(400, 'Informe aprovação ou nova tratativa.', 'SUPPLIER_CORRECTIVE_INVALID_DECISION');
+  const explanation = requiredText(reason, 'o parecer', 400);
+  const action = await lockAction(client, keys, id);
+  if (action.status !== 'PENDING_REVIEW') fail(409, 'A ação corretiva não está em revisão.', 'SUPPLIER_CORRECTIVE_BAD_STATE');
+  const [latest] = action.treatments;
+  if (latest.actorId === actor.id) fail(403, 'A revisão exige outra pessoa.', 'SUPPLIER_CORRECTIVE_SEGREGATION');
+  await client.query(`INSERT INTO erp_supplier_corrective_review (treatment_id,author_id,decision,reason,reviewed_by)
+    VALUES ($1,$2,$3,$4,$5)`, [latest.id, latest.actorId, decision === 'approve' ? 'APPROVED' : 'REWORK', explanation, actor.id]);
+  return getAction(client, keys, id);
+}
