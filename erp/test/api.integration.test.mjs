@@ -151,6 +151,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedSupplierAction.statusCode, 200, reviewedSupplierAction.payload);
   assert.ok((await get(`${supplierActionsPath}?deadline=CLOSED`, supplierOperator)).actions.some(row => row.id === supplierActionId && row.status === 'CLOSED'));
   assert.ok(!(await get(`${supplierActionsPath}?deadline=DUE_TODAY`, supplierOperator)).actions.some(row => row.id === supplierActionId));
+  const correctiveDossierPath = `${supplierActionsPath}/${supplierActionId}/dossier`;
+  await get(correctiveDossierPath, requester, 403);
+  const dossierDownload = await app.inject({ url: `${correctiveDossierPath}?download=1`, headers: { cookie: supplierOperator } });
+  assert.equal(dossierDownload.statusCode, 200, dossierDownload.payload);
+  assert.match(dossierDownload.headers['content-disposition'], /^attachment; filename="dossie-acao-corretiva-/);
+  const { dossier: heldDossier } = dossierDownload.json();
+  assert.equal(heldDossier.schemaVersion, 1);
+  assert.equal(heldDossier.action.id, supplierActionId);
+  assert.equal(heldDossier.action.treatments[0].evidenceReference, 'ACAO-FORNECEDOR-01');
+  assert.equal(heldDossier.sample.id, recordedSample.json().sample.id);
+  assert.equal(heldDossier.sample.status, 'REJECTED');
+  assert.equal(heldDossier.retention.status, 'HELD');
   const afterTreatmentRelease = await post(receivingQualityManager, `${heldReceiptPath}/release`, { reason: 'Tratativa conferida sem aprovação de nova amostra' });
   assert.equal(afterTreatmentRelease.statusCode, 409, afterTreatmentRelease.payload);
   const resampledReceipt = await post(receivingInspector, purchaseSamplesPath, { sampleSize: 1, maxDefective: 0, defectiveCount: 0,
@@ -166,6 +178,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Aprovação independente da conferência física',
   });
   assert.equal(unlockedReceipt.statusCode, 200, unlockedReceipt.payload);
+  const { dossier: releasedDossier } = await get(correctiveDossierPath, receivingQualityManager);
+  assert.equal(releasedDossier.retention.status, 'RELEASED');
+  assert.equal(releasedDossier.sample.id, heldDossier.sample.id);
   const releasedQuality = (await get(`${purchaseQuarantinePath}/suppliers`, controller)).suppliers.find(row => row.sku === 'CAIXA');
   assert.equal(releasedQuality.heldQuantity, '0');
   assert.equal(releasedQuality.releasedQuantity, '1');
@@ -662,6 +677,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const chargedPiece = (await get(maintenanceCostPath, maintenancePlanner)).rows.find(row => row.sku === 'CAIXA');
   assert.equal(chargedPiece.netQuantity, '1');
   assert.equal(chargedPiece.status, 'NO_COST_BASIS');
+  const postingPreviewPath = `${workOrder}/part-posting-preview`;
+  assert.equal((await get(postingPreviewPath, technician)).accountingPeriod.status, 'ORDER_NOT_COMPLETED');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.equal(finished.statusCode, 200, finished.payload);
   const partCostBasisPath = `${workOrder}/part-cost-basis`;
@@ -678,9 +695,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedPartCost.statusCode, 200, approvedPartCost.payload);
   assert.equal(approvedPartCost.json().entry.costMinor, '1234');
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
-  const postingPreviewPath = `${workOrder}/part-posting-preview`;
   await get(postingPreviewPath, requester, 403);
-  const postingCandidate = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
+  const postingPreview = await get(postingPreviewPath, controller);
+  assert.deepEqual(postingPreview.accountingPeriod, { date: localDay.format(new Date(finished.json().order.finishedAt)),
+    period: date, timeZone: 'America/Sao_Paulo', status: 'OPEN' });
+  const postingCandidate = postingPreview.rows.find(row => row.sku === 'CAIXA');
   assert.equal(postingCandidate.status, 'MAPPING_REQUIRED');
   assert.equal(postingCandidate.candidateLines.length, 2);
   assert.ok(postingCandidate.candidateLines.every(row => row.amountMinor === '1234'));

@@ -9,6 +9,8 @@ export function renderMaintenancePartPostingPreview(order, { api, element, makeT
   };
   const sides = { DEBIT: 'Débito', CREDIT: 'Crédito' };
   const roles = { MAINTENANCE_EXPENSE: 'Despesa de manutenção', INVENTORY_VALUATION: 'Valor do estoque' };
+  const periodStatuses = { OPEN: 'Período aberto', CLOSED: 'Período fechado', UNREGISTERED: 'Período sem registro',
+    ORDER_NOT_COMPLETED: 'Aguardando a conclusão da ordem', POLICY_MISSING: 'Política contábil da empresa ausente' };
   let loaded = false;
   let loading = false;
   details.append(element('summary', 'Prévia contábil das peças'), output);
@@ -17,8 +19,11 @@ export function renderMaintenancePartPostingPreview(order, { api, element, makeT
     loading = true;
     output.textContent = 'Consultando prévia…';
     try {
-      const { rows } = await api(`/api/maintenance/orders/${encodeURIComponent(order.id)}/part-posting-preview`);
-      output.replaceChildren(rows.length ? makeTable(['SKU', 'Consumo', 'Estorno', 'Líquido', 'Base aprovada', 'Situação', 'Partidas indicativas'], rows.map(row => {
+      const { accountingPeriod, rows } = await api(`/api/maintenance/orders/${encodeURIComponent(order.id)}/part-posting-preview`);
+      const heading = accountingPeriod.period
+        ? `Competência ${accountingPeriod.period} · Conclusão em ${accountingPeriod.date} · ${accountingPeriod.timeZone} · ${periodStatuses[accountingPeriod.status]}`
+        : `Competência pendente · ${periodStatuses[accountingPeriod.status]}`;
+      output.replaceChildren(element('p', heading), rows.length ? makeTable(['SKU', 'Consumo', 'Estorno', 'Líquido', 'Base aprovada', 'Situação', 'Partidas indicativas'], rows.map(row => {
         const basis = row.basis ? `${row.basis.evidenceReference} · ${row.basis.netQuantity} un. · ${row.basis.costMinor} ${row.basis.currency} em unidades mínimas` : '—';
         const entries = row.candidateLines.length ? makeTable(['Partida', 'Natureza indicativa', 'Conta', 'Valor em unidades mínimas'],
           row.candidateLines.map(line => [sides[line.side], roles[line.role], line.account ?? '—', `${line.amountMinor} ${row.basis.currency}`])) : '—';

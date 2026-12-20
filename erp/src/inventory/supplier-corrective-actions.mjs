@@ -7,6 +7,7 @@ const roles = ['quality_inspector', 'quality_manager', 'quality_operator', 'cont
 const deadlines = ['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE', 'CLOSED'];
 const pageSize = 100;
 const historySize = 20;
+const dossierHistorySize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const sources = `erp_purchase_quarantine_sample sample
   JOIN erp_purchase_quarantine_sample_review inspection ON inspection.sample_id = sample.id AND inspection.decision = 'REJECTED'
@@ -15,12 +16,12 @@ const sources = `erp_purchase_quarantine_sample sample
 const sourceFields = `sample.id AS "sampleId", hold.id AS "holdId", hold.purchase_id AS "purchaseId", hold.sku,
   sample.revision AS "sampleRevision", sample.evidence_reference AS "sampleEvidenceReference",
   (sample.defective_count > sample.max_defective) AS "outsideLimit"`;
-const history = `SELECT treatment.id, treatment.revision, treatment.description, treatment.evidence_reference AS "evidenceReference",
+const history = limit => `SELECT treatment.id, treatment.revision, treatment.description, treatment.evidence_reference AS "evidenceReference",
     treatment.actor_id AS "actorId", treatment.recorded_at AS "recordedAt",
     review.decision, review.reason AS "reviewReason", review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt"
   FROM erp_supplier_corrective_treatment treatment LEFT JOIN erp_supplier_corrective_review review ON review.treatment_id = treatment.id
-  WHERE treatment.action_id = action.id ORDER BY treatment.revision DESC LIMIT ${historySize + 1}`;
-const actionRows = `SELECT action.id, ${sourceFields}, action.supplier_name AS "supplierName", action.assignee_id AS "assigneeId",
+  WHERE treatment.action_id = action.id ORDER BY treatment.revision DESC LIMIT ${limit + 1}`;
+const actionRows = limit => `SELECT action.id, ${sourceFields}, action.supplier_name AS "supplierName", action.assignee_id AS "assigneeId",
     action.reason, action.created_by AS "createdBy", action.created_at AS "createdAt",
     to_char(action.due_on, 'YYYY-MM-DD') AS "dueOn", action.due_on - erp_lot_business_date($1, $2) AS "dueOffset",
     CASE WHEN jsonb_array_length(evidence.treatments) = 0 THEN 'ASSIGNED'
@@ -30,10 +31,10 @@ const actionRows = `SELECT action.id, ${sourceFields}, action.supplier_name AS "
   FROM erp_supplier_corrective_action action
   JOIN (${sources}) ON sample.id = action.sample_id AND hold.company_id = action.company_id AND hold.branch_id = action.branch_id
   CROSS JOIN LATERAL (
-    SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry.revision DESC), '[]') AS treatments FROM (${history}) entry
+    SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry.revision DESC), '[]') AS treatments FROM (${history(limit)}) entry
   ) evidence
   WHERE action.company_id = $1 AND action.branch_id = $2`;
-const backlogRows = predicate => `WITH actions AS (${actionRows} AND ${predicate})
+const backlogRows = (predicate, limit = historySize) => `WITH actions AS (${actionRows(limit)} AND ${predicate})
   SELECT actions.*, CASE WHEN status = 'CLOSED' THEN 'CLOSED' WHEN "dueOffset" IS NULL THEN 'NO_DEADLINE'
     WHEN "dueOffset" < 0 THEN 'OVERDUE' WHEN "dueOffset" = 0 THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline
   FROM actions`;
@@ -57,9 +58,9 @@ function requiredText(value, label, max) {
   return value.trim();
 }
 
-function expose({ treatments, dueOffset, ...action }) {
+function expose({ treatments, dueOffset, ...action }, limit = historySize) {
   return { ...action, daysUntilDue: action.status === 'CLOSED' ? null : dueOffset,
-    treatments: treatments.slice(0, historySize), historyTruncated: treatments.length > historySize };
+    treatments: treatments.slice(0, limit), historyTruncated: treatments.length > limit };
 }
 
 async function getAction(db, keys, id) {
@@ -88,8 +89,31 @@ export async function listSupplierCorrectiveActions(db, actor, { deadline = 'ALL
     WHERE hold.company_id = $1 AND hold.branch_id = $2
       AND NOT EXISTS (SELECT 1 FROM erp_supplier_corrective_action action WHERE action.sample_id = sample.id)
     ORDER BY inspection.reviewed_at DESC, sample.id DESC LIMIT $3`, [...keys, pageSize + 1]) : { rows: [] };
-  return { actions: rows.slice(0, pageSize).map(expose), eligibleSamples: candidates.slice(0, pageSize),
+  return { actions: rows.slice(0, pageSize).map(action => expose(action)), eligibleSamples: candidates.slice(0, pageSize),
     businessDate, truncated: rows.length > pageSize || candidates.length > pageSize };
+}
+
+export async function getSupplierCorrectiveActionDossier(db, actor, id) {
+  const keys = scope(actor);
+  identifier(id);
+  const { rows: [row] } = await db.query(backlogRows('action.id = $3 AND ($4::text IS NULL OR action.assignee_id = $4)', dossierHistorySize),
+    [...keys, id, actor.role === 'quality_operator' ? actor.id : null]);
+  if (!row) fail(404, 'Ação corretiva não encontrada nesta filial.', 'SUPPLIER_CORRECTIVE_NOT_FOUND');
+  const action = expose(row, dossierHistorySize);
+  const { rows: [origin] } = await db.query(`SELECT
+    to_char(erp_lot_business_date($1, $2), 'YYYY-MM-DD') AS "businessDate",
+    jsonb_build_object('id', sample.id, 'revision', sample.revision, 'sampleSize', sample.sample_size::text,
+      'maxDefective', sample.max_defective::text, 'defectiveCount', sample.defective_count::text,
+      'method', sample.method, 'evidenceReference', sample.evidence_reference, 'createdBy', sample.created_by,
+      'createdAt', sample.created_at, 'status', inspection.decision, 'reviewReason', inspection.reason,
+      'reviewedBy', inspection.reviewed_by, 'reviewedAt', inspection.reviewed_at) AS sample,
+    jsonb_build_object('id', hold.id, 'purchaseId', hold.purchase_id, 'receiptId', hold.receipt_id, 'sku', hold.sku,
+      'quantity', hold.quantity::text, 'evidenceReference', hold.evidence_reference, 'reason', hold.reason,
+      'createdBy', hold.created_by, 'createdAt', hold.created_at, 'status', CASE WHEN release.hold_id IS NULL THEN 'HELD' ELSE 'RELEASED' END,
+      'releasedBy', release.released_by, 'releasedAt', release.released_at, 'releaseReason', release.release_reason) AS retention
+    FROM ${sources} LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
+    WHERE hold.company_id = $1 AND hold.branch_id = $2 AND sample.id = $3`, [...keys, action.sampleId]);
+  return { schemaVersion: 1, action, ...origin, historyTruncated: action.historyTruncated };
 }
 
 export async function createSupplierCorrectiveAction(client, actor, { sampleId, assigneeId, reason, dueOn } = {}) {

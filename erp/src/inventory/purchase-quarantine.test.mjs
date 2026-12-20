@@ -5,7 +5,7 @@ import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
-import { createSupplierCorrectiveAction, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
+import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
@@ -127,6 +127,19 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal((await listSupplierCorrectiveActions(pool, manager, { deadline: 'CLOSED' })).actions[0].dueOn, proposedAction.dueOn);
   assert.deepEqual(closedAction.treatments.map(row => [row.revision, row.decision]), [[2, 'APPROVED'], [1, 'REWORK']]);
   assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'SUPPLIER_CORRECTIVE_BAD_STATE');
+  const dossier = user => transaction(pool, db => getSupplierCorrectiveActionDossier(db, user, corrective.id), { consistentSnapshot: true });
+  await assert.rejects(dossier(outsider), { code: 'SUPPLIER_CORRECTIVE_NOT_FOUND' });
+  await assert.rejects(dossier(actor('quality_operator')), { code: 'SUPPLIER_CORRECTIVE_NOT_FOUND' });
+  await assert.rejects(dossier(warehouse), { code: 'SUPPLIER_CORRECTIVE_ACCESS_DENIED' });
+  const heldDossier = await dossier(operator);
+  assert.equal(heldDossier.schemaVersion, 1);
+  assert.equal(heldDossier.action.dueOn, proposedAction.dueOn);
+  assert.deepEqual(heldDossier.action.treatments.map(row => [row.evidenceReference, row.decision]),
+    [['ACAO-02', 'APPROVED'], ['ACAO-01', 'REWORK']]);
+  assert.deepEqual([heldDossier.sample.id, heldDossier.sample.status, heldDossier.sample.sampleSize, heldDossier.sample.defectiveCount],
+    [firstSample.id, 'REJECTED', '4', '2']);
+  assert.equal(heldDossier.sample.reviewedBy, manager.id);
+  assert.deepEqual([heldDossier.retention.status, heldDossier.retention.receiptId, heldDossier.retention.quantity], ['HELD', 'REC-01', '7']);
   await assert.rejects(pool.query('DELETE FROM erp_supplier_corrective_action WHERE id = $1', [corrective.id]));
   await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
   await assert.rejects(sample({ ...evidence, defectiveCount: 0 }), { code: 'PURCHASE_QUARANTINE_SAMPLE_REWORK_REQUIRED' });
@@ -155,6 +168,10 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal(released.find(result => result.status === 'fulfilled').value.status, 'RELEASED');
   assert.equal(released.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].releasedBy, manager.id);
+  const releasedDossier = await dossier(manager);
+  assert.equal(releasedDossier.retention.status, 'RELEASED');
+  assert.equal(releasedDossier.retention.releasedBy, manager.id);
+  assert.deepEqual(releasedDossier.sample, heldDossier.sample);
   await assert.rejects(sample({ ...evidence, evidenceReference: 'AMOSTRA-03' }), { code: 'PURCHASE_QUARANTINE_ALREADY_RELEASED' });
   await assert.rejects(pool.query('DELETE FROM erp_purchase_quarantine_release WHERE hold_id = $1', [hold.id]));
   assert.equal((await reverse()).receipts[0].status, 'REVERSED');

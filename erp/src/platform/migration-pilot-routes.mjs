@@ -12,7 +12,8 @@ import { listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
-import { createSupplierCorrectiveAction, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction, treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
+import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
+  treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
@@ -62,6 +63,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(correctivePath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
+  });
+  app.get(`${correctivePath}/:id/dossier`, async (request, reply) => {
+    const actor = requireActor(request);
+    const dossier = await transaction(pool, client => getSupplierCorrectiveActionDossier(client, actor, request.params.id), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-acao-corretiva-${dossier.action.id}.json"`);
+    return { dossier };
   });
   app.post(correctivePath, async (request, reply) => {
     const actor = requireActor(request);

@@ -346,4 +346,27 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
     assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
   });
+
+  await t.test('determina a competência no fuso contábil da empresa sem abrir períodos', async () => {
+    const requested = await create();
+    const preview = id => transaction(db, client => getMaintenancePartPostingPreview(client, tech, id), { consistentSnapshot: true });
+    assert.equal((await preview(requested.id)).accountingPeriod.status, 'ORDER_NOT_COMPLETED');
+    const { rows: [completed] } = await db.query(`INSERT INTO erp_maintenance_order
+      (id, company_id, branch_id, asset_code, type, summary, status, requested_by, requested_at, started_by, started_at, finished_by, finished_at)
+      VALUES ($1,'a','sp','M-01','corrective','Ordem histórica','COMPLETED','planner','2026-11-30T20:00:00Z',
+        'tech','2026-11-30T23:00:00Z','tech','2026-12-01T02:30:00Z') RETURNING id`, [randomUUID()]);
+    assert.deepEqual((await preview(completed.id)).accountingPeriod, {
+      date: null, period: null, timeZone: null, status: 'POLICY_MISSING',
+    });
+    await db.query(`INSERT INTO erp_accounting_policy VALUES ('a','America/Sao_Paulo'), ('b','America/Sao_Paulo');
+      INSERT INTO erp_accounting_period VALUES ('b','2026-11-01','CLOSED'), ('a','2026-12-01','OPEN')`);
+    const expected = { date: '2026-11-30', period: '2026-11', timeZone: 'America/Sao_Paulo' };
+    assert.deepEqual((await preview(completed.id)).accountingPeriod, { ...expected, status: 'UNREGISTERED' });
+    const { rows: [{ count }] } = await db.query("SELECT count(*) FROM erp_accounting_period WHERE company_id = 'a'");
+    assert.equal(count, '1');
+    await db.query("INSERT INTO erp_accounting_period VALUES ('a','2026-11-01','OPEN')");
+    assert.deepEqual((await preview(completed.id)).accountingPeriod, { ...expected, status: 'OPEN' });
+    await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a' AND period = '2026-11-01'");
+    assert.deepEqual((await preview(completed.id)).accountingPeriod, { ...expected, status: 'CLOSED' });
+  });
 });

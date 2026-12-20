@@ -34,13 +34,36 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
       }
       const rows = actions.map(action => {
         const history = element('details');
-        history.append(element('summary', 'Evidências e tratativas'),
-          element('p', `${action.sampleEvidenceReference} · Amostra ${action.outsideLimit ? 'fora do limite' : 'rejeitada na revisão'}`),
-          element('p', action.reason));
-        if (action.treatments.length) history.append(makeTable(['Tratativa', 'Evidência', 'Data', 'Revisão'], action.treatments.map(row => [
-          row.description, row.evidenceReference, activityDate(row.recordedAt), row.reviewReason ?? 'Pendente',
-        ])));
-        if (action.historyTruncated) history.append(element('p', 'Exibindo as tratativas mais recentes.'));
+        const dossierBody = element('div');
+        const dossierPath = `${path}/${encodeURIComponent(action.id)}/dossier`;
+        history.append(element('summary', 'Dossiê da ação'), dossierBody);
+        dossierBody.setAttribute('aria-live', 'polite');
+        let dossierLoading = false;
+        history.addEventListener('toggle', async () => {
+          if (!history.open || dossierLoading) return;
+          dossierLoading = true;
+          dossierBody.textContent = 'Consultando dossiê…';
+          try {
+            const { dossier } = await api(dossierPath);
+            const { sample, retention } = dossier;
+            const download = element('a', 'Baixar dossiê em JSON');
+            download.href = `${dossierPath}?download=1`;
+            dossierBody.replaceChildren(
+              element('p', dossier.action.reason),
+              makeTable(['Registro', 'Evidência', 'Situação'], [
+                [`Amostra ${sample.revision}`, sample.evidenceReference, 'Rejeitada na revisão'],
+                [`Recebimento ${retention.receiptId}`, retention.evidenceReference, retention.status === 'RELEASED' ? 'Liberado' : 'Retido'],
+              ]),
+              element('p', `${sample.defectiveCount} defeitos em ${sample.sampleSize} unidades · limite ${sample.maxDefective} · ${sample.method}`),
+              element('p', sample.reviewReason), download,
+            );
+            if (dossier.action.treatments.length) dossierBody.append(makeTable(['Tratativa', 'Evidência', 'Data', 'Revisão'], dossier.action.treatments.map(row => [
+              row.description, row.evidenceReference, activityDate(row.recordedAt), row.reviewReason ?? 'Pendente',
+            ])));
+            if (dossier.historyTruncated) dossierBody.append(element('p', 'Exibindo as 100 tratativas mais recentes.'));
+          } catch (error) { dossierBody.textContent = error.message; }
+          finally { dossierLoading = false; }
+        });
         const controls = element('div', undefined, 'filter');
         if (actor.id === action.assigneeId && actor.role === 'quality_operator' && ['ASSIGNED', 'REWORK'].includes(action.status)) {
           controls.append(button('Registrar tratativa', () => openOperationalForm('Registrar tratativa', `${path}/${action.id}/treat`, [
