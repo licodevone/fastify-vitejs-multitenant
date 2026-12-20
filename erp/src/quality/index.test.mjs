@@ -24,7 +24,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
     '../production/011-production-orders.sql', './012-quality.sql', '../production/039-production-reports.sql',
-    './043-quality-specifications.sql']) {
+    './043-quality-specifications.sql', '../production/044-production-loss.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -139,5 +139,23 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(failed.treatment.status, 'OPEN');
     assert.deepEqual((await getInspection(db, inspector, observed.id)).specification, preview);
     assert.equal((await decide(manager, strict.id, 'retire')).status, 'RETIRED');
+  });
+
+  await t.test('inspeciona somente unidades boas e exclui ordens encerradas com perda total', async () => {
+    async function lose(order, quantity) {
+      await transaction(db, client => actOnProductionOrder(client, manufacturer, order.id, 'release', { reason }));
+      return transaction(db, client => actOnProductionOrder(client, producer, order.id, 'loss', {
+        reason, quantity, reference: 'PERDA-TESTE',
+      }));
+    }
+    const mixed = await open(3);
+    await lose(mixed, 1);
+    await transaction(db, client => actOnProductionOrder(client, producer, mixed.id, 'complete', { reason }));
+    const totalLoss = await open(2);
+    assert.equal((await lose(totalLoss, 2)).status, 'COMPLETED');
+    assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: mixed.id, sku: 'AA', producedQuantity: 2, specification: null }]);
+    await assert.rejects(record(inspector, mixed.id, { inspectedQuantity: 3 }), { code: 'INVALID_INSPECTION_QUANTITY' });
+    await assert.rejects(record(inspector, totalLoss.id, { inspectedQuantity: 1 }), { code: 'INVALID_INSPECTION_QUANTITY' });
+    assert.equal((await record(inspector, mixed.id, { inspectedQuantity: 2 })).producedQuantity, 2);
   });
 });

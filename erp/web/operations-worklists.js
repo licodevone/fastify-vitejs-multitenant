@@ -8,9 +8,17 @@ export function renderReplenishmentProposals({ proposals, truncated }, { actor, 
     evidence.append(element("summary", "Ver cenário e sugestões"), element("p", proposal.reason), element("h4", "Demanda informada"),
       makeTable(["SKU", "Quantidade", "Necessário em"], proposal.scenario.demands.map(row => [row.sku, row.quantity, row.dueDate])),
       element("h4", "Sugestões para revisão"),
-      makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em"], proposal.plan.suggestions.map(row => [
-        row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate,
-      ])));
+      makeTable(["SKU", "Sugestão", "Quantidade", "Necessário em", "Liberar em", "Ordem"], proposal.plan.suggestions.map((row, index) => {
+        const lineNumber = index + 1;
+        const conversion = proposal.productionConversions?.find(item => item.lineNumber === lineNumber);
+        let control = conversion ? `Ordem ${conversion.productionOrderId.slice(0, 8).toUpperCase()}` : "—";
+        if (!conversion && actor.role === "manufacturing_planner" && proposal.status === "APPROVED" && row.action === "MANUFACTURE") {
+          control = button("Criar rascunho", () => openOperationalForm(`Criar ordem para ${row.sku}`,
+            `${base}/${encodeURIComponent(proposal.id)}/production-orders`, [{ name: "reason", label: "Justificativa" }],
+            "A ordem incorpora a estrutura ativa no momento da criação. A liberação da produção exige uma decisão própria.", { lineNumber }));
+        }
+        return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
+      })));
     const controls = element("div", undefined, "filter");
     if (actor.role === "manufacturing_manager" && proposal.status === "PENDING") {
       for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
@@ -22,6 +30,46 @@ export function renderReplenishmentProposals({ proposals, truncated }, { actor, 
   section.append(rows.length ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], rows)
     : element("p", "Nenhuma proposta registrada nesta filial."));
   if (truncated) section.append(element("p", "Exibindo até 100 propostas, com prioridade para as pendentes de revisão."));
+  return section;
+}
+
+export function renderMaintenanceAssetLinks(registry, operationalAssets, eligible, { actor, element, button, makeTable, openOperationalForm }) {
+  const path = "/api/maintenance/asset-links";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Vínculos com patrimônio"));
+  const planner = actor.role === "maintenance_planner";
+  const manager = actor.role === "asset_manager";
+  const reason = { name: "reason", label: "Justificativa" };
+  const pending = new Set(registry.requests.filter(request => request.status === "PENDING").map(request => request.assetCode));
+  const available = operationalAssets.filter(asset => !pending.has(asset.code) && !registry.links.some(link => link.assetCode === asset.code));
+  if (planner && available.length && eligible.assets.length) header.append(button("Solicitar vínculo",
+    () => openOperationalForm("Vincular ativo operacional ao patrimônio", path, [
+      { name: "assetCode", label: "Ativo operacional", options: { choices: available.map(asset => [asset.code, `${asset.code} · ${asset.name}`]) } },
+      { name: "fixedAssetId", label: "Bem patrimonial", options: { choices: eligible.assets.map(asset => [asset.id, `${asset.assetTag} · ${asset.name}`]) } },
+      reason,
+    ], "", { action: "link" })));
+  const patrimonyStatus = { ACTIVE: "Ativo", DRAFT: "Em preparação", DISPOSED: "Baixado" };
+  const links = registry.links.map(link => [
+    link.assetCode, link.assetTag, link.assetName, patrimonyStatus[link.fixedAssetStatus] ?? link.fixedAssetStatus,
+    planner && !pending.has(link.assetCode) ? button("Solicitar desvínculo", () => openOperationalForm("Desvincular ativo operacional", path,
+      [reason], "", { action: "detach", assetCode: link.assetCode, fixedAssetId: link.fixedAssetId })) : "—",
+  ]);
+  const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const requests = registry.requests.map(request => {
+    const controls = element("div", undefined, "filter");
+    if (manager && request.status === "PENDING") {
+      for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
+        () => openOperationalForm(`${label} solicitação de vínculo`, `${path}/${encodeURIComponent(request.id)}/review`, [reason], "", { decision })));
+    }
+    return [request.assetCode, request.assetTag, request.action === "link" ? "Vincular" : "Desvincular", statuses[request.status],
+      request.reason, request.reviewReason ?? "—", controls];
+  });
+  section.append(header, links.length ? makeTable(["Ativo operacional", "Plaqueta", "Bem patrimonial", "Situação patrimonial", "Ações"], links)
+    : element("p", "Nenhum vínculo patrimonial nesta filial."),
+  element("h4", "Solicitações de vínculo"), requests.length ? makeTable(["Ativo operacional", "Plaqueta", "Ação", "Situação", "Motivo", "Parecer", "Ações"], requests)
+    : element("p", "Nenhuma solicitação de vínculo nesta filial."));
+  if (registry.truncated || eligible.truncated) section.append(element("p", "A consulta exibe um recorte do cadastro e das solicitações."));
   return section;
 }
 

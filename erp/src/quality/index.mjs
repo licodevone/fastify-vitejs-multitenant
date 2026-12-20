@@ -91,12 +91,13 @@ export async function listInspections(db, actor, { productionOrderId } = {}) {
 export async function listInspectableOrders(db, actor) {
   authorize(actor);
   const { rows } = await db.query(
-    `SELECT po.id, po.sku, po.quantity AS produced_quantity,
+    `SELECT po.id, po.sku, po.produced_quantity,
             spec.id AS specification_id, spec.revision AS specification_revision, spec.min_sample_quantity, spec.max_defective_quantity
      FROM erp_production_order po
      LEFT JOIN erp_quality_specification spec
        ON spec.company_id = po.company_id AND spec.branch_id = po.branch_id AND spec.sku = po.sku AND spec.status = 'ACTIVE'
-     WHERE po.company_id = $1 AND po.branch_id = $2 AND po.status = 'COMPLETED' AND po.completed_by <> $3
+     WHERE po.company_id = $1 AND po.branch_id = $2 AND po.status = 'COMPLETED'
+       AND po.produced_quantity > 0 AND po.completed_by <> $3
        AND NOT EXISTS (SELECT 1 FROM erp_quality_inspection i WHERE i.production_order_id = po.id)
      ORDER BY po.id LIMIT 100`, [actor.companyId, actor.branchId, actor.id],
   );
@@ -112,7 +113,7 @@ export async function recordInspection(client, actor, payload) {
   const observations = payload.observations === undefined || payload.observations === null
     ? null : text(payload.observations, 'as observações', 400);
   const { rows: [order] } = await client.query(
-    `SELECT id, sku, status, quantity AS produced_quantity, completed_by FROM erp_production_order
+    `SELECT id, sku, status, produced_quantity, completed_by FROM erp_production_order
      WHERE id = $1 AND company_id = $2 AND branch_id = $3 FOR SHARE`, [productionOrderId, actor.companyId, actor.branchId],
   );
   if (!order) fail(404, 'Ordem de produção não encontrada nesta filial.', 'QUALITY_ORDER_NOT_FOUND');

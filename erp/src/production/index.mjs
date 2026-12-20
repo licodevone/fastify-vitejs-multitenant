@@ -9,13 +9,14 @@ const actions = new Map([
   ['release', { role: 'manufacturing_manager', prefix: 'released', reason: 'release_reason', status: 'RELEASED' }],
   ['complete', { role: 'production_operator', prefix: 'completed', reason: 'completion_reason', status: 'COMPLETED' }],
   ['report', { role: 'production_operator' }],
+  ['loss', { role: 'production_operator' }],
   ['cancel', { role: 'manufacturing_manager', prefix: 'cancelled', reason: 'cancellation_reason', status: 'CANCELLED' }],
 ]);
 const withDetails = `SELECT order_row.*,
   ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
     FROM erp_production_order_component part
     WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components,
-  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity,
+  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind,
     'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason)
     FROM erp_production_report report
     WHERE report.company_id = order_row.company_id AND report.order_id = order_row.id
@@ -26,10 +27,15 @@ function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à ação de produção.', 'PRODUCTION_ACCESS_DENIED');
 }
 
+function processedQuantity(order) {
+  return Number(order.produced_quantity) + Number(order.lost_quantity);
+}
+
 function expose(row) {
   return {
     id: row.id, sku: row.sku, quantity: Number(row.quantity), billId: row.bill_id, billRevision: row.bill_revision,
-    producedQuantity: Number(row.produced_quantity), remainingQuantity: Number(row.quantity) - Number(row.produced_quantity),
+    producedQuantity: Number(row.produced_quantity), lostQuantity: Number(row.lost_quantity),
+    remainingQuantity: Number(row.quantity) - processedQuantity(row),
     reports: row.reports.slice(0, 50), reportHistoryTruncated: row.reports.length > 50,
     components: row.components, status: row.status, createdBy: row.created_by, createdAt: row.created_at,
     releasedBy: row.released_by, releasedAt: row.released_at, releaseReason: row.release_reason,
@@ -95,30 +101,33 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
 }
 
 async function postProduction(client, actor, order, { action, reason, quantity, reference }) {
-  const remaining = Number(order.quantity) - Number(order.produced_quantity);
-  const output = action === 'complete' ? remaining : quantity;
-  if (output > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
+  const remaining = Number(order.quantity) - processedQuantity(order);
+  const processed = action === 'complete' ? remaining : quantity;
+  if (processed > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
+  const lost = action === 'loss' ? processed : 0;
+  const output = processed - lost;
   const reportId = action === 'complete' ? order.id : randomUUID();
   const { rows: [report] } = await client.query(
-    `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason)
-     VALUES ($1, $2, $3, $4, $5, $6, $7)
+    `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason, kind)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
      ON CONFLICT (company_id, order_id, lower(reference)) WHERE reference IS NOT NULL DO NOTHING
-     RETURNING id, reference, quantity, reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
-    [reportId, actor.companyId, order.id, reference, output, actor.id, reason],
+     RETURNING id, reference, quantity, kind, reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
+    [reportId, actor.companyId, order.id, reference, processed, actor.id, reason, lost ? 'LOSS' : 'OUTPUT'],
   );
   if (!report) fail(409, 'A referência já foi usada nesta ordem.', 'DUPLICATE_PRODUCTION_REPORT');
   const changes = new Map(order.components.map(part => {
-    const consumed = BigInt(part.quantity) * BigInt(output) / BigInt(order.quantity);
+    const consumed = BigInt(part.quantity) * BigInt(processed) / BigInt(order.quantity);
     return [part.sku, { onHand: -Number(consumed), reserved: 0 }];
   }));
-  changes.set(order.sku, { onHand: output, reserved: 0 });
-  await moveStock(client, actor, action === 'complete' ? 'production_order' : 'production_report', report.id, changes);
-  const finished = output === remaining;
+  if (output) changes.set(order.sku, { onHand: output, reserved: 0 });
+  const movementType = { complete: 'production_order', report: 'production_report', loss: 'production_loss' };
+  await moveStock(client, actor, movementType[action], report.id, changes);
+  const finished = processed === remaining;
   const { rows: [updated] } = await client.query(
-    `UPDATE erp_production_order SET produced_quantity = produced_quantity + $4, status = $5,
-       completed_by = $6, completed_at = $7, completion_reason = $8
+    `UPDATE erp_production_order SET produced_quantity = produced_quantity + $4, lost_quantity = lost_quantity + $5,
+       status = $6, completed_by = $7, completed_at = $8, completion_reason = $9
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,
-    [actor.companyId, actor.branchId, order.id, output, finished ? 'COMPLETED' : 'RELEASED',
+    [actor.companyId, actor.branchId, order.id, output, lost, finished ? 'COMPLETED' : 'RELEASED',
       finished ? actor.id : null, finished ? report.reportedAt : null, finished ? reason : null],
   );
   return expose({ ...updated, components: order.components, reports: [
@@ -134,11 +143,12 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || reason.includes('\0')) {
     fail(400, 'Informe uma justificativa de até 400 caracteres.', 'INVALID_PRODUCTION_REASON');
   }
-  if (action === 'report' && (!Number.isSafeInteger(quantity) || quantity < 1 || typeof reference !== 'string'
+  const requiresReference = action === 'report' || action === 'loss';
+  if (requiresReference && (!Number.isSafeInteger(quantity) || quantity < 1 || typeof reference !== 'string'
       || !reference.trim() || reference.trim().length > 100 || reference.includes('\0'))) {
     fail(400, 'Informe uma quantidade inteira positiva e uma referência de até 100 caracteres.', 'INVALID_PRODUCTION_REPORT');
   }
-  const producing = action === 'complete' || action === 'report';
+  const producing = action === 'complete' || requiresReference;
   if (action !== 'cancel') await lockBillRevision(client, actor.companyId);
   const scope = [actor.companyId, actor.branchId, id];
   const { rows: [order] } = await client.query(
@@ -151,8 +161,8 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
       || (producing && [order.created_by, order.released_by].includes(actor.id))) {
     fail(403, 'Use a identidade de um responsável diferente das fases anteriores.', 'PRODUCTION_SEGREGATION');
   }
-  const started = Number(order.produced_quantity) > 0;
-  if (action === 'cancel' && started) fail(409, 'Uma ordem com produção apontada não pode ser cancelada.', 'PRODUCTION_ALREADY_STARTED');
+  const started = processedQuantity(order) > 0;
+  if (action === 'cancel' && started) fail(409, 'Uma ordem com apontamento registrado não pode ser cancelada.', 'PRODUCTION_ALREADY_STARTED');
 
   if (action !== 'cancel') {
     if (!started) {
@@ -166,7 +176,7 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   }
 
   if (producing) return postProduction(client, actor, order, { action, quantity, reason: reason.trim(),
-    reference: action === 'report' ? reference.trim() : null });
+    reference: requiresReference ? reference.trim() : null });
   const { rows: [updated] } = await client.query(
     `UPDATE erp_production_order SET status = $4, ${transition.prefix}_by = $5, ${transition.prefix}_at = clock_timestamp(),
        ${transition.reason} = $6 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,

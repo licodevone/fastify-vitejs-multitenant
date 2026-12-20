@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
+import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from './proposals.mjs';
+import { convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_planner' };
@@ -23,6 +24,10 @@ test('propostas recusam autoenvio gerencial e resultados declarados pelo operado
     { code: 'INVALID_REPLENISHMENT_PROPOSAL' });
   await assert.rejects(reviewReplenishmentProposal(null, planner, randomUUID(), { decision: 'approve', reason: 'Sem alçada' }),
     { statusCode: 403 });
+  await assert.rejects(convertReplenishmentSuggestion(null, manager, randomUUID(), { lineNumber: 1, reason: 'Sem alçada' }),
+    { statusCode: 403 });
+  await assert.rejects(convertReplenishmentSuggestion(null, planner, randomUUID(), { lineNumber: 1, reason: 'Alteração', quantity: 2 }),
+    { code: 'INVALID_REPLENISHMENT_PROPOSAL' });
 });
 
 test('congela sugestões, separa revisão, isola filiais e grava exatamente uma decisão concorrente', { skip: !database }, async t => {
@@ -36,7 +41,12 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await admin.end();
   });
   await transaction(pool, async client => {
-    for (const migration of ['../platform/001-initial.sql', './036-replenishment-proposals.sql']) {
+    for (const migration of [
+      '../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
+      './036-replenishment-proposals.sql', '../production/039-production-reports.sql', '../production/044-production-loss.sql',
+      './046-replenishment-conversions.sql',
+    ]) {
       await client.query(await readFile(new URL(migration, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('horizonte', 'Empresa de teste')");
@@ -74,4 +84,48 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
   await assert.rejects(pool.query("UPDATE erp_replenishment_proposal SET reason = 'alteração direta' WHERE id = $1", [original.id]),
     /snapshot is immutable/);
   assert.equal((await pool.query('SELECT count(*)::int as count FROM erp_purchase')).rows[0].count, 0);
+
+  await t.test('converte exatamente uma linha aprovada em rascunho e preserva estoque e evidência', async () => {
+    const proposal = await transaction(pool, client => createReplenishmentProposal(client, planner, {
+      ...input, reference: 'FABRICAR-1', demands: [{ sku: 'KIT', dueDate: '2026-12-23', quantity: 4 }],
+    }, (_db, _actor, scenario) => planMaterialRequirements({
+      ...scenario, boms: [{ sku: 'KIT', outputQuantity: 1, components: [{ sku: 'CAIXA', quantity: 2 }] }],
+    })));
+    const makeIndex = proposal.plan.suggestions.findIndex(line => line.action === 'MANUFACTURE') + 1;
+    const purchaseIndex = proposal.plan.suggestions.findIndex(line => line.action === 'PURCHASE') + 1;
+    assert.ok(makeIndex > 0 && purchaseIndex > 0);
+    const convert = (actor, lineNumber = makeIndex) => transaction(pool, client =>
+      convertReplenishmentSuggestion(client, actor, proposal.id, { lineNumber, reason: 'Fabricar o lote aprovado' }));
+    await assert.rejects(convert(planner), { code: 'REPLENISHMENT_NOT_APPROVED' });
+    await assert.rejects(convert({ ...planner, branchId: 'horizonte-mg' }), { statusCode: 404 });
+    await review(manager, proposal.id, 'approve');
+    await assert.rejects(convert(planner, purchaseIndex), { code: 'REPLENISHMENT_NOT_MANUFACTURE' });
+    await assert.rejects(convert(planner), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
+
+    await pool.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('horizonte', 'KIT', 'Kit', 'UN'), ('horizonte', 'CAIXA', 'Caixa', 'UN')");
+    const bill = await transaction(pool, client => createBillOfMaterials(client, planner, {
+      sku: 'KIT', components: [{ sku: 'CAIXA', quantity: 2 }],
+    }));
+    await transaction(pool, client => actOnBillOfMaterials(client, manager, bill.id, 'activate', { reason: 'Estrutura conferida' }));
+    const results = await Promise.allSettled([convert(planner), convert(planner)]);
+    const { order, conversion } = results.find(result => result.status === 'fulfilled').value;
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'REPLENISHMENT_ALREADY_CONVERTED');
+    assert.equal(order.sku, 'KIT');
+    assert.equal(order.quantity, 4);
+    assert.equal(order.status, 'DRAFT');
+    assert.equal(order.billId, bill.id);
+    assert.equal(order.releasedAt, null);
+    assert.deepEqual(order.components, [{ sku: 'CAIXA', quantity: 8 }]);
+    assert.equal(conversion.productionOrderId, order.id);
+    const { proposals } = await listReplenishmentProposals(pool, manager);
+    const linked = proposals.find(item => item.id === proposal.id);
+    assert.deepEqual(linked.plan, proposal.plan);
+    assert.equal(linked.productionConversions[0].productionOrderId, order.id);
+    assert.equal(linked.productionConversions[0].lineNumber, makeIndex);
+    const rows = await pool.query(`SELECT (SELECT count(*)::int FROM erp_production_order) AS orders,
+      (SELECT count(*)::int FROM erp_stock_movement) AS movements`);
+    assert.deepEqual(rows.rows[0], { orders: 1, movements: 0 });
+    await assert.rejects(pool.query('DELETE FROM erp_replenishment_production_conversion WHERE proposal_id = $1', [proposal.id]),
+      /append-only/);
+  });
 });

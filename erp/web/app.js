@@ -4,7 +4,7 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentProposals } from './operations-worklists.js';
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentProposals } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
@@ -243,9 +243,12 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.quality = { inspections, orders, specifications };
   } else if (view === "manutencao") {
-    const [assets, orders, plans] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders"), api("/api/maintenance/plans")]);
+    const [assets, orders, plans, assetLinks, eligibleAssets] = await Promise.all([
+      api("/api/maintenance/assets"), api("/api/maintenance/orders"), api("/api/maintenance/plans"), api("/api/maintenance/asset-links"),
+      state.actor.role === "maintenance_planner" ? api("/api/maintenance/asset-links/eligible-assets") : { assets: [] },
+    ]);
     if (version !== state.selectionVersion) return;
-    state.maintenance = { assets, orders, plans };
+    state.maintenance = { assets, orders, plans, assetLinks, eligibleAssets };
   } else if (view === "projetos") {
     const { projects } = await api("/api/projects");
     if (version !== state.selectionVersion) return;
@@ -281,9 +284,11 @@ async function loadView() {
     state.governance = risks;
   } else if (["orcamentos", "patrimonio", "grupo"].includes(view)) {
     const endpoints = { orcamentos: "/api/budget/registry", patrimonio: "/api/assets", grupo: "/api/consolidation/groups" };
-    const data = await api(endpoints[view]);
+    const [data, assetLinks] = await Promise.all([api(endpoints[view]),
+      view === "patrimonio" && state.actor.role === "asset_manager" ? api("/api/maintenance/asset-links") : null]);
     if (version !== state.selectionVersion) return;
     state.financialView = data;
+    state.financialAssetLinks = assetLinks;
   } else if (view === "extratos") {
     const [{ entries }, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements"),
       state.actor.role === "controller" ? api("/api/purchases") : { purchases: [] },
@@ -376,7 +381,11 @@ function renderAlternate() {
     const options = { actor: state.actor, data: state.financialView, api, element, field, button, makeTable,
       openOperationalForm, accountingMoney, initialMonth: currentAccountingMonth() };
     if (state.view === "orcamentos") return renderBudgets(container, options);
-    if (state.view === "patrimonio") return renderFixedAssets(container, options);
+    if (state.view === "patrimonio") {
+      renderFixedAssets(container, options);
+      if (state.financialAssetLinks) container.append(renderMaintenanceAssetLinks(state.financialAssetLinks, [], { assets: [] }, options));
+      return;
+    }
     return renderConsolidation(container, options);
   }
   if (["extratos", "cambio", "regulatorio"].includes(state.view)) {
@@ -662,33 +671,34 @@ function renderProductionOrders() {
     ])));
   }
   const states = { DRAFT: "Rascunho", RELEASED: "Liberada", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
-  const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção", report: "Apontar produção" };
+  const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção", report: "Apontar produção", loss: "Registrar perda" };
   const rows = state.production.map(order => {
     const controls = element("div", undefined, "filter");
     const keys = [];
     if (state.actor.role === "manufacturing_manager") {
       if (order.status === "DRAFT") keys.push("release");
-      if (["DRAFT", "RELEASED"].includes(order.status) && !order.producedQuantity) keys.push("cancel");
+      if (["DRAFT", "RELEASED"].includes(order.status) && !order.producedQuantity && !order.lostQuantity) keys.push("cancel");
     }
-    if (state.actor.role === "production_operator" && order.status === "RELEASED") keys.push("report", "complete");
+    if (state.actor.role === "production_operator" && order.status === "RELEASED") keys.push("report", "loss", "complete");
     for (const key of keys) controls.append(button(actions[key], () => {
       const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
-      if (key === "report") fields.unshift({ name: "reference", label: "Referência do apontamento" },
-        { name: "quantity", label: "Quantidade fabricada", options: { type: "number", min: 1, max: order.remainingQuantity } });
+      if (["report", "loss"].includes(key)) fields.unshift({ name: "reference", label: "Referência do apontamento" },
+        { name: "quantity", label: key === "loss" ? "Quantidade perdida" : "Quantidade fabricada", options: { type: "number", min: 1, max: order.remainingQuantity } });
       openOperationalForm(actions[key], `${base}/${encodeURIComponent(order.id)}/actions/${key}`, fields,
-        key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes e consome os insumos correspondentes.` : "");
+        key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes como fabricadas e consome os insumos correspondentes.`
+          : key === "loss" ? "O registro consome os insumos correspondentes e reduz o saldo a apontar." : "");
     }));
     if (order.reports?.length) {
       const reports = element("details");
-      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Quantidade", "Data", "Justificativa"],
-        order.reports.map(report => [report.reference ?? "Conclusão", report.quantity, activityDate(report.reportedAt), report.reason])));
+      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Data", "Justificativa"],
+        order.reports.map(report => [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, activityDate(report.reportedAt), report.reason])));
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
     }
-    return [order.sku, order.quantity, order.producedQuantity, order.remainingQuantity, order.billRevision, states[order.status],
+    return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   });
-  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Restante", "Revisão", "Situação", "Insumos", "Ações"], rows)
+  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Revisão", "Situação", "Insumos", "Ações"], rows)
     : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
   return section;
 }
@@ -744,7 +754,7 @@ function renderQuality(container) {
 function renderMaintenance(container) {
   const assetBase = "/api/maintenance/assets";
   const base = "/api/maintenance/orders";
-  const { assets, orders, plans } = state.maintenance;
+  const { assets, orders, plans, assetLinks, eligibleAssets } = state.maintenance;
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Ativos da filial"));
   const sections = [header, assets.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
@@ -797,7 +807,9 @@ function renderMaintenance(container) {
   });
   work.append(rows.length ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], rows)
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
-  container.replaceChildren(...sections, renderMaintenancePlans(plans, assets.assets, {
+  container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
+    actor: state.actor, element, button, makeTable, openOperationalForm,
+  }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), work, history);
 }

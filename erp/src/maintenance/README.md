@@ -15,3 +15,9 @@ O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas 
 O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.
 
 Ao concluir ou cancelar a ordem, o sistema libera todas as reservas que sobraram. As baixas já registradas ficam no histórico. Autor, data e justificativa acompanham a reserva e a decisão. Compras, vendas e manutenção compartilham a posição de estoque da filial. O custo das peças e o estorno de consumos continuam pendentes.
+
+## Vínculo patrimonial
+
+O planejador de manutenção solicita a associação entre um ativo operacional e um bem patrimonial ativo da mesma filial. A gerência patrimonial decide com justificativa e identidade diferente. A aprovação exige que ambos ainda estejam disponíveis para associação. Cada equipamento e cada bem podem participar de um único vínculo atual.
+
+A desassociação segue a mesma revisão e preserva todas as solicitações e decisões anteriores. A baixa patrimonial mantém a associação visível, com a situação atual do bem, até a equipe aprovar sua desassociação. A depreciação, o cadastro operacional e as ordens de manutenção seguem seus próprios fluxos.

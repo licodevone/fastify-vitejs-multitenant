@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { createProductionOrder } from '../production/index.mjs';
 
 const columns = `id, reference, reason, status, scenario, plan, created_by AS "createdBy", created_at AS "createdAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const conversionColumns = `line_number AS "lineNumber", production_order_id AS "productionOrderId",
+  created_by AS "createdBy", created_at AS "createdAt", reason`;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const datedFields = ['sku', 'dueDate', 'quantity', 'reference'];
 const policyFields = ['sku', 'safetyStock', 'leadTimeDays'];
@@ -35,7 +38,14 @@ function scenarioRows(rows, fields) {
 export async function listReplenishmentProposals(db, actor) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2
+    `SELECT ${columns}, ARRAY(
+       SELECT jsonb_build_object('lineNumber', conversion.line_number, 'productionOrderId', conversion.production_order_id,
+         'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
+       FROM erp_replenishment_production_conversion conversion
+       WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
+         AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number
+     ) AS "productionConversions"
+     FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2
        ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId],
   );
   return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
@@ -68,7 +78,7 @@ export async function createReplenishmentProposal(client, actor, payload, calcul
      RETURNING ${columns}`, [randomUUID(), actor.companyId, actor.branchId, reference, reason, JSON.stringify(scenario), snapshot, actor.id],
   );
   if (!proposal) fail(409, 'Já existe proposta com essa referência nesta filial.', 'REPLENISHMENT_REFERENCE_CONFLICT');
-  return proposal;
+  return { ...proposal, productionConversions: [] };
 }
 
 export async function reviewReplenishmentProposal(client, actor, id, payload) {
@@ -91,5 +101,40 @@ export async function reviewReplenishmentProposal(client, actor, id, payload) {
        WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
     [...scope, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, reviewReason],
   );
-  return proposal;
+  return { ...proposal, productionConversions: [] };
+}
+
+export async function convertReplenishmentSuggestion(client, actor, id, payload) {
+  authorize(actor, ['manufacturing_planner']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  const { lineNumber } = payload;
+  if (!Number.isInteger(lineNumber) || lineNumber < 1 || lineNumber > 2_147_483_647 ||
+      Object.keys(payload).some(key => !['lineNumber', 'reason'].includes(key))) {
+    invalid('Informe somente o número da linha aprovada e a justificativa.');
+  }
+  const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
+  const scope = [actor.companyId, actor.branchId, id, lineNumber];
+  const { rows: [proposal] } = await client.query(
+    `SELECT status, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  if (proposal.status !== 'APPROVED') fail(409, 'A fabricação exige uma proposta aprovada.', 'REPLENISHMENT_NOT_APPROVED');
+  if (!proposal.suggestion || proposal.suggestion.action !== 'MANUFACTURE') {
+    fail(422, 'Selecione uma linha aprovada com sugestão de fabricação.', 'REPLENISHMENT_NOT_MANUFACTURE');
+  }
+  const { rowCount } = await client.query(
+    `SELECT 1 FROM erp_replenishment_production_conversion
+     WHERE company_id = $1 AND branch_id = $2 AND proposal_id = $3 AND line_number = $4`, scope,
+  );
+  if (rowCount) fail(409, 'Esta linha já tem uma ordem de produção vinculada.', 'REPLENISHMENT_ALREADY_CONVERTED');
+  const { sku, quantity } = proposal.suggestion;
+  const order = await createProductionOrder(client, actor, { sku, quantity });
+  const { rows: [conversion] } = await client.query(
+    `INSERT INTO erp_replenishment_production_conversion
+       (company_id, branch_id, proposal_id, line_number, production_order_id, created_by, reason)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${conversionColumns}`,
+    [...scope, order.id, actor.id, reason],
+  );
+  return { conversion, order };
 }

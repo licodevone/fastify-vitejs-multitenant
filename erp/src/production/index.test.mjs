@@ -51,9 +51,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     [legacyId, oldBill.id],
   );
   await db.query(await readFile(new URL('./039-production-reports.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./044-production-loss.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
+  assert.equal(legacyOrder.reports[0].kind, 'OUTPUT');
+  assert.equal(legacyOrder.lostQuantity, 0);
   assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
 
   await assert.rejects(open(2), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
@@ -121,5 +124,32 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual(await listStock(db, planner), [
       { sku: 'AA', onHand: 7, reserved: 0 }, { sku: 'BB', onHand: 3, reserved: 2 }, { sku: 'CC', onHand: 2, reserved: 2 },
     ]);
+  });
+
+  await t.test('perda consome insumos, sem fabricar unidades, e disputa o saldo com o apontamento de peças boas', async () => {
+    const order = await open(3);
+    await act(manager, order.id, 'release');
+    const post = (action, reference, quantity, actor = operator) => transaction(db, client =>
+      actOnProductionOrder(client, actor, order.id, action, { reason, reference, quantity }));
+    await assert.rejects(post('loss', 'PERDA-1', 1, manager), { code: 'PRODUCTION_ACCESS_DENIED' });
+    await assert.rejects(post('loss', 'PERDA-1', 1), { code: 'STOCK_CONFLICT' });
+    assert.equal((await listProductionOrders(db, planner)).find(row => row.id === order.id).reports.length, 0);
+    await move('BB', 9);
+    await move('CC', 9);
+    const lost = await post('loss', 'PERDA-1', 1);
+    assert.equal(lost.producedQuantity, 0);
+    assert.equal(lost.lostQuantity, 1);
+    assert.equal(lost.remainingQuantity, 2);
+    assert.equal(lost.reports[0].kind, 'LOSS');
+    const stock = await db.query('SELECT sku, on_hand_delta FROM erp_stock_movement WHERE source_id = $1 ORDER BY sku', [lost.reports[0].id]);
+    assert.deepEqual(stock.rows, [{ sku: 'BB', on_hand_delta: '-3' }, { sku: 'CC', on_hand_delta: '-3' }]);
+    await assert.rejects(post('report', 'perda-1', 1), { code: 'DUPLICATE_PRODUCTION_REPORT' });
+    await assert.rejects(act(manager, order.id, 'cancel'), { code: 'PRODUCTION_ALREADY_STARTED' });
+    const raced = await Promise.allSettled([post('loss', 'PERDA-2', 2), post('report', 'AP-04', 2)]);
+    const finished = raced.find(result => result.status === 'fulfilled').value;
+    assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_INVALID_STATE');
+    assert.equal(finished.status, 'COMPLETED');
+    assert.equal(finished.remainingQuantity, 0);
+    assert.equal(finished.producedQuantity + finished.lostQuantity, 3);
   });
 });

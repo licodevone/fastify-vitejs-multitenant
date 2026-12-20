@@ -401,7 +401,7 @@ export function buildApp({ pool, logger = false }) {
     const actor = requireActor(request);
     const { id, action } = request.params;
     const { reason, reference, quantity } = bodyObject(request);
-    const payload = action === 'report' ? { reason, reference, quantity } : { reason };
+    const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity } : { reason };
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },
       client => actOnProductionOrder(client, actor, id, action, payload));
     return { order };

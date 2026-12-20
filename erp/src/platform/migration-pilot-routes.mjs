@@ -4,9 +4,10 @@ import { createAccessReview, decideAccessReview, listAccessGrants, listAccessRev
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
+import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
-import { createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
@@ -70,6 +71,32 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const proposal = await mutate(request, actor, { module: 'replenishment-proposal', action: 'review', id, payload },
       client => reviewReplenishmentProposal(client, actor, id, payload));
     return { proposal };
+  });
+  app.post('/api/planning/proposals/:id/production-orders', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const result = await mutate(request, actor, { module: 'replenishment-proposal', action: 'create-production-order', id, payload },
+      client => convertReplenishmentSuggestion(client, actor, id, payload));
+    return reply.code(201).send(result);
+  });
+
+  app.get('/api/maintenance/asset-links', async request => listMaintenanceAssetLinks(pool, requireActor(request), { assetCode: request.query.assetCode }));
+  app.get('/api/maintenance/asset-links/eligible-assets', async request => listEligibleFixedAssets(pool, requireActor(request)));
+  app.post('/api/maintenance/asset-links', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const linkRequest = await mutate(request, actor, { module: 'maintenance-asset-link', action: 'request', payload },
+      client => requestMaintenanceAssetLink(client, actor, payload));
+    return reply.code(201).send({ request: linkRequest });
+  });
+  app.post('/api/maintenance/asset-links/:id/review', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const linkRequest = await mutate(request, actor, { module: 'maintenance-asset-link', action: 'review', id, payload },
+      client => reviewMaintenanceAssetLink(client, actor, id, payload));
+    return { request: linkRequest };
   });
 
   app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));

@@ -579,6 +579,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assetUrl = `/api/assets/${acquired.json().asset.id}`;
   const activatedAsset = await post(assetManager, `${assetUrl}/actions/activate`, { effectiveDate: '2026-10-01', reason: 'Disponível para operação' });
   assert.equal(activatedAsset.statusCode, 200, activatedAsset.payload);
+  const linksUrl = '/api/maintenance/asset-links';
+  const fixedAssetId = acquired.json().asset.id;
+  const linkRequested = await post(maintenancePlanner, linksUrl, {
+    assetCode: 'MONT-01', fixedAssetId, action: 'link', reason: 'Identificação patrimonial conferida',
+  });
+  assert.equal(linkRequested.statusCode, 201, linkRequested.payload);
+  const linkReviewPath = linksUrl + '/' + linkRequested.json().request.id + '/review';
+  assert.equal((await post(maintenancePlanner, linkReviewPath, { decision: 'approve', reason: 'Tentativa sem alçada' })).statusCode, 403);
+  const linkedAsset = await post(assetManager, linkReviewPath, { decision: 'approve', reason: 'Vínculo revisado pelo patrimônio' });
+  assert.equal(linkedAsset.statusCode, 200, linkedAsset.payload);
+  assert.equal(linkedAsset.json().request.status, 'APPROVED');
   const schedule = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: assetManager } });
   assert.equal(schedule.statusCode, 200, schedule.payload);
   assert.deepEqual(schedule.json().schedule.periods.map(row => row.depreciationMinor), [3001, 3000, 3000]);
@@ -587,6 +598,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
   const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
   assert.equal(discontinued.json().schedule.periods.length, 1);
+  const disposedLink = await app.inject({ url: linksUrl + '?assetCode=MONT-01', headers: { cookie: technician } });
+  assert.equal(disposedLink.json().links[0].fixedAssetStatus, 'DISPOSED');
+  const detachRequested = await post(maintenancePlanner, linksUrl, {
+    assetCode: 'MONT-01', fixedAssetId, action: 'detach', reason: 'Retirar vínculo após baixa',
+  });
+  assert.equal(detachRequested.statusCode, 201, detachRequested.payload);
+  const detachedAsset = await post(assetManager, linksUrl + '/' + detachRequested.json().request.id + '/review', {
+    decision: 'approve', reason: 'Encerramento do vínculo aprovado',
+  });
+  assert.equal(detachedAsset.statusCode, 200, detachedAsset.payload);
 
   const groupUrl = '/api/consolidation/groups';
   assert.equal((await app.inject({ url: groupUrl, headers: { cookie: controller } })).statusCode, 403);
@@ -885,6 +906,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { decision: 'approve', reason: 'Sugestões conferidas na filial' });
   assert.equal(proposalReview.statusCode, 200, proposalReview.payload);
   assert.equal(proposalReview.json().proposal.status, 'APPROVED');
+  const buildLine = proposal.plan.suggestions.findIndex(row => row.action === 'MANUFACTURE' && row.sku === 'KIT') + 1;
+  assert.ok(buildLine > 0);
+  const conversionUrl = proposalsUrl + '/' + proposal.id + '/production-orders';
+  const conversionInput = { lineNumber: buildLine, reason: 'Preparar ordem da proposta aprovada' };
+  const stocksBeforeConversion = await get('/api/stock', warehouse);
+  const convertedProposal = await post(planner, conversionUrl, conversionInput);
+  assert.equal(convertedProposal.statusCode, 201, convertedProposal.payload);
+  const { order: convertedOrder, conversion: orderConversion } = convertedProposal.json();
+  assert.equal(convertedOrder.status, 'DRAFT');
+  assert.equal(convertedOrder.quantity, proposal.plan.suggestions[buildLine - 1].quantity);
+  assert.equal(orderConversion.productionOrderId, convertedOrder.id);
+  assert.equal((await post(planner, conversionUrl, conversionInput)).statusCode, 409);
+  assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);
 
   const plansUrl = '/api/maintenance/plans';
   const createdPlan = await post(maintenancePlanner, plansUrl, {
@@ -943,4 +977,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
+
+  const lossOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
+  assert.equal(lossOrder.statusCode, 201, lossOrder.payload);
+  const lossActions = productionUrl + '/' + lossOrder.json().order.id + '/actions';
+  assert.equal((await post(productionManager, lossActions + '/release', { reason: 'Liberar lote para teste de perda' })).statusCode, 200);
+  const lost = await post(operator, lossActions + '/loss', { quantity: 1, reference: 'PERDA-01', reason: 'Unidade descartada durante fabricação' });
+  assert.equal(lost.statusCode, 200, lost.payload);
+  assert.equal(lost.json().order.lostQuantity, 1);
+  assert.equal(lost.json().order.producedQuantity, 0);
+  assert.equal(lost.json().order.remainingQuantity, 2);
+  const closedLossOrder = await post(operator, lossActions + '/complete', { reason: 'Produção das unidades restantes' });
+  assert.equal(closedLossOrder.statusCode, 200, closedLossOrder.payload);
+  const { orders: inspectableLossOrders } = await get('/api/quality/inspectable-orders', inspector);
+  assert.equal(inspectableLossOrders.find(order => order.id === closedLossOrder.json().order.id).producedQuantity, 2);
 });
