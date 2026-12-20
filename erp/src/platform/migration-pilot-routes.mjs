@@ -1,5 +1,5 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
-import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
@@ -7,6 +7,7 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers } from '../inventory/transfers.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
@@ -85,12 +86,27 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.post(`${stockTransferPath}/:id/actions/:action`, async request => {
     const actor = requireActor(request);
     const { id, action } = request.params;
-    const { reason } = bodyObject(request);
+    const { reason, receiptReference, items } = bodyObject(request);
     const payload = { action, reason };
+    if (receiptReference !== undefined) payload.receiptReference = receiptReference;
+    if (items !== undefined) payload.items = items;
     const transfer = await mutate(request, actor, { module: 'stock-transfers', id, payload },
       client => actOnStockTransfer(client, actor, id, payload));
     return { transfer };
   });
+  const locationsPath = '/api/stock/locations';
+  app.get(locationsPath, async request => listStockLocations(pool, requireActor(request), { sku: request.query.sku }));
+  app.get(`${locationsPath}/history`, async request => listStockLocationHistory(pool, requireActor(request), { sku: request.query.sku }));
+  for (const [path, key, execute] of [
+    [locationsPath, 'location', createStockLocation], [`${locationsPath}/assignments`, 'assignment', assignStockLocation],
+  ]) {
+    app.post(path, async (request, reply) => {
+      const actor = requireActor(request);
+      const payload = bodyObject(request);
+      const result = await mutate(request, actor, { module: 'stock-location', action: key, payload }, client => execute(client, actor, payload));
+      return reply.code(201).send({ [key]: result });
+    });
+  }
   app.post('/api/stock/production-lots', async request => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -482,6 +498,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/accounting/opening-balances', async request => ({
     batches: await listOpeningBalances(pool, requireActor(request)),
   }));
+  app.get('/api/accounting/opening-balances/corrected-sources', async request => listCorrectedOpeningSources(pool, requireActor(request)));
   app.post('/api/accounting/opening-balances', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

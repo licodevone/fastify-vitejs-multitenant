@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
-import { actOnOpeningBalance, createOpeningBalance } from '../accounting-opening/index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources } from '../accounting-opening/index.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from './corrections.mjs';
 import { changePeriod, listLedger, listPeriodBalances } from './index.mjs';
@@ -51,6 +51,14 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   const competing = await Promise.allSettled([create(), create()]);
   assert.equal(competing.filter(result => result.status === 'fulfilled').length, 1);
   const draft = competing.find(result => result.status === 'fulfilled').value;
+  const replacementInput = { correctionId: draft.id, reference: 'ABERTURA-01-CORRIGIDA', period: '2026-03', currency: 'BRL',
+    lines: [{ account: 'BANK', debitMinor: 9007199254740991, creditMinor: 0 },
+      { account: 'INVENTORY', debitMinor: 7, creditMinor: 0 },
+      { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 9007199254740991 },
+      { account: 'RECEIPT_CLEARING', debitMinor: 0, creditMinor: 7 }],
+  };
+  const replace = (input = {}, actor = controller) => tx(client => createOpeningBalance(client, actor, { ...replacementInput, ...input }));
+  await assert.rejects(replace(), { code: 'ACCOUNTING_OPENING_CORRECTION_INELIGIBLE' });
   assert.equal(draft.lines[0].creditMinor, '9007199254740991');
   await assert.rejects(review(draft.id, { ...manager, id: controller.id }), { code: 'ACCOUNTING_CORRECTION_SEGREGATION' });
   await assert.rejects(review(draft.id, { ...manager, branchId: foreign.branchId }), { code: 'ACCOUNTING_CORRECTION_NOT_FOUND' });
@@ -74,4 +82,35 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   assert.deepEqual((await listCorrectionSources(db, controller)).sources, []);
   assert.deepEqual((await listAccountingCorrections(db, foreign)).corrections, []);
   await assert.rejects(db.query('UPDATE erp_accounting_correction SET reason = $2 WHERE id = $1', [draft.id, 'alteração']), /immutable/);
+
+  assert.deepEqual((await listCorrectedOpeningSources(db, foreign)).sources, []);
+  assert.deepEqual((await listCorrectedOpeningSources(db, controller)).sources,
+    [{ id: draft.id, sourceReference: original.reference, period: '2026-02', currency: 'BRL' }]);
+  await assert.rejects(replace({}, foreign), { code: 'ACCOUNTING_OPENING_CORRECTION_INELIGIBLE' });
+  await assert.rejects(replace({ period: '2026-01' }), { code: 'ACCOUNTING_OPENING_CORRECTION_INELIGIBLE' });
+  await assert.rejects(replace({ currency: 'USD' }), { code: 'ACCOUNTING_OPENING_CORRECTION_INELIGIBLE' });
+  const replacements = await Promise.allSettled([replace(), replace({ reference: 'CORRIGIDA-OUTRA' })]);
+  assert.equal(replacements.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(replacements.find(result => result.status === 'rejected').reason.code, 'ACCOUNTING_OPENING_REPLACEMENT_EXISTS');
+  assert.deepEqual((await listCorrectedOpeningSources(db, manager)).sources, []);
+  const decide = (batch, action, actor = manager) => tx(client => actOnOpeningBalance(client, actor, batch.id, action,
+    { reason: 'Conferência independente da reaplicação' }));
+  const firstReplacement = replacements.find(result => result.status === 'fulfilled').value;
+  assert.equal((await decide(firstReplacement, 'reject')).status, 'REJECTED');
+  const replacement = await replace({ reference: 'CORRIGIDA-FINAL' });
+  assert.equal(replacement.correctionId, draft.id);
+  await assert.rejects(decide(replacement, 'apply', { ...manager, id: controller.id }), { code: 'ACCOUNTING_OPENING_SEGREGATION' });
+  await assert.rejects(db.query(`UPDATE erp_accounting_opening SET status = 'REJECTED', decided_by = $2,
+    decided_at = clock_timestamp(), reason = 'Teste de integridade', correction_id = NULL WHERE id = $1`,
+  [replacement.id, manager.id]), /immutable/);
+  assert.equal((await decide(replacement, 'apply')).status, 'APPLIED');
+  await assert.rejects(replace({ reference: 'CORRIGIDA-DUPLICADA' }), { code: 'ACCOUNTING_OPENING_REPLACEMENT_EXISTS' });
+  const newLedger = await listLedger(db, manager, { period: replacement.period });
+  assert.equal(newLedger.entries.find(entry => entry.module === 'opening_balance').lines[0].debitMinor, '9007199254740991');
+  assert.equal((await reconcileLedger(db, manager, { period: replacement.period })).balanced, true);
+  const correctedBalances = await listPeriodBalances(db, manager, { period: replacement.period });
+  const inventory = correctedBalances.balances.find(line => line.account === 'INVENTORY');
+  assert.equal(inventory.previousMinor, '0');
+  assert.equal(inventory.openingAdjustmentMinor, '7');
+  assert.equal(inventory.closingMinor, '7');
 });

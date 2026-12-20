@@ -1,0 +1,96 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const pageSize = 100;
+const readers = ['controller', 'warehouse'];
+const pattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const locationColumns = `id, code, name, zone, reason, created_by AS "createdBy", created_at AS "createdAt"`;
+const assignmentQuery = `SELECT assignment.sku, assignment.location_id AS "locationId", location.code AS "locationCode",
+    location.name AS "locationName", location.zone, assignment.reason, assignment.assigned_by AS "assignedBy",
+    assignment.assigned_at AS "assignedAt", assignment.revision
+  FROM erp_stock_location_assignment assignment JOIN erp_stock_location location
+    ON location.company_id = assignment.company_id AND location.branch_id = assignment.branch_id AND location.id = assignment.location_id
+  WHERE assignment.company_id = $1 AND assignment.branch_id = $2`;
+
+function scope(actor, roles = readers) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso a esta operação de endereçamento.', 'STOCK_LOCATION_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_STOCK_LOCATION_TEXT');
+  }
+  return value.trim();
+}
+
+function normalizedCode(value, label) {
+  const code = requiredText(value, label, 80).toUpperCase();
+  if (!pattern.test(code)) fail(400, `Informe um código válido para ${label}.`, 'INVALID_STOCK_LOCATION_CODE');
+  return code;
+}
+
+export async function listStockLocations(db, actor, { sku } = {}) {
+  const params = scope(actor);
+  const filter = sku === undefined ? null : normalizedCode(sku, 'o SKU');
+  const { rows: [result] } = await db.query(`WITH locations AS (
+      SELECT ${locationColumns} FROM erp_stock_location WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT $4
+    ), revisions AS (
+      ${assignmentQuery} AND ($3::text IS NULL OR assignment.sku = $3)
+    ), assignments AS (
+      SELECT DISTINCT ON (sku) * FROM revisions ORDER BY sku, revision DESC LIMIT $4
+    )
+    SELECT ARRAY(SELECT row_to_json(locations) FROM locations ORDER BY code) AS locations,
+           ARRAY(SELECT row_to_json(assignments) FROM assignments ORDER BY sku) AS assignments`,
+  [...params, filter, pageSize + 1]);
+  return {
+    locations: result.locations.slice(0, pageSize), assignments: result.assignments.slice(0, pageSize),
+    truncated: result.locations.length > pageSize || result.assignments.length > pageSize,
+  };
+}
+
+export async function createStockLocation(client, actor, { code, name, zone, reason } = {}) {
+  const params = scope(actor, ['controller']);
+  const { rows: [location] } = await client.query(`INSERT INTO erp_stock_location
+    (company_id, branch_id, id, code, name, zone, reason, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    ON CONFLICT (company_id, branch_id, code) DO NOTHING RETURNING ${locationColumns}`,
+  [...params, randomUUID(), normalizedCode(code, 'o endereço'), requiredText(name, 'o nome', 160), requiredText(zone, 'a zona', 80),
+    requiredText(reason, 'a justificativa', 400), actor.id]);
+  if (!location) fail(409, 'Já existe um endereço com este código na filial.', 'STOCK_LOCATION_DUPLICATE_CODE');
+  return location;
+}
+
+export async function listStockLocationHistory(db, actor, { sku } = {}) {
+  const params = scope(actor);
+  const { rows } = await db.query(`${assignmentQuery} AND assignment.sku = $3 ORDER BY assignment.revision DESC LIMIT $4`,
+    [...params, normalizedCode(sku, 'o SKU'), pageSize + 1]);
+  return { assignments: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function assignStockLocation(client, actor, { sku, locationId, reason } = {}) {
+  const params = scope(actor, ['warehouse']);
+  const productSku = normalizedCode(sku, 'o SKU');
+  const justification = requiredText(reason, 'a justificativa', 400);
+  if (typeof locationId !== 'string' || !idPattern.test(locationId)) {
+    fail(400, 'Informe um identificador válido do endereço.', 'INVALID_STOCK_LOCATION_ID');
+  }
+  const { rows: [location] } = await client.query(`SELECT id FROM erp_stock_location
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [...params, locationId]);
+  if (!location) fail(404, 'Endereço não encontrado nesta filial.', 'STOCK_LOCATION_NOT_FOUND');
+  const { rowCount } = await client.query(`SELECT sku FROM erp_product WHERE company_id = $1 AND sku = $2 AND active FOR NO KEY UPDATE`,
+    [actor.companyId, productSku]);
+  if (!rowCount) fail(404, 'SKU ativo não encontrado nesta empresa.', 'STOCK_LOCATION_PRODUCT_NOT_FOUND');
+  const { rows: [previous] } = await client.query(`${assignmentQuery} AND assignment.sku = $3 ORDER BY assignment.revision DESC LIMIT 1`,
+    [...params, productSku]);
+  if (previous?.locationId === location.id) fail(409, 'Este endereço já é o padrão do SKU nesta filial.', 'STOCK_LOCATION_ALREADY_ASSIGNED');
+  const revision = (previous?.revision ?? 0) + 1;
+  await client.query(`INSERT INTO erp_stock_location_assignment
+    (company_id, branch_id, sku, revision, location_id, reason, assigned_by) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+  [...params, productSku, revision, location.id, justification, actor.id]);
+  const { rows: [assignment] } = await client.query(`${assignmentQuery} AND assignment.sku = $3 AND assignment.revision = $4`,
+    [...params, productSku, revision]);
+  return assignment;
+}

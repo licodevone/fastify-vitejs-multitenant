@@ -7,7 +7,7 @@ import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTr
 import { renderDemandForecast, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements,
-  renderStockTransfers } from './operations-worklists.js';
+  renderStockLocations, renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
@@ -486,6 +486,8 @@ function renderAlternate() {
     }), renderStockMovements({
       api, element, field, button, makeTable, activityDate,
     }), renderStockTransfers({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+    }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }));
     return;
@@ -1282,9 +1284,10 @@ function renderOpeningBalances(batches) {
       for (const [action, label] of [["apply", "Aplicar abertura"], ["reject", "Rejeitar lote"]]) controls.append(button(label,
         () => openOperationalForm(label, `${base}/${encodeURIComponent(batch.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
     }
-    return [batch.reference, batch.period, batch.currency, statuses[batch.status], details, batch.reason ?? "—", controls];
+    return [batch.reference, batch.period, batch.currency, batch.correctionId ? `Após estorno ${batch.correctionId}` : "Abertura inicial",
+      statuses[batch.status], details, batch.reason ?? "—", controls];
   });
-  section.append(header, rows.length ? makeTable(["Referência", "Competência", "Moeda", "Situação", "Linhas", "Decisão", "Ações"], rows)
+  section.append(header, rows.length ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], rows)
     : element("p", "Nenhum lote registrado nesta filial."));
   return section;
 }

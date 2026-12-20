@@ -1084,6 +1084,25 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const correctionLedger = await get('/api/accounting/ledger?period=2027-03', controller);
   assert.equal(correctionLedger.entries.find(entry => entry.module === 'correction').lines.find(line => line.account === 'INVENTORY').creditMinor, '2000');
   assert.equal((await get('/api/accounting/reconciliation?period=2027-03', controller)).balanced, true);
+  const reversalId = correctionReview.json().correction.id;
+  const correctedSourcesPath = `${accountingOpeningUrl}/corrected-sources`;
+  assert.ok((await get(correctedSourcesPath, controller)).sources.some(source => source.id === reversalId));
+  const correctedOpeningDraft = await post(controller, accountingOpeningUrl, {
+    reference: 'ABERTURA-CORRIGIDA', correctionId: reversalId, period: '2027-04', currency: 'BRL', lines: [
+      { account: 'INVENTORY', debitMinor: 1500, creditMinor: 0 },
+      { account: 'RECEIPT_CLEARING', debitMinor: 0, creditMinor: 1500 },
+    ],
+  });
+  assert.equal(correctedOpeningDraft.statusCode, 201, correctedOpeningDraft.payload);
+  const correctedBatch = correctedOpeningDraft.json().batch;
+  assert.equal(correctedBatch.correctionId, reversalId);
+  const reappliedOpening = await post(localAccountingManager, `${accountingOpeningUrl}/${correctedBatch.id}/actions/apply`, {
+    reason: 'Abertura corrigida conferida pelo aprovador',
+  });
+  assert.equal(reappliedOpening.statusCode, 200, reappliedOpening.payload);
+  assert.equal(reappliedOpening.json().batch.status, 'APPLIED');
+  assert.ok(!(await get(correctedSourcesPath, controller)).sources.some(source => source.id === reversalId));
+  assert.equal((await get('/api/accounting/reconciliation?period=2027-04', controller)).balanced, true);
 
   const proposalsUrl = '/api/planning/proposals';
   const scenario = { reference: 'REPOSICAO-01', reason: 'Cobrir demanda piloto', asOf: '2026-12-20',
@@ -1463,7 +1482,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const quantityAtDestination = async () => (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'CAIXA')?.onHand ?? 0;
   const destinationBefore = await quantityAtDestination();
   const transferCreated = await post(warehouse, transferPath, {
-    destinationBranchId: 'horizonte-mg', reference: 'MT-001', reason: 'Reposição da filial', items: [{ sku: 'CAIXA', quantity: 1 }],
+    destinationBranchId: 'horizonte-mg', reference: 'MT-001', reason: 'Reposição da filial', items: [{ sku: 'CAIXA', quantity: 2 }],
   });
   assert.equal(transferCreated.statusCode, 201, transferCreated.payload);
   const transferId = transferCreated.json().transfer.id;
@@ -1471,10 +1490,30 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const dispatchedTransfer = await post(warehouse, `${transferPath}/${transferId}/actions/dispatch`, { reason: 'Separado e despachado' });
   assert.equal(dispatchedTransfer.statusCode, 200, dispatchedTransfer.payload);
   assert.equal(dispatchedTransfer.json().transfer.status, 'IN_TRANSIT');
-  assert.equal((await stock()).onHand, originBefore - 1);
+  assert.equal((await stock()).onHand, originBefore - 2);
   assert.equal(await quantityAtDestination(), destinationBefore);
+  const firstReceipt = await post(receivingWarehouse, `${transferPath}/${transferId}/actions/receive`, {
+    reason: 'Primeira unidade conferida', receiptReference: 'REC-MT-01', items: [{ sku: 'CAIXA', quantity: 1 }],
+  });
+  assert.equal(firstReceipt.statusCode, 200, firstReceipt.payload);
+  assert.equal(firstReceipt.json().transfer.status, 'IN_TRANSIT');
+  assert.deepEqual(firstReceipt.json().transfer.remainingItems, [{ sku: 'CAIXA', quantity: 1 }]);
+  assert.equal(await quantityAtDestination(), destinationBefore + 1);
   const receivedTransfer = await post(receivingWarehouse, `${transferPath}/${transferId}/actions/receive`, { reason: 'Volume conferido' });
   assert.equal(receivedTransfer.statusCode, 200, receivedTransfer.payload);
   assert.equal(receivedTransfer.json().transfer.status, 'RECEIVED');
-  assert.equal(await quantityAtDestination(), destinationBefore + 1);
+  assert.equal(await quantityAtDestination(), destinationBefore + 2);
+  const locationsPath = '/api/stock/locations';
+  const address = await post(controller, locationsPath, { code: 'A-01', name: 'Prateleira A-01', zone: 'EXPEDICAO', reason: 'Cadastro do armazém' });
+  assert.equal(address.statusCode, 201, address.payload);
+  const addressId = address.json().location.id;
+  const defaultAddress = { sku: 'CAIXA', locationId: addressId, reason: 'Destino padrão depois da conferência' };
+  const foreignAddress = await post(receivingWarehouse, `${locationsPath}/assignments`, defaultAddress);
+  assert.equal(foreignAddress.statusCode, 404, foreignAddress.payload);
+  const assignedAddress = await post(warehouse, `${locationsPath}/assignments`, defaultAddress);
+  assert.equal(assignedAddress.statusCode, 201, assignedAddress.payload);
+  assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
+  const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
+  assert.equal(addresses.assignments[0].revision, 1);
+  assert.equal((await stock()).onHand, originBefore - 2);
 });

@@ -440,7 +440,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   output.setAttribute("aria-live", "polite");
   details.append(element("summary", "Transferências entre filiais"), output);
   const statuses = { DRAFT: "Rascunho", IN_TRANSIT: "Em trânsito", RECEIVED: "Recebida", CANCELLED: "Cancelada" };
-  const labels = { create: "Criação", dispatch: "Despachar", receive: "Receber", cancel: "Cancelar" };
+  const labels = { create: "Criação", dispatch: "Despachar", receive: "Recebimento", cancel: "Cancelar" };
   const warehouse = actor.role === "warehouse";
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   async function refresh() {
@@ -451,28 +451,57 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       const { branches, transfers, truncated } = await api(path);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
-        if (warehouse) {
-          const actions = transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId ? ["dispatch", "cancel"]
-            : transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId ? ["receive"] : [];
-          for (const action of actions) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
+        if (warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
+          for (const action of ["dispatch", "cancel"]) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
             `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));
         }
+        if (warehouse && transfer.status === "IN_TRANSIT" && transfer.destinationBranchId === actor.branchId) controls.append(renderReceiptForm(transfer));
         const history = element("details");
-        const events = [[labels.create, activityDate(transfer.createdAt), transfer.createdBy, transfer.reason], ...transfer.history.map(event => [
+        const events = [[labels.create, activityDate(transfer.createdAt), transfer.createdBy, transfer.reason, "—", "—"], ...transfer.history.map(event => [
           labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason,
+          event.receiptReference ?? "—", formatItems(event.items),
         ])];
-        history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa"], events));
+        history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Comprovante", "Itens"], events));
         return [transfer.reference, transfer.originBranchName, transfer.destinationBranchName, statuses[transfer.status],
-          transfer.items.map(item => `${item.sku} × ${item.quantity}`).join(" · "), history, controls];
+          formatItems(transfer.items), formatItems(transfer.receivedItems), formatItems(transfer.remainingItems), history, controls];
       });
       output.replaceChildren();
       if (warehouse && branches.length) output.append(renderTransferForm(branches));
-      output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Histórico", "Ações"], rows)
+      output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
         : element("p", "Nenhuma transferência nesta filial."));
       if (truncated) output.append(element("p", "Exibindo as transferências mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
+  }
+  function formatItems(items) { return items?.map(item => `${item.sku} × ${item.quantity}`).join(" · ") || "—"; }
+
+  function renderReceiptForm(transfer) {
+    const panel = element("details");
+    const form = element("form", undefined, "accounting-section");
+    const submit = element("button", "Registrar recebimento", "secondary");
+    submit.type = "submit";
+    const error = element("p");
+    error.setAttribute("role", "status");
+    form.append(field("receiptReference", "Referência do comprovante", { maxLength: 120 }),
+      ...transfer.remainingItems.map(item => field("quantity", `${item.sku} · saldo em trânsito ${item.quantity}`,
+        { type: "number", min: 0, max: item.quantity, value: 0 })), field("reason", "Justificativa", { maxLength: 400 }), submit, error);
+    panel.append(element("summary", "Receber itens"), form);
+    const keys = new Map();
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const items = data.getAll("quantity").map((quantity, index) => ({ sku: transfer.remainingItems[index].sku, quantity: Number(quantity) }))
+        .filter(item => item.quantity > 0);
+      if (!items.length) { error.textContent = "Informe a quantidade recebida de pelo menos um item."; return; }
+      const payload = { items, receiptReference: data.get("receiptReference").trim(), reason: data.get("reason").trim() };
+      const signature = JSON.stringify(payload);
+      if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
+      submit.disabled = true;
+      try { await api(`${path}/${encodeURIComponent(transfer.id)}/actions/receive`, payload, keys.get(signature)); await refresh(); }
+      catch (failure) { error.textContent = failure.message; submit.disabled = false; }
+    });
+    return panel;
   }
   function renderTransferForm(branches) {
     const panel = element("details");
@@ -552,6 +581,60 @@ export function renderProductionLotQuality(inspections, { actor, api, element, f
   });
   section.append(element("h3", "Bloqueios de lotes pela qualidade"), form, output);
   return section;
+}
+
+export function renderStockLocations({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/stock/locations";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Endereços físicos de armazenagem"), output);
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando endereços…";
+    try {
+      const { locations, assignments, truncated } = await api(path);
+      const controls = element("div", undefined, "filter");
+      if (actor.role === "controller") controls.append(button("Cadastrar endereço", () => openOperationalForm("Cadastrar endereço físico", path, [
+        { name: "code", label: "Código do endereço" }, { name: "name", label: "Nome do endereço" }, { name: "zone", label: "Área" }, reason,
+      ])));
+      if (actor.role === "warehouse" && locations.length) controls.append(button("Definir endereço padrão", () => openOperationalForm(
+        "Definir endereço padrão de um SKU", `${path}/assignments`, [
+          { name: "sku", label: "SKU", options: { maxLength: 80 } }, { name: "locationId", label: "Endereço", options: {
+            choices: locations.map(row => [row.id, `${row.code} · ${row.name}`]) } }, reason,
+        ], "O endereço serve de referência para armazenagem. A operação de estoque é registrada por filial.")));
+      const form = element("form", undefined, "filter");
+      const submit = element("button", "Consultar histórico do SKU", "secondary");
+      submit.type = "submit";
+      const history = element("div");
+      history.setAttribute("aria-live", "polite");
+      form.append(field("sku", "SKU para consulta", { maxLength: 80 }), submit);
+      const renderAssignments = rows => makeTable(["SKU", "Endereço", "Área", "Revisão", "Desde", "Responsável", "Justificativa"], rows.map(row => [
+        row.sku, `${row.locationCode} · ${row.locationName}`, row.zone, row.revision, activityDate(row.assignedAt), row.assignedBy, row.reason,
+      ]));
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const sku = new FormData(form).get("sku").trim().toUpperCase();
+        submit.disabled = true;
+        history.textContent = "Consultando histórico…";
+        try {
+          const data = await api(`${path}/history?${new URLSearchParams({ sku })}`);
+          history.replaceChildren(data.assignments.length ? renderAssignments(data.assignments) : element("p", "Nenhum endereço registrado para o SKU."));
+          if (data.truncated) history.append(element("p", "Exibindo as revisões mais recentes."));
+        } catch (error) { history.textContent = error.message; }
+        finally { submit.disabled = false; }
+      });
+      output.replaceChildren(controls, element("h4", "Endereços da filial"), locations.length ? makeTable(["Código", "Nome", "Área"],
+        locations.map(row => [row.code, row.name, row.zone])) : element("p", "Nenhum endereço cadastrado."),
+      element("h4", "Endereços padrão por SKU"), assignments.length ? renderAssignments(assignments) : element("p", "Nenhum SKU com endereço padrão."), form, history);
+      if (truncated) output.append(element("p", "Exibindo um recorte dos registros da filial."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
 }
 
 export function renderDemandForecast({ api, element, field, makeTable }) {

@@ -247,8 +247,9 @@ export function renderAccountingCorrections({ actor, month, api, element, button
     output.textContent = "Consultando retificações…";
     try {
       const maker = actor.role === "controller";
-      const [{ corrections, truncated }, sourceData] = await Promise.all([
-        api(path), maker ? api(`${path}/sources`) : null,
+      const openingPath = "/api/accounting/opening-balances";
+      const [{ corrections, truncated }, sourceData, corrected] = await Promise.all([
+        api(path), maker ? api(`${path}/sources`) : null, maker ? api(`${openingPath}/corrected-sources`) : null,
       ]);
       const rows = corrections.map(record => {
         const lines = element("details");
@@ -273,9 +274,15 @@ export function renderAccountingCorrections({ actor, month, api, element, button
           { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
         ], "A aprovação registra o estorno integral em uma competência aberta.")));
       else if (maker) output.append(element("p", "Nenhum lançamento de abertura elegível para estorno."));
+      if (corrected?.sources.length) output.append(button("Registrar abertura corrigida", () => openOperationalForm(
+        "Registrar abertura corrigida", openingPath, [
+          { name: "openingBatch", label: "Arquivo JSON com o saldo corrigido", jsonFile: true, options: { type: "file" } },
+          { name: "correctionId", label: "Estorno aprovado", options: { choices: corrected.sources.map(row => [row.id,
+            `${row.sourceReference} · ${row.period} · ${row.currency}`]) } },
+        ], "Use reference, period, currency e lines no arquivo. Cada linha usa account, debitMinor e creditMinor. A competência deve ser igual ou posterior à do estorno.")));
       output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação registrada."));
-      if (truncated || sourceData?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

@@ -20,7 +20,7 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql',
-    './073-stock-transfers.sql']) await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    './073-stock-transfers.sql', './076-stock-transfer-receipts.sql']) await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Fora');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','target','Filial','BR-MG'),
       ('co','other','Outro','BR-RJ'), ('outside','external','Outra empresa','BR-PR');
@@ -34,7 +34,7 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   const create = (input = {}) => transaction(db, client => createStockTransfer(client, main, {
     destinationBranchId: 'target', reference: 'TRANS-01', reason, items: [{ sku: 'A', quantity: 2 }], ...input,
   }));
-  const act = (actor, id, action) => transaction(db, client => actOnStockTransfer(client, actor, id, { action, reason }));
+  const act = (actor, id, action, details) => transaction(db, client => actOnStockTransfer(client, actor, id, { action, reason, ...details }));
   const count = (actor, sku) => listStock(db, actor).then(rows => rows.find(row => row.sku === sku)?.onHand ?? 0);
   await transaction(db, client => moveStock(client, main, 'fixture', randomUUID(), new Map([['A', { onHand: 5, reserved: 1 }]])));
 
@@ -75,4 +75,65 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.deepEqual(moves.rows, [{ branch_id: 'main', on_hand_delta: '-2', reserved_delta: '0' },
     { branch_id: 'target', on_hand_delta: '2', reserved_delta: '0' }]);
   await assert.rejects(db.query('DELETE FROM erp_stock_transfer_event WHERE transfer_id = $1', [order.id]), { code: 'P7301' });
+
+  await t.test('recebimentos parciais protegem referência, quantidades e saldo em trânsito', async () => {
+    await transaction(db, client => moveStock(client, main, 'fixture', randomUUID(), new Map([
+      ['A', { onHand: 10, reserved: 0 }], ['B', { onHand: 5, reserved: 0 }],
+    ])));
+    const items = [{ sku: 'A', quantity: 3 }, { sku: 'B', quantity: 2 }];
+    const draft = await create({ reference: 'PARCIAL', items });
+    assert.deepEqual(draft.remainingItems, []);
+    const transit = await act(main, draft.id, 'dispatch');
+    assert.deepEqual(transit.remainingItems, items);
+    await assert.rejects(act(target, draft.id, 'receive', { items: [{ sku: 'A', quantity: 1 }] }), { code: 'INVALID_STOCK_TRANSFER' });
+    const detail = { receiptReference: 'CHEG-01', items: [{ sku: 'a', quantity: 1 }] };
+    const attempts = await Promise.allSettled([act(target, draft.id, 'receive', detail), act(target, draft.id, 'receive', detail)]);
+    const first = attempts.find(result => result.status === 'fulfilled').value;
+    assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'STOCK_TRANSFER_DUPLICATE_RECEIPT_REFERENCE');
+    assert.equal(first.status, 'IN_TRANSIT');
+    assert.deepEqual(first.receivedItems, [{ sku: 'A', quantity: 1 }]);
+    assert.deepEqual(first.remainingItems, [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 2 }]);
+    await assert.rejects(act(target, draft.id, 'receive', { ...detail, receiptReference: 'cheg-01' }), { code: 'STOCK_TRANSFER_DUPLICATE_RECEIPT_REFERENCE' });
+    await assert.rejects(act(target, draft.id, 'receive', { receiptReference: 'EXCESSO', items: [{ sku: 'A', quantity: 1 }, { sku: 'B', quantity: 3 }] }),
+      { code: 'STOCK_TRANSFER_RECEIPT_EXCEEDS_REMAINDER' });
+    assert.equal(await count(target, 'A'), 3);
+    assert.equal(await count(target, 'B'), 0);
+    await assert.rejects(db.query('DELETE FROM erp_stock_transfer_receipt WHERE transfer_id = $1', [draft.id]), { code: 'P7301' });
+    const final = await act(target, draft.id, 'receive');
+    assert.equal(final.status, 'RECEIVED');
+    assert.deepEqual(final.remainingItems, []);
+    assert.deepEqual(final.receivedItems, items);
+    assert.deepEqual(final.history.filter(event => event.action === 'receive').map(({ receiptReference, items }) => [receiptReference, items]), [
+      ['CHEG-01', [{ sku: 'A', quantity: 1 }]], [null, [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 2 }]],
+    ]);
+    assert.equal(await count(target, 'A'), 5);
+    assert.equal(await count(target, 'B'), 2);
+  });
+
+  await t.test('o recebimento integral registrado antes da migração continua encerrado', async () => {
+    const legacy = await create({ reference: 'LEGADO', items: [{ sku: 'A', quantity: 1 }] });
+    await db.query(`INSERT INTO erp_stock_transfer_event (transfer_id, action, reason, actor_id)
+      VALUES ($1,'dispatch',$2,$3), ($1,'receive',$2,$4)`, [legacy.id, reason, main.id, target.id]);
+    const record = (await listStockTransfers(db, target)).transfers.find(transfer => transfer.id === legacy.id);
+    assert.equal(record.status, 'RECEIVED');
+    assert.deepEqual(record.remainingItems, []);
+    assert.deepEqual(record.receivedItems, [{ sku: 'A', quantity: 1 }]);
+    assert.equal(record.history.find(event => event.action === 'receive').receiptReference, null);
+  });
+
+  await t.test('recebimentos concorrentes com referências distintas disputam o saldo por SKU', async () => {
+    const draft = await create({ reference: 'CONCORRENCIA', items: [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 1 }] });
+    await act(main, draft.id, 'dispatch');
+    const results = await Promise.allSettled(['RC-1', 'RC-2'].map(receiptReference => act(target, draft.id, 'receive', {
+      receiptReference, items: [{ sku: 'A', quantity: 2 }],
+    })));
+    const record = results.find(result => result.status === 'fulfilled').value;
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'STOCK_TRANSFER_RECEIPT_EXCEEDS_REMAINDER');
+    assert.deepEqual(record.remainingItems, [{ sku: 'B', quantity: 1 }]);
+    const final = await act(target, draft.id, 'receive', { receiptReference: 'RC-3' });
+    assert.equal(final.status, 'RECEIVED');
+    assert.equal(final.history.find(event => event.receiptReference === 'RC-3').items[0].sku, 'B');
+    assert.equal(await count(target, 'A'), 7);
+    assert.equal(await count(target, 'B'), 3);
+  });
 });

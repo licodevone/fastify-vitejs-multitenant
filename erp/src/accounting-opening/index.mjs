@@ -3,7 +3,7 @@ import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
 
-const columns = `id, reference, to_char(period, 'YYYY-MM') AS period, currency, lines, status,
+const columns = `id, reference, to_char(period, 'YYYY-MM') AS period, currency, lines, status, correction_id AS "correctionId",
   created_by AS "createdBy", created_at AS "createdAt", decided_by AS "decidedBy", decided_at AS "decidedAt", reason`;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
@@ -54,16 +54,42 @@ export async function listOpeningBalances(db, actor) {
   return rows;
 }
 
+export async function listCorrectedOpeningSources(db, actor) {
+  requireRole(actor, ['controller', 'accounting_manager']);
+  const limit = 100;
+  const { rows } = await db.query(`
+    SELECT correction.id, correction.source_reference AS "sourceReference",
+      to_char(correction.period, 'YYYY-MM') AS period, correction.currency
+    FROM erp_accounting_correction correction
+    WHERE correction.company_id = $1 AND correction.branch_id = $2 AND correction.status = 'APPROVED'
+      AND NOT EXISTS (SELECT 1 FROM erp_accounting_opening replacement
+        WHERE replacement.correction_id = correction.id AND replacement.status <> 'REJECTED')
+    ORDER BY correction.reviewed_at DESC, correction.id DESC LIMIT $3`, [actor.companyId, actor.branchId, limit + 1]);
+  return { sources: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
 export async function createOpeningBalance(client, actor, payload) {
   requireRole(actor, ['controller']);
   const batch = parseBatch(payload);
+  const { correctionId = null } = payload;
+  if (correctionId !== null && (typeof correctionId !== 'string' || !uuid.test(correctionId))) {
+    fail(400, 'Informe um identificador de estorno válido.', 'INVALID_ACCOUNTING_OPENING_CORRECTION');
+  }
   await validatePostingAccounts(client, actor, batch.lines);
   const { rows: [created] } = await client.query(
-    `INSERT INTO erp_accounting_opening (id, company_id, branch_id, reference, period, currency, lines, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO erp_accounting_opening (id, company_id, branch_id, reference, period, currency, lines, created_by, correction_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING RETURNING ${columns}`,
-    [randomUUID(), actor.companyId, actor.branchId, batch.reference, `${batch.period}-01`, batch.currency, JSON.stringify(batch.lines), actor.id],
-  );
+    [randomUUID(), actor.companyId, actor.branchId, batch.reference, `${batch.period}-01`, batch.currency, JSON.stringify(batch.lines), actor.id, correctionId],
+  ).catch(error => {
+    if (error.constraint === 'erp_accounting_opening_replacement_source') {
+      fail(422, 'Selecione um estorno aprovado da filial e informe a mesma moeda em competência igual ou posterior.', 'ACCOUNTING_OPENING_CORRECTION_INELIGIBLE');
+    }
+    if (error.constraint === 'erp_accounting_opening_live_replacement') {
+      fail(409, 'O estorno já tem um saldo corrigido em revisão ou aplicado.', 'ACCOUNTING_OPENING_REPLACEMENT_EXISTS');
+    }
+    throw error;
+  });
   if (!created) fail(409, 'A referência do lote já está cadastrada nesta filial.', 'ACCOUNTING_OPENING_REFERENCE_EXISTS');
   return created;
 }
