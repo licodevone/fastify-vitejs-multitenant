@@ -21,8 +21,10 @@ Catálogo com 61 itens em [prompts de implementação](../../docs/erp/prompts-im
 | F01 | Parcial | Posição principal por SKU e filial, com reservas, movimentos e contagem cíclica com aprovação segregada. Faltam custeio dos ajustes, endereços múltiplos, lotes, série, validade, separação e embalagem. |
 | F02 | Aberto | Transporte e comércio exterior. |
 | F03 | Parcial | Simulação de compras e fabricação por data, estrutura ativa e estoque disponível da filial. Faltam previsão, calendário operacional, capacidade, políticas persistentes e aprovação das sugestões. |
-| F04 | Parcial | Estruturas de produto versionadas, ativação segregada e proteção contra ciclos. Faltam roteiros, ordens, consumo, perdas e custeio de produção. |
-| F05–F10 | Aberto | Qualidade, manutenção, projetos, RH, CRM, riscos e dados analíticos. |
+| F04 | Parcial | Estruturas versionadas, ativação segregada e ordens com revisão congelada. O piloto conclui a ordem em uma transação que consome insumos disponíveis e registra o produto fabricado. Faltam apontamentos parciais, roteiros, perdas, lotes, custeio e estorno. |
+| F05 | Parcial | Inspeção de ordem concluída, registro de defeitos e tratamento corretivo com responsável e histórico. Faltam especificações versionadas, regras de amostragem e bloqueio ou liberação física de lotes. |
+| F06 | Parcial | Ativos e ordens preventivas e corretivas por filial, com indisponibilidade controlada e histórico de execução. Faltam recorrência preventiva, peças, custos e vínculo patrimonial. |
+| F07–F10 | Aberto | Projetos, serviços, RH, CRM, riscos e dados analíticos. |
 | G01 | Desenho | Portugal continental escolhido para piloto B2B de mercadorias. Escopo, requisitos, fontes oficiais e casos de aceite documentados. [Localização portuguesa](localizacao-portugal.md) |
 | G02–G03 | Parcial | Cadastro de parceiro português e verificação estrutural de NIF, com preservação do país na compra. Faltam verificação cadastral oficial, regras e conectores portugueses, validação com emissor e teste transfronteiriço. |
 | H01 | Parcial | Importação transacional de parceiros e produtos com prévia, diagnóstico por linha, detecção de duplicidade, auditoria e repetição segura. Faltam migração de saldos, documentos e vínculos do legado e reconciliação de corte. |

@@ -332,4 +332,57 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(suggestions.find(row => row.sku === 'KIT').quantity, 120);
   assert.equal(suggestions.find(row => row.sku === 'CAIXA').quantity, 17);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
+  const [operator, inspector, qualityManager, qualityOwner, maintenancePlanner, technician] = await Promise.all(
+    ['production_operator', 'quality_inspector', 'quality_manager', 'quality_operator', 'maintenance_planner', 'maintenance_technician']
+      .map(role => login(`horizonte-sp-${role}`)),
+  );
+  const productionUrl = '/api/production/orders';
+  const createdOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
+  assert.equal(createdOrder.statusCode, 201, createdOrder.payload);
+  const production = createdOrder.json().order;
+  const productionAction = `${productionUrl}/${production.id}/actions`;
+  assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
+  const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
+  assert.equal(release.statusCode, 200, release.payload);
+  const completionKey = randomUUID();
+  const completion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
+  assert.equal(completion.statusCode, 200, completion.payload);
+  assert.equal(completion.json().order.status, 'COMPLETED');
+  const replayCompletion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
+  assert.equal(replayCompletion.statusCode, 200, replayCompletion.payload);
+  const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
+  assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
+
+  const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
+  assert.equal(inspectable.statusCode, 200, inspectable.payload);
+  assert.ok(inspectable.json().orders.some(order => order.id === production.id));
+  const qualityUrl = '/api/quality/inspections';
+  const inspection = await post(inspector, qualityUrl, { productionOrderId: production.id, inspectedQuantity: 3, defectiveQuantity: 1 });
+  assert.equal(inspection.statusCode, 201, inspection.payload);
+  const inspected = inspection.json().inspection;
+  assert.equal(inspected.result, 'FAIL');
+  const correctiveUrl = `${qualityUrl}/${inspected.id}/actions`;
+  const wrongOwner = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-mg-quality_operator', actionPlan: 'Rever montagem' });
+  assert.equal(wrongOwner.statusCode, 400);
+  const assigned = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-sp-quality_operator', actionPlan: 'Rever montagem' });
+  assert.equal(assigned.statusCode, 200, assigned.payload);
+  const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
+  assert.equal(resolved.statusCode, 200, resolved.payload);
+  assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
+  assert.deepEqual((await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions, positions);
+
+  const asset = await post(maintenancePlanner, '/api/maintenance/assets', { code: 'MONT-01', name: 'Montadora de kits' });
+  assert.equal(asset.statusCode, 201, asset.payload);
+  const maintenanceUrl = '/api/maintenance/orders';
+  const requested = await post(maintenancePlanner, maintenanceUrl, { assetCode: 'MONT-01', type: 'corrective', summary: 'Inspecionar ferramenta' });
+  assert.equal(requested.statusCode, 201, requested.payload);
+  const workOrder = `${maintenanceUrl}/${requested.json().order.id}`;
+  const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
+  assert.equal(started.statusCode, 200, started.payload);
+  const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
+  assert.equal(finished.statusCode, 200, finished.payload);
+  const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
+  assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
+  assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
+  assert.equal(maintenanceHistory.json().order.history.length, 3);
 });

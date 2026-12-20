@@ -1,0 +1,179 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const assetCodeFormat = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
+const idFormat = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+const utcFormat = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const planner = 'maintenance_planner';
+const technician = 'maintenance_technician';
+const pageSize = 100;
+const assets = 'code, name, description, created_by AS "createdBy", created_at AS "createdAt"';
+const orders = `id, asset_code AS "assetCode", type, summary, status, downtime, requested_at AS "requestedAt",
+  due_at AS "dueAt", started_at AS "startedAt", finished_at AS "finishedAt", requested_by AS "requestedBy",
+  started_by AS "startedBy", finished_by AS "finishedBy"`;
+
+function requireRole(actor, ...roles) {
+  if (!roles.includes(actor.role)) fail(403, 'Perfil sem permissão para esta operação de manutenção.', 'MAINTENANCE_ACCESS_DENIED');
+}
+
+function text(value, name, max) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max) fail(400, `Informe ${name} com até ${max} caracteres.`, 'INVALID_MAINTENANCE_INPUT');
+  return normalized;
+}
+
+function code(value) {
+  const normalized = text(value, 'o código do ativo', 60);
+  if (!assetCodeFormat.test(normalized)) fail(400, 'Formato do código do ativo inválido.', 'INVALID_ASSET_CODE');
+  return normalized;
+}
+
+function orderId(id, statusCode = 404) {
+  if (typeof id !== 'string' || !idFormat.test(id)) {
+    fail(statusCode, statusCode === 400 ? 'Cursor inválido.' : 'Ordem de manutenção não encontrada.',
+      statusCode === 400 ? 'INVALID_CURSOR' : 'MAINTENANCE_ORDER_NOT_FOUND');
+  }
+  return id;
+}
+
+function scheduledDate(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || !utcFormat.test(value) || !Number.isFinite(Date.parse(value))
+    || new Date(value).toISOString() !== (value.includes('.') ? value : value.replace(/Z$/, '.000Z'))) {
+    fail(400, 'Informe a data prevista no formato ISO em UTC.', 'INVALID_MAINTENANCE_DATE');
+  }
+  return value;
+}
+
+async function appendHistory(client, actor, previous, next, action, reason) {
+  await client.query(
+    `INSERT INTO erp_maintenance_order_history
+       (company_id, branch_id, order_id, action, actor_id, before_status, after_status, reason, occurred_at)
+     SELECT company_id, branch_id, id, $4, $5, $6, status, $7,
+       CASE $4 WHEN 'request' THEN requested_at WHEN 'start' THEN started_at ELSE finished_at END
+     FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [actor.companyId, actor.branchId, next.id, action, actor.id, previous?.status ?? null, reason],
+  );
+}
+
+export async function listAssets(db, actor, { cursor = null } = {}) {
+  requireRole(actor, planner, technician);
+  const { rows } = await db.query(
+    `SELECT ${assets} FROM erp_maintenance_asset WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR code > $3)
+     ORDER BY code LIMIT $4`, [actor.companyId, actor.branchId, cursor === null ? null : code(cursor), pageSize + 1],
+  );
+  return { assets: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
+}
+
+export async function createAsset(client, actor, input) {
+  requireRole(actor, planner);
+  const { rows: [asset] } = await client.query(
+    `INSERT INTO erp_maintenance_asset (company_id, branch_id, code, name, description, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING ${assets}`,
+    [actor.companyId, actor.branchId, code(input.code), text(input.name, 'o nome', 160),
+      input.description == null ? null : text(input.description, 'a descrição', 400), actor.id],
+  );
+  if (!asset) fail(409, 'Já existe um ativo com esse código na filial.', 'DUPLICATE_ASSET_CODE');
+  return asset;
+}
+
+export async function listWorkOrders(db, actor, { assetCode = null, cursor = null } = {}) {
+  requireRole(actor, planner, technician);
+  const { rows } = await db.query(
+    `SELECT ${orders} FROM erp_maintenance_order
+     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3) AND ($4::uuid IS NULL OR id > $4)
+     ORDER BY id LIMIT $5`, [actor.companyId, actor.branchId, assetCode === null ? null : code(assetCode),
+      cursor === null ? null : orderId(cursor, 400), pageSize + 1],
+  );
+  return { workOrders: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+}
+
+export async function getWorkOrder(db, actor, id) {
+  requireRole(actor, planner, technician);
+  const { rows: [order] } = await db.query(
+    `SELECT ${orders}, (
+       SELECT coalesce(jsonb_agg(jsonb_build_object('id', event.id::text, 'action', event.action, 'actorId', event.actor_id,
+         'beforeStatus', event.before_status, 'afterStatus', event.after_status, 'reason', event.reason,
+         'occurredAt', event.occurred_at) ORDER BY event.id), '[]')
+       FROM erp_maintenance_order_history event
+       WHERE event.company_id = work.company_id AND event.branch_id = work.branch_id AND event.order_id = work.id
+     ) AS history FROM erp_maintenance_order work WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [actor.companyId, actor.branchId, orderId(id)],
+  );
+  if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  return order;
+}
+
+export async function createWorkOrder(client, actor, input) {
+  requireRole(actor, planner);
+  if (!['corrective', 'preventive'].includes(input.type)) fail(400, 'Informe o tipo da manutenção.', 'INVALID_MAINTENANCE_TYPE');
+  const assetCode = code(input.assetCode);
+  const { rows: [order] } = await client.query(
+    `INSERT INTO erp_maintenance_order (id, company_id, branch_id, asset_code, type, summary, requested_by, due_at)
+     SELECT $1, company_id, branch_id, code, $5, $6, $7, $8 FROM erp_maintenance_asset
+     WHERE company_id = $2 AND branch_id = $3 AND code = $4 RETURNING ${orders}`,
+    [randomUUID(), actor.companyId, actor.branchId, assetCode, input.type,
+      text(input.summary, 'o resumo do trabalho', 400), actor.id, scheduledDate(input.dueAt)],
+  );
+  if (!order) fail(404, 'Ativo não encontrado na filial.', 'MAINTENANCE_ASSET_NOT_FOUND');
+  await appendHistory(client, actor, null, order, 'request', null);
+  return order;
+}
+
+async function startOrder(client, actor, previous, input) {
+  if (previous.status !== 'REQUESTED') fail(409, 'A ordem já foi iniciada ou encerrada.', 'MAINTENANCE_INVALID_STATE');
+  if (typeof input.downtime !== 'boolean') fail(400, 'Informe se o ativo ficará indisponível.', 'INVALID_MAINTENANCE_DOWNTIME');
+  const scope = [actor.companyId, actor.branchId, previous.assetCode];
+  if (input.downtime) {
+    const existing = await client.query(
+      `SELECT id FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND asset_code = $3
+       AND downtime AND status = 'IN_PROGRESS' LIMIT 1`, scope,
+    );
+    if (existing.rowCount) fail(409, 'Já existe uma indisponibilidade em andamento para este ativo.', 'ASSET_DOWNTIME_CONFLICT');
+  }
+  const { rows: [order] } = await client.query(
+    `UPDATE erp_maintenance_order SET status = 'IN_PROGRESS', started_by = $4, downtime = $5,
+       started_at = GREATEST(clock_timestamp(), requested_at, CASE WHEN $5 THEN (
+         SELECT max(finished_at) FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND asset_code = $6 AND downtime
+       ) END)
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${orders}`,
+    [actor.companyId, actor.branchId, previous.id, actor.id, input.downtime, previous.assetCode],
+  );
+  await appendHistory(client, actor, previous, order, 'start', null);
+  return order;
+}
+
+async function endOrder(client, actor, previous, action, input) {
+  const allowed = action === 'cancel' ? ['REQUESTED', 'IN_PROGRESS'] : ['IN_PROGRESS'];
+  if (!allowed.includes(previous.status)) fail(409, 'A ordem não admite essa transição.', 'MAINTENANCE_INVALID_STATE');
+  const reason = text(input.reason, 'a justificativa', 400);
+  const status = action === 'cancel' ? 'CANCELLED' : 'COMPLETED';
+  const { rows: [order] } = await client.query(
+    `UPDATE erp_maintenance_order SET status = $4, finished_by = $5,
+       finished_at = GREATEST(clock_timestamp(), started_at, requested_at)
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${orders}`,
+    [actor.companyId, actor.branchId, previous.id, status, actor.id],
+  );
+  await appendHistory(client, actor, previous, order, action, reason);
+  return order;
+}
+
+export async function applyWorkOrderAction(client, actor, id, action, input = {}) {
+  if (!['start', 'finish', 'cancel'].includes(action)) fail(404, 'Ação de manutenção não encontrada.', 'INVALID_MAINTENANCE_ACTION');
+  requireRole(actor, action === 'cancel' ? planner : technician);
+  const scope = [actor.companyId, actor.branchId, orderId(id)];
+  // Asset locks serialize starts and endings across all orders of the same equipment.
+  await client.query(
+    `SELECT asset.code FROM erp_maintenance_asset asset JOIN erp_maintenance_order work
+       ON asset.company_id = work.company_id AND asset.branch_id = work.branch_id AND asset.code = work.asset_code
+     WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3 FOR UPDATE OF asset`, scope,
+  );
+  const { rows: [previous] } = await client.query(
+    `SELECT ${orders} FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!previous) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  if (action !== 'cancel' && previous.requestedBy === actor.id) {
+    fail(403, 'O solicitante da ordem não pode executá-la.', 'MAINTENANCE_SEGREGATION_REQUIRED');
+  }
+  return action === 'start' ? startOrder(client, actor, previous, input) : endOrder(client, actor, previous, action, input);
+}

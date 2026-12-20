@@ -10,9 +10,12 @@ import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } fr
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
+import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './production/index.mjs';
+import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { personas } from './platform/organization.mjs';
@@ -278,6 +281,79 @@ export function buildApp({ pool, logger = false }) {
     const bill = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'manufacturing', id, action, reason },
       client => actOnBillOfMaterials(client, actor, id, action, { reason }));
     return { bill };
+  });
+
+  app.get('/api/production/orders', async request => ({ orders: await listProductionOrders(pool, requireActor(request)) }));
+  app.post('/api/production/orders', async (request, reply) => {
+    const actor = requireActor(request);
+    const { sku, quantity } = bodyObject(request);
+    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', action: 'create', sku, quantity },
+      client => createProductionOrder(client, actor, { sku, quantity }));
+    return reply.code(201).send({ order });
+  });
+  app.post('/api/production/orders/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const { reason } = bodyObject(request);
+    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, reason },
+      client => actOnProductionOrder(client, actor, id, action, { reason }));
+    return { order };
+  });
+
+  app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
+  app.get('/api/quality/inspections', async request => ({
+    inspections: await listInspections(pool, requireActor(request), { productionOrderId: request.query.productionOrderId }),
+  }));
+  app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
+  app.post('/api/quality/inspections', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const inspection = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'quality', action: 'inspect', payload },
+      client => recordInspection(client, actor, payload));
+    return reply.code(201).send({ inspection });
+  });
+  app.post('/api/quality/inspections/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const inspection = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'quality', id, action, payload }, async client => {
+      if (action === 'resolve') return resolveCorrectiveTreatment(client, actor, { inspectionId: id, resolution: payload.resolution });
+      if (action !== 'assign') fail(404, 'Ação de qualidade não encontrada.', 'QUALITY_ACTION_NOT_FOUND');
+      if (actor.role !== 'quality_manager') fail(403, 'Perfil sem permissão para atribuir ações corretivas.', 'QUALITY_ACCESS_DENIED');
+      const owner = personaById.get(payload.ownerId);
+      if (!owner || owner.companyId !== actor.companyId || owner.branchId !== actor.branchId || !['quality_manager', 'quality_operator'].includes(owner.role)) {
+        fail(400, 'Selecione um responsável de qualidade da filial.', 'INVALID_QUALITY_OWNER');
+      }
+      return assignCorrectiveTreatment(client, actor, { inspectionId: id, ownerId: owner.id, actionPlan: payload.actionPlan });
+    });
+    return { inspection };
+  });
+
+  app.get('/api/maintenance/assets', async request => listAssets(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.post('/api/maintenance/assets', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const asset = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'maintenance.asset', payload },
+      client => createAsset(client, actor, payload));
+    return reply.code(201).send({ asset });
+  });
+  app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
+    { cursor: request.query.cursor, assetCode: request.query.assetCode }));
+  app.get('/api/maintenance/orders/:id', async request => ({ order: await getWorkOrder(pool, requireActor(request), request.params.id) }));
+  app.post('/api/maintenance/orders', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'maintenance.order', action: 'create', payload },
+      client => createWorkOrder(client, actor, payload));
+    return reply.code(201).send({ order });
+  });
+  app.post('/api/maintenance/orders/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'maintenance.order', id, action, payload },
+      client => applyWorkOrderAction(client, actor, id, action, payload));
+    return { order };
   });
   app.post('/api/planning/materials', async request => {
     const actor = requireActor(request);

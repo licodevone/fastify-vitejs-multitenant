@@ -15,6 +15,8 @@ const roleLabels = {
   accounting_manager: "Gerência contábil", master_data: "Cadastros mestres",
   sales: "Vendas", sales_manager: "Gestão de vendas", billing: "Faturamento",
   manufacturing_planner: "Planejamento de produção", manufacturing_manager: "Gestão da produção",
+  production_operator: "Produção", quality_inspector: "Inspeção", quality_manager: "Gestão da qualidade",
+  quality_operator: "Tratamento de qualidade", maintenance_planner: "Planejamento de manutenção", maintenance_technician: "Manutenção técnica",
 };
 const statusLabels = {
   DRAFT: "Rascunho", SUBMITTED: "Em aprovação", APPROVED: "Aprovado", REJECTED: "Rejeitado",
@@ -37,6 +39,8 @@ const views = {
   tesouraria: ["Tesouraria", "Consulte contas a pagar e a receber por vencimento."],
   cadastros: ["Cadastros", "Gerencie os parceiros e produtos da empresa."],
   manufatura: ["Manufatura", "Revise estruturas de produto e calcule necessidades de materiais."],
+  qualidade: ["Qualidade", "Registre inspeções e acompanhe ações corretivas."],
+  manutencao: ["Manutenção", "Acompanhe ativos, ordens de serviço e indisponibilidade."],
 };
 const actionLabels = {
   create: "Nova compra", submit: "Enviar para aprovação", approve: "Aprovar",
@@ -83,6 +87,7 @@ async function api(path, body, key) {
 function applySession(session) {
   state.actor = session.actor;
   const personas = (session.personas || []).filter(person => person.role !== 'operations');
+  state.personas = personas;
   select("persona-area").hidden = !personas.length;
   const profiles = personas.map((person) => {
     const option = element("option", `${person.name} · ${roleLabels[person.role] ?? person.role} · ${person.branchName ?? person.branchId}`);
@@ -96,6 +101,8 @@ function applySession(session) {
   select("nav-tesouraria").hidden = !canReadTreasury();
   select("nav-cadastros").hidden = !canManageCatalog();
   select("nav-manufatura").hidden = !canReadManufacturing();
+  select("nav-qualidade").hidden = !canReadQuality();
+  select("nav-manutencao").hidden = !canReadMaintenance();
   updateCreate();
 }
 
@@ -108,7 +115,8 @@ function updateCreate() {
 
 async function loadView() {
   const hash = location.hash.slice(1);
-  const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog, manufatura: canReadManufacturing };
+  const restricted = { contabilidade: canReadAccounting, tesouraria: canReadTreasury, cadastros: canManageCatalog,
+    manufatura: canReadManufacturing, qualidade: canReadQuality, manutencao: canReadMaintenance };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
   const view = Object.hasOwn(views, hash) && allowed ? hash : "compras";
   const version = ++state.selectionVersion;
@@ -141,9 +149,22 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const { bills } = await api("/api/manufacturing/boms");
+    const [{ bills }, { orders }] = await Promise.all([
+      state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
+    ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
+    state.production = orders;
+  } else if (view === "qualidade") {
+    const [{ inspections }, { orders }] = await Promise.all([
+      api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
+    ]);
+    if (version !== state.selectionVersion) return;
+    state.quality = { inspections, orders };
+  } else if (view === "manutencao") {
+    const [assets, orders] = await Promise.all([api("/api/maintenance/assets"), api("/api/maintenance/orders")]);
+    if (version !== state.selectionVersion) return;
+    state.maintenance = { assets, orders };
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -177,6 +198,14 @@ function renderAlternate() {
     renderManufacturing(container);
     return;
   }
+  if (state.view === "qualidade") {
+    renderQuality(container);
+    return;
+  }
+  if (state.view === "manutencao") {
+    renderMaintenance(container);
+    return;
+  }
   const heading = element("div", undefined, "panel-head");
   const stock = state.view === "estoque";
   const title = element("h2", stock ? "Posições da filial" : "Pedidos de venda");
@@ -203,14 +232,21 @@ function canReadAccounting() {
 }
 
 function canReadManufacturing() {
-  return ["manufacturing_planner", "manufacturing_manager", "warehouse", "controller"].includes(state.actor?.role);
+  return ["manufacturing_planner", "manufacturing_manager", "production_operator", "warehouse", "controller"].includes(state.actor?.role);
 }
+
+function canReadQuality() { return ["quality_inspector", "quality_manager", "quality_operator"].includes(state.actor?.role); }
+function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
 
 function canPlanMaterials() {
   return ["manufacturing_planner", "manufacturing_manager"].includes(state.actor?.role);
 }
 
 function renderManufacturing(container) {
+  if (state.actor.role === "production_operator") {
+    container.replaceChildren(renderProductionOrders());
+    return;
+  }
   const heading = element("div", undefined, "panel-head");
   const title = element("h2", "Estruturas de produto");
   title.id = "alternate-title";
@@ -228,6 +264,7 @@ function renderManufacturing(container) {
   container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderMaterialsPlanning());
+  container.append(renderProductionOrders());
 }
 
 function renderMaterialsPlanning() {
@@ -261,6 +298,147 @@ function renderMaterialsPlanning() {
     }
   });
   return section;
+}
+
+function openOperationalForm(title, path, fields, note = "") {
+  state.command = { operationalForm: true, path, fields };
+  select("command-title").textContent = title;
+  select("command-error").textContent = "";
+  const inputs = fields.map(({ name, label, options }) => field(name, label, options));
+  if (note) inputs.unshift(element("p", note));
+  select("command-fields").replaceChildren(...inputs);
+  select("command-dialog").showModal();
+}
+
+function renderProductionOrders() {
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Ordens de produção"));
+  section.append(header);
+  const active = state.bills.filter(bill => bill.status === "ACTIVE");
+  const base = "/api/production/orders";
+  if (state.actor.role === "manufacturing_planner" && active.length) {
+    header.append(button("Criar ordem", () => openOperationalForm("Criar ordem de produção", base, [
+      { name: "sku", label: "Produto com estrutura ativa", options: { choices: active.map(bill => [bill.sku, bill.sku]) } },
+      { name: "quantity", label: "Quantidade a produzir", options: { type: "number", min: 1 } },
+    ])));
+  }
+  const states = { DRAFT: "Rascunho", RELEASED: "Liberada", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
+  const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção" };
+  const rows = state.production.map(order => {
+    const controls = element("div", undefined, "filter");
+    const keys = [];
+    if (state.actor.role === "manufacturing_manager") {
+      if (order.status === "DRAFT") keys.push("release");
+      if (["DRAFT", "RELEASED"].includes(order.status)) keys.push("cancel");
+    }
+    if (state.actor.role === "production_operator" && order.status === "RELEASED") keys.push("complete");
+    for (const key of keys) controls.append(button(actions[key], () => openOperationalForm(actions[key],
+      `${base}/${encodeURIComponent(order.id)}/actions/${key}`, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+      key === "complete" ? "A conclusão consome os insumos e registra a quantidade fabricada no estoque da filial." : "")));
+    return [order.sku, order.quantity, order.billRevision, states[order.status],
+      order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
+  });
+  section.append(rows.length ? makeTable(["Produto", "Quantidade", "Revisão", "Situação", "Insumos", "Ações"], rows)
+    : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
+  return section;
+}
+
+function renderQuality(container) {
+  const base = "/api/quality/inspections";
+  const heading = element("div", undefined, "panel-head");
+  heading.append(element("h2", "Inspeções de produção"));
+  const { orders, inspections } = state.quality;
+  if (state.actor.role === "quality_inspector" && orders.length) {
+    heading.append(button("Registrar inspeção", () => openOperationalForm("Registrar inspeção", base, [
+      { name: "productionOrderId", label: "Ordem concluída", options: { choices: orders.map(order => [order.id, `${order.sku} · ${order.producedQuantity} unidades · ${order.id.slice(0, 8)}`]) } },
+      { name: "inspectedQuantity", label: "Unidades inspecionadas", options: { type: "number", min: 1 } },
+      { name: "defectiveQuantity", label: "Unidades com defeito", options: { type: "number", min: 0 } },
+      { name: "observations", label: "Observações", options: { maxLength: 400, optional: true } },
+    ])));
+  }
+  const eligible = state.personas.filter(person => person.branchId === state.actor.branchId && person.companyId === state.actor.companyId &&
+    ["quality_manager", "quality_operator"].includes(person.role));
+  const labels = { OPEN: "Aguardando responsável", ASSIGNED: "Em tratamento", RESOLVED: "Resolvido" };
+  const rows = inspections.map(inspection => {
+    const treatment = inspection.treatment;
+    const actions = element("div", undefined, "filter");
+    const path = `${base}/${encodeURIComponent(inspection.id)}/actions`;
+    if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
+      actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
+        { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
+        { name: "actionPlan", label: "Ação corretiva", options: { maxLength: 400 } },
+      ])));
+    }
+    if (treatment?.status === "ASSIGNED" && treatment.ownerId === state.actor.id) {
+      actions.append(button("Registrar resolução", () => openOperationalForm("Registrar resolução", `${path}/resolve`, [
+        { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
+      ])));
+    }
+    return [inspection.sku, inspection.inspectedQuantity, inspection.defectiveQuantity, inspection.result === "PASS" ? "Sem defeitos na amostra" : "Com defeitos",
+      labels[treatment?.status] ?? "—", [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
+  });
+  container.replaceChildren(heading, element("p", "O registro da inspeção não bloqueia nem libera o estoque."),
+    rows.length ? makeTable(["Produto", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"], rows)
+      : element("p", "Nenhuma inspeção registrada nesta filial.", "empty"));
+}
+
+function renderMaintenance(container) {
+  const assetBase = "/api/maintenance/assets";
+  const base = "/api/maintenance/orders";
+  const { assets, orders } = state.maintenance;
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h2", "Ativos da filial"));
+  const sections = [header, assets.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
+    assets.assets.map(asset => [asset.code, asset.name, asset.description || "—"])) : element("p", "Nenhum ativo cadastrado.", "empty")];
+  const work = element("section", undefined, "accounting-section");
+  const workHeader = element("div", undefined, "panel-head");
+  workHeader.append(element("h2", "Ordens de manutenção"));
+  work.append(workHeader);
+  if (state.actor.role === "maintenance_planner") {
+    header.append(button("Cadastrar ativo", () => openOperationalForm("Cadastrar ativo operacional", assetBase, [
+      { name: "code", label: "Código" }, { name: "name", label: "Nome" }, { name: "description", label: "Descrição", options: { optional: true } },
+    ])));
+    if (assets.assets.length) workHeader.append(button("Abrir ordem", () => openOperationalForm("Abrir ordem de manutenção", base, [
+      { name: "assetCode", label: "Ativo da filial", options: { choices: assets.assets.map(asset => [asset.code, `${asset.code} · ${asset.name}`]) } },
+      { name: "type", label: "Tipo de manutenção", options: { choices: [["corrective", "Corretiva"], ["preventive", "Preventiva"]] } },
+      { name: "summary", label: "Serviço solicitado" },
+    ])));
+  }
+  const states = { REQUESTED: "Solicitada", IN_PROGRESS: "Em execução", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
+  const actionLabels = { create: "Solicitação", start: "Início", finish: "Conclusão", cancel: "Cancelamento" };
+  const history = element("section", undefined, "accounting-section");
+  history.setAttribute("aria-live", "polite");
+  const rows = orders.workOrders.map(order => {
+    const controls = element("div", undefined, "filter");
+    const path = `${base}/${encodeURIComponent(order.id)}`;
+    const actions = `${path}/actions`;
+    controls.append(button("Histórico", async () => {
+      history.textContent = "Carregando histórico…";
+      try {
+        const { order: detail } = await api(path);
+        history.replaceChildren(element("h3", `Histórico de ${detail.assetCode}`), makeTable(["Ação", "Data", "Responsável", "Registro"],
+          detail.history.map(event => [actionLabels[event.action] ?? event.action, activityDate(event.occurredAt),
+            state.personas.find(person => person.id === event.actorId)?.name ?? event.actorId, event.reason || "—"])));
+      } catch (error) { history.textContent = error.message; }
+    }));
+    if (state.actor.role === "maintenance_planner" && order.status === "REQUESTED") {
+      controls.append(button("Cancelar", () => openOperationalForm("Cancelar manutenção", `${actions}/cancel`, [{ name: "reason", label: "Justificativa" }])));
+    }
+    if (state.actor.role === "maintenance_technician" && order.status === "REQUESTED") {
+      controls.append(button("Iniciar", () => openOperationalForm("Iniciar manutenção", `${actions}/start`, [
+        { name: "downtime", label: "O ativo ficará indisponível?", boolean: true, options: { choices: [["false", "Não"], ["true", "Sim"]] } },
+      ])));
+    }
+    if (state.actor.role === "maintenance_technician" && order.status === "IN_PROGRESS") {
+      controls.append(button("Concluir", () => openOperationalForm("Concluir manutenção", `${actions}/finish`, [{ name: "reason", label: "Serviço realizado" }])));
+    }
+    return [order.assetCode, order.type === "preventive" ? "Preventiva" : "Corretiva", order.summary, states[order.status],
+      order.status === "IN_PROGRESS" && order.downtime ? "Indisponível" : "—", controls];
+  });
+  work.append(rows.length ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], rows)
+    : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
+  container.replaceChildren(...sections, work, history);
 }
 
 function canReadInventoryCounts() {
@@ -1430,6 +1608,20 @@ async function submitCommand(event) {
     errorNode.textContent = "";
     if (command.catalogType) {
       await submitCatalogCommand(command);
+      return;
+    }
+    if (command.operationalForm) {
+      const form = new FormData(select("command-form"));
+      const payload = {};
+      for (const field of command.fields) {
+        const value = form.get(field.name);
+        if (field.options?.optional && !value) continue;
+        payload[field.name] = field.options?.type === "number" ? Number(value) : field.boolean ? value === "true" : value.trim();
+      }
+      await api(command.path, payload, stableKey(command, payload));
+      select("command-dialog").close();
+      await loadView();
+      feedback("Operação registrada.");
       return;
     }
     if (command.manufacturingAction || command.chartAccount) {

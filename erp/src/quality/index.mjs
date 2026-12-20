@@ -1,0 +1,162 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_operator']);
+const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
+const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
+  i.produced_quantity, i.inspected_quantity, i.defective_quantity, i.result, i.observations, i.inspector_id, i.inspected_at,
+  t.status AS treatment_status, t.owner_id, t.action_plan, t.assigned_by, t.assigned_at,
+  t.resolution, t.resolved_by, t.resolved_at`;
+
+function authorize(actor, roles = readRoles) {
+  if (!roles.has(actor?.role) || !actor?.id || !actor?.companyId || !actor?.branchId) {
+    fail(403, 'O perfil não tem autorização para esta ação de qualidade.', 'QUALITY_ACCESS_DENIED');
+  }
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuidPattern.test(value)) fail(400, 'Informe um identificador válido.', 'INVALID_QUALITY_IDENTIFIER');
+  return value;
+}
+
+function quantity(value, minimum) {
+  if (!Number.isSafeInteger(value) || value < minimum) {
+    fail(400, 'Informe quantidades inteiras de inspeção válidas.', 'INVALID_INSPECTION_QUANTITY');
+  }
+  return value;
+}
+
+function text(value, field, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_QUALITY_INPUT');
+  }
+  return value.trim();
+}
+
+function inspection(row) {
+  return {
+    id: row.id, companyId: row.company_id, branchId: row.branch_id, productionOrderId: row.production_order_id, sku: row.sku,
+    producedQuantity: Number(row.produced_quantity), inspectedQuantity: Number(row.inspected_quantity), defectiveQuantity: Number(row.defective_quantity),
+    result: row.result, observations: row.observations, inspectorId: row.inspector_id, inspectedAt: row.inspected_at,
+    treatment: row.treatment_status === null ? null : {
+      status: row.treatment_status, ownerId: row.owner_id, actionPlan: row.action_plan, assignedBy: row.assigned_by,
+      assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
+    },
+  };
+}
+
+async function treatmentEvent(client, id, action, actorId, ownerId = null, note = null) {
+  await client.query(
+    `INSERT INTO erp_quality_treatment_event (inspection_id, action, actor_id, owner_id, note)
+     VALUES ($1, $2, $3, $4, $5)`, [id, action, actorId, ownerId, note],
+  );
+}
+
+export async function getInspection(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT ${inspectionColumns},
+       coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id, 'ownerId', e.owner_id,
+         'note', e.note, 'occurredAt', e.occurred_at) ORDER BY e.id)
+       FROM erp_quality_treatment_event e WHERE e.inspection_id = i.id), '[]'::jsonb) AS treatment_history
+     FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+     WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3`, [identifier(id), actor.companyId, actor.branchId],
+  );
+  if (!row) fail(404, 'Inspeção não encontrada nesta filial.', 'QUALITY_INSPECTION_NOT_FOUND');
+  return { ...inspection(row), treatmentHistory: row.treatment_history };
+}
+
+export async function listInspections(db, actor, { productionOrderId } = {}) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT ${inspectionColumns}
+     FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+     WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
+     ORDER BY i.inspected_at DESC, i.id DESC LIMIT 100`,
+    [actor.companyId, actor.branchId, productionOrderId === undefined ? null : identifier(productionOrderId)],
+  );
+  return rows.map(inspection);
+}
+
+export async function listInspectableOrders(db, actor) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT po.id, po.sku, po.quantity AS produced_quantity
+     FROM erp_production_order po
+     WHERE po.company_id = $1 AND po.branch_id = $2 AND po.status = 'COMPLETED' AND po.completed_by <> $3
+       AND NOT EXISTS (SELECT 1 FROM erp_quality_inspection i WHERE i.production_order_id = po.id)
+     ORDER BY po.id LIMIT 100`, [actor.companyId, actor.branchId, actor.id],
+  );
+  return rows.map(row => ({ id: row.id, sku: row.sku, producedQuantity: Number(row.produced_quantity) }));
+}
+
+export async function recordInspection(client, actor, payload) {
+  authorize(actor, new Set(['quality_inspector']));
+  const productionOrderId = identifier(payload.productionOrderId);
+  const inspected = quantity(payload.inspectedQuantity, 1);
+  const defective = quantity(payload.defectiveQuantity, 0);
+  if (defective > inspected) fail(400, 'A quantidade defeituosa excede a inspecionada.', 'INVALID_INSPECTION_QUANTITY');
+  const observations = payload.observations === undefined || payload.observations === null
+    ? null : text(payload.observations, 'as observações', 400);
+  const { rows: [order] } = await client.query(
+    `SELECT id, sku, status, quantity AS produced_quantity, completed_by FROM erp_production_order
+     WHERE id = $1 AND company_id = $2 AND branch_id = $3 FOR SHARE`, [productionOrderId, actor.companyId, actor.branchId],
+  );
+  if (!order) fail(404, 'Ordem de produção não encontrada nesta filial.', 'QUALITY_ORDER_NOT_FOUND');
+  if (order.status !== 'COMPLETED') fail(409, 'A ordem precisa estar concluída para ser inspecionada.', 'QUALITY_ORDER_NOT_COMPLETED');
+  if (order.completed_by === actor.id) fail(403, 'A inspeção exige um perfil independente de quem concluiu a produção.', 'QUALITY_INDEPENDENCE_REQUIRED');
+  if (inspected > Number(order.produced_quantity)) fail(400, 'A quantidade inspecionada excede a produzida.', 'INVALID_INSPECTION_QUANTITY');
+  const id = randomUUID();
+  const { rowCount } = await client.query(
+    `INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
+                                         inspected_quantity, defective_quantity, inspector_id, observations)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (production_order_id) DO NOTHING`,
+    [id, actor.companyId, actor.branchId, productionOrderId, order.sku, order.produced_quantity, inspected, defective, actor.id, observations],
+  );
+  if (rowCount === 0) fail(409, 'A ordem já tem uma inspeção de qualidade.', 'QUALITY_DUPLICATE_INSPECTION');
+  if (defective > 0) {
+    await client.query("INSERT INTO erp_quality_treatment (inspection_id, status) VALUES ($1, 'OPEN')", [id]);
+    await treatmentEvent(client, id, 'OPEN', actor.id);
+  }
+  return getInspection(client, actor, id);
+}
+
+async function lockTreatment(client, actor, id) {
+  const { rows: [row] } = await client.query(
+    `SELECT t.status, t.owner_id FROM erp_quality_treatment t JOIN erp_quality_inspection i ON i.id = t.inspection_id
+     WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3 FOR UPDATE OF t`,
+    [identifier(id), actor.companyId, actor.branchId],
+  );
+  if (!row) fail(404, 'Não foi encontrado tratamento corretivo para esta inspeção na filial.', 'QUALITY_TREATMENT_NOT_FOUND');
+  return row;
+}
+
+export async function assignCorrectiveTreatment(client, actor, { inspectionId, ownerId, actionPlan }) {
+  authorize(actor, new Set(['quality_manager']));
+  ownerId = text(ownerId, 'a identificação do responsável', 120);
+  actionPlan = text(actionPlan, 'o plano de ação', 400);
+  const treatment = await lockTreatment(client, actor, inspectionId);
+  if (treatment.status === 'RESOLVED') fail(409, 'O tratamento corretivo já está resolvido.', 'QUALITY_TREATMENT_RESOLVED');
+  await client.query(
+    `UPDATE erp_quality_treatment SET status = 'ASSIGNED', owner_id = $2, action_plan = $3,
+       assigned_by = $4, assigned_at = clock_timestamp() WHERE inspection_id = $1`,
+    [inspectionId, ownerId, actionPlan, actor.id],
+  );
+  await treatmentEvent(client, inspectionId, 'ASSIGN', actor.id, ownerId, actionPlan);
+  return getInspection(client, actor, inspectionId);
+}
+
+export async function resolveCorrectiveTreatment(client, actor, { inspectionId, resolution }) {
+  authorize(actor, treatmentRoles);
+  resolution = text(resolution, 'a evidência da resolução', 400);
+  const treatment = await lockTreatment(client, actor, inspectionId);
+  if (treatment.status !== 'ASSIGNED') fail(409, 'O tratamento precisa estar atribuído e pendente de resolução.', 'QUALITY_TREATMENT_NOT_ASSIGNED');
+  if (treatment.owner_id !== actor.id) fail(403, 'Somente o responsável atribuído pode resolver o tratamento.', 'QUALITY_TREATMENT_OWNER_REQUIRED');
+  await client.query(
+    `UPDATE erp_quality_treatment SET status = 'RESOLVED', resolution = $2, resolved_by = $3,
+       resolved_at = clock_timestamp() WHERE inspection_id = $1`, [inspectionId, resolution, actor.id],
+  );
+  await treatmentEvent(client, inspectionId, 'RESOLVE', actor.id, actor.id, resolution);
+  return getInspection(client, actor, inspectionId);
+}

@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
+import { transaction } from '../platform/store.mjs';
+import { listStock, moveStock } from '../platform/stock.mjs';
+import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
+import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+test('inspeção de ordem concluída, tratamento auditável e isolamento por filial', { skip: !url }, async t => {
+  const schema = `erp_quality_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
+    '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
+    '../production/011-production-orders.sql', './012-quality.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
+      ('external','main','Externa','BR-SP');
+    INSERT INTO erp_product (company_id, sku, name, unit) SELECT 'co', s, s, 'UN' FROM unnest(ARRAY['AA','BB']) AS s;`);
+  const actor = (role, id = role) => ({ companyId: 'co', branchId: 'main', role, id });
+  const planner = actor('manufacturing_planner');
+  const manufacturer = actor('manufacturing_manager');
+  const producer = actor('production_operator');
+  const inspector = actor('quality_inspector');
+  const manager = actor('quality_manager');
+  const owner = actor('quality_operator', 'owner');
+  const alternate = actor('quality_operator', 'alternate');
+  const other = { ...inspector, branchId: 'other' };
+  const external = { ...inspector, companyId: 'external' };
+  const reason = 'Ensaio controlado de qualidade';
+  const bill = await transaction(db, client => createBillOfMaterials(client, planner, { sku: 'AA', components: [{ sku: 'BB', quantity: 1 }] }));
+  await transaction(db, client => actOnBillOfMaterials(client, manufacturer, bill.id, 'activate', { reason }));
+  await transaction(db, client => moveStock(client, planner, 'fixture', randomUUID(), new Map([['BB', { onHand: 30, reserved: 0 }]])));
+  const open = amount => transaction(db, client => createProductionOrder(client, planner, { sku: 'AA', quantity: amount }));
+  async function complete(order) {
+    await transaction(db, client => actOnProductionOrder(client, manufacturer, order.id, 'release', { reason }));
+    await transaction(db, client => actOnProductionOrder(client, producer, order.id, 'complete', { reason }));
+  }
+  const first = await open(10);
+  const second = await open(5);
+  const record = (actor, id, values = {}) => transaction(db, client =>
+    recordInspection(client, actor, { productionOrderId: id, inspectedQuantity: 5, defectiveQuantity: 1, ...values }));
+  await assert.rejects(record(inspector, first.id), { code: 'QUALITY_ORDER_NOT_COMPLETED' });
+  await complete(first);
+  await complete(second);
+  assert.equal((await listInspectableOrders(db, inspector)).length, 2);
+  assert.deepEqual(await listInspectableOrders(db, other), []);
+  assert.deepEqual(await listInspectableOrders(db, external), []);
+  await assert.rejects(listInspectableOrders(db, manufacturer), { code: 'QUALITY_ACCESS_DENIED' });
+  await assert.rejects(record(other, first.id), { code: 'QUALITY_ORDER_NOT_FOUND' });
+  await assert.rejects(record(inspector, first.id, { inspectedQuantity: 11 }), { code: 'INVALID_INSPECTION_QUANTITY' });
+  await assert.rejects(record(inspector, first.id, { defectiveQuantity: 6 }), { code: 'INVALID_INSPECTION_QUANTITY' });
+  await assert.rejects(record({ ...inspector, id: producer.id }, first.id), { code: 'QUALITY_INDEPENDENCE_REQUIRED' });
+
+  const stockBefore = await listStock(db, planner);
+  const raced = await Promise.allSettled([record(inspector, first.id), record(inspector, first.id)]);
+  const tested = raced.find(result => result.status === 'fulfilled').value;
+  assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'QUALITY_DUPLICATE_INSPECTION');
+  assert.equal(tested.result, 'FAIL');
+  assert.equal(tested.producedQuantity, 10);
+  assert.equal(tested.treatment.status, 'OPEN');
+  assert.deepEqual(await listInspectableOrders(db, inspector), [{ id: second.id, sku: 'AA', producedQuantity: 5 }]);
+  await assert.rejects(getInspection(db, other, tested.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+  assert.deepEqual(await listInspections(db, external), []);
+  assert.deepEqual((await listInspections(db, inspector, { productionOrderId: first.id })).map(row => row.id), [tested.id]);
+
+  const assign = (actor, candidate) => transaction(db, client =>
+    assignCorrectiveTreatment(client, actor, { inspectionId: tested.id, ownerId: candidate.id, actionPlan: 'Rever o procedimento' }));
+  const resolve = actor => transaction(db, client =>
+    resolveCorrectiveTreatment(client, actor, { inspectionId: tested.id, resolution: 'Registo interno da ação corretiva' }));
+  await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_NOT_ASSIGNED' });
+  await assert.rejects(assign(inspector, owner), { code: 'QUALITY_ACCESS_DENIED' });
+  await assert.rejects(assign({ ...manager, branchId: other.branchId }, owner), { code: 'QUALITY_TREATMENT_NOT_FOUND' });
+  assert.equal((await assign(manager, owner)).treatment.status, 'ASSIGNED');
+  await assert.rejects(resolve(manager), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
+  await assign(manager, alternate);
+  await assert.rejects(resolve(owner), { code: 'QUALITY_TREATMENT_OWNER_REQUIRED' });
+  const resolved = await resolve(alternate);
+  assert.equal(resolved.treatment.status, 'RESOLVED');
+  assert.equal(resolved.treatment.resolvedBy, alternate.id);
+  assert.equal(resolved.result, 'FAIL');
+  assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
+  await assert.rejects(assign(manager, owner), { code: 'QUALITY_TREATMENT_RESOLVED' });
+
+  const passed = await record(inspector, second.id, { defectiveQuantity: 0 });
+  assert.equal(passed.result, 'PASS');
+  assert.equal(passed.treatment, null);
+  assert.deepEqual(passed.treatmentHistory, []);
+  assert.deepEqual(await listStock(db, planner), stockBefore);
+});
