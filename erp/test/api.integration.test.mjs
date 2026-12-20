@@ -451,6 +451,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(forecast.status, 'NO_DATA');
   assert.equal(forecast.forecastQuantity, null);
   assert.deepEqual(forecast.history, [{ month: '2025-10', shippedQuantity: '0' }, { month: '2025-11', shippedQuantity: '0' }]);
+  const { forecast: seasonalForecast } = await get('/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&method=SEASONAL_MONTHLY_SHIPMENTS&years=2', planner);
+  assert.equal(seasonalForecast.status, 'INSUFFICIENT_HISTORY');
+  assert.equal(seasonalForecast.forecastQuantity, null);
+  assert.equal(seasonalForecast.usablePeriods, 0);
+  assert.deepEqual(seasonalForecast.history.map(row => row.month).sort(), ['2023-12', '2024-12']);
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -904,6 +909,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(newTaxRule.statusCode, 201, newTaxRule.payload);
   const taxPath = `${taxUrl}/${newTaxRule.json().rule.id}`;
   assert.equal((await post(taxChecker, `${taxPath}/review`, { decision: 'approve', reason: 'Somente para teste' })).statusCode, 200);
+  const catalogPublicationPath = `${taxUrl}/publications`;
+  const publicationInput = { ruleVersionId: newTaxRule.json().rule.id, reference: 'CAT-TST-01', evidenceReference: 'EVID-SIM-01', reason: 'Evidência da versão sintética' };
+  const wrongJurisdiction = await post(taxMaker, catalogPublicationPath, { ...publicationInput, regulatoryChangeId: submittedChange.json().change.id });
+  assert.equal(wrongJurisdiction.statusCode, 409, wrongJurisdiction.payload);
+  const pendingPublication = await post(taxMaker, catalogPublicationPath, publicationInput);
+  assert.equal(pendingPublication.statusCode, 201, pendingPublication.payload);
+  const catalogPublicationId = pendingPublication.json().publication.id;
+  const publicationConfirmed = await post(taxChecker, `${catalogPublicationPath}/${catalogPublicationId}/review`, {
+    decision: 'confirm', reason: 'Evidência da publicação no ambiente de testes conferida',
+  });
+  assert.equal(publicationConfirmed.statusCode, 200, publicationConfirmed.payload);
+  const publicationRegistry = await get(`${catalogPublicationPath}?ruleVersionId=${publicationInput.ruleVersionId}`, controller);
+  assert.equal(publicationRegistry.publications[0].status, 'CONFIRMED');
+  assert.equal(publicationRegistry.publications[0].environment, 'sandbox');
   const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
   assert.equal(taxResult.json().trace.output.taxMinor, '125');
@@ -1434,6 +1453,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(queuedTicket.serviceLevel.dueAt, frozenDueAt);
   assert.equal((await app.inject({ url: slaQueuePath, headers: { cookie: requester } })).statusCode, 403);
   const ticketPath = ticketsUrl + '/' + ticket.id;
+  const escalationPath = `${ticketPath}/escalations`;
+  const escalationRegistry = await get(escalationPath, crmAgent);
+  assert.equal(escalationRegistry.eligible, false);
+  assert.deepEqual(escalationRegistry.escalations, []);
+  const escalationBeforeDeadline = await post(crmAgent, escalationPath, { reason: 'Verificação de elegibilidade', evidenceReference: 'ATENDIMENTO-01' });
+  assert.equal(escalationBeforeDeadline.statusCode, 409, escalationBeforeDeadline.payload);
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
     assert.equal(decision.statusCode, 200, decision.payload);

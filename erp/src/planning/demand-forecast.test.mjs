@@ -8,6 +8,7 @@ import { previewDemandForecast } from './demand-forecast.mjs';
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', role: 'manufacturing_planner' };
 const selection = { sku: 'ac-01', throughMonth: '2025-03' };
+const seasonalSelection = { ...selection, method: 'SEASONAL_MONTHLY_SHIPMENTS' };
 
 test('previsão rejeita perfis e parâmetros inválidos antes de consultar a base', async () => {
   const db = { query: () => assert.fail('consulta inesperada') };
@@ -15,6 +16,11 @@ test('previsão rejeita perfis e parâmetros inválidos antes de consultar a bas
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, sku: ['AC-01'] }), { code: 'INVALID_DEMAND_FORECAST_SKU' });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, throughMonth: '2025-13' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, months: '1e1' }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...selection, months: null }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...selection, method: 'UNKNOWN' }), { code: 'INVALID_DEMAND_FORECAST_METHOD' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, years: 1 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, months: 3 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
+  await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0003-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
 });
 
 test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e filial corretos', { skip: !url }, async t => {
@@ -45,6 +51,14 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
            ('co','main','AC-01','sales',$1,8,0,'2025-03-01 04:00:00+00'),
            ('co','main','AC-01','sales',$1,0,8,'2025-03-01 04:00:00+00'),
            ('co','main','AC-01','production',$1,-12,0,'2025-03-01 04:00:00+00'),
+           ('co','main','AC-01','sales',$1,-9007199254740991,-9007199254740991,'2023-04-01 03:00:00+00'),
+           ('co','main','AC-01','sales',$1,-9007199254740991,-9007199254740991,'2023-05-01 02:59:59+00'),
+           ('co','main','AC-01','sales',$1,-88,-88,'2024-04-01 02:59:59+00'),
+           ('co','main','AC-01','sales',$1,-3,-3,'2024-04-01 03:00:00+00'),
+           ('co','main','AC-01','sales',$1,-42,-42,'2024-05-01 03:00:00+00'),
+           ('co','main','AC-01','sales',$1,2,0,'2022-04-15 12:00:00+00'),
+           ('co','other','AC-01','sales',$1,-7,-7,'2024-04-14 12:00:00+00'),
+           ('other','main','AC-01','sales',$1,-9,-9,'2023-04-14 12:00:00+00'),
            ('co','other','AC-01','sales',$1,-54,-54,'2025-03-01 03:00:00+00'),
            ('other','main','AC-01','sales',$1,-71,-71,'2025-03-01 03:00:00+00')`, [sourceId]);
 
@@ -63,4 +77,22 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
   assert.equal(other.totalShippedQuantity, '71');
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, sku: 'UNKNOWN' }), { statusCode: 404 });
   await assert.rejects(previewDemandForecast(db, planner, { ...selection, throughMonth: '9999-12' }), { code: 'DEMAND_FORECAST_MONTH_NOT_CLOSED' });
+
+  await t.test('usa somente o mês-alvo de anos anteriores com expedição registrada', async () => {
+    const seasonal = await previewDemandForecast(db, planner, { ...seasonalSelection, years: '3' });
+    assert.deepEqual(seasonal, { sku: 'AC-01', unit: 'UN', timeZone: 'America/Sao_Paulo', throughMonth: '2025-03',
+      forecastMonth: '2025-04', method: 'SEASONAL_MONTHLY_SHIPMENTS', status: 'ESTIMATED', years: 3, usablePeriods: 2,
+      history: [{ month: '2022-04', shippedQuantity: null }, { month: '2023-04', shippedQuantity: '18014398509481982' },
+        { month: '2024-04', shippedQuantity: '3' }], totalShippedQuantity: '18014398509481985', forecastQuantity: '9007199254740993' });
+    const oneYear = await previewDemandForecast(db, { ...planner, branchId: 'other' }, seasonalSelection);
+    assert.equal(oneYear.usablePeriods, 1);
+    assert.equal(oneYear.forecastQuantity, null);
+    assert.equal(oneYear.status, 'INSUFFICIENT_HISTORY');
+    assert.equal(oneYear.totalShippedQuantity, '7');
+    const noYears = await previewDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '2024-12', years: 2 });
+    assert.equal(noYears.forecastMonth, '2025-01');
+    assert.deepEqual(noYears.history.map(row => row.month), ['2023-01', '2024-01']);
+    assert.equal(noYears.status, 'INSUFFICIENT_HISTORY');
+    assert.equal(noYears.usablePeriods, 0);
+  });
 });

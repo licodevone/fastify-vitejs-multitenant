@@ -13,6 +13,7 @@ import { createRolloutException, listRolloutExceptions, reviewRolloutException }
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
+import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -80,6 +81,23 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/tax-rules', async request => listTaxRules(pool, requireActor(request), { ruleKey: request.query.ruleKey, cursor: request.query.cursor }));
+  const publicationPath = '/api/tax-rules/publications';
+  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId }));
+  app.post(publicationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const publication = await mutate(request, actor, { module: 'tax-catalog-publication', action: 'create', payload },
+      client => createTaxCatalogPublication(client, actor, payload));
+    return reply.code(201).send({ publication });
+  });
+  app.post(`${publicationPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const publication = await mutate(request, actor, { module: 'tax-catalog-publication', action: 'review', id, payload },
+      client => reviewTaxCatalogPublication(client, actor, id, payload));
+    return { publication };
+  });
   app.post('/api/tax-rules', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

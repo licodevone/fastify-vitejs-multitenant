@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
+import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const writer = { id: 'registra', companyId: 'a', role: 'tax_rule_maker' };
@@ -35,10 +36,12 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
-    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './025-tax-rule-versions.sql']) {
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+      '../regulatory/024-regulatory-changes.sql', './025-tax-rule-versions.sql', './094-tax-catalog-publications.sql']) {
       await client.query(await readFile(new URL(file, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
+    await client.query("INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'), ('a','mg','Minas Gerais','BR-MG'), ('b','sp','São Paulo','BR-SP')");
   });
   const create = (input = rule) => transaction(db, client => createTaxRule(client, writer, input));
   const review = (who, id, decision) => transaction(db,
@@ -79,6 +82,44 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
   await assert.rejects(simulateTaxRule(db, writer, v3.id, simulation), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
   assert.equal((await listTaxRules(db, { ...writer, companyId: 'b' })).rules.length, 0);
   assert.equal((await listTaxRules(db, writer, { ruleKey: rule.ruleKey })).rules.length, 3);
+  await t.test('preserva evidências de publicação sintética e confirma somente após revisão independente', async () => {
+    const publishingWriter = { ...writer, branchId: 'sp' };
+    const publishingReviewer = { ...reviewer, branchId: 'sp' };
+    const changeId = randomUUID();
+    await db.query(`INSERT INTO erp_regulatory_change
+      (id,company_id,branch_id,title,jurisdiction,effective_date,source_url,impact,status,created_by)
+      VALUES ($1,'a','sp','Mudança de teste','BR-SP','2026-04-01','https://example.invalid/reference','Teste','APPROVED','regulator')`, [changeId]);
+    const draft = { ruleVersionId: v1.id, regulatoryChangeId: changeId, reference: 'PUB-01', evidenceReference: 'QA-01', reason: 'Ensaiar a versão aprovada' };
+    const submit = (actor = publishingWriter, input = draft) => transaction(db, client => createTaxCatalogPublication(client, actor, input));
+    const decide = (id, decision = 'confirm', actor = publishingReviewer) => transaction(db,
+      client => reviewTaxCatalogPublication(client, actor, id, { decision, reason: 'Conferência do ensaio' }));
+    await assert.rejects(submit(publishingReviewer), { code: 'TAX_CATALOG_PUBLICATION_DENIED' });
+    await assert.rejects(submit(publishingWriter, { ...draft, environment: 'production' }), { code: 'INVALID_TAX_CATALOG_PUBLICATION' });
+    await assert.rejects(submit(publishingWriter, { ...draft, ruleVersionId: v3.id }), { code: 'TAX_CATALOG_RULE_NOT_ELIGIBLE' });
+    await assert.rejects(submit({ ...publishingWriter, companyId: 'b' }), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
+    await assert.rejects(submit({ ...publishingWriter, branchId: 'mg' }), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+    const proposals = await Promise.allSettled([submit(), submit(publishingWriter, { ...draft, reference: 'PUB-02' })]);
+    const [proposal] = proposals.filter(result => result.status === 'fulfilled').map(result => result.value);
+    assert.equal(proposals.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(proposals.find(result => result.status === 'rejected').reason.code, 'TAX_CATALOG_PUBLICATION_CONFLICT');
+    assert.equal(proposal.regulatoryChangeId, changeId);
+    assert.equal(proposal.status, 'PENDING');
+    assert.equal(proposal.environment, 'sandbox');
+    await assert.rejects(decide(proposal.id, 'confirm', { ...publishingReviewer, id: writer.id }), { code: 'TAX_CATALOG_PUBLICATION_SEGREGATION' });
+    await assert.rejects(decide(proposal.id, 'confirm', { ...publishingReviewer, branchId: 'mg' }), { code: 'TAX_CATALOG_PUBLICATION_NOT_FOUND' });
+    assert.equal((await decide(proposal.id, 'reject')).status, 'REJECTED');
+    const retry = await submit(publishingWriter, { ...draft, reference: 'PUB-03' });
+    const decisions = await Promise.allSettled([decide(retry.id), decide(retry.id)]);
+    assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED');
+    const { publications } = await listTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: v1.id });
+    assert.deepEqual(publications.map(record => record.status), ['CONFIRMED', 'REJECTED']);
+    assert.equal(publications[0].sourceReference, rule.sourceReference);
+    assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }), { publications: [], truncated: false });
+    await assert.rejects(db.query('UPDATE erp_tax_catalog_publication SET evidence_reference = $1 WHERE id = $2', ['MUTATED', retry.id]), /append-only/);
+    await assert.rejects(db.query('DELETE FROM erp_tax_catalog_publication WHERE id = $1', [retry.id]), /append-only/);
+    assert.deepEqual((await simulateTaxRule(db, publishingReviewer, v1.id, simulation)).output, trace.output);
+  });
   assert.equal((await db.query('SELECT 1 FROM erp_ledger_entry')).rowCount, 0);
   await assert.rejects(db.query('DELETE FROM erp_tax_rule_version WHERE id = $1', [v1.id]), /append-only/);
 });

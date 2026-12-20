@@ -1,0 +1,105 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const roles = ['tax_rule_maker', 'tax_rule_checker', 'controller', 'accounting_manager'];
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const pageSize = 100;
+const projection = `SELECT publication.id, publication.rule_version_id AS "ruleVersionId", version.rule_key AS "ruleKey",
+    version.version, rule.jurisdiction, version.source_reference AS "sourceReference", publication.environment,
+    publication.regulatory_change_id AS "regulatoryChangeId", publication.reference,
+    publication.evidence_reference AS "evidenceReference", publication.reason, publication.status,
+    publication.created_by AS "createdBy", publication.created_at AS "createdAt", publication.reviewed_by AS "reviewedBy",
+    publication.reviewed_at AS "reviewedAt", publication.review_reason AS "reviewReason"
+  FROM erp_tax_catalog_publication publication
+  JOIN erp_tax_rule_version version ON version.id = publication.rule_version_id AND version.company_id = publication.company_id
+  JOIN erp_tax_rule rule ON rule.company_id = version.company_id AND rule.rule_key = version.rule_key
+  WHERE publication.company_id = $1 AND publication.branch_id = $2`;
+
+function scope(actor, allowed = roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !allowed.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à publicação do catálogo de testes.', 'TAX_CATALOG_PUBLICATION_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) {
+    fail(400, 'Informe um identificador válido para a publicação.', 'INVALID_TAX_CATALOG_PUBLICATION');
+  }
+  return value;
+}
+
+function text(value, label, max) {
+  const normalized = typeof value === 'string' ? value.trim().normalize('NFC') : '';
+  if (!normalized || normalized.length > max || /[\u0000-\u001f\u007f]/.test(normalized)) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_TAX_CATALOG_PUBLICATION');
+  }
+  return normalized;
+}
+
+function inputFields(input, fields) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(key => !fields.includes(key))) {
+    fail(400, 'Use os campos do registro de publicação em ambiente de testes.', 'INVALID_TAX_CATALOG_PUBLICATION');
+  }
+}
+
+async function findPublication(db, scopeKeys, id, lock = false) {
+  const { rows: [publication] } = await db.query(`${projection} AND publication.id = $3${lock ? ' FOR UPDATE OF publication' : ''}`, [...scopeKeys, id]);
+  if (!publication) fail(404, 'Publicação não encontrada nesta filial.', 'TAX_CATALOG_PUBLICATION_NOT_FOUND');
+  return publication;
+}
+
+export async function listTaxCatalogPublications(db, actor, { ruleVersionId } = {}) {
+  const params = scope(actor);
+  const version = ruleVersionId === undefined ? null : identifier(ruleVersionId);
+  const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
+    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $4`, [...params, version, pageSize + 1]);
+  return { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createTaxCatalogPublication(client, actor, input) {
+  const params = scope(actor, ['tax_rule_maker']);
+  inputFields(input, ['ruleVersionId', 'regulatoryChangeId', 'reference', 'evidenceReference', 'reason']);
+  const versionId = identifier(input.ruleVersionId);
+  const changeId = input.regulatoryChangeId == null ? null : identifier(input.regulatoryChangeId);
+  const reference = text(input.reference, 'a referência da publicação', 120);
+  const evidence = text(input.evidenceReference, 'a referência da evidência', 160);
+  const reason = text(input.reason, 'a justificativa', 400);
+  const { rows: [version] } = await client.query(`SELECT version.status, version.source_kind, version.environment, rule.jurisdiction
+    FROM erp_tax_rule_version version JOIN erp_tax_rule rule USING (company_id, rule_key)
+    WHERE version.company_id = $1 AND version.id = $2 FOR SHARE OF version`, [actor.companyId, versionId]);
+  if (!version) fail(404, 'Versão de regra não encontrada.', 'TAX_RULE_VERSION_NOT_FOUND');
+  if (version.status !== 'APPROVED' || version.source_kind !== 'synthetic' || version.environment !== 'sandbox') {
+    fail(409, 'A publicação exige uma versão sintética aprovada para testes.', 'TAX_CATALOG_RULE_NOT_ELIGIBLE');
+  }
+  if (changeId) {
+    const { rows: [change] } = await client.query(`SELECT status, jurisdiction FROM erp_regulatory_change
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR SHARE`, [...params, changeId]);
+    if (!change) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
+    if (!['APPROVED', 'ACTIVATION_RECORDED'].includes(change.status) || change.jurisdiction !== version.jurisdiction) {
+      fail(409, 'Vincule uma mudança aprovada da mesma jurisdição da regra.', 'TAX_CATALOG_REGULATORY_CHANGE_INELIGIBLE');
+    }
+  }
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_tax_catalog_publication
+    (id, company_id, branch_id, rule_version_id, regulatory_change_id, reference, evidence_reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
+  [id, ...params, versionId, changeId, reference, evidence, reason, actor.id]);
+  if (!rowCount) fail(409, 'Já existe uma publicação vigente, pendente ou com a mesma referência.', 'TAX_CATALOG_PUBLICATION_CONFLICT');
+  return findPublication(client, params, id);
+}
+
+export async function reviewTaxCatalogPublication(client, actor, id, input) {
+  const params = scope(actor, ['tax_rule_checker']);
+  inputFields(input, ['decision', 'reason']);
+  if (!['confirm', 'reject'].includes(input.decision)) fail(400, 'Informe confirmação ou rejeição.', 'INVALID_TAX_CATALOG_REVIEW');
+  const reason = text(input.reason, 'a justificativa da revisão', 400);
+  const record = await findPublication(client, params, identifier(id), true);
+  if (record.createdBy === actor.id) fail(403, 'A publicação exige revisão independente.', 'TAX_CATALOG_PUBLICATION_SEGREGATION');
+  if (record.status !== 'PENDING') fail(409, 'A publicação já foi revisada.', 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED');
+  await client.query(`UPDATE erp_tax_catalog_publication SET status = $4, reviewed_by = $5,
+      reviewed_at = GREATEST(clock_timestamp(), created_at), review_reason = $6
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [...params, id, input.decision === 'confirm' ? 'CONFIRMED' : 'REJECTED', actor.id, reason]);
+  return findPublication(client, params, id);
+}

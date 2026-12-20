@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const roles = ['crm_agent', 'crm_manager'];
+const identifierPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const limit = 100;
+const records = `SELECT escalation.id, escalation.ticket_id AS "ticketId", escalation.cycle_version AS "cycleVersion",
+    escalation.ticket_version AS "ticketVersion", to_json(escalation.due_at) AS "dueAt", escalation.reason,
+    escalation.evidence_reference AS "evidenceReference", escalation.created_by AS "createdBy", escalation.created_at AS "createdAt",
+    CASE WHEN ack.escalation_id IS NULL THEN 'PENDING' ELSE 'ACKNOWLEDGED' END AS status,
+    ack.acknowledged_by AS "acknowledgedBy", ack.acknowledged_at AS "acknowledgedAt", ack.note
+  FROM erp_crm_service_escalation escalation LEFT JOIN erp_crm_service_escalation_ack ack ON ack.escalation_id = escalation.id
+  WHERE escalation.company_id = $1 AND escalation.branch_id = $2 AND escalation.ticket_id = $3`;
+
+function identifier(value) {
+  if (typeof value !== 'string' || !identifierPattern.test(value)) {
+    fail(400, 'Informe um identificador válido de atendimento.', 'CRM_ESCALATION_INVALID_ID');
+  }
+  return value;
+}
+
+function scope(actor, ticketId, role) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !(role ? actor.role === role : roles.includes(actor.role))) {
+    fail(403, 'Perfil sem acesso ao escalonamento de atendimento.', 'CRM_ESCALATION_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId, identifier(ticketId)];
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'CRM_ESCALATION_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+async function loadTicket(db, params, lock = false) {
+  const { rows: [ticket] } = await db.query(`SELECT status IN ('OPEN', 'IN_PROGRESS') AND COALESCE(due_at < clock_timestamp(), false) AS overdue
+    FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2 AND id = $3 ${lock ? 'FOR UPDATE' : ''}`, params);
+  if (!ticket) fail(404, 'Chamado não encontrado nesta filial.', 'CRM_SERVICE_NOT_FOUND');
+  return ticket;
+}
+
+async function cycleVersion(db, params) {
+  const { rows: [row] } = await db.query(`SELECT version FROM erp_crm_service_ticket_event
+    WHERE company_id = $1 AND branch_id = $2 AND ticket_id = $3 AND action IN ('create', 'reopen')
+    ORDER BY version DESC LIMIT 1`, params);
+  return row.version;
+}
+
+async function getEscalation(db, params, escalationId) {
+  const { rows: [record] } = await db.query(`${records} AND escalation.id = $4`, [...params, escalationId]);
+  return record;
+}
+
+export async function listServiceEscalations(db, actor, ticketId) {
+  const params = scope(actor, ticketId);
+  const ticket = await loadTicket(db, params);
+  const currentCycle = await cycleVersion(db, params);
+  const { rows } = await db.query(`${records} ORDER BY escalation.cycle_version DESC LIMIT $4`, [...params, limit + 1]);
+  const eligible = actor.role === 'crm_agent' && ticket.overdue && rows[0]?.cycleVersion !== currentCycle;
+  return { escalations: rows.slice(0, limit), truncated: rows.length > limit, eligible };
+}
+
+export async function createServiceEscalation(client, actor, ticketId, { reason, evidenceReference } = {}) {
+  const params = scope(actor, ticketId, 'crm_agent');
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  const evidence = requiredText(evidenceReference, 'a referência da evidência', 160);
+  const ticket = await loadTicket(client, params, true);
+  if (!ticket.overdue) fail(409, 'O escalonamento exige chamado ativo com prazo vencido.', 'CRM_ESCALATION_NOT_OVERDUE');
+  const currentCycle = await cycleVersion(client, params);
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_crm_service_escalation
+    (id, company_id, branch_id, ticket_id, cycle_version, ticket_version, due_at, reason, evidence_reference, created_by)
+    SELECT $1, company_id, branch_id, id, $5, version, due_at, $6, $7, $8 FROM erp_crm_service_ticket
+    WHERE company_id = $2 AND branch_id = $3 AND id = $4
+    ON CONFLICT (company_id, branch_id, ticket_id, cycle_version) DO NOTHING`, [id, ...params, currentCycle, explanation, evidence, actor.id]);
+  if (!rowCount) fail(409, 'Já existe escalonamento neste ciclo do chamado.', 'CRM_ESCALATION_ALREADY_EXISTS');
+  return getEscalation(client, params, id);
+}
+
+export async function acknowledgeServiceEscalation(client, actor, ticketId, escalationId, { note } = {}) {
+  const params = scope(actor, ticketId, 'crm_manager');
+  const id = identifier(escalationId);
+  const explanation = requiredText(note, 'o parecer de ciência', 400);
+  const escalation = await getEscalation(client, params, id);
+  if (!escalation) fail(404, 'Escalonamento não encontrado neste chamado.', 'CRM_ESCALATION_NOT_FOUND');
+  if (actor.id === escalation.createdBy) fail(403, 'A ciência exige responsável distinto.', 'CRM_ESCALATION_SEGREGATION');
+  const { rowCount } = await client.query(`INSERT INTO erp_crm_service_escalation_ack
+    (escalation_id, created_by, acknowledged_by, note) VALUES ($1,$2,$3,$4)
+    ON CONFLICT (escalation_id) DO NOTHING`, [id, escalation.createdBy, actor.id, explanation]);
+  if (!rowCount) fail(409, 'O escalonamento já recebeu ciência.', 'CRM_ESCALATION_ALREADY_ACKNOWLEDGED');
+  return getEscalation(client, params, id);
+}

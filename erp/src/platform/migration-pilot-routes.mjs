@@ -4,6 +4,7 @@ import { createAccessReview, decideAccessReview, listAccessGrants, listAccessRev
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
+import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalations } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
@@ -439,6 +440,27 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     pool, requireActor(request), request.query.partnerId,
   ));
   app.get('/api/crm/service-tickets/sla-queue', async request => listServiceSlaQueue(pool, requireActor(request), request.query));
+  const escalationPath = '/api/crm/service-tickets/:id/escalations';
+  app.get(escalationPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => listServiceEscalations(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.post(escalationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const escalation = await mutate(request, actor, { module: 'service-escalation', action: 'create', id, payload },
+      client => createServiceEscalation(client, actor, id, payload));
+    return reply.code(201).send({ escalation });
+  });
+  app.post(`${escalationPath}/:escalationId/acknowledge`, async request => {
+    const actor = requireActor(request);
+    const { id, escalationId } = request.params;
+    const payload = bodyObject(request);
+    const escalation = await mutate(request, actor, { module: 'service-escalation', action: 'acknowledge', id, escalationId, payload },
+      client => acknowledgeServiceEscalation(client, actor, id, escalationId, payload));
+    return { escalation };
+  });
   app.get('/api/crm/service-tickets/:id', async request => ({
     ticket: await getServiceTicket(pool, requireActor(request), request.params.id),
   }));

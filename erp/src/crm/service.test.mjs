@@ -6,6 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
+import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalations } from './service-escalations.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
 const manager = { ...agent, id: 'crm-manager', role: 'crm_manager' };
@@ -34,7 +35,7 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
   await admin.query('CREATE SCHEMA ' + schema);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql',
-    './056-crm-service.sql', './057-crm-service-levels.sql']) {
+    './056-crm-service.sql', './057-crm-service-levels.sql', './093-crm-service-escalations.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -124,6 +125,8 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       VALUES ($1, 'co', 'main', $2, 'Cliente A', 'Chamado antigo', 'Revisar entrega', 'crm-agent',
         statement_timestamp() - interval '1 hour', $3, 1, 10, statement_timestamp() - interval '50 minutes')`,
     [lateId, partnerId, first.id]);
+    await db.query(`INSERT INTO erp_crm_service_ticket_event (company_id, branch_id, ticket_id, version, action, status, actor_id)
+      VALUES ('co', 'main', $1, 1, 'create', 'OPEN', $2)`, [lateId, agent.id]);
     assert.equal((await getServiceTicket(db, manager, lateId)).serviceLevel.status, 'OVERDUE');
     const activeQueue = await listServiceSlaQueue(db, agent, { soonMinutes: '15' });
     assert.equal(activeQueue.dueSoonThrough - activeQueue.asOf, 15 * 60000);
@@ -131,6 +134,20 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.deepEqual(activeQueue.tickets.slice(0, 3).map(row => [row.id, row.slaBucket]),
       [[lateId, 'OVERDUE'], [firstTicket.id, 'DUE_SOON'], [secondTicket.id, 'ON_TRACK']]);
     assert.equal(activeQueue.tickets[1].serviceLevel.dueAt, firstTicket.serviceLevel.dueAt);
+    const escalationInput = { reason: 'Prazo excedido', evidenceReference: 'CONF-01' };
+    const escalate = (id, actor = agent) => transaction(db, client => createServiceEscalation(client, actor, id, escalationInput));
+    await assert.rejects(escalate(firstTicket.id), { code: 'CRM_ESCALATION_NOT_OVERDUE' });
+    await assert.rejects(escalate(lateId, manager), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
+    assert.equal((await listServiceEscalations(db, agent, lateId)).eligible, true);
+    const escalations = await Promise.allSettled([escalate(lateId), escalate(lateId)]);
+    const firstEscalation = escalations.find(result => result.status === 'fulfilled').value;
+    assert.equal(escalations.find(result => result.status === 'rejected').reason.code, 'CRM_ESCALATION_ALREADY_EXISTS');
+    assert.equal(firstEscalation.cycleVersion, 1);
+    assert.equal(firstEscalation.ticketVersion, 1);
+    assert.equal(firstEscalation.status, 'PENDING');
+    assert.equal(firstEscalation.dueAt, activeQueue.tickets[0].serviceLevel.dueAt);
+    assert.equal((await listServiceEscalations(db, agent, lateId)).eligible, false);
+    await assert.rejects(listServiceEscalations(db, { ...manager, branchId: 'other' }, lateId), { code: 'CRM_SERVICE_NOT_FOUND' });
     await change(lateId, agent, 'start', 1);
     assert.equal((await change(lateId, agent, 'resolve', 2)).serviceLevel.status, 'MISSED');
     await change(lateId, manager, 'close', 3);
@@ -139,7 +156,23 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.deepEqual(closedLate.tickets.map(row => [row.id, row.status, row.slaBucket]), [[lateId, 'CLOSED', 'RESOLVED_LATE']]);
     assert.deepEqual((await listServiceSlaQueue(db, { ...manager, branchId: 'other' })).tickets, []);
     assert.deepEqual((await listServiceSlaQueue(db, { ...manager, companyId: 'external' })).tickets, []);
+    await assert.rejects(escalate(lateId), { code: 'CRM_ESCALATION_NOT_OVERDUE' });
+    const acknowledge = (actor = manager, id = lateId) => transaction(db, client =>
+      acknowledgeServiceEscalation(client, actor, id, firstEscalation.id, { note: 'Ciência registrada depois do encerramento' }));
+    await assert.rejects(acknowledge({ ...agent, role: 'crm_manager' }), { code: 'CRM_ESCALATION_SEGREGATION' });
+    await assert.rejects(acknowledge(manager, firstTicket.id), { code: 'CRM_ESCALATION_NOT_FOUND' });
+    const acknowledgments = await Promise.allSettled([acknowledge(), acknowledge()]);
+    assert.equal(acknowledgments.find(result => result.status === 'fulfilled').value.status, 'ACKNOWLEDGED');
+    assert.equal(acknowledgments.find(result => result.status === 'rejected').reason.code, 'CRM_ESCALATION_ALREADY_ACKNOWLEDGED');
+    await assert.rejects(db.query('DELETE FROM erp_crm_service_escalation_ack WHERE escalation_id = $1', [firstEscalation.id]), { code: 'P0001' });
+    await assert.rejects(db.query('UPDATE erp_crm_service_escalation SET reason = $2 WHERE id = $1', [firstEscalation.id, 'Alterada']), { code: 'P0001' });
     await change(lateId, manager, 'reopen', 4);
     assert.equal((await listServiceSlaQueue(db, manager, { bucket: 'OVERDUE' })).tickets[0].id, lateId);
+    const secondEscalation = await escalate(lateId);
+    assert.equal(secondEscalation.cycleVersion, 5);
+    assert.equal(secondEscalation.dueAt, firstEscalation.dueAt);
+    assert.deepEqual((await listServiceEscalations(db, agent, lateId)).escalations.map(record => [record.cycleVersion, record.status]),
+      [[5, 'PENDING'], [1, 'ACKNOWLEDGED']]);
+    assert.equal((await getServiceTicket(db, manager, lateId)).version, 5);
   });
 });

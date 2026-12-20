@@ -785,8 +785,21 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
   submit.type = "submit";
   const output = element("div");
   output.setAttribute("aria-live", "polite");
+  const method = field("method", "Método", { choices: [["MEAN_MONTHLY_SHIPMENTS", "Média dos últimos meses"],
+    ["SEASONAL_MONTHLY_SHIPMENTS", "Mesmo mês em anos anteriores"]] });
+  const months = field("months", "Quantidade de meses", { type: "number", min: 1, max: 12, value: 3 });
+  const years = field("years", "Quantidade de anos", { type: "number", min: 2, max: 5, value: 3 });
+  function selectMethod() {
+    const seasonal = method.querySelector("select").value === "SEASONAL_MONTHLY_SHIPMENTS";
+    years.hidden = !seasonal;
+    months.hidden = seasonal;
+    months.querySelector("input").disabled = seasonal;
+    years.querySelector("input").disabled = !seasonal;
+  }
+  method.addEventListener("change", selectMethod);
+  selectMethod();
   form.append(field("sku", "SKU da demanda", { maxLength: 80 }), field("throughMonth", "Último mês do histórico", { type: "month", value: lastMonth }),
-    field("months", "Quantidade de meses", { type: "number", min: 1, max: 12, value: 3 }), submit);
+    method, months, years, submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
@@ -795,11 +808,14 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
     params.set("sku", params.get("sku").trim().toUpperCase());
     try {
       const { forecast } = await api(`${path}?${params}`);
+      const seasonal = forecast.method === "SEASONAL_MONTHLY_SHIPMENTS";
+      const basis = seasonal ? "média das expedições registradas no mesmo mês de anos anteriores" : "média mensal de expedições";
+      const message = forecast.status === "ESTIMATED" ?
+        `Demanda estimada de ${forecast.forecastQuantity} ${forecast.unit} pela ${basis}, arredondada para cima.`
+        : seasonal ? `Há ${forecast.usablePeriods} período(s) comparável(is) com expedições registradas. São necessários pelo menos dois.`
+          : "Nenhuma expedição no período selecionado. Escolha outro recorte para estimar a demanda.";
       output.replaceChildren(element("h4", `${forecast.sku} · ${forecast.forecastMonth}`),
-        element("p", forecast.status === "ESTIMATED" ?
-          `Demanda estimada de ${forecast.forecastQuantity} ${forecast.unit} · média mensal de expedições, arredondada para cima.`
-          : "Nenhuma expedição no período selecionado. Escolha outro recorte para estimar a demanda."),
-        makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity])));
+        element("p", message), makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity ?? "Sem expedição registrada"])));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

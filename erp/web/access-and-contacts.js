@@ -223,6 +223,7 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
     for (const action of available[ticket.status] ?? []) actions.append(button(actionLabels[action],
       () => openOperationalForm(actionLabels[action], `${path}/actions/${action}`, [{ name: "reason", label: "Registro do atendimento" }], "",
         { version: ticket.version })));
+    actions.append(renderEscalations(`${path}/escalations`));
     const level = ticket.serviceLevel;
     return [ticket.subject, ticket.partnerName, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status],
       level ? `${activityDate(level.dueAt)} · ${deadlineLabels[level.status]}` : "—", detail, actions];
@@ -233,6 +234,39 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
     : element("p", "Nenhum chamado nesta filial."));
   if (registry.truncated) section.append(element("p", "Exibindo os chamados mais recentes."));
   return section;
+
+  function renderEscalations(path) {
+    const panel = element("details");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    panel.append(element("summary", "Escalonamento interno"), output);
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open || panel.dataset.loaded || panel.dataset.loading) return;
+      panel.dataset.loading = "true";
+      output.textContent = "Consultando escalonamentos…";
+      try {
+        const { escalations, truncated, eligible } = await api(path);
+        output.replaceChildren();
+        if (eligible && actor.role === "crm_agent") output.append(button("Escalonar atendimento vencido", () => openOperationalForm(
+          "Escalonar atendimento vencido", path, [
+            { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
+            { name: "reason", label: "Motivo do escalonamento", options: { multiline: true, maxLength: 400 } },
+          ], "O registro fica disponível à gerência na fila interna.")));
+        const rows = escalations.map(row => [row.cycleVersion, activityDate(row.dueAt), activityDate(row.createdAt), row.evidenceReference, row.reason,
+          row.status === "PENDING" ? "Aguardando ciência" : "Ciência registrada", row.note ?? "—",
+          actor.role === "crm_manager" && row.status === "PENDING" && row.createdBy !== actor.id ? button("Registrar ciência", () => openOperationalForm(
+            "Registrar ciência do escalonamento", `${path}/${encodeURIComponent(row.id)}/acknowledge`, [{ name: "note", label: "Parecer", options: { maxLength: 400 } }],
+          )) : "—",
+        ]);
+        output.append(rows.length ? makeTable(["Ciclo", "Prazo", "Escalonado em", "Evidência", "Motivo", "Situação", "Parecer", "Ações"], rows)
+          : element("p", "Nenhum escalonamento registrado."));
+        if (truncated) output.append(element("p", "Exibindo os escalonamentos mais recentes."));
+        panel.dataset.loaded = "true";
+      } catch (error) { output.textContent = error.message; }
+      finally { delete panel.dataset.loading; }
+    });
+    return panel;
+  }
 
   function renderSlaQueue() {
     const queue = element("details", undefined, "accounting-section");

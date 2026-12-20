@@ -10,7 +10,9 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     { name: "rateBasisPoints", label: "Taxa em pontos-base (100 equivale a 1%)", options: { type: "number", min: 0, max: 10000 } },
   ], "Use cenários e taxas fictícios.", { capability: "taxDetermination" })));
   const detail = element("section", undefined, "accounting-section");
+  let detailVersion = 0;
   function simulate(rule) {
+    detailVersion++;
     const form = element("form", undefined, "filter");
     const run = element("button", "Calcular cenário", "secondary");
     run.type = "submit";
@@ -32,10 +34,41 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     });
     detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version}`), form, result);
   }
+  async function showPublications(rule) {
+    const version = ++detailVersion;
+    const path = `${base}/publications`;
+    detail.textContent = "Consultando publicações no ambiente de teste…";
+    try {
+      const { publications, truncated } = await api(`${path}?${new URLSearchParams({ ruleVersionId: rule.id })}`);
+      if (detailVersion !== version) return;
+      detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version} · Publicação de teste`));
+      const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+      if (actor.role === "tax_rule_maker" && !publications.some(row => row.status !== "REJECTED")) {
+        detail.append(button("Solicitar revisão da publicação de teste", () => openOperationalForm("Registrar publicação de teste", path, [
+          { name: "reference", label: "Identificação da publicação", options: { maxLength: 120 } },
+          { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
+          { name: "regulatoryChangeId", label: "Identificador do registro regulatório, se houver", options: { maxLength: 36, optional: true } }, reason,
+        ], "Registre a evidência da versão sintética no ambiente de teste.", { ruleVersionId: rule.id })));
+      }
+      const labels = { PENDING: "Em revisão", CONFIRMED: "Confirmada", REJECTED: "Rejeitada" };
+      const rows = publications.map(row => {
+        const tools = element("div", undefined, "filter");
+        if (actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
+          for (const [decision, label] of [["confirm", "Confirmar"], ["reject", "Rejeitar"]]) tools.append(button(label, () => openOperationalForm(
+            `${label} publicação de teste`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision },
+          )));
+        }
+        return [row.reference, row.evidenceReference, row.regulatoryChangeId ?? "—", labels[row.status], row.reason, row.reviewReason ?? "—", tools];
+      });
+      detail.append(rows.length ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"], rows)
+        : element("p", "Nenhuma publicação de teste registrada para esta versão."));
+      if (truncated) detail.append(element("p", "Exibindo as publicações mais recentes."));
+    } catch (error) { if (detailVersion === version) detail.textContent = error.message; }
+  }
   const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };
   const rows = data.rules.map(rule => {
     const actions = element("div", undefined, "filter");
-    if (rule.status === "APPROVED") actions.append(button("Simular", () => simulate(rule)));
+    if (rule.status === "APPROVED") actions.append(button("Simular", () => simulate(rule)), button("Publicações de teste", () => showPublications(rule)));
     if (actor.role === "tax_rule_checker" && rule.status === "PENDING") {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} regra`, `${base}/${encodeURIComponent(rule.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
