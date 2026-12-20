@@ -137,4 +137,44 @@ test('conciliação de recebimento de venda verifica crédito, moeda, valor, esc
   assert.equal(matchedEntry.matchedReceiptId, receiptId);
   assert.equal(matchedEntry.matchedBy, controller.id);
   assert.equal(entries.find(entry => entry.id === alternate.id).matchedSaleId, null);
+
+  const undo = (actor, version, key = randomUUID(), statementEntryId = correct.id) => sales.mutate({
+    actor, id: snapshot.id, action: 'unreconcile',
+    payload: { receiptId, statementEntryId, version, reason: 'Vínculo lançado no recebimento errado' }, key,
+  });
+  // Reproduz uma conciliação gravada antes da introdução das versões.
+  const legacy = structuredClone(matched);
+  delete legacy.receipts[0].reconciliation.version;
+  await db.query('UPDATE erp_sales_order SET snapshot = $2 WHERE id = $1', [snapshot.id, legacy]);
+  await assert.rejects(undo(treasury, 1), { statusCode: 403 });
+  await assert.rejects(undo(remote, 1), { statusCode: 404 });
+  await assert.rejects(undo(controller, 1, randomUUID(), alternate.id), { statusCode: 409 });
+
+  const undoKeys = [randomUUID(), randomUUID()];
+  const undos = await Promise.allSettled(undoKeys.map(undoKey => undo(controller, 1, undoKey)));
+  const undoneIndex = undos.findIndex(result => result.status === 'fulfilled');
+  assert.ok(undoneIndex >= 0);
+  assert.equal(undos[1 - undoneIndex].status, 'rejected');
+  assert.equal(undos[1 - undoneIndex].reason.statusCode, 409);
+  const undone = undos[undoneIndex].value;
+  assert.deepEqual(await undo(controller, 1, undoKeys[undoneIndex]), undone);
+  assert.equal(undone.receipts[0].reconciliation, undefined);
+  const [history] = undone.receipts[0].reconciliationHistory;
+  assert.equal(history.statementEntryId, correct.id);
+  assert.equal(history.matchedBy, controller.id);
+  assert.equal(history.unmatchedBy, controller.id);
+  assert.equal(history.unmatchReason, 'Vínculo lançado no recebimento errado');
+  assert.equal(history.version, 1);
+  assert.equal(undone.timeline.at(-1).action, 'unreconcile');
+  assert.deepEqual(undone.journal, matched.journal);
+  assert.equal((await listBankStatementEntries(db, controller)).find(entry => entry.id === correct.id).matchedSaleId, null);
+
+  const rebound = await bind(controller, snapshot, correct.id);
+  assert.equal(rebound.receipts[0].reconciliation.version, 2);
+  await assert.rejects(undo(controller, 1), { statusCode: 409 });
+  const undoneAgain = await undo(controller, 2);
+  assert.equal(undoneAgain.receipts[0].reconciliationHistory.length, 2);
+  const linkedElsewhere = await bind(controller, requests[1 - winner].snapshot, correct.id);
+  assert.equal(linkedElsewhere.receipts[0].reconciliation.statementEntryId, correct.id);
+  assert.equal((await listBankStatementEntries(db, controller)).find(entry => entry.id === correct.id).matchedSaleId, linkedElsewhere.id);
 });

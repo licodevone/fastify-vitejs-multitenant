@@ -3,11 +3,17 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, listLedger, listPeriods, postJournalDelta } from './index.mjs';
+import { changePeriod, listLedger, listPeriodBalances, listPeriods, postJournalDelta } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
 const manager = { ...actor, role: 'accounting_manager' };
+
+test('balancete acumulado valida o perfil e a competência antes da consulta', async () => {
+  const db = { query: () => assert.fail('Consulta indevida') };
+  await assert.rejects(listPeriodBalances(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(listPeriodBalances(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+});
 
 function post(id, currency = 'BRL', amount = 20, occurredAt = '2026-05-01T01:00:00.000Z') {
   return {
@@ -103,4 +109,39 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
   assert.deepEqual(audit.rows, [
     { action: 'close', reason: 'Conciliação do piloto' }, { action: 'reopen', reason: 'Ajuste documentado' },
   ]);
+
+  await t.test('acumula saldos exatos e conta a abertura uma vez na competência correta', async () => {
+    const opening = { ...post('cutover', 'BRL', 7, '2026-05-01T03:00:00.000Z'),
+      sourceType: 'opening_balance', sourceId: 'CORTE-01' };
+    const monthly = post('J-3', 'BRL', 5, '2026-05-05T12:00:00.000Z');
+    const dollar = post('J-4', 'USD', 11, '2026-05-06T12:00:00.000Z');
+    await withTransaction(pool, async client => {
+      await client.query(await readFile(new URL('../accounting-opening/033-accounting-opening.sql', import.meta.url), 'utf8'));
+      await postJournalDelta(client, actor, { module: 'opening_balance', documentId: randomUUID(), entries: [opening] });
+      await postJournalDelta(client, actor, { module: 'purchase', documentId: doc, entries: [monthly, dollar] });
+    });
+    const april = await listPeriodBalances(pool, actor, { period: '2026-04' });
+    assert.equal(april.balances.length, 2);
+    assert.equal(april.balances[0].openingMinor, '0');
+    assert.equal(april.balances[0].debitMinor, '9007199254740993');
+    const may = await listPeriodBalances(pool, actor, { period: '2026-05' });
+    assert.equal(may.period, '2026-05');
+    assert.deepEqual(may.balances[0], {
+      currency: 'BRL', account: 'INVENTORY', previousMinor: '9007199254740993', openingAdjustmentMinor: '7',
+      openingMinor: '9007199254741000', debitMinor: '5', creditMinor: '0', movementMinor: '5', closingMinor: '9007199254741005',
+    });
+    assert.equal(may.balances[1].closingMinor, '-9007199254741005');
+    assert.equal(may.balances[2].currency, 'USD');
+    assert.equal(may.balances[2].closingMinor, '11');
+    const june = await listPeriodBalances(pool, manager, { period: '2026-06' });
+    assert.equal(june.balances[0].previousMinor, '9007199254741005');
+    assert.equal(june.balances[0].movementMinor, '0');
+    assert.equal(june.balances[0].closingMinor, june.balances[0].openingMinor);
+    const otherBranch = await listPeriodBalances(pool, { ...actor, branchId: 'mg' }, { period: '2026-06' });
+    assert.equal(otherBranch.balances[0].currency, 'USD');
+    assert.equal(otherBranch.balances[0].closingMinor, '20');
+    const otherCompany = await listPeriodBalances(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { period: '2026-06' });
+    assert.deepEqual(otherCompany.balances, []);
+    assert.deepEqual((await listPeriodBalances(pool, actor, { period: '2026-03' })).balances, []);
+  });
 });

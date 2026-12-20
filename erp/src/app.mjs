@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, listLedger, listPeriods } from './accounting/index.mjs';
+import { changePeriod, listLedger, listPeriodBalances, listPeriods } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { reconcileLedger } from './accounting/reconcile.mjs';
 import { getOperationalAnalytics } from './analytics/index.mjs';
@@ -48,7 +48,7 @@ const assets = {
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
-const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel', 'reconcile']);
+const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel', 'reconcile', 'unreconcile']);
 
 function bodyObject(request) {
   const value = request.body ?? {};
@@ -310,6 +310,7 @@ export function buildApp({ pool, logger = false }) {
   });
 
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), { cursor: request.query.cursor }));
   app.get('/api/accounting/accounts/:code/history', async request => {

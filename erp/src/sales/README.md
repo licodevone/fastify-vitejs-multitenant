@@ -9,3 +9,5 @@ O responsável de estoque pode liberar a parte de uma reserva que ainda não foi
 Execute `node --test src/sales/index.test.mjs` na raiz do ERP.
 
 O controle concilia um recebimento registrado pelo endpoint `POST /api/sales/:id/actions/reconcile`, com `receiptId`, `statementEntryId` e `reason`. O crédito deve pertencer à mesma filial e ter a moeda e o valor integral do recebimento. A conciliação acrescenta uma trilha à venda e preserva o lançamento contábil do recebimento. Um reembolso continua sendo uma saída distinta e preserva a conciliação da entrada.
+
+Use `POST /api/sales/:id/actions/unreconcile` com `receiptId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera o crédito para nova conciliação.

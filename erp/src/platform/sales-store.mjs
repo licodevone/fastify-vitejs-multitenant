@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
-import { matchSaleBankStatementEntry } from '../bank/index.mjs';
+import { matchSaleBankStatementEntry, unmatchSaleBankStatementEntry } from '../bank/index.mjs';
 import { applySalesAction } from '../sales/index.mjs';
 import { findActiveCustomer } from '../master-data/index.mjs';
 import { fail } from './errors.mjs';
@@ -84,12 +84,18 @@ export function createSalesStore(pool) {
           input.customer = input.customerPartner.name;
         }
         const order = applySalesAction(previous, action, { ...input, ...(id ? {} : { id: randomUUID() }) }, actor);
-        if (action === 'reconcile') {
+        if (action === 'reconcile' || action === 'unreconcile') {
           const receiptId = order.timeline.at(-1).targetId;
           const receipt = order.receipts.find(record => record.id === receiptId);
-          const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: receipt.reconciliation.statementEntryId,
-            order: previous, receiptId });
-          receipt.reconciliation = { ...matched, reason: receipt.reconciliation.reason };
+          if (action === 'reconcile') {
+            const matched = await matchSaleBankStatementEntry(client, actor, { statementEntryId: receipt.reconciliation.statementEntryId,
+              order: previous, receiptId });
+            receipt.reconciliation = { ...receipt.reconciliation, ...matched };
+          } else {
+            await unmatchSaleBankStatementEntry(client, actor, {
+              statementEntryId: receipt.reconciliationHistory.at(-1).statementEntryId, saleId: order.id, receiptId,
+            });
+          }
         }
         await validatePostingAccounts(client, actor, order.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
         await postJournalDelta(client, actor, { module: 'sales', documentId: order.id,

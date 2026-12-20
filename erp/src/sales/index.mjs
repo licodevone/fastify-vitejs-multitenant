@@ -5,6 +5,7 @@ const roles = new Map([
   ['cancel', 'sales_manager'], ['allocate', 'warehouse'], ['release', 'warehouse'],
   ['ship', 'warehouse'], ['return', 'warehouse'],
   ['invoice', 'billing'], ['collect', 'treasury'], ['refund', 'treasury'], ['reconcile', 'controller'],
+  ['unreconcile', 'controller'],
 ]);
 
 function requireThat(condition, message, statusCode = 400) {
@@ -229,8 +230,25 @@ function reconcile(order, payload, actor, occurredAt) {
   requireThat(!receipt.reconciliation, 'Recebimento já conciliado.', 409);
   receipt.reconciliation = {
     receiptId: receipt.id, statementEntryId: requiredText(payload.statementEntryId, 'Lançamento bancário', 36),
-    matchedBy: actor.id, matchedAt: occurredAt, reason: requiredText(payload.reason, 'Justificativa', 400),
+    matchedBy: actor.id, matchedAt: occurredAt, version: (receipt.reconciliationHistory?.length ?? 0) + 1,
+    reason: requiredText(payload.reason, 'Justificativa', 400),
   };
+  return receipt.id;
+}
+
+function unreconcile(order, payload, actor, occurredAt) {
+  requireThat(Object.keys(payload).every(key => ['receiptId', 'statementEntryId', 'version', 'reason'].includes(key)),
+    'Campos inválidos para desconciliação.');
+  const receipt = recordById(order.receipts, payload.receiptId, 'Recebimento');
+  const statementEntryId = requiredText(payload.statementEntryId, 'Lançamento bancário', 36);
+  const version = integer(payload.version, 'Versão da conciliação');
+  const unmatchReason = requiredText(payload.reason, 'Justificativa', 400);
+  const current = receipt.reconciliation;
+  requireThat(current && current.statementEntryId === statementEntryId && (current.version ?? 1) === version,
+    'A conciliação mudou. Consulte o recebimento antes de tentar novamente.', 409);
+  receipt.reconciliationHistory ??= [];
+  receipt.reconciliationHistory.push({ ...current, version, unmatchedBy: actor.id, unmatchedAt: occurredAt, unmatchReason });
+  delete receipt.reconciliation;
   return receipt.id;
 }
 
@@ -282,6 +300,7 @@ function transition(order, action, payload, actor, occurredAt) {
     case 'invoice': return invoice(order, payload, occurredAt);
     case 'collect': return collect(order, payload, occurredAt);
     case 'reconcile': return reconcile(order, payload, actor, occurredAt);
+    case 'unreconcile': return unreconcile(order, payload, actor, occurredAt);
     case 'return': return returnSale(order, payload, occurredAt);
     case 'refund': return refund(order, payload, occurredAt);
     case 'cancel': return cancel(order, payload, occurredAt);

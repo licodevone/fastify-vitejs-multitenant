@@ -19,7 +19,9 @@ O cálculo usa as estruturas fornecidas pelo chamador para toda a janela. Capaci
 
 ## Políticas por filial
 
-`GET /api/planning/policies` lista a última versão registrada de cada SKU. Informe `?sku=CX-01` para consultar seu histórico. A resposta traz até 100 registros e indica se existem mais. Planejadores e gerentes de produção podem consultar as políticas.
+`GET /api/planning/policies` lista a última versão registrada de cada SKU. Use `?prefix=CX` para filtrar por prefixo ou `?sku=CX-01` para consultar o histórico de um SKU. A página traz até 100 registros. Para avançar, mantenha o filtro e envie `nextCursor` no parâmetro `cursor`. O parâmetro `limit` aceita valores de 1 a 100. Planejadores e gerentes de produção podem consultar as políticas.
+
+`GET /api/planning/policies/compare?sku=CX-01&from=2026-12-10&to=2026-12-16` retorna a revisão vigente em cada data. Cada lado traz a data solicitada e a política correspondente. Uma data anterior a qualquer vigência retorna política nula. Se uma retirada estiver vigente, a resposta mostra a revisão com `active: false`. O campo `changed` indica diferença entre as revisões selecionadas.
 
 O gerente de produção inclui uma revisão em `POST /api/planning/policies` com os campos `sku`, `version`, `effectiveFrom`, `safetyStock`, `leadTimeDays` e `reason`. Use `version: 0` para o primeiro registro e a última versão retornada para revisões seguintes. A gravação acrescenta uma versão com autor e data. Para retirar a política a partir de uma data, registre uma revisão com `active: false`, estoque e prazo iguais a zero. Duas gravações concorrentes com a mesma versão esperada produzem uma única revisão.
 

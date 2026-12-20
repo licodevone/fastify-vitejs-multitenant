@@ -1,7 +1,7 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
-import { listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
+import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
@@ -29,7 +29,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { batch };
   });
 
-  app.get('/api/planning/policies', async request => listMaterialPolicies(pool, requireActor(request), { sku: request.query.sku }));
+  app.get('/api/planning/policies', async request => {
+    const { sku, prefix, cursor, limit } = request.query;
+    return listMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit });
+  });
+  app.get('/api/planning/policies/compare', async request => {
+    const { sku, from, to } = request.query;
+    return compareMaterialPolicy(pool, requireActor(request), { sku, from, to });
+  });
   app.post('/api/planning/policies', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

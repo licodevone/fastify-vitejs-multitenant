@@ -2,6 +2,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const effectiveOrder = 'effective_from DESC, version DESC';
 const policyFields = `sku, version, to_char(effective_from, 'YYYY-MM-DD') AS "effectiveFrom",
   safety_stock AS "safetyStock", lead_time_days AS "leadTimeDays", active, reason,
   actor_id AS "actorId", recorded_at AS "recordedAt"`;
@@ -22,22 +23,82 @@ function expose(row) {
   return { ...row, safetyStock: Number(row.safetyStock), leadTimeDays: Number(row.leadTimeDays) };
 }
 
-export async function listMaterialPolicies(db, actor, { sku } = {}) {
+function readLimit(value) {
+  if (value === undefined) return 100;
+  if ((typeof value !== 'number' && (typeof value !== 'string' || !/^[1-9][0-9]{0,2}$/.test(value)))
+      || !Number.isInteger(Number(value)) || Number(value) < 1 || Number(value) > 100) {
+    fail(400, 'Informe um limite entre 1 e 100.', 'INVALID_MATERIAL_POLICY_LIMIT');
+  }
+  return Number(value);
+}
+
+function readCursor(value, filter) {
+  if (value === undefined) return null;
+  if (typeof value === 'string' && /^[a-zA-Z0-9_-]{1,256}$/.test(value)) {
+    try {
+      const bytes = Buffer.from(value, 'base64url');
+      const [kind, query, after] = JSON.parse(bytes.toString('utf8'));
+      const validPosition = kind === 'sku'
+        ? Number.isInteger(after) && after >= 1 && after <= 2_147_483_647
+        : typeof after === 'string' && skuPattern.test(after) && after.startsWith(query);
+      if (bytes.toString('base64url') === value && kind === filter[0] && query === filter[1] && validPosition) return after;
+    } catch {
+      // Invalid metadata falls through to the normal query validation error.
+    }
+  }
+  fail(400, 'Informe um cursor válido para o filtro selecionado.', 'INVALID_MATERIAL_POLICY_CURSOR');
+}
+
+export async function listMaterialPolicies(db, actor, { sku, prefix, cursor, limit } = {}) {
   authorize(actor);
+  if (sku !== undefined && prefix !== undefined) {
+    fail(400, 'Use o SKU exato ou o prefixo.', 'INVALID_MATERIAL_POLICY_FILTER');
+  }
+  const filter = sku === undefined ? ['prefix', prefix === undefined ? '' : readSku(prefix)] : ['sku', readSku(sku)];
+  const size = readLimit(limit);
+  const after = readCursor(cursor, filter);
   const scope = [actor.companyId, actor.branchId];
-  const limit = 100;
   const { rows } = sku === undefined
     ? await db.query(
       `SELECT DISTINCT ON (sku) ${policyFields} FROM erp_material_policy
-       WHERE company_id = $1 AND branch_id = $2 ORDER BY sku, version DESC LIMIT $3`,
-      [...scope, limit + 1],
+       WHERE company_id = $1 AND branch_id = $2 AND starts_with(sku, $3)
+         AND ($4::text IS NULL OR sku > $4)
+       ORDER BY sku, version DESC LIMIT $5`,
+      [...scope, filter[1], after, size + 1],
     )
     : await db.query(
       `SELECT ${policyFields} FROM erp_material_policy
-       WHERE company_id = $1 AND branch_id = $2 AND sku = $3 ORDER BY version DESC LIMIT $4`,
-      [...scope, readSku(sku), limit + 1],
+       WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND ($4::integer IS NULL OR version < $4)
+       ORDER BY version DESC LIMIT $5`,
+      [...scope, filter[1], after, size + 1],
     );
-  return { policies: rows.slice(0, limit).map(expose), truncated: rows.length > limit };
+  const policies = rows.slice(0, size).map(expose);
+  const truncated = rows.length > size;
+  const last = policies.at(-1);
+  const nextCursor = truncated ? Buffer.from(JSON.stringify([...filter, sku === undefined ? last.sku : last.version])).toString('base64url') : null;
+  return { policies, truncated, nextCursor };
+}
+
+export async function compareMaterialPolicy(db, actor, { sku, from, to } = {}) {
+  authorize(actor);
+  sku = readSku(sku);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to) {
+    fail(400, 'Informe datas válidas em ordem cronológica.', 'INVALID_MATERIAL_POLICY_DATES');
+  }
+  const { rows } = await db.query(
+    `SELECT date.side, policy.* FROM (VALUES ('from', $4::date), ('to', $5::date)) AS date(side, cutoff)
+     LEFT JOIN LATERAL (
+       SELECT ${policyFields} FROM erp_material_policy
+       WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND effective_from <= date.cutoff
+       ORDER BY ${effectiveOrder} LIMIT 1
+     ) policy ON true`,
+    [actor.companyId, actor.branchId, sku, from, to],
+  );
+  const revisions = Object.fromEntries(rows.map(({ side, ...row }) => [side, row.version === null ? null : expose(row)]));
+  return {
+    sku, from: { asOf: from, policy: revisions.from }, to: { asOf: to, policy: revisions.to },
+    changed: revisions.from?.version !== revisions.to?.version,
+  };
 }
 
 export async function saveMaterialPolicy(client, actor, payload) {
@@ -83,7 +144,7 @@ export async function resolveMaterialPolicies(db, actor, { asOf, skus, policies 
   const { rows } = await db.query(
     `SELECT DISTINCT ON (sku) ${policyFields} FROM erp_material_policy
      WHERE company_id = $1 AND branch_id = $2 AND sku = ANY($3::text[]) AND effective_from <= $4
-     ORDER BY sku, effective_from DESC, version DESC`,
+     ORDER BY sku, ${effectiveOrder}`,
     [actor.companyId, actor.branchId, requested, asOf],
   );
   const policyVersions = rows.map(expose);

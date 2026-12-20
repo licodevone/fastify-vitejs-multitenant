@@ -37,6 +37,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/reconciliation?period=AAAA-MM` confere os lançamentos de compras e vendas contra o razão da filial. O fechamento verifica a consistência em todas as filiais da empresa antes de gravar.
 - `/api/accounting/accounts` para consultar ou versionar o plano de contas por empresa. A gerência contábil registra cada revisão com justificativa. As contas automáticas do piloto permanecem disponíveis para lançamento.
 - `/api/accounting/opening-balances` registra lotes equilibrados por filial e moeda. A aprovação da gerência contábil gera um lançamento de abertura no primeiro dia da competência local.
+- `/api/accounting/trial-balance?period=AAAA-MM` apresenta saldo anterior, ajuste de abertura da competência, movimento e saldo final, em valores exatos por conta e moeda da filial. O encerramento das contas de resultado depende de lançamentos registrados no razão.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
@@ -54,6 +55,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/assets` e `/api/assets/:id/schedule` para registrar ativos, ativação, baixa e projeção de depreciação linear mensal com valor residual. Consulte a projeção separadamente do razão contábil.
 - `/api/bank/statements` aceita extrato normalizado em JSON. A conciliação pela ação `reconcile` da compra pode informar `statementEntryId` e `paymentId` para verificar o valor, a moeda, a direção e a filial em uma única transação. Os dados importados são declarações do operador.
 - A ação `reconcile` da venda vincula um crédito importado ao recebimento com `receiptId`, `statementEntryId` e `reason`. O crédito precisa corresponder à filial, moeda e valor do recebimento.
+- A ação `unreconcile` da venda exige os mesmos campos e a `version` do vínculo. A decisão fica no histórico do recebimento e libera o crédito para outra conciliação. Os lançamentos do recebimento são preservados.
 - `/api/fx/quotes` registra cotações declaradas por par, data e fonte, com revisão segregada. `/api/fx/conversions` simula conversão com escala explícita e informa a versão da taxa usada. Use `quoteId` para reproduzir uma versão aprovada específica.
 - `/api/regulatory/changes` registra mudanças, fontes e evidências de preparação, simulação, revisão e ativação. O registro documenta o processo e não altera o motor de regras.
 - `/api/tax-rules` registra e revisa versões sintéticas por jurisdição, operação e vigência. `/api/tax-rules/:id/simulate` calcula o cenário em unidades mínimas pelo identificador de uma versão aprovada e retorna a origem, a taxa e o resultado.
@@ -64,6 +66,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/rollout/waves` registra ondas por filial e exige evidências de treinamento, migração, conciliação e retorno antes de avançar. A aplicação não executa ações de implantação.
 - `/api/planning/materials` estima as necessidades por data a partir da demanda informada, das estruturas ativas e do estoque disponível da filial. Pode receber políticas e recebimentos previstos para o cenário e gera sugestões sem efetuar compras ou abrir ordens.
 - `/api/planning/policies` lista ou versiona estoque de segurança e prazo de reposição por SKU e filial. A simulação devolve as versões vigentes dos SKUs do cenário e dos seus componentes.
+- Na consulta de políticas, use `prefix` para buscar SKUs ou `sku` para ver seu histórico, com paginação por `cursor`. `/api/planning/policies/compare` recebe `sku`, `from` e `to` para comparar as revisões vigentes em duas datas.
 - `/api/catalog/partners` e `/api/catalog/products` para cadastro por empresa. O perfil de dados mestres pode cadastrar itens e parceiros e registrar revisões com a versão atual. Novas compras podem referenciar um parceiro ativo por `supplierId`.
 - `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.

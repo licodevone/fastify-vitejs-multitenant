@@ -160,3 +160,27 @@ export async function listLedger(pool, actor, { period } = {}) {
   );
   return result;
 }
+
+export async function listPeriodBalances(pool, actor, { period } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  const { rows: balances } = await pool.query(
+    `WITH totals AS (
+       SELECT entry.currency, line.account,
+         coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE entry.period < $3), 0) AS previous,
+         coalesce(sum(line.debit_minor - line.credit_minor)
+           FILTER (WHERE entry.period = $3 AND entry.module = 'opening_balance'), 0) AS adjustment,
+         coalesce(sum(line.debit_minor) FILTER (WHERE entry.period = $3 AND entry.module <> 'opening_balance'), 0) AS debit,
+         coalesce(sum(line.credit_minor) FILTER (WHERE entry.period = $3 AND entry.module <> 'opening_balance'), 0) AS credit
+       FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+       GROUP BY entry.currency, line.account
+     )
+     SELECT currency, account, previous::text AS "previousMinor", adjustment::text AS "openingAdjustmentMinor",
+            (previous + adjustment)::text AS "openingMinor", debit::text AS "debitMinor", credit::text AS "creditMinor",
+            (debit - credit)::text AS "movementMinor", (previous + adjustment + debit - credit)::text AS "closingMinor"
+     FROM totals ORDER BY currency, account`,
+    [actor.companyId, actor.branchId, date],
+  );
+  return { period, balances };
+}

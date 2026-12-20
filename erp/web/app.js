@@ -50,6 +50,7 @@ const salesLabels = {
   create: "Nova venda", confirm: "Confirmar pedido", allocate: "Reservar estoque", ship: "Registrar expedição",
   invoice: "Registrar fatura comercial", collect: "Registrar recebimento", return: "Registrar devolução",
   refund: "Registrar reembolso", release: "Liberar reserva", cancel: "Cancelar venda",
+  reconcile: "Conciliar recebimento", unreconcile: "Desconciliar recebimento",
 };
 const views = {
   compras: ["Compras", "Acompanhe pedidos, recebimentos e pagamentos."],
@@ -502,7 +503,7 @@ function renderMaterialsPlanning() {
   return section;
 }
 
-function renderMaterialPolicies({ policies, truncated }) {
+function renderMaterialPolicies(initialRegistry) {
   const base = "/api/planning/policies";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -521,12 +522,88 @@ function renderMaterialPolicies({ policies, truncated }) {
       policy ? { sku: policy.sku, version: policy.version } : { version: 0 });
   }
   if (manager) header.append(button("Cadastrar política", () => edit(null)));
-  section.append(header, policies.length ? makeTable(["SKU", "Versão", "Início da vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Ações"],
-    policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
-      policy.active ? "Ativa" : "Desativada", manager ? button("Revisar política", () => edit(policy)) : "—"]))
-    : element("p", "Nenhuma política registrada nesta filial."));
-  if (truncated) section.append(element("p", "Exibindo as primeiras 100 políticas por SKU."));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar políticas", "secondary");
+  submit.type = "submit";
+  form.append(field("scope", "Consulta", { choices: [["prefix", "Versões recentes por prefixo"], ["sku", "Histórico de um SKU"]] }),
+    field("term", "SKU ou prefixo", { optional: true }), submit);
+  const output = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const next = button("Carregar mais", () => load(true));
+  let query = new URLSearchParams();
+  let cursor = initialRegistry.nextCursor;
+  const render = (registry, more) => {
+    const editable = manager && !query.has("sku");
+    const table = registry.policies.length ? makeTable(["SKU", "Versão", "Vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Justificativa", "Ações"],
+      registry.policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
+        policy.active ? "Ativa" : "Desativada", policy.reason, editable ? button("Revisar política", () => edit(policy)) : "—"]))
+      : element("p", "Nenhuma política neste recorte.");
+    if (more) output.append(table);
+    else output.replaceChildren(table);
+    cursor = registry.nextCursor;
+    next.hidden = !cursor;
+  };
+  async function load(more) {
+    submit.disabled = next.disabled = true;
+    try {
+      const params = new URLSearchParams(query);
+      if (more) params.set("cursor", cursor);
+      const registry = await api(`${base}?${params}`);
+      render(registry, more);
+      status.textContent = `${registry.policies.length} revisão(ões) carregada(s).`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = next.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const fields = new FormData(form);
+    const scope = fields.get("scope");
+    const term = fields.get("term").trim();
+    if (scope === "sku" && !term) {
+      status.textContent = "Informe o SKU para consultar o histórico.";
+      return;
+    }
+    query = new URLSearchParams(term ? [[scope, term]] : []);
+    next.hidden = true;
+    void load(false);
+  });
+  render(initialRegistry, false);
+  section.append(header, form, status, output, next, renderMaterialPolicyComparison(base));
   return section;
+}
+
+function renderMaterialPolicyComparison(base) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU"), field("from", "Primeira data", { type: "date" }), field("to", "Segunda data", { type: "date" }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      const params = new URLSearchParams(new FormData(form));
+      params.set("sku", params.get("sku").trim());
+      const result = await api(`${base}/compare?${params}`);
+      output.replaceChildren(element("p", result.changed ? "A versão vigente mudou entre as datas." : "A versão vigente é a mesma nas duas datas."),
+        makeTable(["Data consultada", "Versão", "Situação", "Estoque de segurança", "Prazo em dias"], [result.from, result.to].map(({ asOf, policy }) => [
+          asOf, policy?.version ?? "—", policy ? (policy.active ? "Ativa" : "Desativada") : "Sem política",
+          policy?.safetyStock ?? "—", policy?.leadTimeDays ?? "—",
+        ])));
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  details.append(element("summary", "Comparar política em duas datas"), form, output);
+  return details;
 }
 
 function openOperationalForm(title, path, fields, note = "", initial = {}) {
@@ -866,12 +943,12 @@ function currentAccountingMonth() {
 async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
   const query = `?period=${encodeURIComponent(month)}`;
-  const [ledger, { periods }, reconciliation, chart, { batches }] = await Promise.all([
+  const [ledger, { periods }, reconciliation, chart, { batches }, trialBalance] = await Promise.all([
     api(`/api/accounting/ledger${query}`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
-    api("/api/accounting/accounts"), api("/api/accounting/opening-balances"),
+    api("/api/accounting/accounts"), api("/api/accounting/opening-balances"), api(`/api/accounting/trial-balance${query}`),
   ]);
   if (version !== state.selectionVersion) return;
-  state.accounting = { ...ledger, periods, month, reconciliation, chart, batches };
+  state.accounting = { ...ledger, periods, month, reconciliation, chart, batches, trialBalance };
 }
 
 function accountingMoney(minor, code) {
@@ -919,7 +996,7 @@ function renderAnalytics(container) {
 }
 
 function renderAccounting(container) {
-  const { entries, balances, periods, month, reconciliation } = state.accounting;
+  const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
   const header = element("div", undefined, "panel-head");
   const title = element("h2", "Razão da filial");
@@ -958,9 +1035,13 @@ function renderAccounting(container) {
     header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
   }
   const balanceSection = element("div", undefined, "accounting-section");
-  balanceSection.append(element("h3", "Saldos por conta"), balances.length ? makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"],
-    balances.map((row) => [row.account, row.currency, accountingMoney(row.debitMinor, row.currency),
-      accountingMoney(row.creditMinor, row.currency), accountingMoney(row.netMinor, row.currency)])) : element("p", "Nenhum saldo neste período.", "empty"));
+  balanceSection.append(element("h3", "Balancete por conta"),
+    element("p", "Os saldos são calculados pelo razão. Valores positivos indicam saldo devedor e valores negativos indicam saldo credor."),
+    trialBalance.balances.length ? makeTable(["Conta", "Moeda", "Saldo anterior", "Abertura do mês", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
+      trialBalance.balances.map(row => [row.account, row.currency,
+        ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor]
+          .map(amount => accountingMoney(amount, row.currency))]))
+      : element("p", "Nenhum lançamento até este período.", "empty"));
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
@@ -1286,6 +1367,11 @@ function renderSale(focus = false) {
           release.id, activityDate(release.occurredAt), item.allocationId, item.sku, item.positionId, item.quantity, release.reason,
         ]))));
   }
+  const reconciliationHistory = order.receipts.flatMap(receipt => receipt.reconciliationHistory ?? []);
+  if (reconciliationHistory.length) records.append(element("h3", "Histórico de desconciliações"),
+    makeTable(["Recebimento", "Crédito bancário", "Conciliado em", "Desconciliado em", "Responsável", "Justificativa"],
+      reconciliationHistory.map(match => [match.receiptId, match.statementEntryId, activityDate(match.matchedAt), activityDate(match.unmatchedAt),
+        state.personas.find(person => person.id === match.unmatchedBy)?.name ?? match.unmatchedBy, match.unmatchReason])));
   if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
   body.append(records, renderTimeline(order, salesLabels));
   const actions = element("div", undefined, "actions");

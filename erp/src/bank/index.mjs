@@ -162,3 +162,17 @@ export async function matchSaleBankStatementEntry(client, actor, { statementEntr
   );
   return { ...matched, matchedAt: matched.matchedAt.toISOString() };
 }
+
+export async function unmatchSaleBankStatementEntry(client, actor, { statementEntryId, saleId, receiptId }) {
+  authorize(actor, ['controller']);
+  if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || typeof saleId !== 'string' || !uuid.test(saleId)) {
+    fail(404, 'Lançamento ou venda não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const result = await client.query(
+    `UPDATE erp_bank_statement_entry
+     SET matched_sale_id = NULL, matched_receipt_id = NULL, sale_matched_by = NULL, sale_matched_at = NULL
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND matched_sale_id = $4 AND matched_receipt_id = $5`,
+    [actor.companyId, actor.branchId, statementEntryId, saleId, receiptId],
+  );
+  if (!result.rowCount) fail(409, 'O extrato não confirma o vínculo atual do recebimento.', 'BANK_STATEMENT_MATCH_CHANGED');
+}

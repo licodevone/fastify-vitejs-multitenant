@@ -342,6 +342,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(updatedPlan.statusCode, 200, updatedPlan.payload);
   assert.equal(updatedPlan.json().plan.suggestions.find(row => row.sku === 'CAIXA').quantity, 27);
   assert.equal(updatedPlan.json().plan.policyVersions[0].version, 1);
+  const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
+  assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
+  assert.equal(policyHistory.json().policies[0].version, 1);
+  const comparedPolicy = await app.inject({
+    url: policyUrl + '/compare?sku=CAIXA&from=2026-12-19&to=2026-12-20', headers: { cookie: planner },
+  });
+  assert.equal(comparedPolicy.statusCode, 200, comparedPolicy.payload);
+  assert.equal(comparedPolicy.json().from.policy, null);
+  assert.equal(comparedPolicy.json().to.policy.version, 1);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const [operator, inspector, qualityManager, qualityOwner, maintenancePlanner, technician] = await Promise.all(
     ['production_operator', 'quality_inspector', 'quality_manager', 'quality_operator', 'maintenance_planner', 'maintenance_technician']
@@ -587,6 +596,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === correctEntry.id).matchedPurchaseId, linkedPurchase.id);
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === wrongEntry.id).matchedPurchaseId, null);
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === creditEntry.id).matchedSaleId, refunded.id);
+  const undoMatch = { receiptId: 'RC-1', statementEntryId: creditEntry.id, version: settledSale.receipts[0].reconciliation.version,
+    reason: 'Vínculo de teste desfeito após conferência' };
+  assert.equal((await sale(treasury, 'unreconcile', undoMatch)).statusCode, 403);
+  const releasedCredit = await saleAction(controller, 'unreconcile', undoMatch);
+  assert.equal(releasedCredit.receipts[0].reconciliation, undefined);
+  assert.equal(releasedCredit.receipts[0].reconciliationHistory[0].unmatchReason, undoMatch.reason);
+  assert.deepEqual(releasedCredit.journal, settledSale.journal);
+  const relinked = await saleAction(controller, 'reconcile', { receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Vínculo refeito' });
+  assert.equal(relinked.receipts[0].reconciliation.version, undoMatch.version + 1);
+  assert.equal((await sale(controller, 'unreconcile', undoMatch)).statusCode, 409);
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
@@ -803,4 +822,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);
   const openingReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);
   assert.equal(openingReconciliation.balanced, true);
+  const january = await get('/api/accounting/trial-balance?period=2027-01', controller);
+  const januaryInventory = january.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
+  assert.equal(januaryInventory.openingAdjustmentMinor, '2000');
+  const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
+  const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
+  assert.equal(februaryInventory.openingAdjustmentMinor, '0');
+  assert.equal(februaryInventory.previousMinor, januaryInventory.closingMinor);
 });

@@ -4,7 +4,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy } from './policies.mjs';
+import { compareMaterialPolicy, listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy } from './policies.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_manager' };
@@ -12,6 +12,12 @@ const planner = { ...manager, id: 'planner', role: 'manufacturing_planner' };
 
 test('políticas de materiais validam perfil e indicadores antes da persistência', async () => {
   await assert.rejects(listMaterialPolicies(null, { ...manager, role: 'warehouse' }), { statusCode: 403 });
+  await assert.rejects(listMaterialPolicies(null, planner, { sku: 'CX-01', prefix: 'CX' }), { code: 'INVALID_MATERIAL_POLICY_FILTER' });
+  await assert.rejects(listMaterialPolicies(null, planner, { cursor: 'inválido' }), { code: 'INVALID_MATERIAL_POLICY_CURSOR' });
+  await assert.rejects(listMaterialPolicies(null, planner, { limit: '101' }), { code: 'INVALID_MATERIAL_POLICY_LIMIT' });
+  await assert.rejects(compareMaterialPolicy(null, planner, { sku: 'CX-01', from: '2026-12-11', to: '2026-12-10' }),
+    { code: 'INVALID_MATERIAL_POLICY_DATES' });
+  await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(saveMaterialPolicy(null, planner, {}), { statusCode: 403 });
   await assert.rejects(saveMaterialPolicy(null, manager, {
     sku: 'CX-01', version: 0, effectiveFrom: '2026-12-10', safetyStock: 1.5, leadTimeDays: 0, reason: 'Parâmetros iniciais',
@@ -47,6 +53,31 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'MATERIAL_POLICY_VERSION_CONFLICT');
   const retired = await save(manager, { ...sameVersion, version: 2, active: false, effectiveFrom: '2026-12-16' });
   assert.deepEqual((await listMaterialPolicies(pool, planner, { sku: 'CX-01' })).policies.map(row => row.version), [3, 2, 1]);
+
+  const page = await listMaterialPolicies(pool, planner, { prefix: 'CX', limit: '1' });
+  assert.deepEqual(page.policies.map(row => [row.sku, row.version]), [['CX-01', 3]]);
+  assert.equal(page.truncated, true);
+  const next = await listMaterialPolicies(pool, planner, { prefix: 'CX', cursor: page.nextCursor, limit: 1 });
+  assert.deepEqual(next.policies.map(row => row.sku), ['CX-02']);
+  assert.equal(next.nextCursor, null);
+  await assert.rejects(listMaterialPolicies(pool, planner, { prefix: 'CX-01', cursor: page.nextCursor }),
+    { code: 'INVALID_MATERIAL_POLICY_CURSOR' });
+  const head = await listMaterialPolicies(pool, planner, { sku: 'CX-01', limit: 1 });
+  const past = await listMaterialPolicies(pool, planner, { sku: 'CX-01', cursor: head.nextCursor });
+  assert.deepEqual(past.policies.map(row => row.version), [2, 1]);
+
+  const dates = { sku: 'CX-01', from: '2026-12-11', to: '2026-12-16' };
+  const historic = await compareMaterialPolicy(pool, planner, dates);
+  assert.equal(historic.from.policy.version, 2);
+  assert.deepEqual(historic.to.policy, retired);
+  assert.equal(historic.changed, true);
+  const branchComparison = await compareMaterialPolicy(pool, otherBranch, dates);
+  assert.equal(branchComparison.from.policy.safetyStock, 40);
+  assert.equal(branchComparison.changed, false);
+  const before = await compareMaterialPolicy(pool, planner, { ...dates, from: '2026-12-09', to: '2026-12-09' });
+  assert.equal(before.from.policy, null);
+  assert.equal(before.to.policy, null);
+  assert.equal(before.changed, false);
 
   const asOf = '2026-12-11';
   const demands = [{ sku: 'CX-01', quantity: 2, dueDate: '2026-12-15' }];
