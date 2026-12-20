@@ -30,3 +30,11 @@ O perfil de despacho solicita a contratação com a revisão mais recente da est
 Outro usuário com perfil de recebimento pode confirmar ou rejeitar. O despacho pode cancelar uma solicitação pendente. O perfil de recebimento pode cancelar uma contratação confirmada enquanto as expedições ainda estiverem aguardando despacho. Cada carga aceita somente uma contratação pendente ou confirmada. O cancelamento da carga exige encerrar a contratação ativa primeiro.
 
 O registro é interno. A confirmação preserva o fluxo independente de despacho, pagamento e emissão fiscal. A trilha de eventos e a estimativa congelada permanecem disponíveis após rejeição ou cancelamento.
+
+## Desempenho de transportadoras
+
+O despacho pode registrar a data local prometida de entrega no momento da criação do transporte, no campo opcional `promisedDeliveryOn` no formato AAAA-MM-DD. O prazo fica congelado, e o detalhe do transporte exibe a data registrada. Registros antigos e novos sem prazo permanecem na contagem de despachos e entregas. A classificação de pontualidade usa somente registros com prazo explícito.
+
+`/api/transport/carrier-performance` aceita `from` e `to` como datas locais e consulta os despachos do período da filial ativa por transportadora. O padrão são os últimos 30 dias e o máximo é de 366 dias. Uma entrega posterior ao fim do último dia entra como pendente no corte. A entrega na própria data prometida conta no prazo, e uma pendência passa a atrasada no dia seguinte. Ocorrências operacionais seguem no histórico do transporte.
+
+O relatório retorna contagens e duração total em microssegundos como strings inteiras. O painel apresenta o tempo médio do despacho à entrega com arredondamento de segundos. A filial portuguesa segue o fuso de Lisboa. As demais filiais seguem o fuso contábil da empresa, com o horário de São Paulo para o caso brasileiro sem configuração e UTC para os demais.

@@ -75,6 +75,8 @@ export async function migrate(pool) {
     '../production/111-production-input-lots.sql',
     '../inventory/112-inventory-adjustment-review.sql', '../projects/113-project-indirect-costs.sql',
     '../projects/114-project-milestone-acceptance.sql',
+    '../inventory/115-transferred-lot-custody-issue.sql', '../governance/116-control-test-schedules.sql',
+    '../transport/117-transport-promised-delivery.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

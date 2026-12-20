@@ -59,6 +59,7 @@ export function renderTransport(container, { data, actor, api, element, field, b
         JSON.stringify({ saleId: shipment.saleId, shipmentId: shipment.shipmentId }), `${shipment.shipmentId} · pedido ${shipment.saleId.slice(0, 8)}`,
       ]) } },
       { name: "carrierId", label: "Transportadora cadastrada", options: { choices: data.carriers.map(carrier => [carrier.id, carrier.name]) } },
+      { name: "promisedDeliveryOn", label: "Data prometida de entrega", options: { type: "date", optional: true } },
     ])));
   }
   const states = { READY: "Aguardando despacho", DISPATCHED: "Em trânsito", DELIVERED: "Entregue" };
@@ -67,9 +68,14 @@ export function renderTransport(container, { data, actor, api, element, field, b
   const rows = data.records.map(record => {
     const path = `${base}/${encodeURIComponent(record.id)}`;
     const tools = element("div", undefined, "filter");
-    tools.append(historyControl(element, api, path, "record", value => makeTable(["Evento", "Data", "Registro"], value.history.map(event => [
-      labels[event.action] ?? "Registro inicial", activityDate(event.occurredAt), [occurrences[event.occurrenceType], event.reason].filter(Boolean).join(" · ") || "—",
-    ]))));
+    tools.append(historyControl(element, api, path, "record", value => {
+      const detail = element("div");
+      detail.append(element("p", `Entrega prometida: ${value.promisedDeliveryOn ?? "Sem prazo informado"}`),
+        makeTable(["Evento", "Data", "Registro"], value.history.map(event => [
+          labels[event.action] ?? "Registro inicial", activityDate(event.occurredAt), [occurrences[event.occurrenceType], event.reason].filter(Boolean).join(" · ") || "—",
+        ])));
+      return detail;
+    }));
     const allowed = actor.role === "transport_dispatcher" && record.status === "READY" ? ["dispatch"] :
       actor.role === "transport_receiver" && record.status === "DISPATCHED" ? ["occurrence", "deliver"] : [];
     for (const action of allowed) {
@@ -77,9 +83,9 @@ export function renderTransport(container, { data, actor, api, element, field, b
       if (action === "occurrence") fields.unshift({ name: "occurrenceType", label: "Ocorrência", options: { choices: Object.entries(occurrences) } });
       tools.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields)));
     }
-    return [record.shipmentId, record.carrierName, states[record.status], activityDate(record.shippedAt), tools];
+    return [record.shipmentId, record.carrierName, states[record.status], activityDate(record.shippedAt), record.promisedDeliveryOn ?? "—", tools];
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Ações"], rows)
+  container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], rows)
     : element("p", "Nenhum transporte registrado nesta filial.", "empty"));
   if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
   container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }));

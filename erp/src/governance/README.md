@@ -16,3 +16,8 @@ Cada controle e competência pode ter uma revisão pendente por risco. Novas rev
 ## Fila de testes registrados
 
 `GET /api/governance/control-check-queue` reúne a última revisão registrada para cada risco, controle e competência da filial. Aceita `period` no formato `AAAA-MM` e `status` com `OPEN`, `PENDING`, `CHANGES_REQUESTED`, `APPROVED` ou `ALL`. `OPEN` é o padrão e mostra testes aguardando revisão ou com ajustes solicitados. O revisor designado pode decidir uma pendência pelo fluxo existente de revisão. Competências sem teste registrado ficam fora da fila, pois o cadastro atual não define periodicidade obrigatória de testes.
+## Programação de testes
+
+O responsável do risco propõe um teste por código de controle e competência, com referência de evidência e justificativa. O revisor designado decide em etapa separada. Um pedido rejeitado permanece no histórico e permite uma nova proposta. O vínculo entre uma programação aprovada e a revisão vigente do teste é calculado pela mesma empresa, filial, risco, controle e competência.
+
+As situações de acompanhamento distinguem espera por teste, revisão, ajustes e teste revisado. Um teste revisado registra que a evidência recebeu parecer. O resultado de eficácia continua no registro do teste.

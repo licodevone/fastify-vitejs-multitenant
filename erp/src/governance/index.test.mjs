@@ -6,6 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
+import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from './control-test-schedules.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const owner = { id: 'owner', companyId: 'a', branchId: 'sp', role: 'risk_owner' };
@@ -38,7 +39,7 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-      './018-governance.sql', './090-control-effectiveness.sql']) {
+      './018-governance.sql', './090-control-effectiveness.sql', './116-control-test-schedules.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -134,5 +135,45 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     await assert.rejects(db.query('DELETE FROM erp_control_check_review'), /append-only/);
     await assert.rejects(db.query("UPDATE erp_control_check SET method = 'Substituição'"), /append-only/);
     assert.equal((await getRisk(db, owner, risk.id)).version, audited.version);
+  });
+
+  await t.test('programa competências explícitas e acompanha somente a revisão vigente do teste correspondente', async () => {
+    const input = { controlCode: 'prazo-01', period: '2027-01', reason: 'Repetir a amostra no início da operação', evidenceReference: 'PLANO-27' };
+    const propose = (actor, data = input) => transaction(db, client => createControlTestSchedule(client, actor, risk.id, data));
+    const decide = (actor, id, decision) => transaction(db, client => reviewControlTestSchedule(client, actor, risk.id, id, { decision, note: 'Planejamento conferido.' }));
+    const list = async (actor = reviewer, period = input.period) => (await listControlTestSchedules(db, actor, { period })).schedules;
+
+    assert.deepEqual((await listControlTestSchedules(db, reviewer)).schedules, []);
+    await assert.rejects(propose({ ...owner, id: 'wrong-owner' }), { code: 'CONTROL_TEST_SCHEDULE_ASSIGNMENT_REQUIRED' });
+    await assert.rejects(propose(owner, { ...input, period: '2027-00' }), { code: 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD' });
+    const proposals = await Promise.allSettled([propose(owner), propose(owner)]);
+    const first = proposals.find(result => result.status === 'fulfilled').value;
+    assert.equal(proposals.find(result => result.status === 'rejected').reason.code, 'CONTROL_TEST_SCHEDULE_CONFLICT');
+    assert.equal(first.fulfillment, 'NOT_ACTIVE');
+    await assert.rejects(decide({ ...reviewer, id: 'wrong-reviewer' }, first.id, 'approve'), { code: 'CONTROL_TEST_SCHEDULE_ASSIGNMENT_REQUIRED' });
+    assert.equal((await decide(reviewer, first.id, 'reject')).status, 'REJECTED');
+
+    const requested = await propose(owner);
+    const approvals = await Promise.allSettled([decide(reviewer, requested.id, 'approve'), decide(reviewer, requested.id, 'approve')]);
+    assert.equal(approvals.find(result => result.status === 'rejected').reason.code, 'CONTROL_TEST_SCHEDULE_ALREADY_REVIEWED');
+    assert.equal(approvals.find(result => result.status === 'fulfilled').value.fulfillment, 'AWAITING_TEST');
+    const current = async () => (await list()).find(row => row.id === requested.id);
+    assert.deepEqual(await list(reviewer, '2026-12'), []);
+    assert.deepEqual(await list(outsider), []);
+    assert.deepEqual(await list({ ...reviewer, companyId: 'b' }), []);
+
+    const record = () => transaction(db, client => createControlCheck(client, owner, risk.id, { controlCode: input.controlCode,
+      period: input.period, sampleCount: 1, passedCount: 1, method: 'Amostra da competência', evidenceReference: 'TESTE-27' }));
+    const review = (id, decision) => transaction(db, client => reviewControlCheck(client, reviewer, risk.id, id, { decision, note: 'Amostra conferida.' }));
+    const test = await record();
+    assert.equal((await current()).fulfillment, 'IN_REVIEW');
+    await review(test.id, 'changes_requested');
+    assert.equal((await current()).fulfillment, 'REWORK');
+    const revised = await record();
+    await review(revised.id, 'approve');
+    const fulfilled = await current();
+    assert.equal(fulfilled.checkId, revised.id);
+    assert.equal(fulfilled.fulfillment, 'TEST_REVIEWED');
+    await assert.rejects(db.query('UPDATE erp_control_test_schedule SET reason = $1 WHERE id = $2', ['Mudança', first.id]), { code: '55000' });
   });
 });

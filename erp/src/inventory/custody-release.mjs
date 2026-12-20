@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { moveStock } from '../platform/stock.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
@@ -18,7 +19,7 @@ const custody = `FROM erp_transferred_lot_custody_balance custody
 
 function scope(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
-    fail(403, 'Perfil sem acesso à liberação de custódia.', 'CUSTODY_RELEASE_ACCESS_DENIED');
+    fail(403, 'Perfil sem acesso à operação de custódia.', 'CUSTODY_RELEASE_ACCESS_DENIED');
   }
   return [actor.companyId, actor.branchId];
 }
@@ -43,13 +44,13 @@ function exactQuantity(value) {
   return normalized;
 }
 
-async function getRelease(db, params, id) {
-  const { rows: [record] } = await db.query(`${records} AND request.id = $3`, [...params, id]);
+async function getRequest(db, params, id, purpose) {
+  const { rows: [record] } = await db.query(`${records} AND request.id = $3 AND request.purpose = $4`, [...params, id, purpose]);
   if (!record) fail(404, 'Solicitação não encontrada nesta filial.', 'CUSTODY_RELEASE_NOT_FOUND');
   return record;
 }
 
-async function lockEligibleCustody(client, params, reportId, quantity) {
+async function lockEligibleCustody(client, params, reportId, quantity, purpose) {
   const { rows: [source] } = await client.query(`SELECT lot.sku, lot.branch_id AS "originBranchId"
     FROM erp_production_lot_stock lot WHERE lot.company_id = $1 AND lot.report_id = $3
       AND EXISTS (SELECT 1 ${custody})`, [...params, reportId]);
@@ -59,43 +60,48 @@ async function lockEligibleCustody(client, params, reportId, quantity) {
   [...params, source.originBranchId, source.sku]);
   const { rows: [state] } = await client.query(`SELECT
       EXISTS (SELECT 1 FROM erp_production_lot_expiry WHERE report_id = $3) AS dated,
+      EXISTS (SELECT 1 FROM erp_production_lot_expiry WHERE report_id = $3
+        AND expires_on < erp_lot_business_date($1, $2)) AS expired,
       EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = $3) AS held,
       COALESCE((SELECT sum(custody.available) ${custody}), 0)::text AS available`, [...params, reportId]);
-  if (state.dated || state.held) fail(409, 'Lotes com validade registrada ou bloqueio de qualidade permanecem protegidos.', 'CUSTODY_RELEASE_RESTRICTED');
+  if (state.held || (purpose === 'RELEASE' ? state.dated : state.expired)) {
+    if (purpose === 'ISSUE') fail(409, 'A baixa exige lote dentro da validade e liberado pela qualidade.', 'CUSTODY_ISSUE_RESTRICTED');
+    fail(409, 'Lotes com validade registrada ou bloqueio de qualidade permanecem protegidos.', 'CUSTODY_RELEASE_RESTRICTED');
+  }
   if (BigInt(state.available) < BigInt(quantity)) fail(409, 'Quantidade superior ao saldo em custódia.', 'CUSTODY_RELEASE_INSUFFICIENT');
 }
 
-export async function listCustodyReleases(db, actor) {
-  const { rows } = await db.query(`${records} ORDER BY request.created_at DESC, request.id DESC LIMIT $3`,
-    [...scope(actor, ['warehouse', 'controller']), pageSize + 1]);
-  return { releases: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+async function listRequests(db, actor, purpose, key) {
+  const { rows } = await db.query(`${records} AND request.purpose = $3 ORDER BY request.created_at DESC, request.id DESC LIMIT $4`,
+    [...scope(actor, ['warehouse', 'controller']), purpose, pageSize + 1]);
+  return { [key]: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function createCustodyRelease(client, actor, { reportId, quantity, evidenceReference, reason } = {}) {
+async function createRequest(client, actor, purpose, { reportId, quantity, evidenceReference, reason } = {}) {
   const params = scope(actor, ['warehouse']);
   reportId = identifier(reportId);
   quantity = exactQuantity(quantity);
   const evidence = requiredText(evidenceReference, 'a referência da conferência física', 160);
   const explanation = requiredText(reason, 'a justificativa', 400);
-  await lockEligibleCustody(client, params, reportId, quantity);
+  await lockEligibleCustody(client, params, reportId, quantity, purpose);
   const pending = await client.query(`${records} AND request.report_id = $3 AND review.release_id IS NULL LIMIT 1`, [...params, reportId]);
   if (pending.rowCount) fail(409, 'Já existe uma solicitação pendente para este lote.', 'CUSTODY_RELEASE_PENDING');
   const id = randomUUID();
-  await client.query(`INSERT INTO erp_transferred_lot_release (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, ...params, reportId, quantity, evidence, explanation, actor.id]);
-  return getRelease(client, params, id);
+  await client.query(`INSERT INTO erp_transferred_lot_release (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [id, ...params, reportId, quantity, evidence, explanation, actor.id, purpose]);
+  return getRequest(client, params, id, purpose);
 }
 
-export async function reviewCustodyRelease(client, actor, id, { decision, reason } = {}) {
+async function reviewRequest(client, actor, id, purpose, { decision, reason } = {}) {
   const params = scope(actor, ['controller']);
   id = identifier(id);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe uma decisão válida.', 'INVALID_CUSTODY_RELEASE_DECISION');
   const explanation = requiredText(reason, 'a justificativa', 400);
-  await client.query('SELECT id FROM erp_transferred_lot_release WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE', [...params, id]);
-  const request = await getRelease(client, params, id);
-  if (request.createdBy === actor.id) fail(403, 'A liberação exige revisão independente.', 'CUSTODY_RELEASE_SEGREGATION');
+  await client.query('SELECT id FROM erp_transferred_lot_release WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND purpose = $4 FOR UPDATE', [...params, id, purpose]);
+  const request = await getRequest(client, params, id, purpose);
+  if (request.createdBy === actor.id) fail(403, 'A operação de custódia exige revisão independente.', 'CUSTODY_RELEASE_SEGREGATION');
   if (request.status !== 'PENDING') fail(409, 'A solicitação já foi revisada.', 'CUSTODY_RELEASE_ALREADY_REVIEWED');
-  if (decision === 'approve') await lockEligibleCustody(client, params, request.reportId, request.quantity);
+  if (decision === 'approve') await lockEligibleCustody(client, params, request.reportId, request.quantity, purpose);
   const review = await client.query(`INSERT INTO erp_transferred_lot_release_review (release_id, created_by, status, reviewed_by, reason)
     VALUES ($1,$2,$3,$4,$5) ON CONFLICT (release_id) DO NOTHING`,
   [id, request.createdBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, explanation]);
@@ -108,6 +114,17 @@ export async function reviewCustodyRelease(client, actor, id, { decision, reason
     ) INSERT INTO erp_transferred_lot_release_allocation (release_id, receipt_id, sku, lot_code, quantity)
       SELECT $4, receipt_id, sku, lot_code, quantity FROM slices WHERE quantity > 0`,
     [...params, request.reportId, id, request.quantity]);
+    if (purpose === 'ISSUE') {
+      await moveStock(client, actor, 'custody_lot_issue', id, new Map([[request.sku, { onHand: -Number(request.quantity), reserved: 0 }]]));
+    }
   }
-  return getRelease(client, params, id);
+  return getRequest(client, params, id, purpose);
 }
+
+export const listCustodyReleases = (db, actor) => listRequests(db, actor, 'RELEASE', 'releases');
+export const createCustodyRelease = (client, actor, input) => createRequest(client, actor, 'RELEASE', input);
+export const reviewCustodyRelease = (client, actor, id, input) => reviewRequest(client, actor, id, 'RELEASE', input);
+
+export const listCustodyIssues = (db, actor) => listRequests(db, actor, 'ISSUE', 'issues');
+export const createCustodyIssue = (client, actor, input) => createRequest(client, actor, 'ISSUE', input);
+export const reviewCustodyIssue = (client, actor, id, input) => reviewRequest(client, actor, id, 'ISSUE', input);

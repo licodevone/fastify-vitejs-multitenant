@@ -26,7 +26,7 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../transport/017-transport.sql',
     './032-transport-fiscal.sql', '../transport/054-transport-loads.sql', '../transport/055-transport-freight.sql',
-    '../transport/059-transport-freight-contracts.sql']) {
+    '../transport/059-transport-freight-contracts.sql', '../transport/117-transport-promised-delivery.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');

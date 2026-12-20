@@ -29,4 +29,8 @@ Cada recebimento confirma a combinação de SKU e lote. O saldo recebido entra e
 
 O armazém da filial de destino solicita a liberação para estoque genérico usando a referência de uma conferência física e a quantidade. A controladoria da mesma filial registra uma decisão independente. O saldo físico total permanece igual. As quantidades aprovadas deixam de compor a proteção de custódia e cada parcela da liberação é vinculada a um comprovante de recebimento, em ordem de entrada.
 
+### Baixa identificada na filial de destino
+
+O armazém também pode solicitar a baixa física de um lote em custódia pelo apontamento original, com quantidade, referência da conferência e justificativa. A aprovação independente revalida o saldo, a qualidade e o vencimento na filial de destino. A decisão aprovada baixa a posição física e o saldo protegido na mesma transação, com um movimento de estoque vinculado à solicitação e alocação por comprovante de recebimento. O dossiê distingue a baixa da liberação para estoque genérico. Reservas, vendas e reversão de baixas exigem fluxos próprios.
+
 Lotes com validade registrada ou com bloqueio de qualidade na origem permanecem protegidos. A aprovação confere novamente as restrições e o saldo. O registro conserva a solicitação, o parecer e as parcelas, e nunca altera os comprovantes originais. A liberação mantém a rastreabilidade da transição no histórico. As movimentações posteriores de unidades liberadas seguem o estoque genérico.

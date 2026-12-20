@@ -144,6 +144,7 @@ async function dispatchLots(client, actor, id, items, reason) {
 export async function listTransferredLotCustody(db, actor) {
   const { rows } = await db.query(`SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
       dispatch.report_id AS "reportId", sum(custody.available)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn",
+      coalesce(expiry.expires_on < erp_lot_business_date($1, $2), false) AS "expiredAtDestination",
       EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold quality WHERE quality.report_id = dispatch.report_id) AS "qualityHeld"
     FROM erp_transferred_lot_custody_balance custody
     JOIN erp_transferred_lot_dispatch dispatch USING (transfer_id, sku, lot_code)

@@ -20,17 +20,19 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
         const history = element('details');
         history.append(element('summary', `${lot.originBranchName} · apontamento ${lot.reportId} · ${lot.protectedQuantity} em custódia`),
           element('p', `Ordem ${lot.productionOrderId} · fabricação ${activityDate(lot.producedAt)}`),
-          makeTable(['Despachado', 'Em trânsito', 'Recebido', 'Liberado da custódia', 'Saldo protegido'], [[lot.dispatchedQuantity,
-            lot.inTransitQuantity, lot.receivedQuantity, lot.releasedQuantity, lot.protectedQuantity]]));
+          makeTable(['Despachado', 'Em trânsito', 'Recebido', 'Liberado para saldo genérico', 'Baixado', 'Saldo protegido'], [[lot.dispatchedQuantity,
+            lot.inTransitQuantity, lot.receivedQuantity, lot.releasedQuantity, lot.issuedQuantity, lot.protectedQuantity]]));
         if (lot.expiresOn) history.append(element('p', `Validade registrada na origem até ${lot.expiresOn}.`));
         if (lot.qualityHeld) history.append(element('p', 'Lote com bloqueio de qualidade ativo.'));
         history.append(element('h4', 'Despachos'), makeTable(['Transferência', 'Quantidade', 'Data', 'Responsável'],
           lot.dispatches.map(row => [row.reference, row.quantity, activityDate(row.dispatchedAt), row.dispatchedBy])));
         if (lot.receipts.length) history.append(element('h4', 'Recebimentos'), makeTable(['Transferência', 'Comprovante', 'Quantidade', 'Saldo protegido', 'Data', 'Responsável'],
           lot.receipts.map(row => [row.transferReference, row.receiptReference ?? row.receiptId, row.quantity, row.protectedQuantity, activityDate(row.receivedAt), row.receivedBy])));
-        if (lot.releases.length) history.append(element('h4', 'Liberações de custódia'), makeTable(['Evidência', 'Quantidade', 'Estado', 'Solicitação', 'Revisão'],
-          lot.releases.map(row => [row.evidenceReference, row.quantity, statuses[row.status], `${activityDate(row.createdAt)} · ${row.createdBy}`,
-            row.reviewedAt ? `${activityDate(row.reviewedAt)} · ${row.reviewedBy}` : '—'])));
+        for (const [title, rows] of [['Liberações de custódia', lot.releases], ['Baixas identificadas', lot.issues]]) {
+          if (rows.length) history.append(element('h4', title), makeTable(['Evidência', 'Quantidade', 'Estado', 'Solicitação', 'Revisão'],
+            rows.map(row => [row.evidenceReference, row.quantity, statuses[row.status], `${activityDate(row.createdAt)} · ${row.createdBy}`,
+              row.reviewedAt ? `${activityDate(row.reviewedAt)} · ${row.reviewedBy}` : '—'])));
+        }
         if (lot.historyTruncated) history.append(element('p', 'Cada tabela exibe até 50 registros recentes. Os totais cobrem todo o histórico.'));
         output.append(history);
       }

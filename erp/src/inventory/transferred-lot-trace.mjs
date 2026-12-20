@@ -27,11 +27,16 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
     ), receipts AS (
       SELECT dispatch.report_id, dispatch.reference AS "transferReference", custody.transfer_id AS "transferId",
         custody.receipt_id, receipt.reference AS "receiptReference", receipt.occurred_at AS "receivedAt",
-        receipt.actor_id AS "receivedBy", custody.quantity, custody.available
+        receipt.actor_id AS "receivedBy", custody.quantity, custody.available, coalesce(issued.quantity, 0) AS issued
       FROM dispatched dispatch JOIN sources source USING (report_id)
       JOIN erp_transferred_lot_custody_balance custody ON custody.transfer_id = dispatch.id
         AND custody.company_id = $1 AND custody.branch_id = $2 AND custody.sku = $3 AND custody.lot_code = $4
       JOIN erp_stock_transfer_receipt receipt ON receipt.id = custody.receipt_id AND receipt.transfer_id = custody.transfer_id
+      LEFT JOIN LATERAL (
+        SELECT sum(allocation.quantity) AS quantity FROM erp_transferred_lot_release_allocation allocation
+        JOIN erp_transferred_lot_release request ON request.id = allocation.release_id AND request.purpose = 'ISSUE'
+        WHERE allocation.receipt_id = custody.receipt_id AND allocation.sku = custody.sku AND allocation.lot_code = custody.lot_code
+      ) issued ON true
     )
     SELECT source.report_id AS "reportId", source."originBranchId", branch.name AS "originBranchName",
       report.order_id AS "productionOrderId", report.reported_at AS "producedAt",
@@ -39,14 +44,15 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
       exists (SELECT 1 FROM erp_production_lot_active_quality_hold hold WHERE hold.report_id = source.report_id) AS "qualityHeld",
       source.quantity::text AS "dispatchedQuantity", totals.received::text AS "receivedQuantity",
       (source.quantity - totals.received)::text AS "inTransitQuantity",
-      (totals.received - totals.protected)::text AS "releasedQuantity", totals.protected::text AS "protectedQuantity",
-      dispatch_history.events AS dispatches, receipt_history.events AS receipts, release_history.events AS releases
+      (totals.received - totals.protected - totals.issued)::text AS "releasedQuantity", totals.issued::text AS "issuedQuantity",
+      totals.protected::text AS "protectedQuantity", dispatch_history.events AS dispatches, receipt_history.events AS receipts,
+      disposition_history.releases, disposition_history.issues
     FROM sources source
     JOIN erp_branch branch ON branch.company_id = $1 AND branch.id = source."originBranchId"
     JOIN erp_production_report report ON report.id = source.report_id
     LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = source.report_id
     CROSS JOIN LATERAL (
-      SELECT coalesce(sum(quantity), 0) AS received, coalesce(sum(available), 0) AS protected
+      SELECT coalesce(sum(quantity), 0) AS received, coalesce(sum(available), 0) AS protected, coalesce(sum(issued), 0) AS issued
       FROM receipts WHERE report_id = source.report_id
     ) totals
     CROSS JOIN LATERAL (
@@ -61,19 +67,21 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
             FROM receipts WHERE report_id = source.report_id ORDER BY "receivedAt" DESC, receipt_id DESC LIMIT $6) entry
     ) receipt_history
     CROSS JOIN LATERAL (
-      SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry."createdAt" DESC, entry.id DESC), '[]') AS events
-      FROM (SELECT request.id, request.quantity::text, request.evidence_reference AS "evidenceReference",
+      SELECT coalesce(jsonb_agg(to_jsonb(entry) - ARRAY['purpose','ordinal'] ORDER BY ordinal) FILTER (WHERE purpose = 'RELEASE'), '[]') AS releases,
+             coalesce(jsonb_agg(to_jsonb(entry) - ARRAY['purpose','ordinal'] ORDER BY ordinal) FILTER (WHERE purpose = 'ISSUE'), '[]') AS issues
+      FROM (SELECT request.id, request.purpose, request.quantity::text, request.evidence_reference AS "evidenceReference",
               request.created_at AS "createdAt", request.created_by AS "createdBy", coalesce(review.status, 'PENDING') AS status,
-              review.reviewed_at AS "reviewedAt", review.reviewed_by AS "reviewedBy"
+              review.reviewed_at AS "reviewedAt", review.reviewed_by AS "reviewedBy",
+              row_number() OVER (PARTITION BY request.purpose ORDER BY request.created_at DESC, request.id DESC) AS ordinal
             FROM erp_transferred_lot_release request
             LEFT JOIN erp_transferred_lot_release_review review ON review.release_id = request.id
             WHERE request.company_id = $1 AND request.branch_id = $2 AND request.report_id = source.report_id
-            ORDER BY request.created_at DESC, request.id DESC LIMIT $6) entry
-    ) release_history
+            ) entry WHERE ordinal <= $6
+    ) disposition_history
     ORDER BY source."originBranchId", source.report_id`, [actor.companyId, actor.branchId, product, code, lotLimit + 1, eventLimit + 1]);
-  const lots = rows.slice(0, lotLimit).map(({ dispatches, receipts, releases, ...lot }) => ({ ...lot,
+  const lots = rows.slice(0, lotLimit).map(({ dispatches, receipts, releases, issues, ...lot }) => ({ ...lot,
     dispatches: dispatches.slice(0, eventLimit), receipts: receipts.slice(0, eventLimit), releases: releases.slice(0, eventLimit),
-    historyTruncated: [dispatches, receipts, releases].some(events => events.length > eventLimit),
+    issues: issues.slice(0, eventLimit), historyTruncated: [dispatches, receipts, releases, issues].some(events => events.length > eventLimit),
   }));
   return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit };
 }

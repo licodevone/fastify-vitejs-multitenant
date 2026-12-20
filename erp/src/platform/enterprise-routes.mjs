@@ -1,7 +1,9 @@
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
+import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
+import { getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { idempotentMutation } from './store.mjs';
 
 export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -34,6 +36,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     carriers: await listTransportCarriers(pool, requireActor(request), { search: request.query.search }),
   }));
   app.get('/api/transport/records', async request => ({ records: await listTransportRecords(pool, requireActor(request)) }));
+  app.get('/api/transport/carrier-performance', async request => getCarrierPerformance(pool, requireActor(request), request.query));
   app.get('/api/transport/records/:id', async request => ({ record: await getTransportRecord(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/records', async (request, reply) => {
     const actor = requireActor(request);
@@ -53,6 +56,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
   app.get('/api/governance/control-check-queue', async request => listControlCheckQueue(pool, requireActor(request), request.query));
+  app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
   const controlPath = '/api/governance/risks/:id/control-checks';
   app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, { period: request.query.period }));
@@ -71,6 +75,23 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     const check = await mutate(request, actor, { module: 'control-effectiveness', action: 'review', id, checkId, payload },
       client => reviewControlCheck(client, actor, id, checkId, payload));
     return { check };
+  });
+  const schedulePath = '/api/governance/risks/:id/control-test-schedules';
+  app.post(schedulePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const schedule = await mutate(request, actor, { module: 'control-test-schedules', action: 'create', id, payload },
+      client => createControlTestSchedule(client, actor, id, payload));
+    return reply.code(201).send({ schedule });
+  });
+  app.post(`${schedulePath}/:scheduleId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, scheduleId } = request.params;
+    const payload = bodyObject(request);
+    const schedule = await mutate(request, actor, { module: 'control-test-schedules', action: 'review', id, scheduleId, payload },
+      client => reviewControlTestSchedule(client, actor, id, scheduleId, payload));
+    return { schedule };
   });
   app.post('/api/governance/risks', async (request, reply) => {
     const actor = requireActor(request);

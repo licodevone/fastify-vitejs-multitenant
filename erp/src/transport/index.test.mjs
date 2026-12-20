@@ -9,6 +9,7 @@ import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEl
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
+import { getCarrierPerformance } from './carrier-performance.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -23,7 +24,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', './017-transport.sql', './054-transport-loads.sql',
-    './055-transport-freight.sql', './059-transport-freight-contracts.sql']) {
+    './055-transport-freight.sql', './059-transport-freight-contracts.sql', './117-transport-promised-delivery.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -61,8 +62,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   const first = await sale('main', true);
   const second = await sale('main', false);
   await sale('other', true);
-  const create = (actor, saleId = first.id, carrierId = carrier, shipmentId = 'E-1') =>
-    transaction(db, client => createTransportRecord(client, actor, { saleId, carrierId, shipmentId }));
+  const create = (actor, saleId = first.id, carrierId = carrier, shipmentId = 'E-1', promisedDeliveryOn) =>
+    transaction(db, client => createTransportRecord(client, actor, { saleId, carrierId, shipmentId, promisedDeliveryOn }));
   assert.deepEqual(await listTransportCarriers(db, dispatcher, { search: '%' }), [{ id: carrier, name: 'Cargas 100% Piloto' }]);
   assert.deepEqual(await listTransportCarriers(db, dispatcher, { search: '_' }), []);
   await assert.rejects(listTransportCarriers(db, receiver), { code: 'TRANSPORT_ACCESS_DENIED' });
@@ -76,10 +77,14 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   await assert.rejects(create(dispatcher, first.id, customer), { code: 'TRANSPORT_CARRIER_INELIGIBLE' });
   await assert.rejects(create(dispatcher, first.id, inactive), { code: 'TRANSPORT_CARRIER_INELIGIBLE' });
 
-  const raced = await Promise.allSettled([create(dispatcher), create(dispatcher)]);
+  await assert.rejects(create(dispatcher, first.id, carrier, 'E-1', '2026-02-30'), { code: 'INVALID_TRANSPORT_DELIVERY_PROMISE' });
+  const promised = () => create(dispatcher, first.id, carrier, 'E-1', '2026-12-23');
+  const raced = await Promise.allSettled([promised(), promised()]);
   const ready = raced.find(result => result.status === 'fulfilled').value;
   assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'TRANSPORT_SHIPMENT_DUPLICATE');
   assert.equal(ready.status, 'READY');
+  assert.equal(ready.promisedDeliveryOn, '2026-12-23');
+  await assert.rejects(db.query('UPDATE erp_transport_record SET promised_delivery_on = NULL WHERE id = $1', [ready.id]), { code: '55000' });
   assert.equal(ready.shippedAt.toISOString(), first.shipments[0].occurredAt);
   assert.deepEqual(await listEligibleShipments(db, dispatcher), []);
   assert.deepEqual(await listTransportRecords(db, other), []);
@@ -97,6 +102,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   assert.equal((await act(receiver, 'occurrence', 'DELAY')).status, 'DISPATCHED');
   const delivered = await act(receiver, 'deliver');
   assert.equal(delivered.status, 'DELIVERED');
+  assert.equal(delivered.promisedDeliveryOn, ready.promisedDeliveryOn);
   assert.equal(delivered.deliveredBy, receiver.id);
   assert.deepEqual(delivered.history.map(event => event.action), ['create', 'dispatch', 'occurrence', 'deliver']);
   assert.equal(delivered.history[2].occurrenceType, 'DELAY');
@@ -226,5 +232,43 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal((await getTransportRecord(db, dispatcher, a.id)).status, 'READY');
     assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_ledger_entry')).rows[0].total, '0');
     assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_stock_movement')).rows[0].total, '0');
+  });
+
+  await t.test('desempenho usa a data local de despacho e prazo registrado, com corte histórico e isolamento', async () => {
+    async function seed(branch, promisedOn, deliveredAt) {
+      const source = await sale(branch, true);
+      await db.query(`INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id,
+        shipped_at, carrier_id, carrier_name, carrier_version, status, created_by, dispatched_by, dispatched_at,
+        delivered_by, delivered_at, promised_delivery_on)
+        VALUES ($1, 'co', $2, $3, 'E-1', '2026-01-06T02:00:00Z', $4, 'Cargas 100% Piloto', 1,
+          $5, 'dispatcher', 'dispatcher', '2026-01-06T02:30:00Z', $6, $7, $8)`,
+      [randomUUID(), branch, source.id, carrier, deliveredAt ? 'DELIVERED' : 'DISPATCHED',
+        deliveredAt ? 'receiver' : null, deliveredAt, promisedOn]);
+    }
+    await seed('main', '2026-01-06', '2026-01-06T05:30:00Z');
+    await seed('main', '2026-01-05', '2026-01-06T05:30:00Z');
+    await seed('main', null, '2026-01-06T03:30:00Z');
+    await seed('main', '2026-01-05', null);
+    await seed('main', '2026-01-08', '2026-01-07T12:30:00Z');
+    await seed('other', '2026-01-05', null);
+    const range = { from: '2026-01-05', to: '2026-01-06' };
+    const report = await getCarrierPerformance(db, receiver, range);
+    assert.deepEqual(report, {
+      ...range, timeZone: 'America/Sao_Paulo', truncated: false,
+      carriers: [{ carrierId: carrier, carrierName: 'Cargas 100% Piloto', dispatched: '5', delivered: '3',
+        inProgress: '2', withPromise: '4', withoutPromise: '1', onTimeDelivered: '1', lateDelivered: '1',
+        pendingLate: '1', pendingWithinPromise: '1', totalTransitMicroseconds: '25200000000' }],
+    });
+    assert.deepEqual((await getCarrierPerformance(db, external, range)).carriers, []);
+    assert.equal((await getCarrierPerformance(db, other, range)).carriers[0].dispatched, '1');
+    assert.deepEqual((await getCarrierPerformance(db, dispatcher, { from: '2026-01-06', to: '2026-01-06' })).carriers, []);
+    await db.query(`INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('co', 'America/Sao_Paulo');
+      UPDATE erp_branch SET jurisdiction = 'PT-11' WHERE company_id = 'co' AND id = 'other'`);
+    const portugal = await getCarrierPerformance(db, other, { from: '2026-01-06', to: '2026-01-06' });
+    assert.equal(portugal.timeZone, 'Europe/Lisbon');
+    assert.equal(portugal.carriers[0].dispatched, '1');
+    await assert.rejects(getCarrierPerformance(db, actor('warehouse'), range), { code: 'TRANSPORT_ACCESS_DENIED' });
+    await assert.rejects(getCarrierPerformance(db, dispatcher, { from: '2024-01-01', to: '2026-01-06' }),
+      { code: 'INVALID_TRANSPORT_PERFORMANCE_PERIOD' });
   });
 });

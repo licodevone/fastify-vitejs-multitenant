@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const occurrences = new Set(['DELAY', 'DAMAGE', 'DELIVERY_ATTEMPT', 'OTHER']);
@@ -35,6 +36,7 @@ function scoped(actor) {
 function record(row) {
   return {
     id: row.id, companyId: row.company_id, branchId: row.branch_id, saleId: row.sale_id, shipmentId: row.shipment_id,
+    promisedDeliveryOn: row.promised_delivery_day,
     shippedAt: row.shipped_at, carrierId: row.carrier_id, carrierName: row.carrier_name, carrierVersion: row.carrier_version,
     status: row.status, createdBy: row.created_by, createdAt: row.created_at, updatedAt: row.updated_at,
     dispatchedBy: row.dispatched_by, dispatchedAt: row.dispatched_at, deliveredBy: row.delivered_by, deliveredAt: row.delivered_at,
@@ -90,7 +92,8 @@ export async function listEligibleShipments(db, actor) {
 export async function listTransportRecords(db, actor) {
   authorize(actor);
   const { rows } = await db.query(
-    `SELECT * FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
+    `SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day
+     FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
      ORDER BY updated_at DESC, id DESC LIMIT 100`, scoped(actor),
   );
   return rows.map(record);
@@ -99,7 +102,8 @@ export async function listTransportRecords(db, actor) {
 export async function getTransportRecord(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(
-    `SELECT t.*, coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
+    `SELECT t.*, to_char(t.promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day,
+     coalesce((SELECT jsonb_agg(jsonb_build_object('action', e.action, 'actorId', e.actor_id,
       'previousStatus', e.previous_status, 'nextStatus', e.next_status, 'reason', e.reason,
       'occurrenceType', e.occurrence_type, 'occurredAt', e.occurred_at) ORDER BY e.id)
       FROM erp_transport_event e WHERE e.transport_record_id = t.id), '[]'::jsonb) AS history
@@ -110,8 +114,11 @@ export async function getTransportRecord(db, actor, id) {
   return { ...record(row), history: row.history };
 }
 
-export async function createTransportRecord(client, actor, { saleId, shipmentId, carrierId }) {
+export async function createTransportRecord(client, actor, { saleId, shipmentId, carrierId, promisedDeliveryOn = null }) {
   authorize(actor, 'transport_dispatcher');
+  if (promisedDeliveryOn !== null && !isBusinessDate(promisedDeliveryOn)) {
+    fail(400, 'Informe a data prometida de entrega no formato AAAA-MM-DD.', 'INVALID_TRANSPORT_DELIVERY_PROMISE');
+  }
   shipmentId = text(shipmentId, 'a referência da expedição', 120);
   const { rows: [sale] } = await client.query(
     `SELECT id, snapshot->>'status' AS status, snapshot->'shipments' AS shipments
@@ -127,10 +134,10 @@ export async function createTransportRecord(client, actor, { saleId, shipmentId,
   const id = randomUUID();
   const { rowCount } = await client.query(
     `INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id, shipped_at,
-      carrier_id, carrier_name, carrier_version, status, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'READY', $10)
+      carrier_id, carrier_name, carrier_version, status, created_by, promised_delivery_on)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'READY', $10, $11)
      ON CONFLICT (sale_id, shipment_id) DO NOTHING`,
-    [id, ...scoped(actor), sale.id, shipment.id, shipment.occurredAt, carrier.id, carrier.name, carrier.version, actor.id],
+    [id, ...scoped(actor), sale.id, shipment.id, shipment.occurredAt, carrier.id, carrier.name, carrier.version, actor.id, promisedDeliveryOn],
   );
   if (rowCount === 0) fail(409, 'A expedição já está vinculada a um transporte.', 'TRANSPORT_SHIPMENT_DUPLICATE');
   await recordEvent(client, id, 'create', actor, null, 'READY');

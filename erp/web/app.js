@@ -12,6 +12,9 @@ import { renderTransferredLotTrace } from './transferred-lot-trace.js';
 import { renderProjectMilestoneDeadlines } from './project-milestone-deadlines.js';
 import { renderMilestoneAcceptance } from './milestone-acceptance.js';
 import { renderControlCheckQueue } from './control-check-queue.js';
+import { renderControlTestSchedules } from './control-test-schedules.js';
+import { renderCarrierPerformance } from './carrier-performance.js';
+import { renderCustodyIssues } from './custody-issues.js';
 import { renderSalesReturnsReview } from './sales-returns-review.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
@@ -453,9 +456,13 @@ function renderAlternate() {
   if (["rh", "transporte", "riscos"].includes(state.view)) {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
-    if (state.view === "transporte") return renderTransport(container, { ...options, data: state.transport });
+    if (state.view === "transporte") {
+      renderTransport(container, { ...options, data: state.transport });
+      container.append(renderCarrierPerformance(options));
+      return;
+    }
     renderGovernance(container, { ...options, data: state.governance });
-    container.append(renderControlCheckQueue(options));
+    container.append(renderControlTestSchedules({ ...options, data: state.governance }), renderControlCheckQueue(options));
     return;
   }
   if (["orcamentos", "patrimonio", "grupo"].includes(state.view)) {
@@ -516,7 +523,9 @@ function renderAlternate() {
       api, element, field, button, makeTable, activityDate,
     }), renderStockTransfers({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
-    }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderStockLocations({
+    }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderCustodyIssues({
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,

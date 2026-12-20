@@ -41,7 +41,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
-    'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js']) {
+    'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
+    'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -801,9 +802,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(carriers.json().carriers.some(row => row.id === partner.id));
   const eligibleShipments = await app.inject({ url: `${transport}/eligible-shipments`, headers: { cookie: dispatcher } });
   assert.ok(eligibleShipments.json().shipments.some(row => row.saleId === refunded.id && row.shipmentId === 'EXP-1'));
-  const shipmentPayload = { saleId: refunded.id, shipmentId: 'EXP-1', carrierId: partner.id };
+  const promisedDeliveryOn = localDay.format(new Date(Date.now() + 86400000));
+  const shipmentPayload = { saleId: refunded.id, shipmentId: 'EXP-1', carrierId: partner.id, promisedDeliveryOn };
   const createdTransport = await post(dispatcher, `${transport}/records`, shipmentPayload);
   assert.equal(createdTransport.statusCode, 201, createdTransport.payload);
+  assert.equal(createdTransport.json().record.promisedDeliveryOn, promisedDeliveryOn);
   assert.equal((await post(dispatcher, `${transport}/records`, shipmentPayload)).statusCode, 409);
   const transportRecord = `${transport}/records/${createdTransport.json().record.id}`;
   const dispatched = await post(dispatcher, `${transportRecord}/actions/dispatch`, { reason: 'Coleta confirmada no piloto' });
@@ -813,6 +816,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const delivered = await post(deliveryReceiver, `${transportRecord}/actions/deliver`, { reason: 'Entrega confirmada no piloto' });
   assert.equal(delivered.statusCode, 200, delivered.payload);
   assert.equal(delivered.json().record.status, 'DELIVERED');
+  const carrierPerformancePath = `${transport}/carrier-performance`;
+  await get(carrierPerformancePath, warehouse, 403);
+  const carrierPerformance = (await get(carrierPerformancePath, deliveryReceiver)).carriers.find(row => row.carrierId === partner.id);
+  assert.ok(carrierPerformance, 'O despacho deve aparecer no desempenho da transportadora');
+  assert.equal(carrierPerformance.delivered, '1');
+  assert.equal(carrierPerformance.onTimeDelivered, '1');
+  assert.equal(carrierPerformance.lateDelivered, '0');
 
   const risks = '/api/governance/risks';
   const registeredRisk = await post(riskOwner, risks, { title: 'Atraso de entrega', description: 'Risco operacional de teste',
@@ -826,6 +836,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(earlyClose.statusCode, 409);
   const reviewedRisk = await post(riskReviewer, `${riskPath}/actions/review`, { version: 2, decision: 'approve', note: 'Medida revisada internamente' });
   assert.equal(reviewedRisk.statusCode, 200, reviewedRisk.payload);
+  const detailedSchedulesPath = `${riskPath}/control-test-schedules`;
+  const plannedTest = await post(riskOwner, detailedSchedulesPath, { controlCode: 'COLETA', period: '2026-12',
+    evidenceReference: 'PLANO-COLETA-12', reason: 'Programar teste de conferência das coletas' });
+  assert.equal(plannedTest.statusCode, 201, plannedTest.payload);
+  const plannedTestId = plannedTest.json().schedule.id;
+  const reviewedSchedule = await post(riskReviewer, `${detailedSchedulesPath}/${plannedTestId}/review`, {
+    decision: 'approve', note: 'Teste incluído no planejamento da competência',
+  });
+  assert.equal(reviewedSchedule.statusCode, 200, reviewedSchedule.payload);
+  const controlSchedulesPath = '/api/governance/control-test-schedules?period=2026-12';
+  await get(controlSchedulesPath, warehouse, 403);
+  const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
+  assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
   const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
   const controlChecksPath = `${riskPath}/control-checks`;
   const checkDraft = await post(riskOwner, controlChecksPath, {
@@ -833,6 +856,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     method: 'Conferência de coletas da amostra', evidenceReference: 'AMOSTRA-COLETA-12',
   });
   assert.equal(checkDraft.statusCode, 201, checkDraft.payload);
+  assert.equal((await currentSchedule()).fulfillment, 'IN_REVIEW');
   const controlQueuePath = '/api/governance/control-check-queue?period=2026-12';
   await get(controlQueuePath, requester, 403);
   assert.ok((await get(controlQueuePath, riskReviewer)).checks.some(row => row.id === checkDraft.json().check.id && row.status === 'PENDING'));
@@ -841,6 +865,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(checkReview.statusCode, 200, checkReview.payload);
   assert.equal(checkReview.json().check.outcome, 'INEFFECTIVE');
+  assert.equal((await currentSchedule()).fulfillment, 'TEST_REVIEWED');
   assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
   assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
   assert.ok((await get(`${controlQueuePath}&status=APPROVED`, controller)).checks.some(row => row.id === checkDraft.json().check.id));
@@ -2031,4 +2056,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { lot: inputStock } = await get(`${lotStockBase}?sku=KIT&lotCode=LOTE-INSUMO`, warehouse);
   assert.equal(inputStock.quantity, '0');
   assert.ok(inputStock.events.some(event => event.action === 'production_consume' && event.quantity === '1'));
+  const issueLotSelection = { sku: 'KIT-RASTRO', lotCode: 'LOTE-MONTADO' };
+  const issueLotCount = await post(controller, lotStockBase, { ...issueLotSelection, action: 'initialize', quantity: 1, reason: 'Conferência do lote a transferir' });
+  assert.equal(issueLotCount.statusCode, 200, issueLotCount.payload);
+  const issueLotItems = [{ ...issueLotSelection, quantity: 1 }];
+  const issueTransfer = await post(warehouse, transferPath, { destinationBranchId: 'horizonte-mg', reference: 'MT-BAIXA-LOTE',
+    reason: 'Transferir lote para consumo físico no destino', items: issueLotItems });
+  assert.equal(issueTransfer.statusCode, 201, issueTransfer.payload);
+  const issueTransferActions = `${transferPath}/${issueTransfer.json().transfer.id}/actions`;
+  assert.equal((await post(warehouse, `${issueTransferActions}/dispatch`, { reason: 'Despacho identificado' })).statusCode, 200);
+  assert.equal((await post(receivingWarehouse, `${issueTransferActions}/receive`, { receiptReference: 'REC-BAIXA-LOTE',
+    reason: 'Recebimento no destino', items: issueLotItems })).statusCode, 200);
+  const issueLot = (await get('/api/stock/transferred-lots', receivingWarehouse)).lots.find(row => row.lotCode === issueLotSelection.lotCode);
+  assert.equal(issueLot.quantity, '1');
+  const custodyIssuePath = '/api/stock/transferred-lots/issues';
+  const issueRequest = await post(receivingWarehouse, custodyIssuePath, { reportId: issueLot.reportId, quantity: '1',
+    evidenceReference: 'BAIXA-LOTE-01', reason: 'Saída física identificada conferida' });
+  assert.equal(issueRequest.statusCode, 201, issueRequest.payload);
+  const issueReview = await post(remoteController, `${custodyIssuePath}/${issueRequest.json().issue.id}/review`, {
+    decision: 'approve', reason: 'Evidência da baixa aprovada no destino',
+  });
+  assert.equal(issueReview.statusCode, 200, issueReview.payload);
+  const { lots: issueTrace } = await get(`/api/stock/transferred-lots/trace?${new URLSearchParams(issueLotSelection)}`, receivingWarehouse);
+  assert.deepEqual([issueTrace[0].releasedQuantity, issueTrace[0].issuedQuantity, issueTrace[0].protectedQuantity], ['0', '1', '0']);
+  assert.equal((await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku).onHand, 0);
 });
