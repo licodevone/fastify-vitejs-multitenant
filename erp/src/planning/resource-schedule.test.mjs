@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep } from './resource-schedule.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
+const manager = { ...planner, id: 'manager', role: 'manufacturing_manager' };
+
+test('agenda de produção valida perfis e intervalo antes de consultar o banco', async () => {
+  const db = { query: () => assert.fail('consulta inesperada') };
+  await assert.rejects(createProductionResource(db, planner, { code: 'LINHA', name: 'Linha' }), { statusCode: 403 });
+  await assert.rejects(createProductionResource(db, manager, { code: 'AA/BB', name: 'Linha' }), { statusCode: 400 });
+  await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
+  await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
+});
+
+test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { skip: !url }, async t => {
+  const schema = 'erp_resource_schedule_' + randomUUID().replaceAll('-', '');
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: '-c search_path=' + schema });
+  t.after(async () => {
+    await db.end();
+    await admin.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE');
+    await admin.end();
+  });
+  await admin.query('CREATE SCHEMA ' + schema);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
+    '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
+    '../manufacturing/050-manufacturing-routings.sql', './058-production-resource-schedule.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  const bill = randomUUID();
+  await db.query(`INSERT INTO erp_company VALUES ('co', 'Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'),('co','other','Outra filial','BR-MG'),('co','lisbon','Filial Lisboa','PT-11');
+    INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('co','AA','Peça','UN')`);
+  await db.query(`INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
+    VALUES ($1,'co','AA',1,'DRAFT','planner')`, [bill]);
+  const route = { id: randomUUID(), revision: 1, steps: [
+    { sequence: 1, description: 'Preparar', durationMinutes: 30 }, { sequence: 2, description: 'Montar', durationMinutes: 60 },
+  ] };
+  async function order(branch, routing = route) {
+    const id = randomUUID();
+    await db.query(`INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by, routing_snapshot)
+      VALUES ($1,'co',$2,'AA',$3,1,8,'DRAFT','planner',$4)`, [id, branch, bill, routing]);
+    return id;
+  }
+  const first = await order('main');
+  const second = await order('main');
+  const legacy = await order('main', null);
+  const remote = await order('other');
+  const lisbon = await order('lisbon');
+  const resource = (actor, code) => transaction(db, client => createProductionResource(client, actor, { code, name: code }));
+  const machine = await resource(manager, 'LINHA-01');
+  const otherMachine = await resource(manager, 'LINHA-02');
+  const lisbonMachine = await resource({ ...manager, branchId: 'lisbon' }, 'LINHA-01');
+  await assert.rejects(resource(manager, 'linha-01'), { code: 'PRODUCTION_RESOURCE_CODE_CONFLICT' });
+  const defaults = { stepSequence: 1, resourceId: machine.id, startsOn: '2026-12-20', startsAt: '09:00', minutes: 30, reason: 'Sequência da ordem' };
+  const book = (input, actor = planner) => transaction(db, client => scheduleProductionStep(client, actor, { ...defaults, ...input }));
+  await assert.rejects(book({ orderId: remote }), { statusCode: 404 });
+  await assert.rejects(book({ orderId: legacy }), { code: 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE' });
+  await assert.rejects(book({ orderId: first, resourceId: lisbonMachine.id }), { statusCode: 404 });
+  const concurrent = await Promise.allSettled([book({ orderId: first }), book({ orderId: second })]);
+  const succeeded = concurrent.filter(result => result.status === 'fulfilled');
+  assert.equal(succeeded.length, 1);
+  assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_SLOT_CONFLICT');
+  const stored = succeeded[0].value;
+  const rejectedOrder = stored.orderId === first ? second : first;
+  assert.equal(stored.startsAt, '2026-12-20T12:00:00.000Z');
+  assert.equal(stored.endsAt, '2026-12-20T12:30:00.000Z');
+  await assert.rejects(book({ orderId: stored.orderId, stepSequence: 2, resourceId: otherMachine.id }), { code: 'PRODUCTION_SLOT_CONFLICT' });
+  await assert.rejects(book({ orderId: stored.orderId, startsAt: '09:30' }), { code: 'PRODUCTION_SLOT_CONFLICT' });
+  const adjacent = await book({ orderId: rejectedOrder, startsAt: '09:30' });
+  assert.equal(adjacent.startsAt, stored.endsAt);
+  await assert.rejects(book({ orderId: lisbon, resourceId: lisbonMachine.id, startsOn: '2026-03-29', startsAt: '01:30' },
+    { ...planner, branchId: 'lisbon' }), { code: 'PRODUCTION_SLOT_LOCAL_TIME_INVALID' });
+  const cancel = (actor, id) => transaction(db, client => cancelProductionSlot(client, actor, id, { reason: 'Mudança de sequência' }));
+  await assert.rejects(cancel({ ...planner, branchId: 'other' }, stored.id), { statusCode: 404 });
+  const cancelled = await cancel(planner, stored.id);
+  assert.equal(cancelled.status, 'CANCELLED');
+  assert.equal(cancelled.cancellationReason, 'Mudança de sequência');
+  await assert.rejects(cancel(planner, stored.id), { statusCode: 409 });
+  assert.notEqual((await book({ orderId: stored.orderId })).id, stored.id);
+  await assert.rejects(db.query("UPDATE erp_production_slot SET reason = 'Alteração' WHERE id = $1", [stored.id]), { code: 'P0001' });
+  const listing = await listProductionSchedule(db, manager, { from: '2026-12-20', to: '2026-12-20', resourceId: machine.id });
+  assert.equal(listing.timeZone, 'America/Sao_Paulo');
+  assert.equal(listing.slots.filter(slot => slot.status === 'CANCELLED').length, 1);
+  assert.equal(listing.slots.filter(slot => slot.status === 'SCHEDULED').length, 2);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement')).rows[0].count, 0);
+});

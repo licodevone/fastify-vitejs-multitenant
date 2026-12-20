@@ -1,0 +1,162 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+
+const readRoles = ['manufacturing_planner', 'manufacturing_manager'];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const resourceCode = /^[A-Z0-9][A-Z0-9._-]{0,59}$/;
+const time = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
+const resourceColumns = 'id, code, name, created_by AS "createdBy", created_at AS "createdAt"';
+const slotColumns = `slot.id, slot.order_id AS "orderId", slot.sku, slot.step_sequence AS "stepSequence",
+  slot.step_description AS "stepDescription", slot.resource_id AS "resourceId", resource.code AS "resourceCode",
+  resource.name AS "resourceName", slot.minutes, slot.starts_at AS "startsAt", slot.ends_at AS "endsAt",
+  slot.time_zone AS "timeZone", slot.status, slot.reason, slot.created_by AS "createdBy", slot.created_at AS "createdAt",
+  slot.cancelled_by AS "cancelledBy", slot.cancelled_at AS "cancelledAt", slot.cancellation_reason AS "cancellationReason"`;
+const zoneQuery = `SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+  ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+    THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
+  FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+  WHERE branch.company_id = $1 AND branch.id = $2`;
+
+function authorize(actor, roles = readRoles) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à agenda de produção.', 'PRODUCTION_SCHEDULE_ACCESS_DENIED');
+  return [actor.companyId, actor.branchId];
+}
+
+function text(value, label, max) {
+  if (typeof value !== 'string' || value.includes('\0') || value.trim().length < 1 || value.trim().length > max) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_PRODUCTION_SCHEDULE_TEXT');
+  }
+  return value.trim();
+}
+
+function identifier(value, message, code) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(404, message, code);
+  return value;
+}
+
+function inputFields(input, expected) {
+  if (Object.keys(input).some(key => !expected.includes(key))) {
+    fail(400, 'Informe somente os campos da agenda de produção.', 'INVALID_PRODUCTION_SCHEDULE_FIELDS');
+  }
+}
+
+function serialize(slot) {
+  return { ...slot, startsAt: slot.startsAt.toISOString(), endsAt: slot.endsAt.toISOString(),
+    createdAt: slot.createdAt.toISOString(), cancelledAt: slot.cancelledAt?.toISOString() ?? null };
+}
+
+async function timeZone(db, scope) {
+  const { rows: [branch] } = await db.query(zoneQuery, scope);
+  if (!branch) fail(404, 'Filial não encontrada.', 'PRODUCTION_SCHEDULE_BRANCH_NOT_FOUND');
+  return branch.zone;
+}
+
+export async function listProductionResources(db, actor) {
+  const scope = authorize(actor);
+  const { rows } = await db.query(
+    `SELECT ${resourceColumns} FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT 101`, scope,
+  );
+  return { resources: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function createProductionResource(client, actor, input = {}) {
+  const scope = authorize(actor, ['manufacturing_manager']);
+  inputFields(input, ['code', 'name']);
+  const code = text(input.code, 'o código', 60).toUpperCase();
+  if (!resourceCode.test(code)) fail(400, 'Informe um código de recurso válido.', 'INVALID_PRODUCTION_RESOURCE_CODE');
+  const name = text(input.name, 'o nome', 160);
+  const { rows: [resource] } = await client.query(
+    `INSERT INTO erp_production_resource (id, company_id, branch_id, code, name, created_by)
+     VALUES ($3, $1, $2, $4, $5, $6) ON CONFLICT (company_id, branch_id, code) DO NOTHING RETURNING ${resourceColumns}`,
+    [...scope, randomUUID(), code, name, actor.id],
+  );
+  if (!resource) fail(409, 'Já existe um recurso com esse código nesta filial.', 'PRODUCTION_RESOURCE_CODE_CONFLICT');
+  return resource;
+}
+
+export async function listProductionSchedule(db, actor, { from, to, resourceId } = {}) {
+  const scope = authorize(actor);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
+    fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
+  }
+  if (resourceId !== undefined) identifier(resourceId, 'Recurso não encontrado.', 'PRODUCTION_RESOURCE_NOT_FOUND');
+  const zone = await timeZone(db, scope);
+  const { rows } = await db.query(
+    `SELECT ${slotColumns} FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
+     WHERE slot.company_id = $1 AND slot.branch_id = $2 AND ($3::uuid IS NULL OR slot.resource_id = $3)
+       AND slot.starts_at < (($5::date + 1)::timestamp AT TIME ZONE $6)
+       AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $6)
+     ORDER BY slot.starts_at, slot.id LIMIT 201`, [...scope, resourceId ?? null, from, to, zone],
+  );
+  return { slots: rows.slice(0, 200).map(serialize), timeZone: zone, truncated: rows.length > 200 };
+}
+
+export async function scheduleProductionStep(client, actor, input = {}) {
+  const scope = authorize(actor, ['manufacturing_planner']);
+  inputFields(input, ['orderId', 'stepSequence', 'resourceId', 'startsOn', 'startsAt', 'minutes', 'reason']);
+  const { orderId, stepSequence, resourceId, startsOn, startsAt, minutes } = input;
+  identifier(orderId, 'Ordem não encontrada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
+  identifier(resourceId, 'Recurso não encontrado.', 'PRODUCTION_RESOURCE_NOT_FOUND');
+  if (!Number.isInteger(stepSequence) || stepSequence < 1 || stepSequence > 50 ||
+      !isBusinessDate(startsOn) || typeof startsAt !== 'string' || !time.test(startsAt) ||
+      !Number.isInteger(minutes) || minutes < 1 || minutes > 10080) {
+    fail(400, 'Informe uma etapa, data e hora locais e 1 a 10080 minutos.', 'INVALID_PRODUCTION_SLOT');
+  }
+  const reason = text(input.reason, 'a justificativa', 400);
+  const { rows: [order] } = await client.query(
+    `SELECT sku, status, routing_snapshot FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
+    [...scope, orderId],
+  );
+  if (!order) fail(404, 'Ordem não encontrada nesta filial.', 'PRODUCTION_SCHEDULE_ORDER_NOT_FOUND');
+  if (!['DRAFT', 'RELEASED'].includes(order.status)) fail(409, 'A ordem precisa estar em rascunho ou liberada.', 'PRODUCTION_SCHEDULE_ORDER_NOT_ACTIVE');
+  const step = order.routing_snapshot?.steps.find(item => item.sequence === stepSequence);
+  if (!step) fail(409, 'Selecione uma etapa do roteiro congelado da ordem.', 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE');
+  const { rows: [resource] } = await client.query(
+    'SELECT code, name FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE',
+    [...scope, resourceId],
+  );
+  if (!resource) fail(404, 'Recurso não encontrado nesta filial.', 'PRODUCTION_RESOURCE_NOT_FOUND');
+  const zone = await timeZone(client, scope);
+  const { rows: [interval] } = await client.query(
+    `WITH local_time AS (SELECT ($1::date + $2::time) AS wall_time),
+     bounds AS (SELECT wall_time, wall_time AT TIME ZONE $3 AS first FROM local_time)
+     SELECT first, first + $4 * interval '1 minute' AS last,
+            (first AT TIME ZONE $3 = wall_time) AS valid FROM bounds`, [startsOn, startsAt, zone, minutes],
+  );
+  if (!interval.valid) fail(400, 'A hora informada não existe no fuso da filial.', 'PRODUCTION_SLOT_LOCAL_TIME_INVALID');
+  const conflict = await client.query(
+    `SELECT 1 FROM erp_production_slot WHERE status = 'SCHEDULED' AND company_id = $1 AND branch_id = $2
+     AND ((order_id = $3 AND step_sequence = $4)
+       OR ((order_id = $3 OR resource_id = $5) AND starts_at < $7 AND ends_at > $6)) LIMIT 1`,
+    [...scope, orderId, stepSequence, resourceId, interval.first, interval.last],
+  );
+  if (conflict.rowCount) fail(409, 'A etapa já está agendada ou o intervalo conflita com o recurso ou a ordem.', 'PRODUCTION_SLOT_CONFLICT');
+  const { rows: [slot] } = await client.query(
+    `WITH slot AS (
+       INSERT INTO erp_production_slot (id, company_id, branch_id, resource_id, order_id, step_sequence, step_description,
+         sku, starts_at, ends_at, minutes, time_zone, reason, created_by)
+       VALUES ($3, $1, $2, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING *
+     ) SELECT ${slotColumns} FROM slot JOIN erp_production_resource resource ON resource.id = slot.resource_id`,
+    [...scope, randomUUID(), resourceId, orderId, stepSequence, step.description, order.sku, interval.first, interval.last, minutes, zone, reason, actor.id],
+  );
+  return serialize(slot);
+}
+
+export async function cancelProductionSlot(client, actor, id, input = {}) {
+  const scope = authorize(actor, ['manufacturing_planner']);
+  identifier(id, 'Alocação não encontrada.', 'PRODUCTION_SLOT_NOT_FOUND');
+  inputFields(input, ['reason']);
+  const reason = text(input.reason, 'a justificativa', 400);
+  const { rows: [slot] } = await client.query(
+    `WITH slot AS (
+       UPDATE erp_production_slot SET status = 'CANCELLED', cancelled_by = $4, cancelled_at = clock_timestamp(), cancellation_reason = $5
+       WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'SCHEDULED' RETURNING *
+     ) SELECT ${slotColumns} FROM slot JOIN erp_production_resource resource ON resource.id = slot.resource_id`,
+    [...scope, id, actor.id, reason],
+  );
+  if (slot) return serialize(slot);
+  const existing = await client.query('SELECT 1 FROM erp_production_slot WHERE company_id = $1 AND branch_id = $2 AND id = $3', [...scope, id]);
+  if (existing.rowCount) fail(409, 'A alocação já foi cancelada.', 'PRODUCTION_SLOT_ALREADY_CANCELLED');
+  fail(404, 'Alocação não encontrada nesta filial.', 'PRODUCTION_SLOT_NOT_FOUND');
+}

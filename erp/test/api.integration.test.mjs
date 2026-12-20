@@ -374,6 +374,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
   const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
   assert.equal(release.statusCode, 200, release.payload);
+  const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
+  assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
+  const agenda = '/api/planning/schedule';
+  const slotPayload = { orderId: production.id, resourceId: resourceCreated.json().resource.id, stepSequence: 1,
+    startsOn: '2026-12-21', startsAt: '09:00', minutes: 30, reason: 'Reservar bancada para montagem' };
+  const scheduledSlot = await post(planner, agenda, slotPayload);
+  assert.equal(scheduledSlot.statusCode, 201, scheduledSlot.payload);
+  assert.equal(scheduledSlot.json().slot.startsAt, '2026-12-21T12:00:00.000Z');
+  const conflictingSlot = await post(planner, agenda, { ...slotPayload, stepSequence: 2, startsAt: '09:15' });
+  assert.equal(conflictingSlot.statusCode, 409, conflictingSlot.payload);
+  const agendaResponse = await app.inject({ url: agenda + '?from=2026-12-21&to=2026-12-21', headers: { cookie: planner } });
+  assert.equal(agendaResponse.statusCode, 200, agendaResponse.payload);
+  assert.equal(agendaResponse.json().slots[0].id, scheduledSlot.json().slot.id);
+  const canceledSlot = await post(planner, agenda + '/' + scheduledSlot.json().slot.id + '/cancel', { reason: 'Replanejar a bancada' });
+  assert.equal(canceledSlot.statusCode, 200, canceledSlot.payload);
+  assert.equal(canceledSlot.json().slot.status, 'CANCELLED');
   const executionUrl = `${productionUrl}/${production.id}/route-execution`;
   const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
   const loggedExecution = await post(operator, executionUrl, executionInput);
@@ -1138,8 +1154,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedFreight.statusCode, 200, approvedFreight.payload);
   assert.equal(approvedFreight.json().estimate.status, 'APPROVED');
+  const contractsPath = loadUrl + '/freight-contracts';
+  const requestedContract = await post(dispatcher, contractsPath, {
+    estimateId: freightDraft.json().estimate.id, reference: 'FRETE-PILOTO', reason: 'Contratação interna para carga conferida',
+  });
+  assert.equal(requestedContract.statusCode, 201, requestedContract.payload);
+  const contractId = requestedContract.json().contract.id;
+  assert.equal(requestedContract.json().contract.totalMinor, '2300');
+  const confirmedContract = await post(deliveryReceiver, contractsPath + '/' + contractId + '/actions/confirm', {
+    reason: 'Valor e transportadora conferidos',
+  });
+  assert.equal(confirmedContract.statusCode, 200, confirmedContract.payload);
+  assert.equal(confirmedContract.json().contract.status, 'CONFIRMED');
+  const blockedLoadCancellation = await post(dispatcher, loadUrl + '/actions/cancel', { reason: 'Teste de dependência da contratação' });
+  assert.equal(blockedLoadCancellation.statusCode, 409, blockedLoadCancellation.payload);
 
   const ticketsUrl = '/api/crm/service-tickets';
+  const servicePolicy = await post(crmManager, '/api/crm/service-levels', { version: 0, targetMinutes: 120, reason: 'Meta inicial da filial' });
+  assert.equal(servicePolicy.statusCode, 201, servicePolicy.payload);
   const eligibleServiceSales = await get(ticketsUrl + '/eligible-sales?partnerId=' + customerId, crmAgent);
   assert.ok(eligibleServiceSales.orders.some(order => order.id === saleForLoad.id));
   const ticketCreated = await post(crmAgent, ticketsUrl, {
@@ -1147,6 +1179,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(ticketCreated.statusCode, 201, ticketCreated.payload);
   let ticket = ticketCreated.json().ticket;
+  assert.equal(ticket.serviceLevel.version, 1);
+  assert.equal(ticket.serviceLevel.status, 'ON_TRACK');
+  const frozenDueAt = ticket.serviceLevel.dueAt;
+  const revisedServicePolicy = await post(crmManager, '/api/crm/service-levels', {
+    version: servicePolicy.json().policy.version, targetMinutes: 240, reason: 'Nova meta para chamados futuros',
+  });
+  assert.equal(revisedServicePolicy.statusCode, 201, revisedServicePolicy.payload);
   const ticketPath = ticketsUrl + '/' + ticket.id;
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
@@ -1154,6 +1193,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ticket = decision.json().ticket;
   }
   assert.equal(ticket.status, 'CLOSED');
+  assert.equal(ticket.serviceLevel.dueAt, frozenDueAt);
+  assert.equal(ticket.serviceLevel.status, 'MET');
   const detailedTicket = await get(ticketPath, crmManager);
   assert.equal(detailedTicket.ticket.salesOrderId, saleForLoad.id);
   assert.ok(detailedTicket.ticket.history.some(event => event.action === 'resolve'));

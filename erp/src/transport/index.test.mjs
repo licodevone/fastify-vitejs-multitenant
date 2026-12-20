@@ -8,6 +8,7 @@ import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
+import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -22,7 +23,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', './017-transport.sql', './054-transport-loads.sql',
-    './055-transport-freight.sql']) {
+    './055-transport-freight.sql', './059-transport-freight-contracts.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -148,7 +149,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(new Set((await listEligibleTransportLoadRecords(db, dispatcher)).records.map(record => record.id)), new Set([b.id, mixed.id]));
   });
 
-  await t.test('estima frete com cálculo exato, revisão independente e retrato da carga', async () => {
+  await t.test('estima frete com cálculo exato, revisão independente e retrato da carga', async freightTest => {
     const a = await create(dispatcher, (await sale('main', true)).id);
     const b = await create(dispatcher, (await sale('main', true)).id);
     const load = await transaction(db, client => createTransportLoad(client, dispatcher, {
@@ -179,6 +180,36 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const reviewed = await Promise.allSettled([review(receiver, draft.id), review(receiver, draft.id)]);
     assert.equal(reviewed.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
     assert.equal(reviewed.find(result => result.status === 'rejected').reason.code, 'TRANSPORT_FREIGHT_REVIEWED');
+
+    await freightTest.test('controla a contratação da estimativa aprovada sem gerar efeitos financeiros', async () => {
+      const request = { estimateId: draft.id, reference: 'CONTRATO-PILOTO', reason: 'Registrar compromisso para revisão interna' };
+      const createContract = (actor, payload = request) => transaction(db, client => createFreightContract(client, actor, load.id, payload));
+      await assert.rejects(createContract(receiver), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
+      await assert.rejects(createContract(other), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+      const contracts = await Promise.allSettled([createContract(dispatcher), createContract(dispatchShift)]);
+      assert.equal(contracts.filter(result => result.status === 'fulfilled').length, 1);
+      assert.equal(contracts.find(result => result.status === 'rejected').reason.code, 'FREIGHT_CONTRACT_CONFLICT');
+      const contract = contracts.find(result => result.status === 'fulfilled').value;
+      assert.equal(contract.totalMinor, '9007199254750471');
+      assert.equal(contract.estimateSnapshot.totalMinor, contract.totalMinor);
+      assert.deepEqual(contract.estimateSnapshot.loadSnapshot.shipments, load.shipments);
+      await assert.rejects(transaction(db, client => actOnTransportLoad(client, dispatcher, load.id, 'cancel', { reason: 'Inspecionar dependência' })),
+        { code: 'TRANSPORT_LOAD_HAS_FREIGHT_CONTRACT' });
+      const decide = (actor, action) => transaction(db, client => actOnFreightContract(client, actor, load.id, contract.id, action, {
+        reason: 'Registrar decisão interna',
+      }));
+      await assert.rejects(decide(dispatcher, 'confirm'), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
+      await assert.rejects(decide({ ...receiver, id: contract.createdBy }, 'confirm'), { code: 'FREIGHT_CONTRACT_SEGREGATION' });
+      const confirmed = await decide(receiver, 'confirm');
+      assert.equal(confirmed.status, 'CONFIRMED');
+      await assert.rejects(decide(dispatcher, 'cancel'), { code: 'FREIGHT_CONTRACT_STATE_CONFLICT' });
+      await assert.rejects(db.query('UPDATE erp_transport_freight_contract SET reference = $1 WHERE id = $2',
+        ['alterada', contract.id]), { code: 'P0001' });
+      assert.equal((await decide(receiver, 'cancel')).status, 'CANCELLED');
+      const persisted = (await listFreightContracts(db, receiver, load.id)).contracts[0];
+      assert.deepEqual(persisted.history.map(event => event.action), ['create', 'confirm', 'cancel']);
+      assert.equal(persisted.estimateSnapshot.id, draft.id);
+    });
 
     const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });
     assert.equal(next.revision, 2);

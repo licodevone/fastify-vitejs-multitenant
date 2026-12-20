@@ -196,6 +196,7 @@ export function renderServiceTickets(registry, { actor, api, element, button, ma
     { name: "description", label: "Descrição", options: { multiline: true } },
   ])));
   const labels = { OPEN: "Aberto", IN_PROGRESS: "Em atendimento", RESOLVED: "Resolvido", CLOSED: "Encerrado" };
+  const deadlineLabels = { ON_TRACK: "No prazo", OVERDUE: "Em atraso", MET: "Resolvido no prazo", MISSED: "Resolvido fora do prazo" };
   const actionLabels = { create: "Abertura", start: "Iniciar atendimento", resolve: "Registrar resolução", close: "Encerrar", reopen: "Reabrir" };
   const rows = registry.tickets.map(ticket => {
     const path = `${base}/${encodeURIComponent(ticket.id)}`;
@@ -222,10 +223,29 @@ export function renderServiceTickets(registry, { actor, api, element, button, ma
     for (const action of available[ticket.status] ?? []) actions.append(button(actionLabels[action],
       () => openOperationalForm(actionLabels[action], `${path}/actions/${action}`, [{ name: "reason", label: "Registro do atendimento" }], "",
         { version: ticket.version })));
-    return [ticket.subject, ticket.partnerName, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status], detail, actions];
+    const level = ticket.serviceLevel;
+    return [ticket.subject, ticket.partnerName, ticket.salesOrderId ? purchaseNumber({ id: ticket.salesOrderId }) : "—", labels[ticket.status],
+      level ? `${activityDate(level.dueAt)} · ${deadlineLabels[level.status]}` : "—", detail, actions];
   });
-  section.append(header, rows.length ? makeTable(["Assunto", "Cliente", "Venda", "Situação", "Detalhes", "Ações"], rows)
+  section.append(header, rows.length ? makeTable(["Assunto", "Cliente", "Venda", "Situação", "Prazo de resolução", "Detalhes", "Ações"], rows)
     : element("p", "Nenhum chamado nesta filial."));
   if (registry.truncated) section.append(element("p", "Exibindo os chamados mais recentes."));
+  return section;
+}
+
+export function renderServiceLevelPolicies({ policies, truncated }, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Níveis de serviço do atendimento"));
+  const latest = policies[0];
+  if (actor.role === "crm_manager") header.append(button("Registrar meta", () => openOperationalForm("Registrar nova meta de resolução",
+    "/api/crm/service-levels", [
+      { name: "targetMinutes", label: "Prazo em minutos corridos", options: { type: "number", min: 1, value: latest?.targetMinutes } },
+      { name: "reason", label: "Justificativa" },
+    ], "A meta vale para chamados abertos a partir desta revisão. A contagem inclui fins de semana.", { version: latest?.version ?? 0 })));
+  section.append(header, policies.length ? makeTable(["Versão", "Prazo em minutos", "Registrada em", "Justificativa"], policies.map(policy => [
+    policy.version, policy.targetMinutes, activityDate(policy.createdAt), policy.reason,
+  ])) : element("p", "Nenhuma meta de resolução cadastrada nesta filial."));
+  if (truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
   return section;
 }

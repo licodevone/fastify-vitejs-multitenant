@@ -122,6 +122,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
       labels[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
     ]))));
     controls.append(renderFreightEstimates(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }));
+    controls.append(renderFreightContracts(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }));
     if (dispatcher && load.status !== "CANCELLED") {
       const actions = load.status === "DRAFT" ? [["release", "Liberar carga"], ["cancel", "Cancelar carga"]] : [["cancel", "Cancelar carga"]];
       for (const [action, label] of actions) controls.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`,
@@ -175,6 +176,51 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, button, m
           moneyField("perKmMinor", "Tarifa por quilômetro"), moneyField("tollsMinor", "Pedágios"), moneyField("surchargeMinor", "Adicionais"),
           { name: "reason", label: "Fonte da tarifa e justificativa" },
         ], "Informe os valores na moeda indicada.")));
+      }
+      details.dataset.loaded = "true";
+    } catch (error) { result.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
+function renderFreightContracts(load, loadPath, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }) {
+  const details = element("details");
+  const result = element("div");
+  const path = `${loadPath}/freight-contracts`;
+  const dispatcher = actor.role === "transport_dispatcher";
+  const reason = { name: "reason", label: "Justificativa" };
+  details.append(element("summary", "Contratação de frete"), result);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+    details.dataset.loading = "true";
+    result.textContent = "Carregando contratações…";
+    try {
+      const { contracts, truncated } = await api(path);
+      const labels = { PENDING: "Em análise", CONFIRMED: "Confirmada", REJECTED: "Rejeitada", CANCELLED: "Cancelada" };
+      const actions = { create: "Solicitação", confirm: "Confirmar", reject: "Rejeitar", cancel: "Cancelar" };
+      const rows = contracts.map(contract => {
+        const controls = element("div", undefined, "filter");
+        const history = element("details");
+        history.append(element("summary", "Histórico"), makeTable(["Evento", "Data", "Justificativa"], contract.history.map(event => [
+          actions[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
+        ])));
+        controls.append(history);
+        const offered = contract.status === "PENDING" ? (dispatcher ? ["cancel"] : ["confirm", "reject", "cancel"])
+          : contract.status === "CONFIRMED" && !dispatcher ? ["cancel"] : [];
+        for (const action of offered) controls.append(button(actions[action],
+          () => openOperationalForm(`${actions[action]} contratação de frete`, `${path}/${encodeURIComponent(contract.id)}/actions/${action}`, [reason])));
+        return [contract.reference, labels[contract.status], accountingMoney(contract.totalMinor, contract.currency), controls];
+      });
+      result.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Valor", "Ações"], rows)
+        : element("p", "Nenhuma contratação registrada nesta carga."));
+      if (truncated) result.append(element("p", "Exibindo as contratações mais recentes."));
+      if (dispatcher && load.status === "RELEASED" && !contracts.some(item => ["PENDING", "CONFIRMED"].includes(item.status))) {
+        const { estimates } = await api(`${loadPath}/freight-estimates`);
+        const latest = estimates[0];
+        if (latest?.status === "APPROVED") result.prepend(button("Solicitar contratação", () => openOperationalForm("Solicitar contratação de frete", path, [
+          { name: "reference", label: "Referência da contratação" }, reason,
+        ], `Estimativa revisada ${latest.revision} · ${accountingMoney(latest.totalMinor, latest.currency)}.`, { estimateId: latest.id })));
       }
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }

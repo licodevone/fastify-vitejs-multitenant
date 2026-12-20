@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceTickets } from './service.mjs';
+import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
 const manager = { ...agent, id: 'crm-manager', role: 'crm_manager' };
@@ -29,7 +30,8 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
   });
   await admin.query('CREATE SCHEMA ' + schema);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    '../master-data/005-master-data.sql', '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql', './056-crm-service.sql']) {
+    '../master-data/005-master-data.sql', '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql',
+    './056-crm-service.sql', './057-crm-service-levels.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -75,4 +77,52 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     ['reopen', 'close', 'resolve', 'start', 'create']);
   await assert.rejects(db.query('DELETE FROM erp_crm_service_ticket_event WHERE ticket_id = $1', [ticket.id]), { code: 'P0001' });
   assert.equal((await db.query('SELECT snapshot FROM erp_sales_order WHERE id = $1', [sale])).rows[0].snapshot.status, 'CONFIRMED');
+
+  await t.test('nível de serviço congela a meta e distingue resolução no prazo e atrasada', async () => {
+    assert.equal(ticket.serviceLevel, null);
+    await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [partnerId]);
+    const save = (version, targetMinutes, actor = manager) => transaction(db, client => createServiceLevelPolicy(client, actor,
+      { version, targetMinutes, reason: 'Ajustar meta de resolução' }));
+    await assert.rejects(save(0, 10, agent), { code: 'CRM_SERVICE_LEVEL_ACCESS_DENIED' });
+    await assert.rejects(save(0, 0), { code: 'CRM_SERVICE_LEVEL_INVALID_INPUT' });
+    const first = await save(0, 10);
+    const firstTicket = await open();
+    assert.equal(firstTicket.serviceLevel.policyId, first.id);
+    assert.equal(firstTicket.serviceLevel.status, 'ON_TRACK');
+    assert.equal(new Date(firstTicket.serviceLevel.dueAt) - new Date(firstTicket.createdAt), 10 * 60000);
+
+    const revisions = await Promise.allSettled([save(first.version, 20), save(first.version, 20)]);
+    assert.equal(revisions.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(revisions.find(result => result.status === 'rejected').reason.code, 'CRM_SERVICE_LEVEL_VERSION_CONFLICT');
+    const secondTicket = await open();
+    assert.equal(secondTicket.serviceLevel.targetMinutes, 20);
+    assert.equal((await getServiceTicket(db, manager, firstTicket.id)).serviceLevel.targetMinutes, 10);
+    assert.deepEqual((await listServiceLevelPolicies(db, agent)).policies.map(policy => policy.version), [2, 1]);
+    assert.deepEqual((await listServiceLevelPolicies(db, { ...agent, branchId: 'other' })).policies, []);
+    assert.equal((await getServiceTicket(db, manager, ticket.id)).serviceLevel, null);
+    await assert.rejects(db.query('DELETE FROM erp_crm_service_level_policy WHERE id = $1', [first.id]), { code: 'P0001' });
+    await assert.rejects(db.query("UPDATE erp_crm_service_ticket SET due_at = due_at + interval '1 minute' WHERE id = $1",
+      [firstTicket.id]), { code: 'P0001' });
+
+    const change = (id, role, action, version) => transaction(db, client => actOnServiceTicket(client, role, id, action,
+      { version, reason: 'Conferência de nível de serviço' }));
+    await change(firstTicket.id, agent, 'start', 1);
+    assert.equal((await change(firstTicket.id, agent, 'resolve', 2)).serviceLevel.status, 'MET');
+    assert.equal((await change(firstTicket.id, manager, 'close', 3)).serviceLevel.status, 'MET');
+    const reopened = await change(firstTicket.id, manager, 'reopen', 4);
+    assert.equal(reopened.serviceLevel.status, 'ON_TRACK');
+    assert.equal(reopened.serviceLevel.dueAt, firstTicket.serviceLevel.dueAt);
+    assert.equal(reopened.serviceLevel.resolvedAt, null);
+
+    const lateId = randomUUID();
+    await db.query(`INSERT INTO erp_crm_service_ticket
+      (id, company_id, branch_id, partner_id, partner_name, subject, description, created_by, created_at,
+       policy_id, policy_version, target_minutes, due_at)
+      VALUES ($1, 'co', 'main', $2, 'Cliente A', 'Chamado antigo', 'Revisar entrega', 'crm-agent',
+        statement_timestamp() - interval '1 hour', $3, 1, 10, statement_timestamp() - interval '50 minutes')`,
+    [lateId, partnerId, first.id]);
+    assert.equal((await getServiceTicket(db, manager, lateId)).serviceLevel.status, 'OVERDUE');
+    await change(lateId, agent, 'start', 1);
+    assert.equal((await change(lateId, agent, 'resolve', 2)).serviceLevel.status, 'MISSED');
+  });
 });

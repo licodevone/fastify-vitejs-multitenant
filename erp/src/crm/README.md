@@ -30,3 +30,9 @@ A conversão verifica cliente e produtos ativos e copia preços positivos e quan
 O agente pode abrir um atendimento para um cliente ativo e vincular opcionalmente um pedido da mesma filial e cliente. O protocolo guarda a identificação do cliente na abertura. A consulta de pedidos elegíveis exclui pedidos cancelados e clientes inativos.
 
 O agente inicia o atendimento e registra a resolução. A gerência encerra após conferir a resolução e pode reabrir o chamado para novo tratamento. O encerramento exige uma identidade diferente de quem abriu ou resolveu o protocolo. Cada mudança recebe a versão esperada e registra autor, estado, data e justificativa no histórico. Chamados abertos permanecem disponíveis para resolução após a desativação do cliente. O módulo registra o atendimento interno e preserva o estado do pedido comercial.
+
+### Nível de serviço
+
+A gerência publica uma meta de resolução por filial, em minutos corridos, com justificativa e versão esperada. A próxima abertura guarda a revisão vigente e calcula seu prazo a partir do horário registrado no banco. Fins de semana e feriados contam como tempo corrido. O cálculo usa instantes absolutos, e o fuso usado para mostrar a data pode ser escolhido pela interface.
+
+O chamado indica prazo em curso, atraso, meta cumprida ou meta descumprida. A resolução interrompe a medição, e a reabertura volta a usar o prazo original. A revisão da política vale para aberturas futuras. Chamados anteriores à primeira política permanecem sem meta.

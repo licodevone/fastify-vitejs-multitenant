@@ -45,3 +45,10 @@ O SKU e a quantidade são lidos da proposta aprovada. A conversão exige SKU ati
 Para cada ordem, a simulação lê o roteiro congelado e subtrai de cada etapa os minutos já registrados. O restante de cada etapa tem mínimo zero. Se os registros de uma etapa ultrapassarem a estimativa, o excedente permanece no total real e não compensa as demais etapas. A duração do roteiro é tratada como estimativa da ordem inteira e não é multiplicada pela quantidade de unidades. Ordens sem roteiro são sinalizadas separadamente porque a demanda de tempo é desconhecida.
 
 O resultado distribui os minutos restantes por data, informa a capacidade livre e indica os minutos sem capacidade no horizonte escolhido. O cálculo usa uma única reserva teórica de capacidade para as ordens selecionadas. Disponibilidade de máquinas e operadores, dependências, setup e ordens externas ao cenário exigem análise própria. A consulta não agenda produção, não grava apontamentos e não movimenta estoque.
+## Agenda finita por recurso
+
+A gerência de manufatura cadastra recursos identificados por código único da filial. O planejamento pode reservar um intervalo exclusivo de um recurso para uma etapa do roteiro congelado de uma ordem em rascunho ou liberada. A agenda aceita uma alocação ativa por etapa e impede sobreposição no mesmo recurso e na mesma ordem. Intervalos consecutivos podem compartilhar o minuto de saída e entrada.
+
+A data e a hora informadas são locais. A aplicação usa o fuso contábil da empresa para filiais brasileiras e o fuso de Lisboa para filiais portuguesas. A resposta inclui o fuso e os instantes em UTC. O PostgreSQL resolve horas locais repetidas e a aplicação rejeita horas locais que não existem. A duração é expressa em minutos decorridos. A consulta de período inclui alocações que atravessam os limites das datas informadas.
+
+O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.

@@ -4,6 +4,7 @@ import { createAccessReview, decideAccessReview, listAccessGrants, listAccessRev
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceTickets } from '../crm/service.mjs';
+import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
@@ -13,10 +14,12 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
+import { cancelProductionSlot, createProductionResource, listProductionResources, listProductionSchedule, scheduleProductionStep } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
+import { actOnFreightContract, createFreightContract, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation } from './store.mjs';
 
@@ -30,6 +33,33 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const payload = bodyObject(request);
     const simulation = await simulateManufacturingCapacity(pool, actor, payload);
     return { simulation };
+  });
+  app.get('/api/planning/resources', async request => listProductionResources(pool, requireActor(request)));
+  app.post('/api/planning/resources', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const resource = await mutate(request, actor, { module: 'production-resource', action: 'create', payload },
+      client => createProductionResource(client, actor, payload));
+    return reply.code(201).send({ resource });
+  });
+  app.get('/api/planning/schedule', async request => {
+    const { from, to, resourceId } = request.query;
+    return listProductionSchedule(pool, requireActor(request), { from, to, resourceId });
+  });
+  app.post('/api/planning/schedule', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const slot = await mutate(request, actor, { module: 'production-schedule', action: 'schedule', payload },
+      client => scheduleProductionStep(client, actor, payload));
+    return reply.code(201).send({ slot });
+  });
+  app.post('/api/planning/schedule/:id/cancel', async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const slot = await mutate(request, actor, { module: 'production-schedule', action: 'cancel', id, payload },
+      client => cancelProductionSlot(client, actor, id, payload));
+    return { slot };
   });
 
   app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
@@ -113,6 +143,25 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/transport/loads/:id/freight-estimates', async request => listFreightEstimates(
     pool, requireActor(request), request.params.id,
   ));
+  app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
+    pool, requireActor(request), request.params.id,
+  ));
+  app.post('/api/transport/loads/:id/freight-contracts', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const contract = await mutate(request, actor, { module: 'freight-contract', action: 'create', id, payload },
+      client => createFreightContract(client, actor, id, payload));
+    return reply.code(201).send({ contract });
+  });
+  app.post('/api/transport/loads/:id/freight-contracts/:contractId/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, contractId, action } = request.params;
+    const payload = bodyObject(request);
+    const contract = await mutate(request, actor, { module: 'freight-contract', action, id, contractId, payload },
+      client => actOnFreightContract(client, actor, id, contractId, action, payload));
+    return { contract };
+  });
   app.post('/api/transport/loads/:id/freight-estimates', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -133,6 +182,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/service-tickets', async request => {
     const { status, partnerId } = request.query;
     return listServiceTickets(pool, requireActor(request), { status, partnerId });
+  });
+  app.get('/api/crm/service-levels', async request => listServiceLevelPolicies(pool, requireActor(request)));
+  app.post('/api/crm/service-levels', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const policy = await mutate(request, actor, { module: 'crm-service-level', action: 'create', payload },
+      client => createServiceLevelPolicy(client, actor, payload));
+    return reply.code(201).send({ policy });
   });
   app.get('/api/crm/service-tickets/eligible-sales', async request => listEligibleServiceSales(
     pool, requireActor(request), request.query.partnerId,

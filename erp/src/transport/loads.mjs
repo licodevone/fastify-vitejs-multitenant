@@ -150,6 +150,10 @@ export async function actOnTransportLoad(client, actor, id, action, { reason } =
   if (action === 'release' || load.status === 'RELEASED') requireReady(await lockRecords(client, scoped, load.transport_ids));
   if (action === 'release') await requireActiveCarrier(client, scoped[0], load.carrier_id);
   if (action === 'cancel') {
+    const { rowCount } = await client.query(
+      "SELECT 1 FROM erp_transport_freight_contract WHERE load_id = $1 AND status IN ('PENDING','CONFIRMED')", [id],
+    );
+    if (rowCount) fail(409, 'Encerre a contratação de frete antes de cancelar a carga.', 'TRANSPORT_LOAD_HAS_FREIGHT_CONTRACT');
     await client.query('UPDATE erp_transport_load_shipment SET cancelled_at = clock_timestamp() WHERE load_id = $1', [id]);
   }
   await client.query(

@@ -401,3 +401,58 @@ export function renderManufacturingCapacity(orders, { api, element, button, fiel
     form, output);
   return section;
 }
+
+export function renderProductionSchedule(registry, orders, { actor, api, element, button, field, makeTable, openOperationalForm }) {
+  const scheduleUrl = "/api/planning/schedule";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Agenda de produção por recurso"));
+  const resources = registry.resources;
+  const resourceChoices = resources.map(resource => [resource.id, `${resource.code} · ${resource.name}`]);
+  const planner = actor.role === "manufacturing_planner";
+  const active = orders.filter(order => order.routing && ["DRAFT", "RELEASED"].includes(order.status));
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const reason = { name: "reason", label: "Justificativa" };
+  if (actor.role === "manufacturing_manager") header.append(button("Cadastrar recurso", () => openOperationalForm("Cadastrar recurso de produção",
+    "/api/planning/resources", [{ name: "code", label: "Código" }, { name: "name", label: "Nome" }])));
+  if (planner && active.length && resources.length) header.append(button("Agendar etapa", () => openOperationalForm("Agendar etapa de produção", scheduleUrl, [
+    { name: "step", label: "Ordem e etapa", unpack: true, options: { choices: active.flatMap(order => order.routing.steps.map(step => [
+      JSON.stringify({ orderId: order.id, stepSequence: step.sequence }), `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${step.description}`,
+    ])) } },
+    { name: "resourceId", label: "Recurso", options: { choices: resourceChoices } },
+    { name: "startsOn", label: "Data de início", options: { type: "date", value: today } },
+    { name: "startsAt", label: "Hora de início", options: { type: "time" } },
+    { name: "minutes", label: "Duração em minutos", options: { type: "number", min: 1 } }, reason,
+  ], "Informe data e horário no fuso da filial.")));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar agenda", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
+    field("resourceId", "Filtrar por recurso", { optional: true, choices: [["", "Todos"], ...resourceChoices] }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando agenda…";
+    const params = new URLSearchParams(new FormData(form));
+    if (!params.get("resourceId")) params.delete("resourceId");
+    try {
+      const { slots, timeZone, truncated } = await api(`${scheduleUrl}?${params}`);
+      const dateTime = new Intl.DateTimeFormat("pt-BR", { timeZone, dateStyle: "short", timeStyle: "short" });
+      output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`),
+        slots.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], slots.map(slot => [
+          slot.orderId.slice(0, 8).toUpperCase(), slot.sku, slot.stepDescription, slot.resourceName,
+          dateTime.format(new Date(slot.startsAt)), dateTime.format(new Date(slot.endsAt)),
+          slot.status === "SCHEDULED" ? "Agendada" : "Cancelada",
+          planner && slot.status === "SCHEDULED" ? button("Cancelar horário", () => openOperationalForm("Cancelar horário",
+            `${scheduleUrl}/${encodeURIComponent(slot.id)}/cancel`, [reason])) : "—",
+        ])) : element("p", "Nenhuma etapa no período consultado."));
+      if (truncated) output.append(element("p", "Refine o período ou selecione um recurso para ver um recorte menor."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(header, form, output);
+  if (registry.truncated) section.append(element("p", "A lista de recursos apresenta um recorte do cadastro."));
+  return section;
+}

@@ -4,9 +4,9 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
-  renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
-import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale, renderServiceTickets } from './access-and-contacts.js';
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionSchedule,
+  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
+import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderQuotationsForSale, renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -240,11 +240,12 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const [{ bills }, { orders }, policyRegistry, proposalRegistry, { routings }] = await Promise.all([
+    const [{ bills }, { orders }, policyRegistry, proposalRegistry, { routings }, productionResources] = await Promise.all([
       state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
       canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
       canPlanMaterials() ? api("/api/planning/proposals") : { proposals: [] },
       canPlanMaterials() ? api("/api/manufacturing/routings") : { routings: [] },
+      canPlanMaterials() ? api("/api/planning/resources") : { resources: [] },
     ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
@@ -252,6 +253,7 @@ async function loadView() {
     state.materialPolicies = policyRegistry;
     state.replenishmentProposals = proposalRegistry;
     state.manufacturingRoutings = routings;
+    state.productionResources = productionResources;
   } else if (view === "qualidade") {
     const [{ inspections }, { orders }, specifications] = await Promise.all([
       api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
@@ -271,14 +273,15 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const [{ opportunities }, contacts, quotations, serviceTickets] = await Promise.all([
-      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"),
+    const [{ opportunities }, contacts, quotations, serviceTickets, serviceLevels] = await Promise.all([
+      api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations"), api("/api/crm/service-tickets"), api("/api/crm/service-levels"),
     ]);
     if (version !== state.selectionVersion) return;
     state.opportunities = opportunities;
     state.commercialContacts = contacts;
     state.commercialQuotations = quotations;
     state.serviceTickets = serviceTickets;
+    state.serviceLevels = serviceLevels;
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -523,7 +526,9 @@ function renderManufacturing(container) {
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaterialsPlanning(), renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderReplenishmentProposals(state.replenishmentProposals, {
+  }), renderMaterialsPlanning(), renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
+    state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
+  ), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionOrders());
@@ -1035,6 +1040,8 @@ function renderCrm(container) {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
+    }), renderServiceLevelPolicies(state.serviceLevels, {
+      actor: state.actor, element, button, makeTable, openOperationalForm, activityDate,
     }), renderCommercialContacts(state.commercialContacts, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));

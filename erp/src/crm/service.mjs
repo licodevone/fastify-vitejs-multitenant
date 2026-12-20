@@ -12,7 +12,12 @@ const transitions = new Map([
   ['reopen', { role: 'crm_manager', from: 'CLOSED', to: 'OPEN' }],
 ]);
 const fields = `id, partner_id AS "partnerId", partner_name AS "partnerName", sales_order_id AS "salesOrderId",
-  subject, description, status, version, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt"`;
+  subject, description, status, version, created_by AS "createdBy", created_at AS "createdAt", updated_at AS "updatedAt",
+  CASE WHEN policy_id IS NOT NULL THEN jsonb_build_object(
+      'policyId', policy_id, 'version', policy_version, 'targetMinutes', target_minutes, 'dueAt', due_at, 'resolvedAt', resolved_at,
+      'status', CASE WHEN resolved_at IS NOT NULL THEN CASE WHEN resolved_at <= due_at THEN 'MET' ELSE 'MISSED' END
+                     WHEN statement_timestamp() > due_at THEN 'OVERDUE' ELSE 'ON_TRACK' END
+  ) END AS "serviceLevel"`;
 
 function authorize(actor, role) {
   if (!['crm_agent', 'crm_manager'].includes(actor?.role) || (role && actor.role !== role) ||
@@ -97,8 +102,15 @@ export async function createServiceTicket(client, actor, payload) {
     if (!rows.length) fail(409, 'O pedido não está disponível para este cliente e filial.', 'CRM_SERVICE_SALE_INELIGIBLE');
   }
   const { rows: [ticket] } = await client.query(`INSERT INTO erp_crm_service_ticket
-    (id, company_id, branch_id, partner_id, partner_name, sales_order_id, subject, description, created_by)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING ${fields}`,
+    (id, company_id, branch_id, partner_id, partner_name, sales_order_id, subject, description, created_by, created_at, updated_at,
+     policy_id, policy_version, target_minutes, due_at)
+    SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,statement_timestamp(),statement_timestamp(),policy.id,policy.version,policy.target_minutes,
+      statement_timestamp() + make_interval(mins => policy.target_minutes)
+    FROM (VALUES (1)) anchor(row)
+    LEFT JOIN LATERAL (
+      SELECT id, version, target_minutes FROM erp_crm_service_level_policy
+      WHERE company_id = $2 AND branch_id = $3 ORDER BY version DESC LIMIT 1
+    ) policy ON true RETURNING ${fields}`,
     [randomUUID(), ...scope(actor), partner.id, partner.name, salesOrderId, subject, description, actor.id]);
   await writeEvent(client, actor, ticket, 'create');
   return ticket;
@@ -128,7 +140,10 @@ export async function actOnServiceTicket(client, actor, id, action, payload) {
     }
   }
   const { rows: [ticket] } = await client.query(`UPDATE erp_crm_service_ticket SET status = $4, version = version + 1,
-    updated_at = clock_timestamp() WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${fields}`, [...scoped, transition.to]);
+    updated_at = statement_timestamp(),
+    resolved_at = CASE WHEN policy_id IS NULL OR $4 = 'OPEN' THEN NULL
+                       WHEN $4 = 'RESOLVED' THEN statement_timestamp() ELSE resolved_at END
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${fields}`, [...scoped, transition.to]);
   await writeEvent(client, actor, ticket, action, reason);
   return ticket;
 }
