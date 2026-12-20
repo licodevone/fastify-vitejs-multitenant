@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createShipmentPackage, listShipmentPackages } from './packaging.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote', { skip: !url }, async t => {
+  const schema = `erp_package_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query('ALTER TABLE erp_sales_order ADD UNIQUE (company_id, branch_id, id)');
+  await db.query(await readFile(new URL('./080-shipment-packaging.sql', import.meta.url), 'utf8'));
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'), ('external','main','Outra','BR-SP');`);
+  const saleId = randomUUID();
+  const shipmentId = 'ENVIO-1';
+  const snapshot = { shipments: [{ id: shipmentId, items: [
+    { allocationId: 'R-1', sku: 'CAIXA', lotCode: 'L-1', quantity: 2 },
+    { allocationId: 'R-2', sku: 'CAIXA', lotCode: 'L-1', quantity: 1 },
+    { allocationId: 'R-3', sku: 'CAIXA', quantity: 1 },
+  ] }, { id: 'ENVIO-2', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }] }] };
+  await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)', [saleId, 'co', 'main', snapshot]);
+  const warehouse = { id: 'logistica', role: 'warehouse', companyId: 'co', branchId: 'main' };
+  const seller = { ...warehouse, id: 'vendas', role: 'sales' };
+  const lot = { sku: 'CAIXA', lotCode: 'l-1', quantity: 2 };
+  const save = (reference, items, actor = warehouse, selectedShipment = shipmentId) => transaction(db, client =>
+    createShipmentPackage(client, actor, saleId, selectedShipment, { reference, items, kind: 'BOX', reason: 'Volume conferido' }));
+  await assert.rejects(save('CX-1', [lot], seller), { code: 'SHIPMENT_PACKAGE_ACCESS_DENIED' });
+  await assert.rejects(save('CX-1', [lot], { ...warehouse, branchId: 'other' }), { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await assert.rejects(listShipmentPackages(db, { ...warehouse, companyId: 'external' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await assert.rejects(save('CX-1', [{ ...lot, lotCode: 'L-2' }]), { code: 'SHIPMENT_PACKAGE_EXCEEDS_SHIPPED' });
+  await assert.rejects(save('CX-1', [{ sku: 'CAIXA', quantity: 2 }]), { code: 'SHIPMENT_PACKAGE_EXCEEDS_SHIPPED' });
+  await assert.rejects(save('CX-1', [lot, { ...lot, lotCode: 'L-1' }]), { code: 'INVALID_SHIPMENT_PACKAGE' });
+  const attempts = await Promise.allSettled([save('CX-1', [lot]), save('CX-2', [lot])]);
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'SHIPMENT_PACKAGE_EXCEEDS_SHIPPED');
+  const pkg = attempts.find(attempt => attempt.status === 'fulfilled').value;
+  assert.equal(pkg.items[0].lotCode, 'L-1');
+  await assert.rejects(save(pkg.reference.toLowerCase(), [{ sku: 'CAIXA', quantity: 1 }]), { code: 'SHIPMENT_PACKAGE_DUPLICATE_REFERENCE' });
+  const result = await listShipmentPackages(db, seller, saleId, shipmentId);
+  assert.deepEqual(result.remainingItems, [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }, { sku: 'CAIXA', quantity: 1 }]);
+  assert.equal(result.packages[0].id, pkg.id);
+  await save('CX-3', result.remainingItems);
+  assert.deepEqual((await listShipmentPackages(db, warehouse, saleId, shipmentId)).remainingItems, []);
+  await save(pkg.reference, [{ ...lot, quantity: 1 }], warehouse, 'ENVIO-2');
+  await assert.rejects(db.query('DELETE FROM erp_shipment_package WHERE id = $1', [pkg.id]), { code: 'P8001' });
+  const { rows: [sale] } = await db.query('SELECT snapshot FROM erp_sales_order WHERE id = $1', [saleId]);
+  assert.deepEqual(sale.snapshot, snapshot);
+});

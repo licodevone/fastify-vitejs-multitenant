@@ -1,12 +1,12 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
-import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets } from './finance-pilot.js';
+import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets, renderLiquidityPlans } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
-  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements,
+  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
   renderStockLocations, renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
@@ -1380,6 +1380,9 @@ function renderTreasury(container) {
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
     element("p", "Nenhum documento em aberto nesta filial.", "empty"));
   container.append(details);
+  if (["treasury", "controller", "accounting_manager"].includes(state.actor.role)) container.append(renderLiquidityPlans({
+    actor: state.actor, asOf, api, element, button, makeTable, accountingMoney, openOperationalForm,
+  }));
 }
 
 const catalogTypes = {
@@ -1581,6 +1584,9 @@ function renderSale(focus = false) {
         state.personas.find(person => person.id === match.unmatchedBy)?.name ?? match.unmatchedBy, match.unmatchReason])));
   if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
   body.append(records, renderTimeline(order, salesLabels));
+  if (order.shipments.length && ["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
+    body.append(renderShipmentPackaging(order, { actor: state.actor, api, element, field, makeTable, activityDate }));
+  }
   const actions = element("div", undefined, "actions");
   actions.append(...saleActions(order).map((action) => button(salesLabels[action], () => openCommand(action, order, true))));
   actions.hidden = !actions.children.length;

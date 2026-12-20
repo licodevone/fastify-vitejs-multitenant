@@ -257,6 +257,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(report.json().forecast.currencies[0].payableMinor, '6000');
   assert.equal(report.json().forecast.currencies[0].netProjectedMinor, '-6000');
   assert.equal((await app.inject({ url: forecastUrl, headers: { cookie: requester } })).statusCode, 403);
+  const liquidityPath = '/api/treasury/liquidity-plans';
+  const liquidityDraft = await post(treasury, liquidityPath, {
+    reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
+    openingMinor: '7000', minimumMinor: '1500', reason: 'Exercício de liquidez com título vencido',
+  });
+  assert.equal(liquidityDraft.statusCode, 201, liquidityDraft.payload);
+  const liquidityRecordPath = `${liquidityPath}/${liquidityDraft.json().plan.id}`;
+  assert.equal((await app.inject({ url: `${liquidityRecordPath}/projection`, headers: { cookie: treasury } })).statusCode, 409);
+  const liquidityApproval = await post(controller, `${liquidityRecordPath}/review`, { decision: 'approve', reason: 'Premissas verificadas' });
+  assert.equal(liquidityApproval.statusCode, 200, liquidityApproval.payload);
+  const { projection: cashProjection } = await get(`${liquidityRecordPath}/projection`, treasury);
+  assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
+  assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
 
   const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
   assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
@@ -669,6 +682,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const budgets = await app.inject({ url: '/api/budget/registry', headers: { cookie: requester } });
   assert.equal(budgets.json().budgets[0].committedMinor, 1200);
   assert.equal(budgets.json().budgets[0].availableMinor, 800);
+  const budgetUsagePath = `/api/budget/allocations/${limit.json().budget.id}/usage`;
+  assert.equal((await app.inject({ url: budgetUsagePath, headers: { cookie: requester } })).statusCode, 403);
+  const budgetUsage = await get(budgetUsagePath, budgetApprover);
+  assert.equal(budgetUsage.totals.committedMinor, '1200');
+  assert.equal(budgetUsage.totals.invoicedMinor, '0');
+  assert.equal(budgetUsage.totals.paidMinor, '0');
+  assert.equal(budgetUsage.allocations.find(row => row.status === 'COMMITTED').sourceMatches, true);
 
   const acquired = await post(registrar, '/api/assets', {
     assetTag: 'EQ-019', name: 'Equipamento de teste', acquisitionDate: '2026-10-01', acquisitionAmountMinor: 10001,
@@ -1452,6 +1472,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const shippedLot = await post(warehouse, `${lotSalePath}/ship`, shipment);
   assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
   assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
+  const lotPackagesPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/packages`;
+  const packagedItem = { sku: 'KIT', lotCode: lotSelection.lotCode, quantity: 1 };
+  assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, [packagedItem]);
+  const packedLot = await post(warehouse, lotPackagesPath, { reference: 'KIT-VOL-01', kind: 'BOX', reason: 'Volume conferido', items: [packagedItem] });
+  assert.equal(packedLot.statusCode, 201, packedLot.payload);
+  assert.equal(packedLot.json().package.items[0].lotCode, lotSelection.lotCode);
+  assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, []);
+  const packedTwice = await post(warehouse, lotPackagesPath, { reference: 'KIT-VOL-02', kind: 'BOX', reason: 'Excesso de unidades conferidas', items: [packagedItem] });
+  assert.equal(packedTwice.statusCode, 409, packedTwice.payload);
   const depletedLot = (await get(lotQuery, warehouse)).lot;
   assert.equal(depletedLot.quantity, '0');
   assert.equal(depletedLot.lotReserved, '0');

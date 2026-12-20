@@ -5,3 +5,9 @@
 O cálculo deduz pagamentos das contas a pagar e usa os saldos de fatura de venda depois de recebimentos, devoluções e reembolsos. As notas bloqueadas aparecem como exposição separada. O valor líquido projetado corresponde ao saldo a receber menos os valores a pagar e reembolsar. O vencimento do reembolso usa `refundDueDate`, quando presente. O vencimento comercial da fatura usa `dueDate`. Valores sem vencimento continuam nos totais e ficam destacados no agrupamento próprio.
 
 Todos os valores retornam em unidades monetárias mínimas como texto decimal. Cada código de moeda tem seu próprio total. Documentos antigos sem moeda válida são exibidos separadamente com `currency: null`. A projeção usa compromissos internos e ainda depende de saldos bancários conciliados, câmbio, parcelas, autorizações e retornos dos bancos para compor uma posição de caixa efetiva.
+
+## Orçamento de liquidez
+
+A tesouraria cadastra o saldo inicial de um cenário, sua moeda e o saldo mínimo diário desejado. A data inicial e a final são inclusivas e o horizonte é de até 366 dias. Um controlador distinto aprova ou rejeita as premissas. O registro e o parecer são imutáveis. Valores inteiros exatos são recebidos preferencialmente como strings em unidades monetárias mínimas.
+
+A projeção usa os documentos em aberto da filial na moeda do cenário no instante da consulta. Valores vencidos entram no primeiro dia. Pagamentos bloqueados, documentos sem vencimento e vencimentos após o fim do horizonte aparecem em totais separados. Cada dia mostra entradas, saídas, saldo de fechamento e insuficiência frente ao mínimo. O primeiro dia abaixo do mínimo refere-se ao saldo de fechamento. O registro serve ao planejamento interno, sem registrar saldo bancário ou movimentação no razão.

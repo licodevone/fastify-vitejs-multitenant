@@ -1,8 +1,11 @@
-export function renderBudgets(container, { data, actor, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderBudgets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
   const base = "/api/budget";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Orçamentos da filial"));
   const { centers, budgets } = data;
+  const usageOutput = element("section", undefined, "accounting-section");
+  usageOutput.setAttribute("aria-live", "polite");
+  let usageVersion = 0;
   if (actor.role === "budget_manager") {
     heading.append(button("Cadastrar centro de custo", () => openOperationalForm("Cadastrar centro de custo", `${base}/centers`, [
       { name: "code", label: "Código" }, { name: "name", label: "Nome" },
@@ -15,20 +18,43 @@ export function renderBudgets(container, { data, actor, element, button, makeTab
   }
   const rows = budgets.map(budget => {
     const center = centers.find(row => row.id === budget.costCenterId);
-    const action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?
+    let action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?
       button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
         { name: "reason", label: "Justificativa" },
       ])) : "—";
+    if (budget.status === "APPROVED" && ["budget_manager", "budget_approver", "controller"].includes(actor.role)) action = button("Conferir uso", async () => {
+      const version = ++usageVersion;
+      usageOutput.textContent = "Conferindo uso do orçamento…";
+      try {
+        const usage = await api(`${base}/allocations/${encodeURIComponent(budget.id)}/usage`);
+        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { element, makeTable, accountingMoney });
+      } catch (error) { if (version === usageVersion) usageOutput.textContent = error.message; }
+    });
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
       ...[budget.amountMinor, budget.reservedMinor, budget.committedMinor, budget.availableMinor].map(value => accountingMoney(value, budget.currency)), action];
   });
   container.replaceChildren(heading, rows.length ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"], rows)
-    : element("p", "Nenhum orçamento nesta filial.", "empty"));
+    : element("p", "Nenhum orçamento nesta filial.", "empty"), usageOutput);
   if (centers.length) {
     const section = element("section", undefined, "accounting-section");
     section.append(element("h3", "Centros de custo"), makeTable(["Código", "Nome"], centers.map(center => [center.code, center.name])));
     container.append(section);
   }
+}
+
+function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { element, makeTable, accountingMoney }) {
+  const display = value => accountingMoney(value, budget.currency);
+  const columns = [["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"], ["Faturado", "invoicedMinor"], ["Pago", "paidMinor"],
+    ["Em aberto", "openPayableMinor"], ["Fatura bloqueada", "blockedInvoiceMinor"], ["Diferença faturado − comprometido", "varianceMinor"]];
+  const states = { RESERVED: "Reservada", COMMITTED: "Comprometida", RELEASED: "Liberada" };
+  output.replaceChildren(element("h3", `${budget.costCenterCode} · ${budget.period}`),
+    makeTable(["Limite", "Disponível", "Liberado", ...columns.map(([label]) => label)], [[display(budget.amountMinor), display(totals.availableMinor),
+      display(totals.releasedMinor), ...columns.map(([, key]) => display(totals[key]))]]));
+  if (totals.mismatchCount) output.append(element("p", `${totals.mismatchCount} vínculo(s) exigem conferência de origem.`));
+  if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido"],
+    allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
+      ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), row.sourceMatches ? "Sim" : "Não"])));
+  if (truncated) output.append(element("p", "Os totais incluem todas as alocações. A tabela detalha as primeiras 100."));
 }
 
 export function renderFixedAssets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
@@ -283,6 +309,70 @@ export function renderAccountingCorrections({ actor, month, api, element, button
       output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação registrada."));
       if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { delete details.dataset.loading; }
+  });
+  return details;
+}
+
+export function renderLiquidityPlans({ actor, asOf, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+  const path = "/api/treasury/liquidity-plans";
+  const details = element("details", undefined, "accounting-section");
+  const output = element("div");
+  const projectionOutput = element("section");
+  output.setAttribute("aria-live", "polite");
+  projectionOutput.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Planos de liquidez da filial"), output, projectionOutput);
+  const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  const statuses = { PENDING: "Em revisão", APPROVED: "Aprovado", REJECTED: "Rejeitado" };
+  let version = 0;
+  async function loadProjection(id) {
+    const current = ++version;
+    projectionOutput.textContent = "Projetando saldos diários…";
+    try {
+      const { plan, projection } = await api(`${path}/${encodeURIComponent(id)}/projection`);
+      if (version !== current) return;
+      const amount = value => accountingMoney(value, plan.currency);
+      projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
+        `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
+      makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo"], projection.days.map(day => [day.date,
+        ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),
+      ])));
+      projectionOutput.append(makeTable(["Valores fora da projeção", "Entradas", "Saídas"], [
+        ["Bloqueados", "—", amount(projection.blockedMinor)],
+        ["Sem vencimento", amount(projection.undatedInflowMinor), amount(projection.undatedOutflowMinor)],
+        ["Após o horizonte", amount(projection.beyondHorizonInflowMinor), amount(projection.beyondHorizonOutflowMinor)],
+      ]));
+    } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
+  }
+  details.addEventListener("toggle", async () => {
+    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+    details.dataset.loading = "true";
+    output.textContent = "Consultando planos…";
+    try {
+      const { plans, truncated } = await api(path);
+      output.replaceChildren();
+      if (actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
+        { name: "reference", label: "Referência do plano" }, { name: "currency", label: "Moeda (código de três letras)", options: { maxLength: 3, value: "BRL" } },
+        { name: "asOf", label: "Data inicial", options: { type: "date", value: asOf } }, { name: "through", label: "Data final", options: { type: "date" } },
+        { name: "openingMinor", label: "Saldo inicial em unidades mínimas, como centavos", options: { maxLength: 31 } },
+        { name: "minimumMinor", label: "Saldo mínimo em unidades mínimas, como centavos", options: { maxLength: 30 } }, reason,
+      ], "Informe valores inteiros na moeda do plano. A projeção aplica os documentos em aberto às premissas aprovadas.")));
+      const rows = plans.map(plan => {
+        const controls = element("div", undefined, "filter");
+        if (plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
+        if (actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label, () => openOperationalForm(
+            `${label} plano de liquidez`, `${path}/${encodeURIComponent(plan.id)}/review`, [reason], "", { decision },
+          )));
+        }
+        return [plan.reference, plan.currency, plan.asOf, plan.through, accountingMoney(plan.openingMinor, plan.currency),
+          accountingMoney(plan.minimumMinor, plan.currency), statuses[plan.status], plan.reason, plan.reviewReason ?? "—", controls];
+      });
+      output.append(rows.length ? makeTable(["Referência", "Moeda", "Início", "Fim", "Saldo inicial", "Saldo mínimo", "Situação", "Justificativa", "Parecer", "Ações"], rows)
+        : element("p", "Nenhum plano de liquidez nesta filial."));
+      if (truncated) output.append(element("p", "Exibindo os planos mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

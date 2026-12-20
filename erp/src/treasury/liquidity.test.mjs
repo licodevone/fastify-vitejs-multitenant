@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from './liquidity.mjs';
+
+const treasury = { id: 'treasury-sp', role: 'treasury', companyId: 'comp1', branchId: 'sp' };
+const controller = { ...treasury, id: 'controller-sp', role: 'controller' };
+const scenario = { reference: 'TES-DEZ', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-22',
+  openingMinor: '9007199254740999', minimumMinor: '9007199254740899', reason: 'Saldo de abertura conferido pela tesouraria' };
+
+test('plano rejeita perfil, data e valores inválidos antes de consultar o banco', async () => {
+  const db = { query: () => assert.fail('A validação deve ocorrer antes da consulta') };
+  await assert.rejects(createLiquidityPlan(db, controller, scenario), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
+  await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, through: '2027-12-21' }), { code: 'INVALID_LIQUIDITY_PLAN_RANGE' });
+  await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, openingMinor: Number.MAX_SAFE_INTEGER + 1 }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
+  await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, minimumMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
+});
+
+const connectionString = process.env.ERP_TEST_DATABASE_URL;
+test('premissas de liquidez exigem revisão independente e projetam saldos diários exatos por moeda e filial', { skip: !connectionString }, async () => {
+  const schema = `erp_liquidity_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString });
+  const pool = new pg.Pool({ connectionString, options: `-c search_path=${schema}` });
+  try {
+    await admin.query(`CREATE SCHEMA ${schema}`);
+    for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './079-liquidity-plans.sql']) {
+      await pool.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+    }
+    await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
+    const purchase = { currency: 'BRL', invoices: [
+      { id: 'VENCIDO', status: 'OPEN', totalMinor: 100, dueDate: '2026-12-19' },
+      { id: 'BLOQUEADO', status: 'BLOCKED', totalMinor: 30, dueDate: '2026-12-20' },
+      { id: 'SEM-DATA', status: 'OPEN', totalMinor: 7 },
+      { id: 'FUTURO', status: 'OPEN', totalMinor: 15, dueDate: '2026-12-23' },
+    ] };
+    const sale = { currency: 'BRL', invoices: [
+      { id: 'RECEBER', outstandingMinor: 50, dueDate: '2026-12-22' },
+      { id: 'INDEFINIDO', outstandingMinor: 9 },
+      { id: 'REEMBOLSO', refundableMinor: 1, refundDueDate: '2026-12-21' },
+    ] };
+    await pool.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$5),($2,'comp1','mg',$5),($3,'comp2','sp',$5),($4,'comp1','sp',$6)",
+      [randomUUID(), randomUUID(), randomUUID(), randomUUID(), purchase, { ...purchase, currency: 'EUR' }]);
+    await pool.query("INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$2)", [randomUUID(), sale]);
+    const create = data => transaction(pool, client => createLiquidityPlan(client, treasury, data));
+    const plan = await create(scenario);
+    assert.equal(plan.openingMinor, scenario.openingMinor);
+    assert.equal(plan.status, 'PENDING');
+    await assert.rejects(create({ ...scenario, reference: 'tes-dez' }), { code: 'LIQUIDITY_PLAN_DUPLICATE_REFERENCE' });
+    await assert.rejects(projectLiquidityPlan(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
+    const review = actor => transaction(pool, client => reviewLiquidityPlan(client, actor, plan.id, { decision: 'approve', reason: 'Conferido' }));
+    await assert.rejects(review({ ...controller, id: treasury.id }), { code: 'LIQUIDITY_PLAN_SEGREGATION' });
+    await assert.rejects(review({ ...controller, branchId: 'mg' }), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    const decisions = await Promise.allSettled([review(controller), review(controller)]);
+    assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+    const { projection } = await projectLiquidityPlan(pool, controller, plan.id);
+    assert.deepEqual(projection.days, [
+      { date: '2026-12-20', inflowMinor: '0', outflowMinor: '100', closingMinor: '9007199254740899', shortfallMinor: '0' },
+      { date: '2026-12-21', inflowMinor: '0', outflowMinor: '1', closingMinor: '9007199254740898', shortfallMinor: '1' },
+      { date: '2026-12-22', inflowMinor: '50', outflowMinor: '0', closingMinor: '9007199254740948', shortfallMinor: '0' },
+    ]);
+    assert.equal(projection.firstShortfallDate, '2026-12-21');
+    assert.equal(projection.blockedMinor, '30');
+    assert.equal(projection.undatedInflowMinor, '9');
+    assert.equal(projection.undatedOutflowMinor, '7');
+    assert.equal(projection.beyondHorizonOutflowMinor, '15');
+    const secondPlan = await create({ ...scenario, reference: 'TES-DEVOLVIDO', openingMinor: '-50', minimumMinor: '0' });
+    const rejected = await transaction(pool, client => reviewLiquidityPlan(client, controller, secondPlan.id, { decision: 'reject', reason: 'Validar saldo inicial' }));
+    assert.equal(rejected.status, 'REJECTED');
+    assert.equal(rejected.openingMinor, '-50');
+    await assert.rejects(projectLiquidityPlan(pool, treasury, rejected.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
+    assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, companyId: 'comp2' }), { plans: [], truncated: false });
+    await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan WHERE id = $1', [plan.id]), /append-only/);
+    await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan_review WHERE plan_id = $1', [plan.id]), /append-only/);
+  } finally {
+    await pool.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  }
+});

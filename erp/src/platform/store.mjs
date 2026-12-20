@@ -60,6 +60,7 @@ export async function migrate(pool) {
     '../production/071-production-lot-quality.sql', '../rollout/072-rollout-support.sql',
     '../inventory/073-stock-transfers.sql', '../accounting/074-accounting-corrections.sql', '../production/075-production-lot-expiry.sql',
     '../inventory/076-stock-transfer-receipts.sql', '../accounting-opening/077-corrected-opening.sql', '../inventory/078-stock-locations.sql',
+    '../treasury/079-liquidity-plans.sql', '../sales/080-shipment-packaging.sql', '../budget/081-budget-usage-index.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

@@ -936,3 +936,65 @@ function renderScheduleSuggestion(orders, resourceChoices, today, { actor, api, 
   details.append(element("summary", "Sugerir próximo horário livre"), form, output);
   return details;
 }
+export function renderShipmentPackaging(order, { actor, api, element, field, makeTable, activityDate }) {
+  const section = element("section");
+  section.append(element("h3", "Embalagens por expedição"));
+  const kinds = { BOX: "Caixa", PALLET: "Palete", BAG: "Saco", OTHER: "Outro" };
+  const itemLabel = item => [item.sku, item.lotCode].filter(Boolean).join(" · ");
+  const itemSummary = items => items.map(item => `${itemLabel(item)} × ${item.quantity}`).join(" / ");
+  for (const shipment of order.shipments) {
+    const path = `/api/sales/${encodeURIComponent(order.id)}/shipments/${encodeURIComponent(shipment.id)}/packages`;
+    const details = element("details", undefined, "accounting-section");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    details.append(element("summary", `Expedição ${shipment.id}`), output);
+    async function refresh() {
+      if (details.dataset.loading) return;
+      details.dataset.loading = "true";
+      output.textContent = "Consultando embalagens…";
+      try {
+        const { packages, remainingItems, truncated } = await api(path);
+        output.replaceChildren(packages.length ? makeTable(["Volume", "Tipo", "Itens", "Data", "Responsável", "Justificativa"], packages.map(record => [
+          record.reference, kinds[record.kind] ?? record.kind, itemSummary(record.items), activityDate(record.createdAt), record.createdBy, record.reason,
+        ])) : element("p", "Nenhuma embalagem registrada nesta expedição."));
+        output.append(element("p", remainingItems.length ? `Sem volume registrado · ${itemSummary(remainingItems)}` : "Todos os itens expedidos têm volume registrado."));
+        if (actor.role === "warehouse" && remainingItems.length) output.append(renderPackageForm(remainingItems));
+        if (truncated) output.append(element("p", "Exibindo os volumes mais recentes. O saldo considera todos os volumes."));
+        details.dataset.loaded = "true";
+      } catch (error) { output.textContent = error.message; }
+      finally { delete details.dataset.loading; }
+    }
+    function renderPackageForm(remainingItems) {
+      const panel = element("details");
+      const form = element("form", undefined, "accounting-section");
+      const error = element("p");
+      error.setAttribute("role", "status");
+      const submit = element("button", "Registrar volume", "secondary");
+      submit.type = "submit";
+      form.append(field("reference", "Identificação do volume", { maxLength: 120 }), field("kind", "Tipo da embalagem", { choices: Object.entries(kinds) }),
+        ...remainingItems.map(item => field("quantity", `${itemLabel(item)} · saldo ${item.quantity}`, { type: "number", min: 0, max: item.quantity, value: 0 })),
+        field("reason", "Justificativa", { maxLength: 400 }), submit, error);
+      panel.append(element("summary", "Registrar volume conferido"), form);
+      const keys = new Map();
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        const data = new FormData(form);
+        const items = data.getAll("quantity").map((quantity, index) => {
+          const { sku, lotCode } = remainingItems[index];
+          return { sku, quantity: Number(quantity), ...(lotCode ? { lotCode } : {}) };
+        }).filter(item => item.quantity > 0);
+        if (!items.length) { error.textContent = "Informe a quantidade de pelo menos um item."; return; }
+        const payload = { reference: data.get("reference").trim(), kind: data.get("kind"), items, reason: data.get("reason").trim() };
+        const signature = JSON.stringify(payload);
+        if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
+        submit.disabled = true;
+        try { await api(path, payload, keys.get(signature)); await refresh(); }
+        catch (failure) { error.textContent = failure.message; submit.disabled = false; }
+      });
+      return panel;
+    }
+    details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
+    section.append(details);
+  }
+  return section;
+}

@@ -1,0 +1,126 @@
+import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
+import { fail } from '../platform/errors.mjs';
+import { getCashForecast } from './index.mjs';
+
+const roles = ['treasury', 'controller', 'accounting_manager'];
+const dayLength = 86400000;
+const listLimit = 100;
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const selectPlan = `SELECT plan.id, plan.reference, plan.currency, to_char(plan.as_of, 'YYYY-MM-DD') AS "asOf",
+  to_char(plan.through_date, 'YYYY-MM-DD') AS through, plan.opening_minor::text AS "openingMinor", plan.minimum_minor::text AS "minimumMinor",
+  plan.reason, COALESCE(review.status, 'PENDING') AS status, plan.created_by AS "createdBy", plan.created_at AS "createdAt",
+  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
+  FROM erp_liquidity_plan plan LEFT JOIN erp_liquidity_plan_review review ON review.plan_id = plan.id
+  WHERE plan.company_id = $1 AND plan.branch_id = $2`;
+
+function scope(actor, permitted = roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !permitted.includes(actor.role)) {
+    fail(403, 'O perfil não tem acesso ao orçamento de liquidez.', 'LIQUIDITY_PLAN_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um plano de liquidez válido.', 'INVALID_LIQUIDITY_PLAN_ID');
+  return value;
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_LIQUIDITY_PLAN_INPUT');
+  }
+  return value.trim();
+}
+
+function amount(value, signed) {
+  const input = Number.isSafeInteger(value) ? String(value) : value;
+  if (typeof input !== 'string' || !/^-?(0|[1-9][0-9]{0,29})$/.test(input) || (!signed && input.startsWith('-'))) {
+    fail(400, 'Informe saldo e limite em unidades monetárias mínimas. O limite deve ser não negativo.', 'INVALID_LIQUIDITY_PLAN_AMOUNT');
+  }
+  return BigInt(input).toString();
+}
+
+function utcMillis(value) { return Date.parse(`${value}T00:00:00.000Z`); }
+
+async function getPlan(db, parameters, id, lock = false) {
+  const { rows: [plan] } = await db.query(`${selectPlan} AND plan.id = $3${lock ? ' FOR UPDATE OF plan' : ''}`, [...parameters, id]);
+  if (!plan) fail(404, 'Plano de liquidez não encontrado nesta filial.', 'LIQUIDITY_PLAN_NOT_FOUND');
+  return plan;
+}
+
+export async function listLiquidityPlans(db, actor) {
+  const { rows } = await db.query(`${selectPlan} ORDER BY plan.created_at DESC, plan.id DESC LIMIT $3`, [...scope(actor), listLimit + 1]);
+  return { plans: rows.slice(0, listLimit), truncated: rows.length > listLimit };
+}
+
+export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {
+  const parameters = scope(actor, ['treasury']);
+  if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {
+    fail(400, 'Informe uma moeda de três letras.', 'INVALID_LIQUIDITY_PLAN_CURRENCY');
+  }
+  if (!isBusinessDate(asOf) || !isBusinessDate(through) || through < asOf || utcMillis(through) - utcMillis(asOf) > 365 * dayLength) {
+    fail(400, 'Informe um intervalo de até 366 dias, incluindo a data inicial e a final.', 'INVALID_LIQUIDITY_PLAN_RANGE');
+  }
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_liquidity_plan
+    (id, company_id, branch_id, reference, currency, as_of, through_date, opening_minor, minimum_minor, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING`,
+  [id, ...parameters, requiredText(reference, 'a referência', 120), currency, asOf, through,
+    amount(openingMinor, true), amount(minimumMinor, false), requiredText(reason, 'a justificativa', 400), actor.id]);
+  if (!rowCount) fail(409, 'Já existe um plano com esta referência na filial.', 'LIQUIDITY_PLAN_DUPLICATE_REFERENCE');
+  return getPlan(client, parameters, id);
+}
+
+export async function reviewLiquidityPlan(client, actor, id, { decision, reason } = {}) {
+  const parameters = scope(actor, ['controller']);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'INVALID_LIQUIDITY_PLAN_DECISION');
+  const plan = await getPlan(client, parameters, identifier(id), true);
+  if (plan.createdBy === actor.id) fail(403, 'A decisão exige revisão independente.', 'LIQUIDITY_PLAN_SEGREGATION');
+  if (plan.status !== 'PENDING') fail(409, 'O plano já recebeu uma decisão.', 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+  const { rowCount } = await client.query(`INSERT INTO erp_liquidity_plan_review (plan_id, created_by, status, reason, reviewed_by)
+    VALUES ($1,$2,$3,$4,$5) ON CONFLICT (plan_id) DO NOTHING`,
+  [plan.id, plan.createdBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', requiredText(reason, 'a justificativa da decisão', 400), actor.id]);
+  if (!rowCount) fail(409, 'O plano já recebeu uma decisão.', 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
+  return getPlan(client, parameters, id);
+}
+
+function flow() { return { inflow: 0n, outflow: 0n }; }
+
+export async function projectLiquidityPlan(db, actor, id) {
+  const plan = await getPlan(db, scope(actor), identifier(id));
+  if (plan.status !== 'APPROVED') fail(409, 'A projeção exige um plano aprovado.', 'LIQUIDITY_PLAN_NOT_APPROVED');
+  const { documents, basis } = await getCashForecast(db, actor, { asOf: plan.asOf });
+  const byDay = new Map();
+  const undated = flow();
+  const beyondHorizon = flow();
+  let blocked = 0n;
+  for (const document of documents) {
+    if (document.currency !== plan.currency) continue;
+    const quantity = BigInt(document.amountMinor);
+    if (document.field === 'blockedPayableMinor') { blocked += quantity; continue; }
+    const direction = document.field === 'collectibleMinor' ? 'inflow' : 'outflow';
+    if (!document.dueDate) { undated[direction] += quantity; continue; }
+    if (document.dueDate > plan.through) { beyondHorizon[direction] += quantity; continue; }
+    const date = document.dueDate < plan.asOf ? plan.asOf : document.dueDate;
+    if (!byDay.has(date)) byDay.set(date, flow());
+    byDay.get(date)[direction] += quantity;
+  }
+
+  const days = [];
+  let closing = BigInt(plan.openingMinor);
+  const minimum = BigInt(plan.minimumMinor);
+  let firstShortfallDate = null;
+  for (let cursor = utcMillis(plan.asOf); cursor <= utcMillis(plan.through); cursor += dayLength) {
+    const date = new Date(cursor).toISOString().slice(0, 10);
+    const { inflow, outflow } = byDay.get(date) ?? flow();
+    closing += inflow - outflow;
+    const shortfall = closing < minimum ? minimum - closing : 0n;
+    if (shortfall && firstShortfallDate === null) firstShortfallDate = date;
+    days.push({ date, inflowMinor: String(inflow), outflowMinor: String(outflow), closingMinor: String(closing), shortfallMinor: String(shortfall) });
+  }
+  return { plan, projection: { basis, days, blockedMinor: String(blocked), firstShortfallDate,
+    undatedMinor: String(undated.inflow - undated.outflow), beyondHorizonMinor: String(beyondHorizon.inflow - beyondHorizon.outflow),
+    undatedInflowMinor: String(undated.inflow), undatedOutflowMinor: String(undated.outflow),
+    beyondHorizonInflowMinor: String(beyondHorizon.inflow), beyondHorizonOutflowMinor: String(beyondHorizon.outflow) } };
+}

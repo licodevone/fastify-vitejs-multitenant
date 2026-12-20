@@ -77,6 +77,87 @@ export async function listBudgetRegistry(db, actor) {
   return { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) };
 }
 
+export async function getBudgetUsage(db, actor, budgetId) {
+  authorize(actor, ['budget_manager', 'budget_approver', 'controller']);
+  const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  const { rows: [report] } = await db.query(`
+    WITH budget AS (
+      SELECT lim.*, center.code AS center_code, center.name AS center_name
+      FROM erp_budget_limit lim
+      JOIN erp_cost_center center ON (center.company_id, center.branch_id, center.id)
+        = (lim.company_id, lim.branch_id, lim.cost_center_id)
+      WHERE lim.company_id = $1 AND lim.branch_id = $2 AND lim.id = $3
+    ), links AS (
+      SELECT allocation.purchase_id, allocation.revision, allocation.status, allocation.amount_minor, purchase.snapshot,
+        CASE WHEN allocation.status <> 'RELEASED' THEN COALESCE(
+          (purchase.snapshot->>'revision') = allocation.revision::text
+          AND purchase.snapshot->>'currency' = budget.currency
+          AND purchase.snapshot#>>'{budget,costCenterId}' = budget.cost_center_id::text
+          AND purchase.snapshot#>>'{budget,period}' = to_char(budget.period, 'YYYY-MM')
+          AND purchase.snapshot->>'totalMinor' = allocation.amount_minor::text, false)
+        END AS source_matches
+      FROM budget
+      JOIN erp_purchase_budget_allocation allocation ON (allocation.company_id, allocation.branch_id, allocation.budget_id)
+        = (budget.company_id, budget.branch_id, budget.id)
+      LEFT JOIN erp_purchase purchase ON (purchase.company_id, purchase.branch_id, purchase.id)
+        = (allocation.company_id, allocation.branch_id, allocation.purchase_id)
+      WHERE budget.status = 'APPROVED'
+    ), usage AS (
+      SELECT link.purchase_id, link.revision, link.status, link.amount_minor, link.source_matches,
+        invoices.invoiced, invoices.blocked, payments.paid,
+        invoices.invoiced - payments.paid AS open_payable,
+        CASE WHEN link.status = 'COMMITTED' AND link.source_matches THEN invoices.invoiced - link.amount_minor
+             ELSE 0 END AS variance
+      FROM links link
+      CROSS JOIN LATERAL (
+        SELECT coalesce(sum((invoice->>'totalMinor')::numeric) FILTER (
+          WHERE invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID') AND invoice->>'journalId' IS NOT NULL), 0) AS invoiced,
+          coalesce(sum((invoice->>'totalMinor')::numeric) FILTER (WHERE invoice->>'status' = 'BLOCKED'), 0) AS blocked
+        FROM jsonb_array_elements(CASE WHEN link.status = 'COMMITTED' AND link.source_matches
+          THEN coalesce(link.snapshot->'invoices', '[]'::jsonb) ELSE '[]'::jsonb END) invoice
+      ) invoices
+      CROSS JOIN LATERAL (
+        SELECT coalesce(sum((payment->>'amountMinor')::numeric), 0) AS paid
+        FROM jsonb_array_elements(CASE WHEN link.status = 'COMMITTED' AND link.source_matches
+          THEN coalesce(link.snapshot->'payments', '[]'::jsonb) ELSE '[]'::jsonb END) payment
+        WHERE payment->>'status' IN ('RECORDED', 'RECONCILED') AND EXISTS (
+          SELECT 1 FROM jsonb_array_elements(coalesce(link.snapshot->'invoices', '[]'::jsonb)) invoice
+          WHERE invoice->>'id' = payment->>'invoiceId' AND invoice->>'journalId' IS NOT NULL
+            AND invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID'))
+      ) payments
+    ), totals AS (
+      SELECT coalesce(sum(amount_minor) FILTER (WHERE status = 'RESERVED'), 0) AS reserved,
+        coalesce(sum(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed,
+        coalesce(sum(amount_minor) FILTER (WHERE status = 'RELEASED'), 0) AS released,
+        coalesce(sum(invoiced), 0) AS invoiced, coalesce(sum(paid), 0) AS paid,
+        coalesce(sum(open_payable), 0) AS open_payable, coalesce(sum(blocked), 0) AS blocked,
+        coalesce(sum(variance), 0) AS variance, count(*)::integer AS allocation_count,
+        (count(*) FILTER (WHERE source_matches IS FALSE))::integer AS mismatch_count
+      FROM usage
+    )
+    SELECT budget.status,
+      jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,
+        'costCenterName', budget.center_name, 'period', to_char(budget.period, 'YYYY-MM'),
+        'currency', budget.currency, 'amountMinor', budget.amount_minor::text) AS budget,
+      jsonb_build_object('reservedMinor', totals.reserved::text, 'committedMinor', totals.committed::text,
+        'releasedMinor', totals.released::text, 'availableMinor', (budget.amount_minor - totals.reserved - totals.committed)::text,
+        'invoicedMinor', totals.invoiced::text, 'paidMinor', totals.paid::text, 'openPayableMinor', totals.open_payable::text,
+        'blockedInvoiceMinor', totals.blocked::text, 'varianceMinor', totals.variance::text,
+        'allocationCount', totals.allocation_count, 'mismatchCount', totals.mismatch_count) AS totals,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('purchaseId', detail.purchase_id, 'revision', detail.revision,
+        'status', detail.status, 'amountMinor', detail.amount_minor::text, 'sourceMatches', detail.source_matches,
+        'invoicedMinor', detail.invoiced::text, 'paidMinor', detail.paid::text, 'openPayableMinor', detail.open_payable::text,
+        'blockedInvoiceMinor', detail.blocked::text, 'varianceMinor', detail.variance::text)
+        ORDER BY detail.purchase_id, detail.revision DESC)
+        FROM (SELECT * FROM usage ORDER BY purchase_id, revision DESC LIMIT 100) detail), '[]'::jsonb) AS allocations,
+      totals.allocation_count > 100 AS truncated
+    FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id]);
+  if (!report) fail(404, 'Orçamento não encontrado na filial.', 'BUDGET_NOT_FOUND');
+  if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
+  const { budget, totals, allocations, truncated } = report;
+  return { budget, totals, allocations, truncated };
+}
+
 export async function createCostCenter(client, actor, { code, name }) {
   authorize(actor, ['budget_manager']);
   if (typeof code !== 'string' || !codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');

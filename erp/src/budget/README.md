@@ -4,4 +4,10 @@ O gerente orçamentário cadastra centros de custo e limites por filial, compet�
 
 O vínculo opcional de um pedido identifica centro de custo e competência. O envio para aprovação reserva o valor do pedido, na própria moeda, e o limite é travado durante o cálculo de saldo. A aprovação transforma a reserva em compromisso. Recebimento, fatura e pagamento preservam o compromisso. Revisão, rejeição e cancelamento que o fluxo de compras autorize liberam a reserva ou o compromisso e preservam a trilha da revisão. Um pedido reenviado após alteração precisa reservar novamente.
 
-Os valores refletem compromissos de pedidos em unidades monetárias mínimas. A competência vem do vínculo escolhido no pedido. Esta etapa não mede execução contábil do orçamento, não converte moedas e não transfere saldos entre centros ou períodos. Alteração de limite, rateio e conciliação com despesas realizadas continuam pendentes.
+## Conferência do uso de orçamento aprovado
+
+O serviço `getBudgetUsage(db, actor, budgetId)` consulta um limite aprovado na filial do gerente, do aprovador orçamentário ou da controladoria. A competência e a moeda são as do limite. A consulta informa reservas, compromissos, liberações e disponibilidade em unidades monetárias mínimas, com totais exatos para todo o histórico e até 100 revisões no detalhamento.
+
+Somente os pedidos com compromisso ativo e vínculo confirmado com a revisão atual contribuem para a conferência financeira. A consulta separa o valor de notas contabilizadas e vigentes, notas bloqueadas, pagamentos ativos e saldo a pagar. A diferença entre o faturado e o compromisso ajuda a identificar compras ainda sem nota ou com variação de valor. Revisões ativas com dados de origem ausentes ou divergentes permanecem nos totais de reserva e compromisso e são sinalizadas no detalhamento.
+
+A conferência acompanha os documentos de compras ligados ao orçamento, inclusive quando os pagamentos ocorrem em outra competência. Os pagamentos representam saídas registradas e a verificação da despesa por competência segue a apuração do razão. Alteração de limite, rateio e consolidação de despesas realizadas por conta contábil seguem pendentes.

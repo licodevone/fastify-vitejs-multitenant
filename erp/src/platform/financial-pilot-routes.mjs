@@ -1,14 +1,34 @@
 import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
-import { approveBudget, createBudget, createCostCenter, listBudgetRegistry } from '../budget/index.mjs';
+import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { idempotentMutation } from './store.mjs';
+import { createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
+import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+  const liquidityPath = '/api/treasury/liquidity-plans';
+  app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request)));
+  app.get(`${liquidityPath}/:id/projection`, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.post(liquidityPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const plan = await mutate(request, actor, { module: 'liquidity-plan', action: 'create', payload }, client => createLiquidityPlan(client, actor, payload));
+    return reply.code(201).send({ plan });
+  });
+  app.post(`${liquidityPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const plan = await mutate(request, actor, { module: 'liquidity-plan', action: 'review', id, payload }, client => reviewLiquidityPlan(client, actor, id, payload));
+    return { plan };
+  });
   const correctionPath = '/api/accounting/corrections';
   app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request)));
   app.get(`${correctionPath}/sources`, async request => listCorrectionSources(pool, requireActor(request)));
@@ -63,6 +83,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
+  app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id));
   for (const [path, key, create] of [['/api/budget/centers', 'center', createCostCenter], ['/api/budget/allocations', 'budget', createBudget]]) {
     app.post(path, async (request, reply) => {
       const actor = requireActor(request);

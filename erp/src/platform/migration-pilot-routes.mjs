@@ -7,6 +7,7 @@ import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligible
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers } from '../inventory/transfers.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
@@ -36,6 +37,20 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+  const packagingPath = '/api/sales/:saleId/shipments/:shipmentId/packages';
+  app.get(packagingPath, async request => {
+    const actor = requireActor(request);
+    const { saleId, shipmentId } = request.params;
+    return transaction(pool, client => listShipmentPackages(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+  });
+  app.post(packagingPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId, shipmentId } = request.params;
+    const payload = bodyObject(request);
+    const record = await mutate(request, actor, { module: 'shipment-package', saleId, shipmentId, payload },
+      client => createShipmentPackage(client, actor, saleId, shipmentId, payload));
+    return reply.code(201).send({ package: record });
+  });
 
   app.get('/api/customer-portal', async request => getCustomerPortal(pool, requireActor(request, { customerPortal: true })));
   app.get('/api/localization/cross-border/sources', async request => listCrossBorderSources(pool, requireActor(request)));

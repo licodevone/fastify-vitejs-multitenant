@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, listBudgetRegistry } from './index.mjs';
+import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('orçamento mantém a reserva e o compromisso por revisão e serializa concorrência pelo saldo', { skip: !url }, async t => {
@@ -17,7 +17,7 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './020-purchase-budgets.sql']) {
+  for (const file of ['../platform/001-initial.sql', './020-purchase-budgets.sql', './081-budget-usage-index.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -41,6 +41,10 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await assert.rejects(limit(remote, { ...budgetRef, amountMinor: 100 }), { code: 'COST_CENTER_NOT_FOUND' });
   const draft = await limit(manager, { ...budgetRef, amountMinor: 100 });
   assert.equal(draft.availableMinor, 0);
+  await assert.rejects(getBudgetUsage(db, manager, draft.id), { code: 'BUDGET_NOT_APPROVED' });
+  await assert.rejects(getBudgetUsage(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
+  await assert.rejects(getBudgetUsage(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });
+  await assert.rejects(getBudgetUsage(db, external, draft.id), { code: 'BUDGET_NOT_FOUND' });
   await assert.rejects(limit(manager, { ...budgetRef, amountMinor: 100 }), { code: 'DUPLICATE_BUDGET' });
   await assert.rejects(approve({ ...approver, id: manager.id }, draft.id), { code: 'BUDGET_SEGREGATION' });
   await assert.rejects(approve(external, draft.id), { code: 'BUDGET_NOT_FOUND' });
@@ -75,6 +79,30 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(committed.committedMinor, winner.totalMinor);
   assert.equal(committed.availableMinor, 100 - winner.totalMinor);
 
+  const billedSnapshot = { ...winner, invoices: [
+    { id: 'approved', totalMinor: 40, paidMinor: 15, status: 'PARTIALLY_PAID', journalId: 'posted-journal' },
+    { id: 'blocked', totalMinor: 30, paidMinor: 0, status: 'BLOCKED' },
+    { id: 'voided', totalMinor: 100, paidMinor: 0, status: 'REVERSED', journalId: 'old-journal' },
+  ], payments: [
+    { invoiceId: 'approved', status: 'RECORDED', amountMinor: 10 },
+    { invoiceId: 'approved', status: 'RECONCILED', amountMinor: 5 },
+    { invoiceId: 'approved', status: 'REVERSED', amountMinor: 8 },
+    { invoiceId: 'voided', status: 'RECORDED', amountMinor: 50 },
+  ] };
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, billedSnapshot]);
+  const usage = await getBudgetUsage(db, approver, draft.id);
+  assert.equal(usage.budget.costCenterCode, 'OP');
+  assert.deepEqual(usage.totals, { reservedMinor: '0', committedMinor: String(winner.totalMinor),
+    releasedMinor: '0', availableMinor: String(100 - winner.totalMinor), invoicedMinor: '40',
+    paidMinor: '15', blockedInvoiceMinor: '30', openPayableMinor: '25',
+    varianceMinor: String(40 - winner.totalMinor), allocationCount: 1, mismatchCount: 0 });
+  assert.equal(usage.allocations[0].sourceMatches, true);
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, { ...billedSnapshot, revision: 2 }]);
+  const mismatch = await getBudgetUsage(db, manager, draft.id);
+  assert.equal(mismatch.totals.mismatchCount, 1);
+  assert.equal(mismatch.allocations[0].sourceMatches, false);
+  assert.equal(mismatch.totals.invoicedMinor, '0');
+
   const amendment = { ...winner, revision: 2, totalMinor: 30 };
   await guard(amendment, 'amend', winner);
   await guard(amendment, 'submit');
@@ -90,4 +118,23 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     { revision: 1, status: 'RELEASED', committed_by: requester.id, release_action: 'amend' },
     { revision: 2, status: 'RELEASED', committed_by: null, release_action: 'reject' },
   ]);
+  const released = await getBudgetUsage(db, manager, draft.id);
+  assert.equal(released.totals.mismatchCount, 0);
+  assert.equal(released.totals.releasedMinor, '160');
+  assert.equal(released.totals.invoicedMinor, '0');
+
+  const large = Number.MAX_SAFE_INTEGER;
+  const largeBudget = await limit(manager, { ...budgetRef, period: '2026-11', amountMinor: large });
+  await approve(approver, largeBudget.id);
+  const largePurchase = { ...(await purchase(0)), totalMinor: large, budget: { ...budgetRef, period: '2026-11' } };
+  await db.query(`INSERT INTO erp_purchase_budget_allocation
+      (purchase_id, revision, company_id, branch_id, budget_id, amount_minor, status, reserved_by,
+       released_by, released_at, release_action)
+      SELECT $1, revision, 'co', 'main', $2, $3, 'RELEASED', 'req', 'req', clock_timestamp(), 'amend'
+      FROM generate_series(1, 101) revision`, [largePurchase.id, largeBudget.id, large]);
+  const paged = await getBudgetUsage(db, manager, largeBudget.id);
+  assert.equal(paged.totals.releasedMinor, (BigInt(large) * 101n).toString());
+  assert.equal(paged.totals.allocationCount, 101);
+  assert.equal(paged.allocations.length, 100);
+  assert.equal(paged.truncated, true);
 });
