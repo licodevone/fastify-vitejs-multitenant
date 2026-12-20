@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { transaction } from '../platform/store.mjs';
+import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
@@ -11,6 +11,7 @@ import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
+import { createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -25,7 +26,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql',
-    './072-rollout-support.sql', './092-rollout-exceptions.sql']) {
+    './072-rollout-support.sql', './092-rollout-exceptions.sql', './128-rollout-evidence-attestations.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -58,6 +59,34 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
 
   const act = (actor, action, fields = {}) => transaction(db, client =>
     actOnRolloutWave(client, actor, draft.id, action, { reason: 'Evidência da onda piloto', ...fields }));
+  await t.test('conferências preservam o retrato, a segregação e uma única decisão sob concorrência', async () => {
+    const evidenceWave = await create(planner, { name: 'Onda para conferência do retrato' });
+    const id = evidenceWave.id;
+    const initial = await bundleFor(id);
+    const attest = (key = randomUUID()) => idempotentMutation(db, planner, key, { waveId: id, action: 'request-evidence-attestation' },
+      client => createEvidenceAttestation(client, planner, id, { reason: 'Conferir evidências do piloto' }), { consistentSnapshot: true });
+    const attempts = await Promise.allSettled([attest(), attest()]);
+    const [frozen] = attempts.filter(result => result.status === 'fulfilled').map(result => result.value);
+    assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_PENDING');
+    await assert.rejects(getEvidenceAttestation(db, other, id, frozen.id), { code: 'EVIDENCE_ATTESTATION_NOT_FOUND' });
+    await assert.rejects(listEvidenceAttestations(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await transaction(db, client => actOnRolloutWave(client, planner, id, 'record_evidence', {
+      criterion: 'TRAINING', evidenceReference: 'TREINO-EVID-01', reason: 'Evidência incluída após o envio',
+    }));
+    assert.equal((await bundleFor(id)).missingCriteria.length, 3);
+    assert.deepEqual((await getEvidenceAttestation(db, planner, id, frozen.id)).bundle, JSON.parse(JSON.stringify(initial)));
+    const review = (actor, decision) => transaction(db, client => reviewEvidenceAttestation(client, actor, id, frozen.id,
+      { decision, reason: 'Conferir a cópia apresentada pela equipe' }));
+    await assert.rejects(review({ ...approver, id: planner.id }, 'confirm'), { code: 'EVIDENCE_ATTESTATION_SEGREGATION' });
+    const decisions = await Promise.allSettled([review(approver, 'confirm'), review(approver, 'confirm')]);
+    assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_ALREADY_REVIEWED');
+    assert.equal((await listEvidenceAttestations(db, approver, id)).attestations[0].status, 'CONFIRMED');
+    assert.equal((await getRolloutWave(db, planner, id)).status, 'DRAFT');
+    await assert.rejects(db.query('UPDATE erp_rollout_evidence_attestation SET bundle = $2 WHERE id = $1', [frozen.id, {}]), { code: '55000' });
+    assert.equal((await attest()).status, 'PENDING');
+  });
   await assert.rejects(act(approver, 'start'), { code: 'ROLLOUT_STATE_CONFLICT' });
   await assert.rejects(act(approver, 'approve'), { code: 'ROLLOUT_CHECKLIST_INCOMPLETE' });
   await assert.rejects(act({ ...approver, id: planner.id }, 'approve'), { code: 'ROLLOUT_SEGREGATION_REQUIRED' });

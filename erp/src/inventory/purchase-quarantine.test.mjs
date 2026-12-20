@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
+import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
 
@@ -69,6 +70,7 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(listPurchaseQuarantineSamples(pool, outsider, id, hold.id), { code: 'PURCHASE_QUARANTINE_NOT_FOUND' });
   const concurrentSamples = await Promise.allSettled([sample(), sample()]);
   const firstSample = concurrentSamples.find(result => result.status === 'fulfilled').value;
+  assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, inspector), { rows: [], truncated: false });
   assert.equal(concurrentSamples.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_SAMPLE_CONFLICT');
   await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
   await assert.rejects(review(firstSample.id, 'reject', { ...manager, id: inspector.id }), { code: 'PURCHASE_QUARANTINE_SAMPLE_SEGREGATION' });
@@ -77,12 +79,25 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(release(manager), { code: 'PURCHASE_QUARANTINE_SAMPLE_REQUIRED' });
   await assert.rejects(sample({ ...evidence, defectiveCount: 0 }), { code: 'PURCHASE_QUARANTINE_SAMPLE_REWORK_REQUIRED' });
   const newSample = await sample({ ...evidence, defectiveCount: 0, evidenceReference: 'AMOSTRA-02' });
+  const pendingReviewReport = await listPurchaseQuarantineSamplingReport(pool, inspector);
+  assert.deepEqual(pendingReviewReport.rows, [{ supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA',
+    reviewedHolds: '1', sampleSize: '4', defectiveCount: '2', withinLimitHolds: '0', outsideLimitHolds: '1',
+    approvedHolds: '0', rejectedHolds: '1', reinspectionCount: '0', outsideLimitAttempts: '1' }]);
   const concurrentReviews = await Promise.allSettled([review(newSample.id, 'approve'), review(newSample.id, 'approve')]);
   assert.equal(concurrentReviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(concurrentReviews.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_SAMPLE_ALREADY_REVIEWED');
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].status, 'HELD');
   const { samples } = await listPurchaseQuarantineSamples(pool, manager, id, hold.id);
   assert.deepEqual(samples.map(row => [row.revision, row.defectiveCount, row.status]), [[2, '0', 'APPROVED'], [1, '2', 'REJECTED']]);
+  assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'CAIXA', limit: '1' }), {
+    rows: [{ supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA',
+      reviewedHolds: '1', sampleSize: '4', defectiveCount: '0', withinLimitHolds: '1', outsideLimitHolds: '0',
+      approvedHolds: '1', rejectedHolds: '0', reinspectionCount: '1', outsideLimitAttempts: '1' }], truncated: false,
+  });
+  assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, outsider), { rows: [], truncated: false });
+  assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'OUTRO' }), { rows: [], truncated: false });
+  await assert.rejects(listPurchaseQuarantineSamplingReport(null, actor('requester')), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });
+  await assert.rejects(listPurchaseQuarantineSamplingReport(null, manager, { limit: '101' }), { code: 'PURCHASE_QUARANTINE_INVALID_SAMPLING_FILTER' });
   await assert.rejects(pool.query('DELETE FROM erp_purchase_quarantine_sample_review WHERE sample_id = $1', [firstSample.id]));
   const released = await Promise.allSettled([release(manager), release(manager)]);
   assert.equal(released.find(result => result.status === 'fulfilled').value.status, 'RELEASED');

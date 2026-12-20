@@ -60,3 +60,9 @@ Cada onda admite uma proposta pendente por vez. Um aprovador independente confir
 `getCutoverEvidenceBundle` reúne a onda e seu checklist, as comparações da operação paralela, a autorização de corte, os ensaios, as versões da janela e da comunicação, as ocorrências e as propostas de interrupção e retomada. A consulta e a exportação JSON usam o mesmo contrato, com `schemaVersion` e escopo da filial. O chamador executa a leitura em uma transação com instantâneo consistente.
 
 As lacunas incluem referências ausentes no checklist, autorização ainda ausente, falta de confirmação de ensaio ou janela, ocorrências graves pendentes e decisão vigente de interrupção. O dossiê preserva as flags de truncamento das listagens. O total de ocorrências pendentes e a existência de um ensaio confirmado cobrem toda a onda, mesmo quando o histórico exibido é parcial. A autorização registrada permanece disponível na seção de operação paralela, e a janela vigente é identificada mesmo quando seu registro fica fora da página. A conferência se aplica às evidências registradas no ERP e preserva as decisões dos fluxos originais.
+
+## Conferência do retrato
+
+`GET /api/rollout/waves/:id/evidence-attestations` lista as conferências da onda. O planejador envia o dossiê com justificativa por `POST` na mesma rota. Cada envio conserva o retrato JSON das evidências, as lacunas e os indicadores de paginação em uma leitura consistente. Uma onda pode ter apenas uma conferência pendente. O detalhe em `/:attestationId` mostra a cópia original.
+
+O revisor independente registra confirmação ou devolução em `POST .../:attestationId/review`, mesmo quando o retrato inclui lacunas. A decisão registra a conferência da cópia e conserva o retrato e seu histórico. A situação da onda, a autorização e a execução do corte seguem seus fluxos próprios.

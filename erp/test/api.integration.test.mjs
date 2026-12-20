@@ -44,7 +44,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'custody-issue-reversals.js',
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
-    'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js']) {
+    'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js',
+    'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js']) {
     const module = await app.inject(`/${asset}`);
     assert.equal(module.statusCode, 200, module.payload);
     assert.match(module.headers['content-type'], /^text\/javascript/);
@@ -138,6 +139,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedQuality.heldQuantity, '0');
   assert.equal(releasedQuality.releasedQuantity, '1');
   assert.equal((await get(`${purchaseQuarantinePath}?purchaseId=${id}`, controller)).holds[0].status, 'RELEASED');
+  const supplierSamplingPath = `${purchaseQuarantinePath}/sampling-report?sku=CAIXA`;
+  await get(supplierSamplingPath, requester, 403);
+  const samplingRow = (await get(supplierSamplingPath, receivingQualityManager)).rows.find(row => row.sku === 'CAIXA');
+  assert.ok(samplingRow, 'A amostra revisada deve aparecer no relatório do fornecedor');
+  assert.deepEqual([samplingRow.reviewedHolds, samplingRow.approvedHolds, samplingRow.sampleSize, samplingRow.defectiveCount], ['1', '1', '1', '0']);
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
   assert.equal(final.invoices[0].status, 'REVERSED');
@@ -626,6 +632,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(chargedPiece.status, 'NO_COST_BASIS');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.equal(finished.statusCode, 200, finished.payload);
+  const partCostBasisPath = `${workOrder}/part-cost-basis`;
+  const costBasisRequest = await post(maintenancePlanner, partCostBasisPath, { sku: 'CAIXA', currency: 'BRL', unitCostMinor: '1234',
+    evidenceReference: 'CUSTO-PECA-01', reason: 'Valor unitário documentado para a peça consumida' });
+  assert.equal(costBasisRequest.statusCode, 201, costBasisRequest.payload);
+  const costBasisId = costBasisRequest.json().entry.id;
+  const costQueuePath = '/api/maintenance/part-cost-basis';
+  await get(costQueuePath, warehouse, 403);
+  assert.ok((await get(costQueuePath, controller)).entries.some(row => row.id === costBasisId));
+  const approvedPartCost = await post(controller, `${partCostBasisPath}/${costBasisId}/review`, {
+    decision: 'approve', reason: 'Quantidade consumida e base unitária conferidas',
+  });
+  assert.equal(approvedPartCost.statusCode, 200, approvedPartCost.payload);
+  assert.equal(approvedPartCost.json().entry.costMinor, '1234');
+  assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
   assert.equal(maintenanceHistory.json().order.status, 'COMPLETED');
@@ -1382,6 +1402,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'confirm', reason: 'A gravidade da ocorrência justifica a interrupção',
   });
   assert.equal(confirmedStop.statusCode, 200, confirmedStop.payload);
+  const attestationPath = `${wavePath}/evidence-attestations`;
+  const attestationDraft = await post(rolloutPlanner, attestationPath, { reason: 'Conferir dossiê no estado em que a onda foi interrompida' });
+  assert.equal(attestationDraft.statusCode, 201, attestationDraft.payload);
+  const attestationId = attestationDraft.json().attestation.id;
+  assert.equal(attestationDraft.json().attestation.status, 'PENDING');
   const continuation = { decision: 'CONTINUE', issueId: issueIdForDecision, evidenceReference: 'EVID-RETOMADA-01', reason: 'Correção verificada' };
   assert.equal((await post(rolloutPlanner, exceptionPath, continuation)).statusCode, 409);
   const supportActions = `${supportPath}/${reportedIssue.json().issue.id}/actions`;
@@ -1406,6 +1431,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(completeBundle.wave.id, wave.json().wave.id);
   assert.ok(completeBundle.parallelRun.cutover);
   assert.deepEqual(completeBundle.gaps, []);
+  const reviewedAttestation = await post(rolloutApprover, `${attestationPath}/${attestationId}/review`, {
+    decision: 'confirm', reason: 'O retrato registra corretamente as pendências à época da conferência',
+  });
+  assert.equal(reviewedAttestation.statusCode, 200, reviewedAttestation.payload);
+  const { attestation: frozenAttestation } = await get(`${attestationPath}/${attestationId}`, rolloutPlanner);
+  assert.equal(frozenAttestation.status, 'CONFIRMED');
+  assert.ok(frozenAttestation.bundle.gaps.includes('INTERRUPTION_IN_EFFECT'));
+  assert.ok(frozenAttestation.bundle.gaps.includes('SEVERE_ISSUES_OPEN'));
+  assert.ok((await get(attestationPath, rolloutApprover)).attestations.some(row => row.id === attestationId && row.status === 'CONFIRMED'));
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -2090,6 +2124,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const restoredPiece = (await get(maintenanceCostPath, controller)).rows.find(row => row.sku === 'CAIXA');
   assert.deepEqual([restoredPiece.consumedQuantity, restoredPiece.reversedQuantity, restoredPiece.netQuantity, restoredPiece.status],
     ['1', '1', '0', 'NO_NET_CONSUMPTION']);
+  assert.equal((await get(partCostBasisPath, controller)).entries.find(row => row.id === costBasisId).basisStatus, 'STALE');
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);

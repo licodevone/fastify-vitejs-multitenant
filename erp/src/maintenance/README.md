@@ -35,3 +35,9 @@ O procedimento registra somente o retorno físico. Custos e lançamentos contáb
 A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados e a quantidade líquida. Cada consumo e estorno é conferido com o movimento de estoque de origem. As quantidades são inteiros textuais e solicitações rejeitadas ou pendentes ficam fora do cálculo. Divergências de quantidade, vínculo, SKU ou reserva exigem conferência antes do custeio.
 
 Consumos líquidos com movimentos conferidos aparecem como pendentes de base de custo. A consulta é somente leitura e preserva as quantidades e lançamentos existentes.
+
+## Base interna de custo de peças
+
+Após concluir a ordem, o planejador pode propor uma base de custo unitário documentada para um SKU com consumo líquido positivo e conciliado. A proposta congela a quantidade e calcula o valor exato em unidades monetárias mínimas. A controladoria revisa a proposta de forma independente; a aprovação revalida o consumo antes de registrar a decisão.
+
+O histórico distingue a base vigente de uma quantidade alterada por estorno ou de movimentos divergentes. A apuração é interna, preserva a base original e dispensa lançamentos contábeis. Um SKU com nova quantidade líquida conciliada pode receber outra proposta.

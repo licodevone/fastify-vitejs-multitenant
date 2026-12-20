@@ -1,0 +1,36 @@
+export function renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }) {
+  const panel = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar evidências', 'secondary');
+  submit.type = 'submit';
+  form.append(field('sku', 'SKU', { optional: true, maxLength: 120 }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  let loaded = false;
+
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando evidências de amostragem…';
+    try {
+      const sku = new FormData(form).get('sku').trim();
+      const query = sku ? `?${new URLSearchParams({ sku })}` : '';
+      const { rows, truncated } = await api(`/api/quality/purchase-quarantine/sampling-report${query}`);
+      output.replaceChildren(rows.length ? makeTable([
+        'Fornecedor', 'SKU', 'Retenções avaliadas', 'Unidades examinadas', 'Unidades com defeito', 'Dentro do limite',
+        'Fora do limite', 'Aprovadas', 'Rejeitadas', 'Reinspeções revisadas', 'Histórico de amostras fora do limite',
+      ], rows.map(row => [row.supplierName ?? 'Fornecedor sem identificação', row.sku, row.reviewedHolds, row.sampleSize,
+        row.defectiveCount, row.withinLimitHolds, row.outsideLimitHolds, row.approvedHolds, row.rejectedHolds,
+        row.reinspectionCount, row.outsideLimitAttempts])) : element('p', 'Nenhuma amostra revisada para os filtros informados.'));
+      if (truncated) output.append(element('p', 'Exibindo até 100 combinações de fornecedor e SKU. Use o filtro de SKU para refinar a consulta.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
+  panel.append(element('summary', 'Amostragem por fornecedor e SKU'),
+    element('p', 'As quantidades e decisões usam a última amostra revisada de cada retenção. As duas últimas colunas mostram tentativas do histórico.'), form, output);
+  return panel;
+}

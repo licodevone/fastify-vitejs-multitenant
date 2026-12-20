@@ -11,6 +11,7 @@ import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '..
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
+import { createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -185,8 +186,32 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const actor = requireActor(request);
     const { id } = request.params;
     const bundle = await transaction(pool, client => getCutoverEvidenceBundle(client, actor, id), { consistentSnapshot: true });
-    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-corte-${id}.json"`);
+    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-corte-${bundle.wave.id}.json"`);
     return { bundle };
+  });
+  const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
+  app.get(attestationPath, async request => listEvidenceAttestations(pool, requireActor(request), request.params.id));
+  app.get(`${attestationPath}/:attestationId`, async (request, reply) => {
+    const { id, attestationId } = request.params;
+    const attestation = await getEvidenceAttestation(pool, requireActor(request), id, attestationId);
+    if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="ateste-corte-${attestation.id}.json"`);
+    return { attestation };
+  });
+  app.post(attestationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const attestation = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'rollout-evidence-attestation', action: 'create', id, payload },
+      client => createEvidenceAttestation(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).send({ attestation });
+  });
+  app.post(`${attestationPath}/:attestationId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, attestationId } = request.params;
+    const payload = bodyObject(request);
+    const attestation = await mutate(request, actor, { module: 'rollout-evidence-attestation', action: 'review', id, attestationId, payload },
+      client => reviewEvidenceAttestation(client, actor, id, attestationId, payload));
+    return { attestation };
   });
   app.get('/api/rollout/waves/:id/parallel-run', async request => getParallelRun(pool, requireActor(request), request.params.id));
   app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {

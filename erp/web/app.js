@@ -6,7 +6,9 @@ import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollou
 import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
+import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
+import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
@@ -542,10 +544,10 @@ function renderAlternate() {
     if (state.actor.role === "controller") container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-    }));
+    }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-    }));
+    }), renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
     return;
   }
   if (!state.sales.length) container.append(element("p", "Nenhum pedido de venda nesta filial.", "empty"));
@@ -942,7 +944,8 @@ function renderQuality(container) {
   }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderPurchaseQuarantine({
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-  }), renderPurchaseQuarantineSampling({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }));
+  }), renderPurchaseQuarantineSampling({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }),
+  renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
 }
 
 function renderMaintenance(container) {
@@ -977,6 +980,7 @@ function renderMaintenance(container) {
     const actions = `${path}/actions`;
     controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
+    controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(button("Histórico", async () => {
       history.textContent = "Carregando histórico…";
       try {

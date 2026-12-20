@@ -10,6 +10,8 @@ import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, 
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
+import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
+  reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -39,7 +41,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
       '../master-data/005-master-data.sql', './013-maintenance.sql', './037-maintenance-plans.sql',
-      './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql']) {
+      './038-maintenance-plan-timezone.sql', './042-maintenance-parts.sql', './097-maintenance-part-reversals.sql',
+      './126-maintenance-part-cost-basis.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -195,6 +198,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_PENDING');
     assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '0', netQuantity: '3',
       consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
+    const costInput = { sku: item.sku, currency: 'BRL', unitCostMinor: '9007199254740993',
+      evidenceReference: 'FONTE-INTERNA-01', reason: 'Valor unitário documentado' };
+    const propose = () => transaction(db, client => createMaintenancePartCostBasis(client, planner, active.id, costInput));
+    const reviewBasis = (actor, id, decision) => transaction(db, client => reviewMaintenancePartCostBasis(client, actor, active.id, id,
+      { decision, reason: 'Parecer de custo' }));
+    const costRace = await Promise.allSettled([propose(), propose()]);
+    const basis = costRace.find(result => result.status === 'fulfilled').value;
+    assert.equal(costRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_BASIS_CONFLICT');
+    assert.equal(basis.costMinor, '27021597764222979');
+    assert.equal((await listMaintenancePartCostBasisQueue(db, controller)).entries[0].id, basis.id);
+    await assert.rejects(reviewBasis({ ...controller, id: planner.id }, basis.id, 'approve'), { code: 'MAINTENANCE_PART_BASIS_SEGREGATION' });
+    assert.equal((await reviewBasis(controller, basis.id, 'approve')).status, 'APPROVED');
+    assert.equal((await listMaintenancePartCostBasis(db, tech, active.id)).entries[0].basisStatus, 'CURRENT');
+    await assert.rejects(db.query('DELETE FROM erp_maintenance_part_cost_basis WHERE id = $1', [basis.id]), { code: '55000' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
     assert.equal((await listMaintenancePartReversals(db, { ...controller, branchId: 'mg' })).reversals.length, 0);
     assert.equal((await listMaintenancePartReversals(db, controller)).reversals[0].id, reversal.id);
@@ -204,6 +221,9 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(approvals.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_ALREADY_REVIEWED');
     assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '2', netQuantity: '1',
       consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
+    assert.equal((await listMaintenancePartCostBasis(db, tech, active.id)).entries[0].basisStatus, 'STALE');
+    const updatedBasis = await propose();
+    assert.equal(updatedBasis.netQuantity, '1');
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
     await assert.rejects(request(2), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
     const rejected = await request(1);
@@ -211,6 +231,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 4, reserved: 0 }]);
     const last = await request(1);
     await review(controller, last.id, 'approve');
+    await assert.rejects(reviewBasis(controller, updatedBasis.id, 'approve'), { code: 'MAINTENANCE_PART_BASIS_STALE' });
+    assert.equal((await reviewBasis(controller, updatedBasis.id, 'reject')).status, 'REJECTED');
     await assert.rejects(request(1), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 5, reserved: 0 }]);
     await assert.rejects(db.query("UPDATE erp_maintenance_part_reversal_review SET reason = 'Alteração' WHERE reversal_id = $1", [last.id]), /cannot be rewritten/);
