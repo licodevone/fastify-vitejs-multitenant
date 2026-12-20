@@ -4,9 +4,9 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
+import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingRoutings, renderQualitySpecifications, renderReplenishmentPurchaseProposals,
   renderReplenishmentProposals, renderStockMovements } from './operations-worklists.js';
-import { renderAccessReviews, renderCommercialContacts } from './access-and-contacts.js';
+import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -240,16 +240,18 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const [{ bills }, { orders }, policyRegistry, proposalRegistry] = await Promise.all([
+    const [{ bills }, { orders }, policyRegistry, proposalRegistry, { routings }] = await Promise.all([
       state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
       canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
       canPlanMaterials() ? api("/api/planning/proposals") : { proposals: [] },
+      canPlanMaterials() ? api("/api/manufacturing/routings") : { routings: [] },
     ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
     state.production = orders;
     state.materialPolicies = policyRegistry;
     state.replenishmentProposals = proposalRegistry;
+    state.manufacturingRoutings = routings;
   } else if (view === "qualidade") {
     const [{ inspections }, { orders }, specifications] = await Promise.all([
       api("/api/quality/inspections"), state.actor.role === "quality_inspector" ? api("/api/quality/inspectable-orders") : { orders: [] },
@@ -269,10 +271,11 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const [{ opportunities }, contacts] = await Promise.all([api("/api/crm/opportunities"), api("/api/crm/contacts")]);
+    const [{ opportunities }, contacts, quotations] = await Promise.all([api("/api/crm/opportunities"), api("/api/crm/contacts"), api("/api/crm/quotations")]);
     if (version !== state.selectionVersion) return;
     state.opportunities = opportunities;
     state.commercialContacts = contacts;
+    state.commercialQuotations = quotations;
   } else if (view === "revisao-acessos") {
     const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
     if (version !== state.selectionVersion) return;
@@ -508,7 +511,9 @@ function renderManufacturing(container) {
   });
   container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
-  if (canPlanMaterials()) container.append(renderMaterialsPlanning(), renderReplenishmentProposals(state.replenishmentProposals, {
+  if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
+    actor: state.actor, element, button, makeTable, openOperationalForm,
+  }), renderMaterialsPlanning(), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionOrders());
@@ -723,10 +728,16 @@ function renderProductionOrders() {
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
     }
-    return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, states[order.status],
+    let routing = "—";
+    if (order.routing) {
+      routing = element("details");
+      routing.append(element("summary", `Revisão ${order.routing.revision}`), makeTable(["Etapa", "Minutos"],
+        order.routing.steps.map(step => [step.description, step.durationMinutes])));
+    }
+    return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   });
-  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Revisão", "Situação", "Insumos", "Ações"], rows)
+  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], rows)
     : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
   return section;
 }
@@ -980,7 +991,9 @@ function renderCrm(container) {
       opportunity.salesOrderId ? purchaseNumber({ id: opportunity.salesOrderId }) : "—", actions];
   });
   container.replaceChildren(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], rows)
-    : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialContacts(state.commercialContacts, {
+    : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
+    }), renderCommercialContacts(state.commercialContacts, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
 }
@@ -1750,6 +1763,14 @@ function appendOperationalRecords(section, purchase) {
         record.id, record.invoiceId, statusText(record.status), money(record.amountMinor),
         record.reconciliation?.reference ?? "—",
       ])));
+    const reconciliationHistory = purchase.payments.flatMap(payment => (payment.reconciliationHistory ?? []).map(record => [payment.id, record]));
+    if (reconciliationHistory.length) {
+      const history = element("details");
+      history.append(element("summary", "Histórico de desconciliações"), makeTable(["Pagamento", "Extrato", "Data", "Responsável", "Justificativa"],
+        reconciliationHistory.map(([paymentId, record]) => [paymentId, record.bankStatement?.reference ?? record.reference,
+          activityDate(record.unmatchedAt), record.unmatchedBy, record.unmatchReason])));
+      section.append(history);
+    }
   }
   if (purchase.journal.length) {
     const journal = element("details");
@@ -1799,7 +1820,7 @@ function field(name, label, options = {}) {
   const id = `field-${name}-${crypto.randomUUID()}`;
   const text = element("label", label);
   text.htmlFor = id;
-  const input = options.choices ? element("select") : element("input");
+  const input = element(options.choices ? "select" : options.multiline ? "textarea" : "input");
   input.id = id;
   input.name = name;
   input.required = !options.optional;
@@ -1811,7 +1832,8 @@ function field(name, label, options = {}) {
     }));
     if (options.value !== undefined) input.value = options.value;
   } else {
-    input.type = options.type ?? "text";
+    if (options.multiline) input.rows = 6;
+    else input.type = options.type ?? "text";
     if (options.min !== undefined) input.min = options.min;
     if (options.max !== undefined) input.max = options.max;
     if (options.value !== undefined) input.value = options.value;
@@ -2251,6 +2273,13 @@ async function submitCommand(event) {
         const value = form.get(field.name);
         if (field.options?.optional && !value) continue;
         if (field.unpack) { Object.assign(payload, JSON.parse(value)); continue; }
+        if (field.jsonArray) {
+          let parsed;
+          try { parsed = JSON.parse(value); } catch { throw new Error(`Informe JSON válido em "${field.label}".`); }
+          if (!Array.isArray(parsed)) throw new Error(`Informe uma lista JSON em "${field.label}".`);
+          payload[field.name] = parsed;
+          continue;
+        }
         if (field.jsonFile) {
           if (!value?.size || value.size > 48 * 1024) throw new Error("Selecione um arquivo JSON de até 48 KiB.");
           let parsed;

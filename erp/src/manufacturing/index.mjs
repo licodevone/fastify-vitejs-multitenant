@@ -44,8 +44,8 @@ function parseComponents(components) {
   });
 }
 
-async function lockCompany(client, actor) {
-  await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', [`bill-of-materials:${actor.companyId}`]);
+export async function lockManufacturingDefinitions(client, companyId) {
+  await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', [`bill-of-materials:${companyId}`]);
 }
 
 async function verifyActiveProducts(client, actor, skus) {
@@ -93,7 +93,7 @@ export async function createBillOfMaterials(client, actor, { sku, components: ra
   parseSku(sku);
   const components = parseComponents(rawComponents);
   if (components.some(part => part.sku === sku)) fail(409, 'O produto não pode ser componente de si mesmo.', 'BOM_CYCLE');
-  await lockCompany(client, actor);
+  await lockManufacturingDefinitions(client, actor.companyId);
   await verifyActiveProducts(client, actor, [sku, ...components.map(part => part.sku)]);
   const { rows: [bill] } = await client.query(
     `INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
@@ -116,7 +116,7 @@ export async function actOnBillOfMaterials(client, actor, id, action, { reason }
   if (!['activate', 'retire'].includes(action) || typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400) {
     fail(400, 'Informe uma ação válida e uma justificativa de até 400 caracteres.', 'INVALID_BOM_ACTION');
   }
-  await lockCompany(client, actor);
+  await lockManufacturingDefinitions(client, actor.companyId);
   const scope = [actor.companyId, id];
   const { rows: [bill] } = await client.query(`${withComponents} WHERE bill.company_id = $1 AND bill.id = $2 FOR UPDATE`, scope);
   if (!bill) fail(404, 'Estrutura não encontrada.', 'BOM_NOT_FOUND');

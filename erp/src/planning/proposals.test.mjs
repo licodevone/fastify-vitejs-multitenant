@@ -49,6 +49,7 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
       '../manufacturing/010-bills-of-materials.sql', '../production/011-production-orders.sql',
       './036-replenishment-proposals.sql', '../production/039-production-reports.sql', '../production/044-production-loss.sql',
       './046-replenishment-conversions.sql', './047-replenishment-purchase-conversions.sql', '../production/048-production-loss-reversal.sql',
+      '../manufacturing/050-manufacturing-routings.sql',
     ]) {
       await client.query(await readFile(new URL(migration, import.meta.url), 'utf8'));
     }

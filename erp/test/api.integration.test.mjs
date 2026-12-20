@@ -357,9 +357,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       .map(role => login(`horizonte-sp-${role}`)),
   );
   const productionUrl = '/api/production/orders';
+  const routingsUrl = '/api/manufacturing/routings';
+  const routingDraft = await post(planner, routingsUrl, {
+    sku: 'KIT', steps: [{ description: 'Montar kit', durationMinutes: 12 }, { description: 'Verificar montagem', durationMinutes: 3 }],
+  });
+  assert.equal(routingDraft.statusCode, 201, routingDraft.payload);
+  const routing = routingDraft.json().routing;
+  const routingActivation = await post(productionManager, `${routingsUrl}/${routing.id}/actions/activate`, { reason: 'Roteiro validado' });
+  assert.equal(routingActivation.statusCode, 200, routingActivation.payload);
   const createdOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(createdOrder.statusCode, 201, createdOrder.payload);
   const production = createdOrder.json().order;
+  assert.equal(production.routing.id, routing.id);
+  assert.deepEqual(production.routing.steps.map(step => step.durationMinutes), [12, 3]);
   const productionAction = `${productionUrl}/${production.id}/actions`;
   assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
   const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
@@ -470,6 +480,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const createdOpportunity = await post(crmAgent, crmBase, { partnerId: customerId, title: 'Venda do piloto' });
   assert.equal(createdOpportunity.statusCode, 201, createdOpportunity.payload);
   const opportunity = `${crmBase}/${createdOpportunity.json().opportunity.id}`;
+  const quotationDraft = await post(crmAgent, '/api/crm/quotations', {
+    opportunityId: createdOpportunity.json().opportunity.id,
+    lines: [{ sku: 'KIT', quantity: 2, unitPriceMinor: '1500' }],
+    reason: 'Precificar venda do piloto',
+  });
+  assert.equal(quotationDraft.statusCode, 201, quotationDraft.payload);
+  assert.equal(quotationDraft.json().quotation.totalMinor, '3000');
+  const quotationActions = '/api/crm/quotations/' + quotationDraft.json().quotation.id + '/actions';
+  const submittedQuote = await post(crmAgent, quotationActions + '/submit', {
+    version: quotationDraft.json().quotation.version, reason: 'Enviar preços para aprovação',
+  });
+  assert.equal(submittedQuote.statusCode, 200, submittedQuote.payload);
+  const approvedQuote = await post(crmManager, quotationActions + '/approve', {
+    version: submittedQuote.json().quotation.version, reason: 'Conferência comercial concluída',
+  });
+  assert.equal(approvedQuote.statusCode, 200, approvedQuote.payload);
+  assert.equal(approvedQuote.json().quotation.status, 'APPROVED');
   for (const action of ['qualify', 'propose']) {
     const advanced = await post(crmAgent, `${opportunity}/actions/${action}`, { reason: 'Registro comercial' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
@@ -657,6 +684,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === correctEntry.id).matchedPurchaseId, linkedPurchase.id);
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === wrongEntry.id).matchedPurchaseId, null);
   assert.equal(scopedExtract.json().entries.find(entry => entry.id === creditEntry.id).matchedSaleId, refunded.id);
+  const debitUndo = { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id, version: bankEvidence.version ?? 1,
+    reason: 'Conferência identificou vínculo incorreto' };
+  const reopenedPayment = await expectPurchase(linkedCommand(controller, 'unreconcile', debitUndo));
+  const unlinkedPayment = reopenedPayment.payments.find(payment => payment.id === debitUndo.paymentId);
+  assert.equal(unlinkedPayment.status, 'RECORDED');
+  assert.equal(unlinkedPayment.reconciliationHistory[0].unmatchReason, debitUndo.reason);
+  assert.deepEqual(reopenedPayment.journal, bankMatched.journal);
+  const relinkedPayment = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
+  assert.equal(relinkedPayment.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation.version, debitUndo.version + 1);
+  assert.equal((await linkedCommand(controller, 'unreconcile', debitUndo)).statusCode, 409);
   const undoMatch = { receiptId: 'RC-1', statementEntryId: creditEntry.id, version: settledSale.receipts[0].reconciliation.version,
     reason: 'Vínculo de teste desfeito após conferência' };
   assert.equal((await sale(treasury, 'unreconcile', undoMatch)).statusCode, 403);

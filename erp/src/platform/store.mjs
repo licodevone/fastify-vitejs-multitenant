@@ -5,7 +5,7 @@ import { validatePostingAccounts } from '../accounting/chart.mjs';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { findActiveSupplier } from '../master-data/index.mjs';
 import { applyPurchaseBudget } from '../budget/index.mjs';
-import { matchBankStatementEntry } from '../bank/index.mjs';
+import { matchBankStatementEntry, unmatchPurchaseBankStatementEntry } from '../bank/index.mjs';
 import { fail } from './errors.mjs';
 import { branches, companies } from './organization.mjs';
 import { moveStock, purchaseStockChanges } from './stock.mjs';
@@ -48,6 +48,7 @@ export async function migrate(pool) {
     '../production/044-production-loss.sql', '../maintenance/045-maintenance-asset-links.sql', '../planning/046-replenishment-conversions.sql',
     '../planning/047-replenishment-purchase-conversions.sql', '../production/048-production-loss-reversal.sql',
     '../inventory/049-stock-movement-index.sql',
+    '../manufacturing/050-manufacturing-routings.sql', '../crm/051-crm-quotations.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');
@@ -169,6 +170,11 @@ async function mutateWithClient(client, { actor, id, action, payload, key }) {
     input.bankStatement = { id: entry.id, accountCode: entry.accountCode, reference: entry.reference };
   }
   const purchase = await applyPurchaseAction(previous, action, input, actor);
+  if (action === 'unreconcile') {
+    await unmatchPurchaseBankStatementEntry(client, actor, {
+      statementEntryId: input.statementEntryId, purchaseId: purchase.id, paymentId: input.paymentId,
+    });
+  }
   await applyPurchaseBudget(client, actor, { previous, purchase, action });
   await validatePostingAccounts(client, actor, purchase.journal.slice(previous?.journal.length ?? 0).flatMap(entry => entry.lines));
   await postJournalDelta(client, actor, { module: 'purchase', documentId: purchase.id,

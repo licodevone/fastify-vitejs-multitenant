@@ -14,7 +14,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { min-height: 100vh; margin: 0; display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button, select { cursor: pointer; }
 button:disabled, select:disabled { cursor: wait; opacity: .65; }
 a { color: var(--green); }
@@ -38,7 +38,7 @@ h3 { font-size: 1rem; }
 .scope { font-size: .9rem; color: var(--muted); }
 .persona { display: flex; flex-wrap: wrap; justify-content: end; align-items: center; gap: .7rem; }
 .persona label, .filter, .field label { color: var(--muted); font-size: .83rem; font-weight: 600; }
-input, select { color: #18322b; min-width: 0; min-height: 2.4rem; border: 1px solid #a6b7aa; border-radius: .42rem; padding: .42rem .6rem; background: #fff; }
+input, select, textarea { color: #18322b; min-width: 0; min-height: 2.4rem; border: 1px solid #a6b7aa; border-radius: .42rem; padding: .42rem .6rem; background: #fff; }
 main { margin-inline: auto; max-width: 90rem; padding: clamp(1rem, 4vw, 3rem); }
 .heading { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.5rem; }
 .heading p { margin-top: .48rem; color: var(--muted); }

@@ -268,3 +268,31 @@ export function renderQualitySpecifications(registry, { actor, element, button, 
   if (registry.truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
   return section;
 }
+
+export function renderManufacturingRoutings(routings, { actor, element, button, makeTable, openOperationalForm }) {
+  const base = "/api/manufacturing/routings";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  header.append(element("h3", "Roteiros de fabricação"));
+  if (actor.role === "manufacturing_planner") header.append(button("Criar roteiro", () => openOperationalForm("Criar revisão de roteiro", base, [
+    { name: "sku", label: "SKU cadastrado" },
+    { name: "steps", label: "Etapas em JSON", jsonArray: true, options: { multiline: true, maxLength: 12000,
+      placeholder: '[{"description":"Preparar a linha","durationMinutes":30}]' } },
+  ], "Informe a descrição e a duração em minutos de cada etapa. A sequência segue a ordem da lista.")));
+  const statuses = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
+  const rows = routings.map(routing => {
+    const details = element("details");
+    details.append(element("summary", `${routing.steps.length} etapa(s)`), makeTable(["Sequência", "Descrição", "Minutos"],
+      routing.steps.map(step => [step.sequence, step.description, step.durationMinutes])));
+    let control = "—";
+    if (actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(routing.status)) {
+      const [action, label] = routing.status === "DRAFT" ? ["activate", "Ativar roteiro"] : ["retire", "Retirar roteiro"];
+      control = button(label, () => openOperationalForm(label, `${base}/${encodeURIComponent(routing.id)}/actions/${action}`,
+        [{ name: "reason", label: "Justificativa" }]));
+    }
+    return [routing.sku, routing.revision, statuses[routing.status], details, control];
+  });
+  section.append(header, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Etapas", "Ação"], rows)
+    : element("p", "Nenhum roteiro cadastrado."));
+  return section;
+}

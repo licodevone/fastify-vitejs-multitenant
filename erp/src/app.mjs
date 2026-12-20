@@ -49,7 +49,7 @@ const assets = {
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
-const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
+const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'unreconcile', 'reverse', 'cancel']);
 const salesActions = new Set(['confirm', 'allocate', 'ship', 'invoice', 'collect', 'return', 'refund', 'release', 'cancel', 'reconcile', 'unreconcile']);
 
 function bodyObject(request) {

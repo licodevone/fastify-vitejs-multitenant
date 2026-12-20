@@ -9,6 +9,15 @@ export function renderBank(container, context) {
   const rows = data.entries.map(entry => {
     const matched = entry.matchedPurchaseId || entry.matchedSaleId;
     let control = matched ? "Conciliado" : "—";
+    if (actor.role === "controller" && entry.matchedPurchaseId) {
+      const payment = data.purchases.find(purchase => purchase.id === entry.matchedPurchaseId)?.payments.find(item => item.id === entry.matchedPaymentId);
+      if (payment?.reconciliation?.bankStatement?.id === entry.id) {
+        const url = `/api/purchases/${encodeURIComponent(entry.matchedPurchaseId)}/actions/unreconcile`;
+        control = button("Desconciliar pagamento", () => openOperationalForm(`Desconciliar lançamento ${entry.reference}`, url,
+          [{ name: "reason", label: "Justificativa" }], "O débito volta a ficar disponível. O pagamento permanece registrado.",
+          { paymentId: payment.id, statementEntryId: entry.id, version: payment.reconciliation.version ?? 1 }));
+      }
+    }
     if (actor.role === "controller" && entry.matchedSaleId) {
       const receipt = data.orders.find(order => order.id === entry.matchedSaleId)?.receipts.find(item => item.id === entry.matchedReceiptId);
       if (receipt?.reconciliation?.statementEntryId === entry.id) {

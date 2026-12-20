@@ -4,7 +4,7 @@ const actionRoles = new Map([
   ['create', 'requester'], ['amend', 'requester'], ['submit', 'requester'],
   ['approve', 'approver'], ['reject', 'approver'],
   ['receive', 'warehouse'], ['invoice', 'accounts'], ['resolve', 'controller'],
-  ['pay', 'treasury'], ['reconcile', 'controller'], ['reverse', 'controller'],
+  ['pay', 'treasury'], ['reconcile', 'controller'], ['unreconcile', 'controller'], ['reverse', 'controller'],
   ['cancel', 'requester'],
 ]);
 
@@ -249,7 +249,24 @@ function reconcile(purchase, payload, actor, occurredAt) {
   }
   payment.status = 'RECONCILED';
   payment.reconciliation = { reference, amountMinor: payment.amountMinor, actorId: actor.id, occurredAt,
-    ...(payload.bankStatement ? { bankStatement: payload.bankStatement } : {}) };
+    ...(payload.bankStatement ? { bankStatement: payload.bankStatement, version: (payment.reconciliationHistory?.length ?? 0) + 1 } : {}) };
+  return { targetId: payment.id };
+}
+
+function unreconcile(purchase, payload, actor, occurredAt) {
+  requireThat(Object.keys(payload).every(key => ['paymentId', 'statementEntryId', 'version', 'reason'].includes(key)),
+    'Campos inválidos para desconciliação.');
+  const payment = entryById(purchase.payments, payload.paymentId, 'Pagamento');
+  const statementEntryId = label(payload.statementEntryId, 'Lançamento bancário', 36);
+  const version = positive(payload.version, 'Versão da conciliação');
+  const unmatchReason = label(payload.reason, 'Justificativa', 400);
+  const current = payment.reconciliation;
+  requireThat(payment.status === 'RECONCILED' && current?.bankStatement?.id === statementEntryId && (current.version ?? 1) === version,
+    'A conciliação bancária mudou. Consulte o pagamento antes de tentar novamente.', 409);
+  payment.reconciliationHistory ??= [];
+  payment.reconciliationHistory.push({ ...current, version, unmatchedBy: actor.id, unmatchedAt: occurredAt, unmatchReason });
+  delete payment.reconciliation;
+  payment.status = 'RECORDED';
   return { targetId: payment.id };
 }
 
@@ -357,6 +374,8 @@ function transition(purchase, action, payload, actor, occurredAt) {
       return pay(purchase, payload, occurredAt);
     case 'reconcile':
       return reconcile(purchase, payload, actor, occurredAt);
+    case 'unreconcile':
+      return unreconcile(purchase, payload, actor, occurredAt);
     case 'reverse':
       return reverse(purchase, payload, actor, occurredAt);
     case 'cancel': {

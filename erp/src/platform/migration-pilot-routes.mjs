@@ -2,7 +2,9 @@ import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatche
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
+import { actOnQuotation, createQuotation, getQuotation, listQuotations } from '../crm/quotations.mjs';
 import { listStockMovements } from '../inventory/movements.mjs';
+import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -17,6 +19,43 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/manufacturing/routings', async request => ({
+    routings: await listManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku }),
+  }));
+  app.post('/api/manufacturing/routings', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const routing = await mutate(request, actor, { module: 'manufacturing-routing', action: 'create', payload },
+      client => createManufacturingRouting(client, actor, payload));
+    return reply.code(201).send({ routing });
+  });
+  app.post('/api/manufacturing/routings/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const routing = await mutate(request, actor, { module: 'manufacturing-routing', id, action, payload },
+      client => actOnManufacturingRouting(client, actor, id, action, payload));
+    return { routing };
+  });
+
+  app.get('/api/crm/quotations', async request => listQuotations(pool, requireActor(request), { opportunityId: request.query.opportunityId }));
+  app.get('/api/crm/quotations/:id', async request => ({ quotation: await getQuotation(pool, requireActor(request), request.params.id) }));
+  app.post('/api/crm/quotations', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const quotation = await mutate(request, actor, { module: 'crm-quotation', action: 'create', payload },
+      client => createQuotation(client, actor, payload));
+    return reply.code(201).send({ quotation });
+  });
+  app.post('/api/crm/quotations/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const quotation = await mutate(request, actor, { module: 'crm-quotation', id, action, payload },
+      client => actOnQuotation(client, actor, id, action, payload));
+    return { quotation };
+  });
 
   app.get('/api/crm/contacts', async request => {
     const { partnerId, cursor } = request.query;

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
-import { transaction } from '../platform/store.mjs';
+import { createPurchaseStore, transaction } from '../platform/store.mjs';
 import { importBankStatement, listBankStatementEntries, matchBankStatementEntry } from './index.mjs';
 import { listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -30,6 +30,48 @@ async function bankFixture(t) {
   const external = { ...controller, companyId: 'other' };
   return { db, treasury, controller, remote, external };
 }
+
+test('desconcilia débito de compra uma vez, preserva o diário e protege vínculos refeitos', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const store = createPurchaseStore(db);
+  const purchase = {
+    id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, status: 'APPROVED', currency: 'BRL',
+    payments: [{ id: 'P-1', status: 'RECORDED', amountMinor: 200 }],
+    journal: [{ id: 'J-1', lines: [{ account: 'CASH', creditMinor: 200 }, { account: 'PAYABLE', debitMinor: 200 }] }], timeline: [],
+  };
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [purchase.id, purchase.companyId, purchase.branchId, purchase]);
+  const { entries: [debit] } = await transaction(db, client => importBankStatement(client, treasury, {
+    accountCode: 'B01', accountLabel: 'Conta de teste',
+    entries: [{ reference: 'D-1', postedOn: '2026-12-20', currency: 'BRL', amountMinor: 200, direction: 'DEBIT' }],
+  }));
+  const base = { paymentId: 'P-1', statementEntryId: debit.id };
+  const mutate = (actor, action, payload, key = randomUUID()) => store.mutate({ actor, id: purchase.id, action, payload, key });
+  const matched = await mutate(controller, 'reconcile', base);
+  assert.equal(matched.payments[0].reconciliation.version, 1);
+  delete matched.payments[0].reconciliation.version;
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchase.id, matched]);
+  const undo = { ...base, version: 1, reason: 'Débito selecionado incorretamente' };
+  await assert.rejects(mutate(remote, 'unreconcile', undo), { statusCode: 404 });
+  await assert.rejects(mutate(treasury, 'unreconcile', undo), { statusCode: 403 });
+  const keys = [randomUUID(), randomUUID()];
+  const attempts = await Promise.allSettled(keys.map(key => mutate(controller, 'unreconcile', undo, key)));
+  assert.equal(attempts.filter(attempt => attempt.status === 'fulfilled').length, 1);
+  assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.statusCode, 409);
+  const successful = attempts.findIndex(attempt => attempt.status === 'fulfilled');
+  const undone = attempts[successful].value;
+  assert.equal(undone.payments[0].status, 'RECORDED');
+  assert.equal(undone.payments[0].reconciliation, undefined);
+  assert.equal(undone.payments[0].reconciliationHistory[0].unmatchReason, undo.reason);
+  assert.deepEqual(undone.journal, purchase.journal);
+  assert.equal((await listBankStatementEntries(db, controller))[0].matchedPurchaseId, null);
+  const linkedAgain = await mutate(controller, 'reconcile', base);
+  assert.equal(linkedAgain.payments[0].reconciliation.version, 2);
+  assert.deepEqual(linkedAgain.payments[0].reconciliationHistory, undone.payments[0].reconciliationHistory);
+  assert.deepEqual(await mutate(controller, 'unreconcile', undo, keys[successful]), undone);
+  await assert.rejects(mutate(controller, 'unreconcile', undo), { statusCode: 409 });
+  assert.equal((await listBankStatementEntries(db, controller))[0].matchedPurchaseId, purchase.id);
+});
 
 test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {
   const db = { query() { assert.fail('Parâmetros inválidos não consultam o banco'); } };

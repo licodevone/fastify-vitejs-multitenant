@@ -176,3 +176,22 @@ export async function unmatchSaleBankStatementEntry(client, actor, { statementEn
   );
   if (!result.rowCount) fail(409, 'O extrato não confirma o vínculo atual do recebimento.', 'BANK_STATEMENT_MATCH_CHANGED');
 }
+
+export async function unmatchPurchaseBankStatementEntry(client, actor, { statementEntryId, purchaseId, paymentId }) {
+  authorize(actor, ['controller']);
+  if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || typeof purchaseId !== 'string' || !uuid.test(purchaseId)) {
+    fail(404, 'Lançamento ou compra não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const result = await client.query(
+    `UPDATE erp_bank_statement_entry
+     SET matched_purchase_id = NULL, matched_payment_id = NULL, matched_by = NULL, matched_at = NULL
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND matched_purchase_id = $4 AND matched_payment_id = $5`,
+    [actor.companyId, actor.branchId, statementEntryId, purchaseId, paymentId],
+  );
+  if (!result.rowCount) fail(409, 'O extrato não confirma o vínculo atual do pagamento.', 'BANK_STATEMENT_MATCH_CHANGED');
+  await client.query(
+    `DELETE FROM erp_external_reference
+     WHERE company_id = $1 AND kind = 'reconcile' AND issuer = '' AND external_id = $2 AND purchase_id = $3`,
+    [actor.companyId, `extrato:${statementEntryId.toLowerCase()}`, purchaseId],
+  );
+}

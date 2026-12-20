@@ -14,3 +14,11 @@ Os perfis de CRM consultam contatos da filial e podem filtrar a lista pelo clien
 O agente revisa os dados da versão atual. A gerência pode desativar ou reativar o contato informando a versão e a justificativa. Reativar exige que o cliente continue ativo. Cada alteração preserva a autoria, a data, a justificativa e os nomes dos campos alterados no histórico, sem copiar os valores anteriores desses campos. O histórico de detalhe mostra até os últimos 100 eventos.
 
 As funções de gravação devem ser executadas dentro de uma transação. O módulo guarda referências comerciais e não executa envios ou campanhas.
+
+## Cotações comerciais
+
+Uma oportunidade em andamento pode receber uma cotação na moeda registrada. O agente comercial cria um rascunho com produtos ativos, quantidades e preços expressos em unidades monetárias mínimas. O cálculo usa aritmética inteira e devolve valores como texto para preservar a precisão. Cada revisão grava uma cópia do cliente, das linhas e dos totais.
+
+O agente submete a versão atual e a gerência aprova ou rejeita com justificativa. Um rascunho, uma aprovação ou uma rejeição pode originar outra revisão. A decisão fica vinculada à revisão original. As gravações ocorrem em uma transação, com versão esperada para impedir mudanças concorrentes.
+
+O detalhe preserva as últimas 100 revisões e ações para consulta. A aprovação faz parte da negociação comercial. O pedido de venda e os documentos fiscais têm fluxos próprios.

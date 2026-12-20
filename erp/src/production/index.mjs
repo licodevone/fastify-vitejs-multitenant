@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { lockManufacturingDefinitions } from '../manufacturing/index.mjs';
+import { getActiveManufacturingRouting } from '../manufacturing/routings.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
@@ -40,17 +42,13 @@ function expose(row) {
     id: row.id, sku: row.sku, quantity: Number(row.quantity), billId: row.bill_id, billRevision: row.bill_revision,
     producedQuantity: Number(row.produced_quantity), lostQuantity: Number(row.lost_quantity),
     remainingQuantity: Number(row.quantity) - processedQuantity(row),
+    routing: row.routing_snapshot,
     reports: row.reports.slice(0, 50), reportHistoryTruncated: row.reports.length > 50,
     components: row.components, status: row.status, createdBy: row.created_by, createdAt: row.created_at,
     releasedBy: row.released_by, releasedAt: row.released_at, releaseReason: row.release_reason,
     completedBy: row.completed_by, completedAt: row.completed_at, completionReason: row.completion_reason,
     cancelledBy: row.cancelled_by, cancelledAt: row.cancelled_at, cancellationReason: row.cancellation_reason,
   };
-}
-
-async function lockBillRevision(client, companyId) {
-  // Serialize with the activation and retirement lock in manufacturing.
-  await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', [`bill-of-materials:${companyId}`]);
 }
 
 async function requireActiveProducts(client, companyId, sku, components) {
@@ -76,7 +74,7 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
   if (typeof sku !== 'string' || !validSku.test(sku) || !Number.isSafeInteger(quantity) || quantity < 1) {
     fail(400, 'Informe o SKU e uma quantidade inteira positiva.', 'INVALID_PRODUCTION_ORDER');
   }
-  await lockBillRevision(client, actor.companyId);
+  await lockManufacturingDefinitions(client, actor.companyId);
   const { rows: [bill, ...more] } = await client.query(
     `SELECT bill.id, bill.revision, part.sku, part.quantity
      FROM erp_bill_of_materials bill JOIN erp_bill_of_materials_component part
@@ -91,10 +89,11 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
     return { sku: part.sku, quantity: Number(total) };
   });
   await requireActiveProducts(client, actor.companyId, sku, components);
+  const routing = await getActiveManufacturingRouting(client, actor.companyId, sku);
   const { rows: [order] } = await client.query(
-    `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT', $8) RETURNING *`,
-    [randomUUID(), actor.companyId, actor.branchId, sku, bill.id, bill.revision, quantity, actor.id],
+    `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by, routing_snapshot)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'DRAFT', $8, $9) RETURNING *`,
+    [randomUUID(), actor.companyId, actor.branchId, sku, bill.id, bill.revision, quantity, actor.id, routing],
   );
   await client.query(
     `INSERT INTO erp_production_order_component (company_id, order_id, sku, quantity)
@@ -211,7 +210,7 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
     fail(400, 'Informe uma quantidade inteira positiva e uma referência de até 100 caracteres.', 'INVALID_PRODUCTION_REPORT');
   }
   const producing = action === 'complete' || requiresReference;
-  if (action !== 'cancel') await lockBillRevision(client, actor.companyId);
+  if (action !== 'cancel') await lockManufacturingDefinitions(client, actor.companyId);
   const scope = [actor.companyId, actor.branchId, id];
   const { rows: [order] } = await client.query(
     `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 FOR UPDATE`, scope,

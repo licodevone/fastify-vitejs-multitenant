@@ -4,4 +4,8 @@ O planejador cria uma revisão como rascunho. Cada componente é um produto ativ
 
 Um gerente diferente do autor ativa a revisão e informa o motivo. A ativação preserva os dados da revisão substituída, encerra sua vigência e passa a disponibilizar a nova estrutura para planejamento. A gestão também pode desativar a revisão vigente. A verificação de ciclos inclui estruturas ativas em vários níveis e serializa ativações concorrentes da mesma empresa. Uma revisão anterior à última ativada não pode ser reativada.
 
-Este recorte fornece a estrutura vigente e seu histórico. Roteiros, conversão de unidades, perdas, valoração, ordens de produção e consumo real continuam pendentes.
+## Roteiros de fabricação
+
+O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.
+
+A criação da ordem copia o roteiro vigente no momento em que registra a estrutura de materiais. Ordens anteriores conservam sua revisão ou a ausência de roteiro. O cadastro do roteiro ainda não agenda capacidade, exige apontamentos por etapa ou calcula tempos e custos reais.

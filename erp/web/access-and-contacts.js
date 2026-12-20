@@ -99,3 +99,71 @@ export function renderCommercialContacts(registry, { actor, api, element, button
   section.append(header, result, more, status);
   return section;
 }
+
+export function renderCommercialQuotations(registry, opportunities, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }) {
+  const base = "/api/crm/quotations";
+  const section = element("section", undefined, "accounting-section");
+  const header = element("div", undefined, "panel-head");
+  const status = { DRAFT: "Rascunho", SUBMITTED: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const labels = { revise: "Revisar", submit: "Enviar para revisão", approve: "Aprovar", reject: "Rejeitar" };
+  const reason = { name: "reason", label: "Justificativa" };
+  const available = opportunities.filter(item => ["OPEN", "QUALIFIED", "PROPOSAL"].includes(item.status)
+    && !registry.quotations.some(quote => quote.opportunityId === item.id));
+  const linesField = quote => ({
+    name: "lines", label: "Itens em JSON", jsonArray: true, options: { multiline: true, maxLength: 30000,
+      value: quote ? JSON.stringify(quote.lines.map(({ sku, quantity, unitPriceMinor }) => ({ sku, quantity, unitPriceMinor })), null, 2) : "",
+      placeholder: '[{"sku":"ITEM-01","quantity":2,"unitPriceMinor":1500}]' },
+  });
+  header.append(element("h3", "Cotações comerciais"));
+  if (actor.role === "crm_agent" && available.length) header.append(button("Criar cotação", () => openOperationalForm("Criar cotação", base, [
+    { name: "opportunityId", label: "Oportunidade", options: { choices: available.map(item => [item.id, `${item.title} · ${item.partnerName}`]) } },
+    linesField(), reason,
+  ], "Informe SKU, quantidade inteira e preço unitário em unidades monetárias mínimas para cada item.")));
+  const rows = registry.quotations.map(quote => {
+    const workspace = element("div", undefined, "filter");
+    const path = `${base}/${encodeURIComponent(quote.id)}`;
+    const opportunity = opportunities.find(item => item.id === quote.opportunityId);
+    const details = element("details");
+    details.append(element("summary", "Itens e histórico"), makeTable(["SKU", "Quantidade", "Preço unitário"], quote.lines.map(line => [
+      line.sku, line.quantity, accountingMoney(line.unitPriceMinor, quote.currency),
+    ])));
+    const history = element("div");
+    details.append(history);
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.dataset.loaded) return;
+      history.textContent = "Carregando histórico…";
+      try {
+        const { quotation } = await api(path);
+        history.replaceChildren(element("h4", "Histórico de decisões"), makeTable(["Revisão", "Ação", "Justificativa"], quotation.history.map(event => [
+          event.revision, labels[event.action] ?? "Cadastro", event.reason,
+        ])), element("h4", "Versões de preços"), makeTable(["Revisão", "Total", "Itens"],
+          quotation.revisions.map(revision => {
+            const prices = element("details");
+            prices.append(element("summary", "Ver itens"), makeTable(["SKU", "Quantidade", "Preço unitário"],
+              revision.lines.map(line => [line.sku, line.quantity, accountingMoney(line.unitPriceMinor, quote.currency)])));
+            return [revision.revision, accountingMoney(revision.totalMinor, quote.currency), prices];
+          })));
+        if (quotation.historyTruncated || quotation.revisionsTruncated) history.append(element("p", "Exibindo os registros mais recentes."));
+        details.dataset.loaded = "true";
+      } catch (error) { history.textContent = error.message; }
+    });
+    const active = opportunity && ["OPEN", "QUALIFIED", "PROPOSAL"].includes(opportunity.status);
+    const actions = [];
+    if (actor.role === "crm_agent" && active && quote.status !== "SUBMITTED") {
+      actions.push("revise");
+      if (quote.status === "DRAFT") actions.push("submit");
+    }
+    if (actor.role === "crm_manager" && quote.status === "SUBMITTED") {
+      if (active) actions.push("approve");
+      actions.push("reject");
+    }
+    for (const action of actions) workspace.append(button(labels[action], () => openOperationalForm(`${labels[action]} cotação`,
+      `${path}/actions/${action}`, action === "revise" ? [linesField(quote), reason] : [reason], "", { version: quote.version })));
+    return [opportunity?.title ?? quote.opportunityId, quote.partnerName, quote.revision, status[quote.status],
+      accountingMoney(quote.totalMinor, quote.currency), details, workspace];
+  });
+  section.append(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Situação", "Total", "Detalhes", "Ações"], rows)
+    : element("p", "Nenhuma cotação registrada nesta filial."));
+  if (registry.truncated) section.append(element("p", "Exibindo as cotações mais recentes."));
+  return section;
+}

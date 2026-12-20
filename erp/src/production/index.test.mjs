@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
+import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, listProductionOrders } from './index.mjs';
@@ -54,11 +55,13 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./044-production-loss.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('../quality/012-quality.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./048-production-loss-reversal.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('../manufacturing/050-manufacturing-routings.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
   assert.equal(legacyOrder.reports[0].kind, 'OUTPUT');
   assert.equal(legacyOrder.lostQuantity, 0);
+  assert.equal(legacyOrder.routing, null);
   assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
 
   await assert.rejects(open(2), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
@@ -202,5 +205,30 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     );
     await assert.rejects(transaction(db, client => actOnProductionOrder(client, manager, inspectedOrder.id, 'reverse-loss',
       { reason, reportId: inspectedLoss.reports[0].id })), { code: 'PRODUCTION_LOSS_ORDER_INSPECTED' });
+  });
+  await t.test('ordens congelam a sequência de etapas da revisão ativa e conservam a de ordens existentes', async () => {
+    const draft = steps => transaction(db, client => createManufacturingRouting(client, planner, { sku: 'AA', steps }));
+    const decide = (actor, id, action = 'activate') => transaction(db, client => actOnManufacturingRouting(client, actor, id, action, { reason }));
+    const steps = [{ description: 'Preparar componentes', durationMinutes: 15 }, { description: 'Montagem', durationMinutes: 30 }];
+    await assert.rejects(draft([{ ...steps[0], durationMinutes: 0 }]), { code: 'INVALID_ROUTING_STEP' });
+    const firstRouting = await draft(steps);
+    const obsoleteDraft = await draft(steps.slice(0, 1));
+    assert.deepEqual(firstRouting.steps.map(row => row.sequence), [1, 2]);
+    await assert.rejects(decide({ ...manager, id: planner.id }, firstRouting.id), { code: 'ROUTING_SEGREGATION' });
+    await assert.rejects(decide({ ...manager, companyId: 'external' }, firstRouting.id), { code: 'ROUTING_NOT_FOUND' });
+    await decide(manager, firstRouting.id);
+    const frozen = await open(1);
+    assert.deepEqual(frozen.routing, { id: firstRouting.id, revision: 1, steps: firstRouting.steps });
+    const secondRouting = await draft([{ description: 'Montagem em bancada', durationMinutes: 20 }]);
+    await decide(manager, secondRouting.id);
+    await assert.rejects(decide(manager, obsoleteDraft.id), { code: 'ROUTING_REVISION_SUPERSEDED' });
+    const next = await open(1);
+    assert.equal(next.routing.id, secondRouting.id);
+    assert.equal((await listManufacturingRoutings(db, planner, { sku: 'AA' })).find(row => row.id === firstRouting.id).status, 'RETIRED');
+    assert.deepEqual((await listProductionOrders(db, planner)).find(row => row.id === frozen.id).routing, frozen.routing);
+    await assert.rejects(db.query("UPDATE erp_production_order SET routing_snapshot = NULL WHERE id = $1", [frozen.id]));
+    await assert.rejects(db.query("UPDATE erp_manufacturing_routing SET steps = '[{}]' WHERE id = $1", [secondRouting.id]));
+    await decide(manager, secondRouting.id, 'retire');
+    assert.equal((await open(1)).routing, null);
   });
 });
