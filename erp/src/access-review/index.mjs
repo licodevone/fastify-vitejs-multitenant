@@ -1,0 +1,91 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { personas } from '../platform/organization.mjs';
+
+const requester = 'access_review_requester';
+const reviewers = ['access_review_reviewer', 'risk_reviewer'];
+const decisions = ['retain', 'remove', 'investigate'];
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const pageSize = 100;
+const columns = `id, reference, reason, persona_id AS "personaId", grant_role AS "grantRole",
+  approval_limit_minor AS "approvalLimitMinor", created_by AS "createdBy", created_at AS "createdAt",
+  decision, decision_reason AS "decisionReason", decided_by AS "decidedBy", decided_at AS "decidedAt"`;
+
+function authorize(actor, roles = [requester, ...reviewers]) {
+  if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à revisão de concessões.', 'ACCESS_REVIEW_DENIED');
+}
+
+function text(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_ACCESS_REVIEW_TEXT');
+  }
+  return value.trim();
+}
+
+function scope(actor) {
+  return [actor.companyId, actor.branchId];
+}
+
+function snapshot(persona) {
+  return { personaId: persona.id, role: persona.role, approvalLimitMinor: persona.approvalLimitMinor ?? null };
+}
+
+function expose({ personaId, grantRole, approvalLimitMinor, ...record }) {
+  return { ...record, status: record.decision === null ? 'PENDING' : 'REVIEWED',
+    grant: { personaId, role: grantRole, approvalLimitMinor: approvalLimitMinor === null ? null : Number(approvalLimitMinor) } };
+}
+
+export function listAccessGrants(_db, actor) {
+  authorize(actor);
+  return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
+}
+
+export async function listAccessReviews(db, actor) {
+  authorize(actor);
+  const { rows } = await db.query(
+    `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
+     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
+  return { reviews: rows.slice(0, pageSize).map(expose), truncated: rows.length > pageSize };
+}
+
+export async function createAccessReview(client, actor, input) {
+  authorize(actor, [requester]);
+  if (Object.keys(input).some(key => !['personaId', 'reference', 'reason'].includes(key))) {
+    fail(400, 'Informe somente concessão, referência e justificativa.', 'INVALID_ACCESS_REVIEW_INPUT');
+  }
+  const selected = personas.find(persona => persona.id === input.personaId && persona.companyId === actor.companyId && persona.branchId === actor.branchId);
+  if (!selected) fail(404, 'Concessão não encontrada na filial atual.', 'ACCESS_GRANT_NOT_FOUND');
+  const grant = snapshot(selected);
+  const reference = text(input.reference, 'a referência', 120);
+  const reason = text(input.reason, 'a justificativa', 400);
+  const { rows: [row] } = await client.query(
+    `INSERT INTO erp_access_review
+       (company_id, branch_id, id, persona_id, grant_role, approval_limit_minor, reference, reason, created_by)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${columns}`,
+    [...scope(actor), randomUUID(), grant.personaId, grant.role, grant.approvalLimitMinor, reference, reason, actor.id]);
+  if (!row) fail(409, 'A referência já foi registrada ou a concessão já está em revisão.', 'ACCESS_REVIEW_CONFLICT');
+  return expose(row);
+}
+
+export async function decideAccessReview(client, actor, id, input) {
+  authorize(actor, reviewers);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  if (!decisions.includes(input.decision) || Object.keys(input).some(key => !['decision', 'reason'].includes(key))) {
+    fail(400, 'Informe uma decisão válida e sua justificativa.', 'INVALID_ACCESS_REVIEW_DECISION');
+  }
+  const reason = text(input.reason, 'a justificativa da decisão', 400);
+  const parameters = [...scope(actor), id];
+  const { rows: [row] } = await client.query(
+    `SELECT persona_id, created_by, decision FROM erp_access_review
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, parameters);
+  if (!row) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  if (row.persona_id === actor.id || row.created_by === actor.id) {
+    fail(403, 'A decisão exige uma pessoa distinta do solicitante e do titular da concessão.', 'ACCESS_REVIEW_SEGREGATION');
+  }
+  if (row.decision !== null) fail(409, 'A revisão já foi decidida.', 'ACCESS_REVIEW_ALREADY_DECIDED');
+  const { rows: [decided] } = await client.query(
+    `UPDATE erp_access_review SET decision = $4, decision_reason = $5, decided_by = $6, decided_at = clock_timestamp()
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
+    [...parameters, input.decision, reason, actor.id]);
+  return expose(decided);
+}

@@ -364,10 +364,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
   const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
   assert.equal(release.statusCode, 200, release.payload);
+  const partialReport = await post(operator, `${productionAction}/report`, { reference: 'TURNO-01', quantity: 1, reason: 'Primeiro apontamento do lote' });
+  assert.equal(partialReport.statusCode, 200, partialReport.payload);
+  assert.equal(partialReport.json().order.status, 'RELEASED');
+  assert.equal(partialReport.json().order.producedQuantity, 1);
+  const partialInspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
+  assert.ok(!partialInspectable.json().orders.some(order => order.id === production.id));
   const completionKey = randomUUID();
   const completion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
   assert.equal(completion.statusCode, 200, completion.payload);
   assert.equal(completion.json().order.status, 'COMPLETED');
+  assert.deepEqual(completion.json().order.reports.map(report => report.quantity).sort(), [1, 2]);
   const replayCompletion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
   assert.equal(replayCompletion.statusCode, 200, replayCompletion.payload);
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
@@ -866,4 +873,41 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!worklist.lines.some(line => line.statementEntryId === correctEntry.id));
   assert.ok(worklist.summary.some(row => row.source === 'STATEMENT' && row.amountMinor === '2001'));
   await get(worklistUrl, planner, 403);
+
+  const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
+    ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),
+  );
+  const contactsUrl = '/api/crm/contacts';
+  const createdContact = await post(crmWriter, contactsUrl, {
+    partnerId: customerId, name: 'Contato de teste', workEmail: 'compras@example.test',
+  });
+  assert.equal(createdContact.statusCode, 201, createdContact.payload);
+  const contact = createdContact.json().contact;
+  const actions = contactsUrl + '/' + contact.id + '/actions';
+  const revisedContact = await post(crmWriter, actions + '/revise', { version: contact.version, workEmail: null, reason: 'Remover endereço antigo' });
+  assert.equal(revisedContact.statusCode, 200, revisedContact.payload);
+  assert.equal(revisedContact.json().contact.workEmail, null);
+  const retiredContact = await post(crmReviewer, actions + '/deactivate', { version: revisedContact.json().contact.version, reason: 'Contato substituído' });
+  assert.equal(retiredContact.statusCode, 200, retiredContact.payload);
+  assert.equal(retiredContact.json().contact.active, false);
+
+  const accessUrl = '/api/access-review/reviews';
+  const { grants } = await get('/api/access-review/grants', accessRequester);
+  const approverGrant = grants.find(grant => grant.role === 'approver');
+  assert.equal(approverGrant.personaId, 'horizonte-sp-approver');
+  await get('/api/purchases', accessReviewer, 403);
+  await get('/api/access-review/grants', controller, 403);
+  const requestedAccess = await post(accessRequester, accessUrl, {
+    personaId: approverGrant.personaId, reference: 'RECERTIFICACAO-01', reason: 'Revisão de alçada do piloto',
+  });
+  assert.equal(requestedAccess.statusCode, 201, requestedAccess.payload);
+  const review = requestedAccess.json().review;
+  const decision = await post(accessReviewer, accessUrl + '/' + review.id + '/decision', {
+    decision: 'remove', reason: 'Recomendar remoção da alçada',
+  });
+  assert.equal(decision.statusCode, 200, decision.payload);
+  assert.equal(decision.json().review.status, 'REVIEWED');
+  assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
+  const grantsAfter = await get('/api/access-review/grants', accessReviewer);
+  assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 });

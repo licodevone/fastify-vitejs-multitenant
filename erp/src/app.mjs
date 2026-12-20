@@ -46,6 +46,7 @@ const assets = {
   '/rollout-pilot.js': ['rollout-pilot.js', 'text/javascript; charset=utf-8'],
   '/migration-pilot.js': ['migration-pilot.js', 'text/javascript; charset=utf-8'],
   '/operations-worklists.js': ['operations-worklists.js', 'text/javascript; charset=utf-8'],
+  '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
 };
 const actions = new Set(['submit', 'approve', 'reject', 'amend', 'receive', 'invoice', 'resolve', 'pay', 'reconcile', 'reverse', 'cancel']);
@@ -114,13 +115,17 @@ export function buildApp({ pool, logger = false }) {
     return {};
   }
 
-  function requireActor(request, { operations = false, group = false, privacy = false, payroll = false } = {}) {
+  function requireActor(request, { operations = false, group = false, privacy = false, payroll = false, accessReview = false } = {}) {
     const { actor } = readSession(request);
     if (!actor) fail(401, 'Inicie a sessão de demonstração.', 'SESSION_REQUIRED');
     if (operations !== (actor.role === 'operations')) fail(403, 'Perfil sem acesso a esta área.', 'OPERATIONS_ACCESS_DENIED');
     if (group !== (actor.role === 'group_controller')) fail(403, 'Perfil sem acesso a esta área.', 'GROUP_ACCESS_DENIED');
     if (privacy !== actor.role.startsWith('privacy_')) fail(403, 'Perfil sem acesso a esta área.', 'PRIVACY_AREA_ACCESS_DENIED');
     if (payroll !== actor.role.startsWith('payroll_')) fail(403, 'Perfil sem acesso a esta área.', 'PAYROLL_AREA_ACCESS_DENIED');
+    const dedicatedAccessReview = actor.role.startsWith('access_review_');
+    if ((accessReview && !dedicatedAccessReview && actor.role !== 'risk_reviewer') || (!accessReview && dedicatedAccessReview)) {
+      fail(403, 'Perfil sem acesso a esta área.', 'ACCESS_REVIEW_AREA_DENIED');
+    }
     return actor;
   }
 
@@ -395,9 +400,10 @@ export function buildApp({ pool, logger = false }) {
   app.post('/api/production/orders/:id/actions/:action', async request => {
     const actor = requireActor(request);
     const { id, action } = request.params;
-    const { reason } = bodyObject(request);
-    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, reason },
-      client => actOnProductionOrder(client, actor, id, action, { reason }));
+    const { reason, reference, quantity } = bodyObject(request);
+    const payload = action === 'report' ? { reason, reference, quantity } : { reason };
+    const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },
+      client => actOnProductionOrder(client, actor, id, action, payload));
     return { order };
   });
 

@@ -21,8 +21,8 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
-    '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
-    '../production/011-production-orders.sql', './012-quality.sql']) {
+    '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
+    '../production/011-production-orders.sql', './012-quality.sql', '../production/039-production-reports.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');

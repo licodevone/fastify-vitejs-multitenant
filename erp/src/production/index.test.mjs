@@ -19,13 +19,13 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql', './011-production-orders.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co', 'Empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG');
-    INSERT INTO erp_product (company_id, sku, name, unit) SELECT 'co', s, s, 'UN' FROM unnest(ARRAY['AA','BB','CC']) AS s;`);
+    INSERT INTO erp_product (company_id, sku, name, unit) SELECT 'co', s, s, 'UN' FROM unnest(ARRAY['AA','BB','CC','LEG']) AS s;`);
   const planner = { companyId: 'co', branchId: 'main', id: 'planner', role: 'manufacturing_planner' };
   const manager = { ...planner, id: 'manager', role: 'manufacturing_manager' };
   const operator = { ...planner, id: 'operator', role: 'production_operator' };
@@ -39,6 +39,22 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   const act = (actor, id, action) => transaction(db, client => actOnProductionOrder(client, actor, id, action, { reason }));
   const move = (sku, onHand, reserved = 0) => transaction(db, client =>
     moveStock(client, planner, 'fixture', randomUUID(), new Map([[sku, { onHand, reserved }]])));
+
+  const oldBill = await transaction(db, client =>
+    createBillOfMaterials(client, planner, { sku: 'LEG', components: [{ sku: 'BB', quantity: 1 }] }));
+  const legacyId = randomUUID();
+  await db.query(
+    `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by,
+       released_by, released_at, release_reason, completed_by, completed_at, completion_reason)
+     VALUES ($1, 'co', 'main', 'LEG', $2, 1, 3, 'COMPLETED', 'planner',
+       'manager', '2026-01-10T12:00:00Z', 'liberação antiga', 'operator', '2026-01-10T13:00:00Z', 'conclusão antiga')`,
+    [legacyId, oldBill.id],
+  );
+  await db.query(await readFile(new URL('./039-production-reports.sql', import.meta.url), 'utf8'));
+  const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
+  assert.equal(legacyOrder.producedQuantity, 3);
+  assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
+  assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
 
   await assert.rejects(open(2), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
   const first = await reviseBill(2);
@@ -58,6 +74,9 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await move('CC', 1);
   const results = await Promise.allSettled([1, 2].map(() => act(operator, original.id, 'complete')));
   assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  const completed = results.find(result => result.status === 'fulfilled').value;
+  assert.equal(completed.producedQuantity, 2);
+  assert.equal(completed.reports[0].reference, null);
   assert.deepEqual(await listStock(db, planner),
     [{ sku: 'AA', onHand: 2, reserved: 0 }, { sku: 'BB', onHand: 3, reserved: 2 }, { sku: 'CC', onHand: 2, reserved: 2 }]);
   const movements = await db.query('SELECT sku, on_hand_delta FROM erp_stock_movement WHERE source_id = $1 ORDER BY sku', [original.id]);
@@ -72,4 +91,35 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   const inactive = await open(1);
   await db.query("UPDATE erp_product SET active = false WHERE company_id = 'co' AND sku = 'CC'");
   await assert.rejects(act(manager, inactive.id, 'release'), { code: 'PRODUCTION_PRODUCT_INACTIVE' });
+
+  await t.test('apontamentos parciais são atômicos e concluem só com a quantidade total', async () => {
+    await db.query("UPDATE erp_product SET active = true WHERE company_id = 'co' AND sku = 'CC'");
+    const order = await open(5);
+    await act(manager, order.id, 'release');
+    const report = (reference, quantity) => transaction(db,
+      client => actOnProductionOrder(client, operator, order.id, 'report', { reason, reference, quantity }));
+    await move('BB', 5);
+    await assert.rejects(report('AP-01', 2), { code: 'STOCK_CONFLICT' });
+    assert.equal((await listProductionOrders(db, planner)).find(row => row.id === order.id).reports.length, 0);
+    await move('CC', 5);
+    const partial = await report('AP-01', 2);
+    assert.equal(partial.status, 'RELEASED');
+    assert.equal(partial.completedBy, null);
+    assert.equal(partial.producedQuantity, 2);
+    assert.equal(partial.remainingQuantity, 3);
+    await assert.rejects(report('ap-01', 1), { code: 'DUPLICATE_PRODUCTION_REPORT' });
+    await assert.rejects(act(manager, order.id, 'cancel'), { code: 'PRODUCTION_ALREADY_STARTED' });
+    await reviseBill(3);
+    const concurrent = await Promise.allSettled([report('AP-02', 2), report('AP-03', 2)]);
+    assert.equal(concurrent.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
+    const finished = await act(operator, order.id, 'complete');
+    assert.equal(finished.status, 'COMPLETED');
+    assert.equal(finished.producedQuantity, 5);
+    assert.equal(finished.remainingQuantity, 0);
+    assert.deepEqual(finished.reports.map(row => row.quantity), [1, 2, 2]);
+    assert.deepEqual(await listStock(db, planner), [
+      { sku: 'AA', onHand: 7, reserved: 0 }, { sku: 'BB', onHand: 3, reserved: 2 }, { sku: 'CC', onHand: 2, reserved: 2 },
+    ]);
+  });
 });

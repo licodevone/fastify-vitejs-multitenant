@@ -65,13 +65,14 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   await db.query(
     `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status,
                                         created_by, released_by, released_at, release_reason,
-                                        completed_by, completed_at, completion_reason)
+                                        completed_by, completed_at, completion_reason, produced_quantity)
      VALUES ($1, 'horizonte','horizonte-sp','SKU',$2,1,80,'COMPLETED','planner','manager',now(),'Planejado',
-             'operator',now(),'Produzido')`, [completed, bom],
+             'operator',now(),'Produzido',80)`, [completed, bom],
   );
   await db.query(
-    `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by)
-     VALUES ($1, 'horizonte','horizonte-sp','SKU',$2,1,40,'DRAFT','planner')`, [randomUUID(), bom],
+    `INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status, created_by,
+                                        released_by, released_at, release_reason, produced_quantity)
+     VALUES ($1, 'horizonte','horizonte-sp','SKU',$2,1,40,'RELEASED','planner','manager',now(),'Planejado',10)`, [randomUUID(), bom],
   );
   const inspection = randomUUID();
   await db.query(
@@ -102,8 +103,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
     { currency: 'BRL', orderValueMinor: '300', receivableMinor: '11', refundableMinor: '8', collectedMinor: '400' },
     { currency: 'USD', orderValueMinor: '600', receivableMinor: '0', refundableMinor: '0', collectedMinor: '0' },
   ]);
-  assert.deepEqual(report.production, { total: 2, byStatus: { COMPLETED: 1, DRAFT: 1 },
-    bySku: [{ sku: 'SKU', requestedQuantity: '120', producedQuantity: '80' }] });
+  assert.deepEqual(report.production, { total: 2, byStatus: { COMPLETED: 1, RELEASED: 1 },
+    bySku: [{ sku: 'SKU', requestedQuantity: '120', producedQuantity: '90' }] });
   assert.deepEqual(report.quality, { total: 1, byResult: { FAIL: 1 }, byTreatment: { OPEN: 1 },
     inspectedQuantity: '15', defectiveQuantity: '3' });
   assert.deepEqual(report.maintenance, { total: 1, byStatus: { IN_PROGRESS: 1 }, assets: 1, activeDowntimes: 1 });

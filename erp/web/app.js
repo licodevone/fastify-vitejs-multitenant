@@ -5,6 +5,7 @@ import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './complianc
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderMaintenancePlans, renderReplenishmentProposals } from './operations-worklists.js';
+import { renderAccessReviews, renderCommercialContacts } from './access-and-contacts.js';
 
 const select = (id) => document.getElementById(id);
 const state = { actor: null, purchases: [], selected: null, command: null, loading: true, selectionVersion: 0,
@@ -37,6 +38,7 @@ const roleLabels = {
   privacy_decider: "Decisão de privacidade", privacy_closer: "Encerramento de privacidade",
   rollout_planner: "Planejamento de implantação", rollout_approver: "Revisão de implantação",
   payroll_preparer: "Preparação de folha", payroll_officer: "Revisão de folha",
+  access_review_requester: "Solicitação de revisão de acesso", access_review_reviewer: "Revisão de acesso",
   transport_fiscal_preparer: "Preparação fiscal de transporte", transport_fiscal_reviewer: "Revisão fiscal de transporte",
 };
 const statusLabels = {
@@ -65,6 +67,7 @@ const views = {
   manutencao: ["Manutenção", "Acompanhe ativos, ordens de serviço e indisponibilidade."],
   projetos: ["Projetos", "Acompanhe orçamentos, marcos e horas aprovadas."],
   crm: ["CRM", "Acompanhe oportunidades e seus pedidos de venda."],
+  "revisao-acessos": ["Revisão de acessos", "Confira perfis da filial e registre pareceres."],
   indicadores: ["Indicadores", "Consulte a situação operacional da filial."],
   rh: ["RH", "Organize equipes, posições e histórico de atribuições."],
   transporte: ["Transporte", "Acompanhe despachos, ocorrências e entregas."],
@@ -148,6 +151,7 @@ function applySession(session) {
   select("nav-manutencao").hidden = !canReadMaintenance();
   select("nav-projetos").hidden = !canReadProjects();
   select("nav-crm").hidden = !canReadCrm();
+  select("nav-revisao-acessos").hidden = !canReadAccessReviews();
   select("nav-indicadores").hidden = !canReadAccounting();
   select("nav-rh").hidden = !canReadHr();
   select("nav-transporte").hidden = !canReadTransport();
@@ -167,7 +171,7 @@ function applySession(session) {
   select("nav-estoque-inicial").hidden = !canReadInventoryCounts();
   select("nav-folha").hidden = !canReadPayroll();
   select("nav-fiscal-transporte").hidden = !canReadTransportFiscal();
-  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll();
+  for (const name of ["compras", "estoque", "vendas"]) select(`nav-${name}`).hidden = canReadGroup() || canReadPrivacy() || canReadPayroll() || hasDedicatedAccessReview();
   updateCreate();
 }
 
@@ -187,9 +191,9 @@ async function loadView() {
     extratos: canReadBank, cambio: canReadFx, regulatorio: canReadRegulatory,
     "regras-fiscais": canReadTaxRules, "saida-fiscal": canReadFiscalOutbound, privacidade: canReadPrivacy,
     escrituracao: canReadAccounting, "servicos-fiscais": canReadFiscalOutbound, implantacao: canReadRollout,
-    "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal };
+    "estoque-inicial": canReadInventoryCounts, folha: canReadPayroll, "fiscal-transporte": canReadTransportFiscal, "revisao-acessos": canReadAccessReviews };
   const allowed = !Object.hasOwn(restricted, hash) || restricted[hash]();
-  const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha" : null;
+  const dedicated = canReadGroup() ? "grupo" : canReadPrivacy() ? "privacidade" : canReadPayroll() ? "folha" : hasDedicatedAccessReview() ? "revisao-acessos" : null;
   const view = dedicated ?? (Object.hasOwn(views, hash) && allowed ? hash : "compras");
   const version = ++state.selectionVersion;
   state.view = view;
@@ -246,9 +250,14 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.projects = projects;
   } else if (view === "crm") {
-    const { opportunities } = await api("/api/crm/opportunities");
+    const [{ opportunities }, contacts] = await Promise.all([api("/api/crm/opportunities"), api("/api/crm/contacts")]);
     if (version !== state.selectionVersion) return;
     state.opportunities = opportunities;
+    state.commercialContacts = contacts;
+  } else if (view === "revisao-acessos") {
+    const [{ grants }, registry] = await Promise.all([api("/api/access-review/grants"), api("/api/access-review/reviews")]);
+    if (version !== state.selectionVersion) return;
+    state.accessReview = { grants, registry };
   } else if (view === "indicadores") {
     const { analytics } = await api("/api/analytics/operations");
     if (version !== state.selectionVersion) return;
@@ -352,6 +361,9 @@ function renderAlternate() {
   }
   if (state.view === "projetos") return renderProjects(container);
   if (state.view === "crm") return renderCrm(container);
+  if (state.view === "revisao-acessos") return renderAccessReviews(container, {
+    actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
+  });
   if (state.view === "indicadores") return renderAnalytics(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
     const options = { actor: state.actor, personas: state.personas, api, element, button, makeTable, openOperationalForm, activityDate };
@@ -426,6 +438,8 @@ function canReadQuality() { return ["quality_inspector", "quality_manager", "qua
 function canReadMaintenance() { return ["maintenance_planner", "maintenance_technician"].includes(state.actor?.role); }
 function canReadProjects() { return ["project_manager", "project_member", "controller"].includes(state.actor?.role); }
 function canReadCrm() { return ["crm_agent", "crm_manager"].includes(state.actor?.role); }
+function hasDedicatedAccessReview() { return ["access_review_requester", "access_review_reviewer"].includes(state.actor?.role); }
+function canReadAccessReviews() { return hasDedicatedAccessReview() || state.actor?.role === "risk_reviewer"; }
 function canReadHr() { return ["hr_manager", "hr_reader"].includes(state.actor?.role); }
 function canReadTransport() { return ["transport_dispatcher", "transport_receiver"].includes(state.actor?.role); }
 function canReadRisks() { return ["risk_owner", "risk_reviewer", "controller"].includes(state.actor?.role); }
@@ -647,22 +661,33 @@ function renderProductionOrders() {
     ])));
   }
   const states = { DRAFT: "Rascunho", RELEASED: "Liberada", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
-  const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção" };
+  const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção", report: "Apontar produção" };
   const rows = state.production.map(order => {
     const controls = element("div", undefined, "filter");
     const keys = [];
     if (state.actor.role === "manufacturing_manager") {
       if (order.status === "DRAFT") keys.push("release");
-      if (["DRAFT", "RELEASED"].includes(order.status)) keys.push("cancel");
+      if (["DRAFT", "RELEASED"].includes(order.status) && !order.producedQuantity) keys.push("cancel");
     }
-    if (state.actor.role === "production_operator" && order.status === "RELEASED") keys.push("complete");
-    for (const key of keys) controls.append(button(actions[key], () => openOperationalForm(actions[key],
-      `${base}/${encodeURIComponent(order.id)}/actions/${key}`, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
-      key === "complete" ? "A conclusão consome os insumos e registra a quantidade fabricada no estoque da filial." : "")));
-    return [order.sku, order.quantity, order.billRevision, states[order.status],
+    if (state.actor.role === "production_operator" && order.status === "RELEASED") keys.push("report", "complete");
+    for (const key of keys) controls.append(button(actions[key], () => {
+      const fields = [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }];
+      if (key === "report") fields.unshift({ name: "reference", label: "Referência do apontamento" },
+        { name: "quantity", label: "Quantidade fabricada", options: { type: "number", min: 1, max: order.remainingQuantity } });
+      openOperationalForm(actions[key], `${base}/${encodeURIComponent(order.id)}/actions/${key}`, fields,
+        key === "complete" ? `A conclusão registra as ${order.remainingQuantity} unidades restantes e consome os insumos correspondentes.` : "");
+    }));
+    if (order.reports?.length) {
+      const reports = element("details");
+      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Quantidade", "Data", "Justificativa"],
+        order.reports.map(report => [report.reference ?? "Conclusão", report.quantity, activityDate(report.reportedAt), report.reason])));
+      if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
+      controls.append(reports);
+    }
+    return [order.sku, order.quantity, order.producedQuantity, order.remainingQuantity, order.billRevision, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
   });
-  section.append(rows.length ? makeTable(["Produto", "Quantidade", "Revisão", "Situação", "Insumos", "Ações"], rows)
+  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Restante", "Revisão", "Situação", "Insumos", "Ações"], rows)
     : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
   return section;
 }
@@ -900,7 +925,9 @@ function renderCrm(container) {
       opportunity.salesOrderId ? purchaseNumber({ id: opportunity.salesOrderId }) : "—", actions];
   });
   container.replaceChildren(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], rows)
-    : element("p", "Nenhuma oportunidade nesta filial.", "empty"));
+    : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialContacts(state.commercialContacts, {
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    }));
 }
 
 function canReadInventoryCounts() {

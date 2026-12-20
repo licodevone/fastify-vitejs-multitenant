@@ -1,5 +1,7 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from '../accounting-opening/index.mjs';
+import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
+import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
@@ -11,6 +13,45 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   function mutate(request, actor, intent, execute) {
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
+
+  app.get('/api/crm/contacts', async request => {
+    const { partnerId, cursor } = request.query;
+    return listContacts(pool, requireActor(request), { partnerId, cursor });
+  });
+  app.get('/api/crm/contacts/:id', async request => ({ contact: await getContact(pool, requireActor(request), request.params.id) }));
+  app.post('/api/crm/contacts', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const contact = await mutate(request, actor, { module: 'crm-contact', action: 'create', payload },
+      client => createContact(client, actor, payload));
+    return reply.code(201).send({ contact });
+  });
+  app.post('/api/crm/contacts/:id/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, action } = request.params;
+    const payload = bodyObject(request);
+    const contact = await mutate(request, actor, { module: 'crm-contact', id, action, payload },
+      client => actOnContact(client, actor, id, action, payload));
+    return { contact };
+  });
+
+  app.get('/api/access-review/grants', async request => listAccessGrants(pool, requireActor(request, { accessReview: true })));
+  app.get('/api/access-review/reviews', async request => listAccessReviews(pool, requireActor(request, { accessReview: true })));
+  app.post('/api/access-review/reviews', async (request, reply) => {
+    const actor = requireActor(request, { accessReview: true });
+    const payload = bodyObject(request);
+    const review = await mutate(request, actor, { module: 'access-review', action: 'create', payload },
+      client => createAccessReview(client, actor, payload));
+    return reply.code(201).send({ review });
+  });
+  app.post('/api/access-review/reviews/:id/decision', async request => {
+    const actor = requireActor(request, { accessReview: true });
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const review = await mutate(request, actor, { module: 'access-review', action: 'decide', id, payload },
+      client => decideAccessReview(client, actor, id, payload));
+    return { review };
+  });
 
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request)));
   app.post('/api/planning/proposals', async (request, reply) => {

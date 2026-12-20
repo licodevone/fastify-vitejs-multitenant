@@ -1,0 +1,70 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
+const reviewer = { ...requester, id: 'horizonte-sp-access_review_reviewer', role: 'access_review_reviewer' };
+const backup = { ...requester, id: 'horizonte-sp-risk_reviewer', role: 'risk_reviewer' };
+const remote = { ...reviewer, branchId: 'horizonte-mg', id: 'horizonte-mg-access_review_reviewer' };
+
+test('concessões consultadas têm escopo de filial e nenhuma identidade fora dela', async () => {
+  assert.throws(() => listAccessGrants(null, { ...requester, role: 'approver' }), { code: 'ACCESS_REVIEW_DENIED' });
+  const { grants } = listAccessGrants(null, requester);
+  assert.ok(grants.length > 1);
+  assert.ok(grants.every(grant => grant.personaId.startsWith('horizonte-sp-')));
+  assert.deepEqual(grants.find(grant => grant.role === 'approver'),
+    { personaId: 'horizonte-sp-approver', role: 'approver', approvalLimitMinor: 10_000_000 });
+  assert.deepEqual(listAccessGrants(null, { ...remote, companyId: 'vertice' }).grants, []);
+});
+
+test('revisão preserva a concessão original, controla acesso e registra só uma decisão concorrente', { skip: !url }, async t => {
+  const schema = `erp_access_review_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const file of ['../platform/001-initial.sql', './041-access-review.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('horizonte','Horizonte'), ('vertice','Vértice');
+    INSERT INTO erp_branch VALUES ('horizonte','horizonte-sp','São Paulo','BR-SP'),
+      ('horizonte','horizonte-mg','Minas Gerais','BR-MG'), ('vertice','vertice-pr','Paraná','BR-PR');`);
+
+  const input = { personaId: 'horizonte-sp-approver', reference: 'PILOTO-ACESSO-01', reason: 'Revisão de limite' };
+  const create = (actor, payload = input) => transaction(db, client => createAccessReview(client, actor, payload));
+  const decide = (actor, id, decision = 'retain') => transaction(db, client => decideAccessReview(client, actor, id,
+    { decision, reason: 'Justificativa da decisão' }));
+
+  await assert.rejects(create(reviewer), { code: 'ACCESS_REVIEW_DENIED' });
+  await assert.rejects(create(requester, { ...input, personaId: 'horizonte-mg-approver' }), { code: 'ACCESS_GRANT_NOT_FOUND' });
+  await assert.rejects(create(requester, { ...input, grantRole: 'controller' }), { code: 'INVALID_ACCESS_REVIEW_INPUT' });
+  const pending = await create(requester);
+  assert.equal(pending.status, 'PENDING');
+  assert.equal(pending.grant.approvalLimitMinor, 10_000_000);
+  await assert.rejects(create(requester, { ...input, reference: 'PILOTO-ACESSO-DUPLICADO' }), { code: 'ACCESS_REVIEW_CONFLICT' });
+  assert.deepEqual(await listAccessReviews(db, remote), { reviews: [], truncated: false });
+  await assert.rejects(decide(remote, pending.id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  await assert.rejects(decide(requester, pending.id), { code: 'ACCESS_REVIEW_DENIED' });
+  await assert.rejects(decide({ ...reviewer, id: requester.id }, pending.id), { code: 'ACCESS_REVIEW_SEGREGATION' });
+  await assert.rejects(db.query('UPDATE erp_access_review SET grant_role = $1 WHERE id = $2', ['controller', pending.id]), { code: '23514' });
+  const results = await Promise.allSettled([decide(reviewer, pending.id, 'remove'), decide(backup, pending.id, 'retain')]);
+  const successful = results.filter(result => result.status === 'fulfilled');
+  assert.equal(successful.length, 1);
+  assert.equal(successful[0].value.status, 'REVIEWED');
+  assert.equal(results.find(result => result.status === 'rejected').reason.code, 'ACCESS_REVIEW_ALREADY_DECIDED');
+  const next = await create(requester, { ...input, reference: 'PILOTO-ACESSO-02', personaId: reviewer.id });
+  await assert.rejects(decide(reviewer, next.id), { code: 'ACCESS_REVIEW_SEGREGATION' });
+  assert.equal((await decide(backup, next.id, 'investigate')).decision, 'investigate');
+  await assert.rejects(db.query('DELETE FROM erp_access_review WHERE id = $1', [pending.id]), { code: '23514' });
+  assert.ok(listAccessGrants(null, requester).grants.some(grant => grant.personaId === input.personaId && grant.role === 'approver'));
+  assert.equal((await listAccessReviews(db, reviewer)).reviews.length, 2);
+});

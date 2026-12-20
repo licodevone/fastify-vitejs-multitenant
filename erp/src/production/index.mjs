@@ -8,12 +8,18 @@ const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_o
 const actions = new Map([
   ['release', { role: 'manufacturing_manager', prefix: 'released', reason: 'release_reason', status: 'RELEASED' }],
   ['complete', { role: 'production_operator', prefix: 'completed', reason: 'completion_reason', status: 'COMPLETED' }],
+  ['report', { role: 'production_operator' }],
   ['cancel', { role: 'manufacturing_manager', prefix: 'cancelled', reason: 'cancellation_reason', status: 'CANCELLED' }],
 ]);
-const withComponents = `SELECT order_row.*,
+const withDetails = `SELECT order_row.*,
   ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
     FROM erp_production_order_component part
-    WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components
+    WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components,
+  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity,
+    'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason)
+    FROM erp_production_report report
+    WHERE report.company_id = order_row.company_id AND report.order_id = order_row.id
+    ORDER BY report.reported_at DESC, report.id DESC LIMIT 51) AS reports
   FROM erp_production_order order_row`;
 
 function authorize(actor, roles) {
@@ -23,6 +29,8 @@ function authorize(actor, roles) {
 function expose(row) {
   return {
     id: row.id, sku: row.sku, quantity: Number(row.quantity), billId: row.bill_id, billRevision: row.bill_revision,
+    producedQuantity: Number(row.produced_quantity), remainingQuantity: Number(row.quantity) - Number(row.produced_quantity),
+    reports: row.reports.slice(0, 50), reportHistoryTruncated: row.reports.length > 50,
     components: row.components, status: row.status, createdBy: row.created_by, createdAt: row.created_at,
     releasedBy: row.released_by, releasedAt: row.released_at, releaseReason: row.release_reason,
     completedBy: row.completed_by, completedAt: row.completed_at, completionReason: row.completion_reason,
@@ -47,7 +55,7 @@ async function requireActiveProducts(client, companyId, sku, components) {
 export async function listProductionOrders(db, actor) {
   authorize(actor, readers);
   const { rows } = await db.query(
-    `${withComponents} WHERE order_row.company_id = $1 AND order_row.branch_id = $2
+    `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2
      ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT 100`, [actor.companyId, actor.branchId],
   );
   return rows.map(expose);
@@ -83,48 +91,86 @@ export async function createProductionOrder(client, actor, { sku, quantity }) {
      SELECT $1, $2, sku, quantity FROM unnest($3::text[], $4::bigint[]) AS component(sku, quantity)`,
     [actor.companyId, order.id, components.map(part => part.sku), components.map(part => part.quantity)],
   );
-  return expose({ ...order, components });
+  return expose({ ...order, components, reports: [] });
 }
 
-export async function actOnProductionOrder(client, actor, id, action, { reason }) {
+async function postProduction(client, actor, order, { action, reason, quantity, reference }) {
+  const remaining = Number(order.quantity) - Number(order.produced_quantity);
+  const output = action === 'complete' ? remaining : quantity;
+  if (output > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
+  const reportId = action === 'complete' ? order.id : randomUUID();
+  const { rows: [report] } = await client.query(
+    `INSERT INTO erp_production_report (id, company_id, order_id, reference, quantity, reported_by, reason)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     ON CONFLICT (company_id, order_id, lower(reference)) WHERE reference IS NOT NULL DO NOTHING
+     RETURNING id, reference, quantity, reported_by AS "reportedBy", reported_at AS "reportedAt", reason`,
+    [reportId, actor.companyId, order.id, reference, output, actor.id, reason],
+  );
+  if (!report) fail(409, 'A referência já foi usada nesta ordem.', 'DUPLICATE_PRODUCTION_REPORT');
+  const changes = new Map(order.components.map(part => {
+    const consumed = BigInt(part.quantity) * BigInt(output) / BigInt(order.quantity);
+    return [part.sku, { onHand: -Number(consumed), reserved: 0 }];
+  }));
+  changes.set(order.sku, { onHand: output, reserved: 0 });
+  await moveStock(client, actor, action === 'complete' ? 'production_order' : 'production_report', report.id, changes);
+  const finished = output === remaining;
+  const { rows: [updated] } = await client.query(
+    `UPDATE erp_production_order SET produced_quantity = produced_quantity + $4, status = $5,
+       completed_by = $6, completed_at = $7, completion_reason = $8
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,
+    [actor.companyId, actor.branchId, order.id, output, finished ? 'COMPLETED' : 'RELEASED',
+      finished ? actor.id : null, finished ? report.reportedAt : null, finished ? reason : null],
+  );
+  return expose({ ...updated, components: order.components, reports: [
+    { ...report, quantity: Number(report.quantity) }, ...order.reports,
+  ] });
+}
+
+export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference }) {
   const transition = actions.get(action);
   if (!transition) fail(400, 'Ação de produção inválida.', 'INVALID_PRODUCTION_ACTION');
   authorize(actor, [transition.role]);
   if (typeof id !== 'string' || !validId.test(id)) fail(404, 'Ordem não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
-  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400) {
+  if (typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400 || reason.includes('\0')) {
     fail(400, 'Informe uma justificativa de até 400 caracteres.', 'INVALID_PRODUCTION_REASON');
   }
+  if (action === 'report' && (!Number.isSafeInteger(quantity) || quantity < 1 || typeof reference !== 'string'
+      || !reference.trim() || reference.trim().length > 100 || reference.includes('\0'))) {
+    fail(400, 'Informe uma quantidade inteira positiva e uma referência de até 100 caracteres.', 'INVALID_PRODUCTION_REPORT');
+  }
+  const producing = action === 'complete' || action === 'report';
   if (action !== 'cancel') await lockBillRevision(client, actor.companyId);
   const scope = [actor.companyId, actor.branchId, id];
   const { rows: [order] } = await client.query(
-    `${withComponents} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 FOR UPDATE`, scope,
+    `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 FOR UPDATE`, scope,
   );
   if (!order) fail(404, 'Ordem não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
   const allowed = action === 'cancel' ? ['DRAFT', 'RELEASED'] : [action === 'release' ? 'DRAFT' : 'RELEASED'];
   if (!allowed.includes(order.status)) fail(409, 'A ordem não está no estado exigido para a ação.', 'PRODUCTION_INVALID_STATE');
   if ((action === 'release' && order.created_by === actor.id)
-      || (action === 'complete' && [order.created_by, order.released_by].includes(actor.id))) {
+      || (producing && [order.created_by, order.released_by].includes(actor.id))) {
     fail(403, 'Use a identidade de um responsável diferente das fases anteriores.', 'PRODUCTION_SEGREGATION');
   }
+  const started = Number(order.produced_quantity) > 0;
+  if (action === 'cancel' && started) fail(409, 'Uma ordem com produção apontada não pode ser cancelada.', 'PRODUCTION_ALREADY_STARTED');
 
   if (action !== 'cancel') {
-    const active = await client.query(
-      `SELECT id FROM erp_bill_of_materials WHERE company_id = $1 AND id = $2 AND status = 'ACTIVE'`,
-      [actor.companyId, order.bill_id],
-    );
-    if (!active.rowCount) fail(409, 'A revisão congelada deixou de estar ativa. Cancele a ordem e gere outra.', 'PRODUCTION_BOM_STALE');
+    if (!started) {
+      const active = await client.query(
+        `SELECT id FROM erp_bill_of_materials WHERE company_id = $1 AND id = $2 AND status = 'ACTIVE'`,
+        [actor.companyId, order.bill_id],
+      );
+      if (!active.rowCount) fail(409, 'A revisão congelada deixou de estar ativa. Cancele a ordem e gere outra.', 'PRODUCTION_BOM_STALE');
+    }
     await requireActiveProducts(client, actor.companyId, order.sku, order.components);
   }
 
-  if (action === 'complete') {
-    const changes = new Map(order.components.map(part => [part.sku, { onHand: -part.quantity, reserved: 0 }]));
-    changes.set(order.sku, { onHand: Number(order.quantity), reserved: 0 });
-    await moveStock(client, actor, 'production_order', order.id, changes);
-  }
+  if (producing) return postProduction(client, actor, order, { action, quantity, reason: reason.trim(),
+    reference: action === 'report' ? reference.trim() : null });
   const { rows: [updated] } = await client.query(
     `UPDATE erp_production_order SET status = $4, ${transition.prefix}_by = $5, ${transition.prefix}_at = clock_timestamp(),
        ${transition.reason} = $6 WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING *`,
     [...scope, transition.status, actor.id, reason.trim()],
   );
-  return expose({ ...updated, components: order.components });
+  return expose({ ...updated, components: order.components, reports: order.reports });
 }

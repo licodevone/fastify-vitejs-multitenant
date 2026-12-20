@@ -11,7 +11,7 @@ const definitions = Object.freeze({
   refundableMinor: 'Saldo pendente de reembolso das faturas internas de venda.',
   collectedMinor: 'Recebimentos brutos já registrados em Vendas, antes de abater reembolsos.',
   requestedQuantity: 'Quantidade das ordens de produção não canceladas, incluindo rascunhos, por SKU.',
-  producedQuantity: 'Quantidade das ordens de produção concluídas, por SKU.',
+  producedQuantity: 'Quantidade fabricada e registrada, incluindo apontamentos parciais, por SKU.',
   quality: 'Inspeções por resultado, tratativas existentes por etapa e quantidade de unidades inspecionadas e com defeito.',
   activeDowntimes: 'Ordens de manutenção em andamento com indisponibilidade declarada.',
 });
@@ -60,11 +60,11 @@ WITH purchases AS MATERIALIZED (
   WHERE currency IS NOT NULL
   GROUP BY currency
 ), production AS MATERIALIZED (
-  SELECT sku, status, quantity FROM erp_production_order WHERE company_id = $1 AND branch_id = $2
+  SELECT sku, status, quantity, produced_quantity FROM erp_production_order WHERE company_id = $1 AND branch_id = $2
 ), production_sku AS (
   SELECT sku,
          coalesce(sum(quantity) FILTER (WHERE status <> 'CANCELLED'), 0)::text AS "requestedQuantity",
-         coalesce(sum(quantity) FILTER (WHERE status = 'COMPLETED'), 0)::text AS "producedQuantity"
+         sum(produced_quantity)::text AS "producedQuantity"
   FROM production GROUP BY sku
 ), quality AS MATERIALIZED (
   SELECT inspection.result, treatment.status AS treatment, inspection.inspected_quantity, inspection.defective_quantity

@@ -64,3 +64,4 @@ jobs:
           node --check web/rollout-pilot.js
           node --check web/migration-pilot.js
           node --check web/operations-worklists.js
+          node --check web/access-and-contacts.js

@@ -43,6 +43,7 @@ export async function migrate(pool) {
     '../accounting-opening/033-accounting-opening.sql', '../bank/034-sale-bank-reconciliation.sql', '../planning/035-material-policies.sql',
     '../planning/036-replenishment-proposals.sql', '../maintenance/037-maintenance-plans.sql',
     '../maintenance/038-maintenance-plan-timezone.sql',
+    '../production/039-production-reports.sql', '../crm/040-crm-contacts.sql', '../access-review/041-access-review.sql',
   ];
   await transaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(115180, 1)');

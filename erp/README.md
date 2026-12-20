@@ -40,11 +40,13 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/trial-balance?period=AAAA-MM` apresenta saldo anterior, ajuste de abertura da competência, movimento e saldo final, em valores exatos por conta e moeda da filial. O encerramento das contas de resultado depende de lançamentos registrados no razão.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
+- A ação `report` recebe `quantity`, `reference` e `reason` para apontar produção parcial. A ação `complete` registra as unidades restantes. Após o primeiro apontamento, a ordem precisa ser concluída pelo fluxo de produção.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
 - `/api/maintenance/plans` cria planos preventivos com primeiro vencimento e intervalo em dias. O planejador pode gerar uma ordem da próxima ocorrência vencida, pausar ou retomar, com controle de versão e histórico no detalhe do plano.
 - `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
 - `/api/crm/opportunities` para registrar e evoluir oportunidades até perda ou ganho e vincular pedidos da mesma filial. Para o vínculo ficar disponível, crie a venda selecionando o cliente cadastrado, que grava `customerPartner.id` no pedido.
+- `/api/crm/contacts` registra contatos profissionais vinculados ao cliente, com revisão concorrente protegida por versão e ações de desativar ou reativar pela gerência comercial.
 - `/api/analytics/operations` para indicadores por filial sobre documentos e operações atuais. Os valores comerciais são separados por moeda e não substituem o razão contábil.
 - `/api/hr/registry`, `/api/hr/teams`, `/api/hr/positions` e `/api/hr/collaborators` para organização e atribuições profissionais por filial, com leitura separada da gestão e histórico de transferências. O piloto não coleta documentos pessoais nem remuneração.
 - `/api/payroll/categories`, `/api/payroll/assignments`, `/api/payroll/inputs` e `/api/payroll/preview?period=AAAA-MM` para preparar e revisar quantidades mensais conforme a atribuição no RH. Consulte os [limites do piloto de folha](src/payroll/README.md).
@@ -74,6 +76,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/localization/nif/validate` verifica a estrutura do NIF de Portugal. Cadastros de parceiros aceitam `taxCountry` `BR` ou `PT`. A situação cadastral requer confirmação oficial.
 - `/api/catalog/imports/preview` e `/api/catalog/imports` para validar e importar lotes de cadastros de até 100 linhas. Erros são apontados por linha, e um conflito durante a gravação reverte o lote.
 - `/api/health` verifica a disponibilidade do banco. `/api/ops/metrics` exige o perfil técnico de demonstração, por exemplo `horizonte-sp-operations`, e expõe somente métricas em memória por padrão de rota desde o início do processo.
+- `/api/access-review/grants` e `/api/access-review/reviews` exibem concessões de demonstração por filial e registram decisões independentes sobre o papel e a alçada capturados. O parecer documenta a revisão. O acesso efetivo continua sob o mecanismo de demonstração.
 - `/api/treasury/forecast?asOf=AAAA-MM-DD` para projeção dos saldos atuais dos documentos por moeda, filial e faixa de vencimento. O relatório separa títulos bloqueados e não apresenta saldo bancário.
 
 As mutações de compras e vendas exigem `Idempotency-Key`. Repetir a operação com a mesma chave, escopo e conteúdo devolve o primeiro resultado. O mesmo identificador com conteúdo diferente gera conflito. As mudanças de estoque e de documentos são transacionais.
