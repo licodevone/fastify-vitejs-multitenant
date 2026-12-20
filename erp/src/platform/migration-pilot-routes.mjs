@@ -11,13 +11,14 @@ import { buildCrossBorderPreflight, listCrossBorderSources } from '../localizati
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
-import { actOnProductionLotStock, getProductionLotStock } from '../production/lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
+import { previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
   scheduleProductionStep, setProductionCalendarDay, simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -71,6 +72,20 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       client => actOnProductionLotStock(client, actor, payload));
     return { lot };
   });
+  app.get('/api/quality/production-lots', async request => {
+    const actor = requireActor(request);
+    const { sku, lotCode } = request.query;
+    return transaction(pool, client => getProductionLotQuality(client, actor, { sku, lotCode }), { consistentSnapshot: true });
+  });
+  app.post('/api/quality/production-lots', async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    return mutate(request, actor, { module: 'production-lot-quality', payload },
+      client => actOnProductionLotQuality(client, actor, payload));
+  });
+  app.get('/api/planning/demand-forecast', async request => ({
+    forecast: await previewDemandForecast(pool, requireActor(request), request.query),
+  }));
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {
     const actor = requireActor(request);

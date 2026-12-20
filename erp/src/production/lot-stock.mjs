@@ -3,7 +3,9 @@ import { fail } from '../platform/errors.mjs';
 import { moveStock, stockPosition } from '../platform/stock.mjs';
 
 const pattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readers = ['controller', 'warehouse'];
+const qualityReaders = [...readers, 'quality_inspector', 'quality_manager'];
 const actionRoles = new Map([['initialize', 'controller'], ['issue', 'warehouse'], ['release', 'controller']]);
 const pageSize = 100;
 
@@ -20,9 +22,12 @@ function identity({ sku, lotCode }) {
 
 async function snapshot(db, actor, sku, lotCode) {
   const { rows: [lot] } = await db.query(
-    `SELECT report.id AS "reportId", report.lot_sku AS sku, report.lot_code AS "lotCode",
+    `SELECT report.id AS "reportId", report.order_id AS "productionOrderId", report.lot_sku AS sku, report.lot_code AS "lotCode",
             report.quantity::text AS "producedQuantity", tag.quantity::text,
-            tag.reserved::text AS "lotReserved", (tag.quantity - tag.reserved)::text AS "lotAvailable",
+            tag.reserved::text AS "lotReserved",
+            (CASE WHEN hold.id IS NULL THEN tag.quantity - tag.reserved ELSE 0 END)::text AS "lotAvailable",
+            CASE WHEN hold.id IS NOT NULL THEN jsonb_build_object('id', hold.id, 'inspectionId', hold.inspection_id,
+              'reason', hold.reason, 'heldBy', hold.held_by, 'heldAt', hold.held_at) END AS "qualityHold",
             COALESCE(stock.on_hand, 0)::text AS "onHand",
             COALESCE(stock.reserved, 0)::text AS reserved,
             (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0) - COALESCE(protected.quantity, 0))::text AS "unassignedAvailable",
@@ -33,6 +38,8 @@ async function snapshot(db, actor, sku, lotCode) {
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
        LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
+       LEFT JOIN LATERAL (SELECT * FROM erp_production_lot_active_quality_hold WHERE report_id = report.id
+         ORDER BY held_at DESC, id DESC LIMIT 1) hold ON true
        LEFT JOIN erp_stock_position stock ON stock.company_id = report.company_id
          AND stock.branch_id = report.lot_branch_id AND stock.sku = report.lot_sku
        LEFT JOIN LATERAL (
@@ -53,6 +60,60 @@ export async function getProductionLotStock(db, actor, filter = {}) {
   authorize(actor, readers);
   const { sku, lotCode } = identity(filter);
   return snapshot(db, actor, sku, lotCode);
+}
+
+export async function getProductionLotQuality(db, actor, filter = {}) {
+  authorize(actor, qualityReaders);
+  const { sku, lotCode } = identity(filter);
+  const lot = await snapshot(db, actor, sku, lotCode);
+  const { rows } = await db.query(`SELECT hold.id, hold.inspection_id AS "inspectionId", hold.reason,
+      hold.held_by AS "heldBy", hold.held_at AS "heldAt", release.released_by AS "releasedBy",
+      release.released_at AS "releasedAt", release.reason AS "releaseReason"
+    FROM erp_production_lot_quality_hold hold LEFT JOIN erp_production_lot_quality_release release ON release.hold_id = hold.id
+    WHERE hold.report_id = $1 ORDER BY hold.held_at DESC, hold.id DESC LIMIT $2`, [lot.reportId, pageSize + 1]);
+  return { lot, holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function actOnProductionLotQuality(client, actor, input = {}) {
+  authorize(actor, qualityReaders);
+  const { sku, lotCode } = identity(input);
+  const { action, reason, inspectionId, holdId } = input;
+  const validId = value => typeof value === 'string' && uuid.test(value);
+  if (!['hold', 'release'].includes(action) || typeof reason !== 'string' || !reason.trim() || reason.trim().length > 400
+    || reason.includes('\0') || (action === 'hold' && (holdId !== undefined || (inspectionId !== undefined && !validId(inspectionId))))
+    || (action === 'release' && (!validId(holdId) || inspectionId !== undefined))) {
+    fail(400, 'Informe uma operação de qualidade válida, seu identificador quando necessário e a justificativa.', 'INVALID_PRODUCTION_LOT_QUALITY_INPUT');
+  }
+  authorize(actor, [action === 'hold' ? 'quality_inspector' : 'quality_manager']);
+  await stockPosition(client, actor, sku);
+  const lot = await snapshot(client, actor, sku, lotCode);
+  if (lot.status !== 'TRACKED') fail(409, 'Registre a contagem física do lote antes de controlar sua qualidade.', 'PRODUCTION_LOT_QUALITY_UNTRACKED');
+
+  if (action === 'hold') {
+    if (lot.qualityHold) fail(409, 'O lote já está bloqueado pela qualidade.', 'PRODUCTION_LOT_ALREADY_HELD');
+    if (inspectionId !== undefined) {
+      const inspection = await client.query(`SELECT 1 FROM erp_quality_inspection inspection JOIN erp_production_report report
+        ON report.company_id = inspection.company_id AND report.lot_branch_id = inspection.branch_id
+          AND report.order_id = inspection.production_order_id AND report.lot_sku = inspection.sku
+        WHERE report.id = $1 AND inspection.id = $2`, [lot.reportId, inspectionId]);
+      if (!inspection.rowCount) fail(404, 'Inspeção não encontrada para a ordem que originou o lote.', 'PRODUCTION_LOT_INSPECTION_NOT_FOUND');
+    }
+    await client.query(`INSERT INTO erp_production_lot_quality_hold (id, report_id, inspection_id, held_by, reason)
+      VALUES ($1,$2,$3,$4,$5)`, [randomUUID(), lot.reportId, inspectionId ?? null, actor.id, reason.trim()]);
+  } else {
+    if (lot.qualityHold?.id !== holdId.toLowerCase()) fail(409, 'O bloqueio do lote mudou. Consulte o lote novamente.', 'PRODUCTION_LOT_HOLD_CHANGED');
+    if (lot.qualityHold.heldBy === actor.id) fail(403, 'A liberação exige revisão independente.', 'PRODUCTION_LOT_QUALITY_SEGREGATION');
+    if (lot.qualityHold.inspectionId) {
+      const { rows: [inspection] } = await client.query(`SELECT inspection.result, treatment.status FROM erp_quality_inspection inspection
+        LEFT JOIN erp_quality_treatment treatment ON treatment.inspection_id = inspection.id WHERE inspection.id = $1`, [lot.qualityHold.inspectionId]);
+      if (inspection.result === 'FAIL' && inspection.status !== 'RESOLVED') {
+        fail(409, 'Resolva o tratamento corretivo da inspeção antes de liberar o lote.', 'PRODUCTION_LOT_TREATMENT_PENDING');
+      }
+    }
+    await client.query(`INSERT INTO erp_production_lot_quality_release (hold_id, released_by, reason)
+      VALUES ($1,$2,$3)`, [holdId, actor.id, reason.trim()]);
+  }
+  return getProductionLotQuality(client, actor, { sku, lotCode });
 }
 
 export async function actOnProductionLotStock(client, actor, input = {}) {
@@ -80,6 +141,7 @@ export async function actOnProductionLotStock(client, actor, input = {}) {
       [lot.reportId, actor.companyId, actor.branchId, sku, quantity],
     );
   } else {
+    if (lot.qualityHold) fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
     if (lot.status !== 'TRACKED' || BigInt(quantity) > BigInt(lot.lotAvailable)) {
       fail(409, 'O lote precisa ter saldo reconciliado e suficiente.', 'PRODUCTION_LOT_STOCK_INSUFFICIENT');
     }
@@ -101,12 +163,14 @@ export async function salesStockAvailability(client, actor, sku, lotCode, positi
   const scope = [actor.companyId, actor.branchId, sku];
   if (lotCode) {
     const { rows: [lot] } = await client.query(
-      `SELECT tag.quantity - tag.reserved AS available
+      `SELECT tag.quantity - tag.reserved AS available,
+        EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = tag.report_id) AS held
        FROM erp_production_report report JOIN erp_production_lot_stock tag ON tag.report_id = report.id
        WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_sku = $3 AND report.lot_code = $4`,
       [...scope, lotCode],
     );
     if (!lot) fail(409, 'Informe um lote com estoque reconciliado nesta filial.', 'SALES_LOT_STOCK_UNAVAILABLE');
+    if (lot.held) fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
     return Number(lot.available);
   }
   const { rows: [stock] } = await client.query(
@@ -138,7 +202,10 @@ export async function recordSalesLotEffects(client, actor, orderId, effects) {
          AND tag.reserved + $6 BETWEEN 0 AND tag.quantity + $5
        RETURNING tag.report_id`,
       [actor.companyId, actor.branchId, sku, lotCode, change.onHand * quantity, change.reserved * quantity],
-    );
+    ).catch(error => {
+      if (error.code === 'P7101') fail(409, 'O lote está bloqueado pela qualidade.', 'PRODUCTION_LOT_QUALITY_HELD');
+      throw error;
+    });
     if (!lot) fail(409, 'Saldo ou reserva insuficiente no lote de produção.', 'SALES_LOT_STOCK_CONFLICT');
     await client.query(
       `INSERT INTO erp_production_lot_stock_event

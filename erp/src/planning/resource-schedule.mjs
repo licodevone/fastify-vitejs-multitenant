@@ -49,7 +49,7 @@ function serialize(slot) {
     createdAt: slot.createdAt.toISOString(), cancelledAt: slot.cancelledAt?.toISOString() ?? null };
 }
 
-async function timeZone(db, scope) {
+export async function resolvePlanningTimeZone(db, scope) {
   const { rows: [branch] } = await db.query(zoneQuery, scope);
   if (!branch) fail(404, 'Filial não encontrada.', 'PRODUCTION_SCHEDULE_BRANCH_NOT_FOUND');
   return branch.zone;
@@ -93,7 +93,7 @@ export async function listProductionCalendar(db, actor, { resourceId, from, to }
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
   }
   await getResource(db, scope, resourceId);
-  const zone = await timeZone(db, scope);
+  const zone = await resolvePlanningTimeZone(db, scope);
   const { rows: days } = await db.query(
     `SELECT DISTINCT ON (work_date) ${calendarColumns} FROM erp_production_resource_calendar
       WHERE company_id = $1 AND branch_id = $2 AND resource_id = $3 AND work_date BETWEEN $4 AND $5
@@ -113,7 +113,7 @@ export async function setProductionCalendarDay(client, actor, input = {}) {
     fail(400, 'Informe uma data local e uma janela válida ou indique o dia como fechado.', 'INVALID_PRODUCTION_CALENDAR_DAY');
   }
   await getResource(client, scope, resourceId, true);
-  const zone = await timeZone(client, scope);
+  const zone = await resolvePlanningTimeZone(client, scope);
   const values = [...scope, resourceId, date, status, opensAt ?? null, closesAt ?? null];
   const { rows: [checks] } = await client.query(`
     WITH local AS (SELECT $4::date AS day, $4::date + $6::time AS opens, $4::date + $7::time AS closes),
@@ -143,7 +143,7 @@ export async function listProductionSchedule(db, actor, { from, to, resourceId }
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
   }
   if (resourceId !== undefined) identifier(resourceId, 'Recurso não encontrado.', 'PRODUCTION_RESOURCE_NOT_FOUND');
-  const zone = await timeZone(db, scope);
+  const zone = await resolvePlanningTimeZone(db, scope);
   const { rows } = await db.query(
     `SELECT ${slotColumns} FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
      WHERE slot.company_id = $1 AND slot.branch_id = $2 AND ($3::uuid IS NULL OR slot.resource_id = $3)
@@ -175,7 +175,7 @@ export async function scheduleProductionStep(client, actor, input = {}) {
   const step = order.routing_snapshot?.steps.find(item => item.sequence === stepSequence);
   if (!step) fail(409, 'Selecione uma etapa do roteiro congelado da ordem.', 'PRODUCTION_SCHEDULE_STEP_UNAVAILABLE');
   await getResource(client, scope, resourceId, true);
-  const zone = await timeZone(client, scope);
+  const zone = await resolvePlanningTimeZone(client, scope);
   const { rows: [interval] } = await client.query(
     `WITH local_time AS (SELECT ($1::date + $2::time) AS wall_time),
      bounds AS (SELECT wall_time, wall_time AT TIME ZONE $3 AS first FROM local_time)
@@ -321,7 +321,7 @@ async function findProductionSlot(db, scope, input, tentative) {
     'SELECT id FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 AND id = ANY($3::uuid[])', [...scope, resourceIds],
   );
   if (resources.rowCount !== resourceIds.length) fail(404, 'Um dos recursos não foi encontrado nesta filial.', 'PRODUCTION_RESOURCE_NOT_FOUND');
-  const zone = await timeZone(db, scope);
+  const zone = await resolvePlanningTimeZone(db, scope);
   const { rows: [slot] } = await db.query(firstAvailableSlot,
     [zone, from, to, dayStartsAt, dayEndsAt, minutes, ...scope, orderId, resourceIds, JSON.stringify(tentative)]);
   return { timeZone: zone, orderId, stepSequence, suggestion: slot ? {

@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const categories = ['DOCUMENT_REJECTION', 'RECONCILIATION', 'PERFORMANCE', 'OPERATIONAL'];
+const severities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
+const transitions = new Map([
+  ['start', { role: 'rollout_planner', from: 'OPEN', to: 'IN_PROGRESS' }],
+  ['resolve', { role: 'rollout_planner', from: 'IN_PROGRESS', to: 'RESOLVED' }],
+  ['close', { role: 'rollout_approver', from: 'RESOLVED', to: 'CLOSED' }],
+  ['reopen', { role: 'rollout_approver', from: 'RESOLVED', to: 'IN_PROGRESS' }],
+]);
+const limit = 100;
+const fields = `issue.id, issue.cutover_id AS "cutoverId", issue.category, issue.severity, issue.reference, issue.summary,
+  issue.created_by AS "createdBy", issue.created_at AS "createdAt", COALESCE(events.status, 'OPEN') AS status,
+  COALESCE(events.history, '[]'::jsonb) AS history`;
+const joinedHistory = `LEFT JOIN LATERAL (
+  SELECT (array_agg(event.status ORDER BY event.sequence DESC))[1] AS status,
+    jsonb_agg(jsonb_build_object('action', event.action, 'status', event.status, 'reason', event.reason,
+      'evidenceReference', event.evidence_reference, 'actorId', event.actor_id, 'occurredAt', event.occurred_at)
+      ORDER BY event.sequence) AS history
+  FROM erp_rollout_support_issue_event event WHERE event.issue_id = issue.id
+) events ON true`;
+
+function identifier(value) {
+  if (typeof value !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value)) {
+    fail(400, 'Informe um identificador válido no acompanhamento da implantação.', 'INVALID_ROLLOUT_SUPPORT_ID');
+  }
+  return value;
+}
+
+function scope(actor, waveId, role) {
+  const roles = role ? [role] : ['rollout_planner', 'rollout_approver'];
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'O perfil não tem acesso a esta operação de suporte da implantação.', 'ROLLOUT_SUPPORT_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId, identifier(waveId)];
+}
+
+function requiredText(value, field, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${field} com até ${max} caracteres.`, 'INVALID_ROLLOUT_SUPPORT_INPUT');
+  }
+  return value.trim();
+}
+
+async function authorizedCutover(db, params) {
+  const { rows: [wave] } = await db.query(`SELECT cutover.id AS "cutoverId" FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3`, params);
+  if (!wave) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  if (!wave.cutoverId) fail(409, 'Registre a autorização de corte antes de abrir ocorrências.', 'ROLLOUT_SUPPORT_CUTOVER_REQUIRED');
+  return wave.cutoverId;
+}
+
+async function getIssue(db, cutoverId, issueId) {
+  const { rows: [issue] } = await db.query(`SELECT ${fields} FROM erp_rollout_support_issue issue
+    ${joinedHistory} WHERE issue.cutover_id = $1 AND issue.id = $2`, [cutoverId, issueId]);
+  return issue;
+}
+
+export async function listRolloutSupport(db, actor, waveId) {
+  const { rows } = await db.query(`SELECT ${fields} FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    LEFT JOIN LATERAL (
+      SELECT * FROM erp_rollout_support_issue candidate WHERE candidate.cutover_id = cutover.id
+      ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT $4
+    ) issue ON true ${joinedHistory}
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ORDER BY issue.created_at DESC, issue.id DESC`, [...scope(actor, waveId), limit + 1]);
+  if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
+  return { issues: rows[0].id ? rows.slice(0, limit) : [], truncated: rows.length > limit };
+}
+
+export async function createRolloutSupportIssue(client, actor, waveId, payload) {
+  const params = scope(actor, waveId, 'rollout_planner');
+  const { category, severity, reference, summary } = payload ?? {};
+  if (!categories.includes(category) || !severities.includes(severity)) {
+    fail(400, 'Informe a categoria e a gravidade da ocorrência.', 'INVALID_ROLLOUT_SUPPORT_CLASSIFICATION');
+  }
+  const caseReference = requiredText(reference, 'a referência da ocorrência', 160);
+  const issueSummary = requiredText(summary, 'o resumo da ocorrência', 400);
+  const cutoverId = await authorizedCutover(client, params);
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_rollout_support_issue
+    (id, cutover_id, category, severity, reference, summary, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)
+    ON CONFLICT (cutover_id, lower(reference)) DO NOTHING`, [id, cutoverId, category, severity, caseReference, issueSummary, actor.id]);
+  if (!rowCount) fail(409, 'Já existe uma ocorrência com esta referência na onda.', 'ROLLOUT_SUPPORT_DUPLICATE_REFERENCE');
+  return getIssue(client, cutoverId, id);
+}
+
+export async function actOnRolloutSupportIssue(client, actor, waveId, issueId, payload) {
+  const { action, reason, evidenceReference } = payload ?? {};
+  const transition = transitions.get(action);
+  const params = scope(actor, waveId, transition?.role);
+  if (!transition) fail(400, 'Informe uma ação válida para a ocorrência.', 'INVALID_ROLLOUT_SUPPORT_ACTION');
+  const id = identifier(issueId);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  const evidence = action === 'resolve' || evidenceReference !== undefined
+    ? requiredText(evidenceReference, 'a referência da evidência', 160) : null;
+  const cutoverId = await authorizedCutover(client, params);
+  const { rows: [issue] } = await client.query(`SELECT created_by AS "createdBy" FROM erp_rollout_support_issue
+    WHERE cutover_id = $1 AND id = $2 FOR UPDATE`, [cutoverId, id]);
+  if (!issue) fail(404, 'Ocorrência não encontrada nesta onda.', 'ROLLOUT_SUPPORT_ISSUE_NOT_FOUND');
+  const { rows: [latest] } = await client.query(`SELECT sequence, status, actor_id AS "actorId"
+    FROM erp_rollout_support_issue_event WHERE issue_id = $1 ORDER BY sequence DESC LIMIT 1`, [id]);
+  if ((latest?.status ?? 'OPEN') !== transition.from) {
+    fail(409, 'A situação atual não permite esta ação.', 'ROLLOUT_SUPPORT_STATE_CONFLICT');
+  }
+  if (transition.role === 'rollout_approver' && [issue.createdBy, latest.actorId].includes(actor.id)) {
+    fail(403, 'A validação exige um aprovador distinto de quem abriu e resolveu a ocorrência.', 'ROLLOUT_SUPPORT_SEGREGATION_REQUIRED');
+  }
+  await client.query(`INSERT INTO erp_rollout_support_issue_event
+    (issue_id, sequence, action, status, reason, evidence_reference, actor_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+  [id, (latest?.sequence ?? 0) + 1, action, transition.to, justification, evidence, actor.id]);
+  return getIssue(client, cutoverId, id);
+}

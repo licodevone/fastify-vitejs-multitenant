@@ -193,7 +193,9 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
       if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
       if (cutover) {
         const options = { actor, api, element, button, makeTable, openOperationalForm, activityDate };
-        output.append(...await Promise.all([renderCutoverWindows(wave, wavePath, options), renderRehearsals(wave, wavePath, options)]));
+        output.append(...await Promise.all([
+          renderCutoverWindows(wave, wavePath, options), renderRehearsals(wave, wavePath, options), renderRolloutSupport(wavePath, options),
+        ]));
       }
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
@@ -202,7 +204,48 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
   return details;
 }
 
-async function renderCutoverWindows(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+async function renderRolloutSupport(wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+  const path = `${wavePath}/support`;
+  const section = element('section', undefined, 'accounting-section');
+  section.append(element('h4', 'Ocorrências pós-corte'));
+  const categories = { DOCUMENT_REJECTION: 'Rejeição de documento', RECONCILIATION: 'Conciliação', PERFORMANCE: 'Desempenho', OPERATIONAL: 'Operacional' };
+  const severities = { LOW: 'Baixa', MEDIUM: 'Média', HIGH: 'Alta', CRITICAL: 'Crítica' };
+  const statuses = { OPEN: 'Aberta', IN_PROGRESS: 'Em atendimento', RESOLVED: 'Resolvida', CLOSED: 'Encerrada' };
+  const labels = { create: 'Registro', start: 'Iniciar atendimento', resolve: 'Resolver', close: 'Encerrar', reopen: 'Reabrir' };
+  const planner = actor.role === 'rollout_planner';
+  if (planner) section.append(button('Registrar ocorrência', () => openOperationalForm('Registrar ocorrência pós-corte', path, [
+    { name: 'category', label: 'Categoria', options: { choices: Object.entries(categories) } },
+    { name: 'severity', label: 'Gravidade', options: { choices: Object.entries(severities) } },
+    { name: 'reference', label: 'Referência externa ou interna' },
+    { name: 'summary', label: 'Descrição da ocorrência', options: { multiline: true, maxLength: 400 } },
+  ])));
+  try {
+    const { issues, truncated } = await api(path);
+    const rows = issues.map(issue => {
+      const controls = element('div', undefined, 'filter');
+      const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
+        : issue.status === 'RESOLVED' && issue.createdBy !== actor.id ? ['close', 'reopen'] : [];
+      for (const action of actions) {
+        const fields = [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }];
+        if (action === 'resolve') fields.push({ name: 'evidenceReference', label: 'Referência da evidência de resolução' });
+        controls.append(button(labels[action], () => openOperationalForm(labels[action],
+          `${path}/${encodeURIComponent(issue.id)}/actions/${action}`, fields)));
+      }
+      const history = element('details');
+      const events = [['Registro', activityDate(issue.createdAt), issue.createdBy, '—', '—'], ...issue.history.map(event => [
+        labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason ?? '—', event.evidenceReference ?? '—',
+      ])];
+      history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
+      return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], history, controls];
+    });
+    section.append(rows.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], rows)
+      : element('p', 'Nenhuma ocorrência registrada.'));
+    if (truncated) section.append(element('p', 'Exibindo as ocorrências mais recentes.'));
+  } catch (error) { section.append(element('p', error.message)); }
+  return section;
+}
+
+async function renderCutoverWindows(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm }) {
   const path = `${wavePath}/cutover-windows`;
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h4', 'Janelas de corte comunicadas'));

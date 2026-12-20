@@ -38,3 +38,11 @@ Após a autorização interna, o planejamento registra início, término, públi
 Um aprovador independente do autor da janela e da onda pode confirmar ou devolver a versão. A confirmação mais recente define a versão vigente, inclusive enquanto outra revisão aguarda decisão. A devolução preserva o histórico e permite que o planejamento apresente nova versão. A criação e a revisão acontecem em ondas em execução ou pausadas com corte autorizado. Ondas concluídas preservam a leitura.
 
 `createCutoverWindow` e `reviewCutoverWindow` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverWindows` apresenta as últimas 100 versões e a referência da versão vigente. A migração `069-rollout-cutover-windows.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.
+
+## Suporte após o corte
+
+Após a autorização de corte, o planejamento pode abrir ocorrências na mesma empresa e filial da onda, inclusive depois de concluída. Cada referência é única na onda e identifica uma rejeição documental, uma divergência de conciliação, um problema de desempenho ou outra pendência operacional. O planejamento registra o início da tratativa e a resolução com justificativa e referência da evidência.
+
+Um aprovador distinto de quem abriu e resolveu a ocorrência pode encerrá-la ou devolvê-la à tratativa. O histórico preserva todas as transições, evidências, identidades e datas. A abertura da ocorrência preserva o estado da onda, e a referência pode apontar para o chamado mantido pela equipe responsável.
+
+`createRolloutSupportIssue` e `actOnRolloutSupportIssue` usam um cliente PostgreSQL vinculado a uma transação. `listRolloutSupport` apresenta as 100 ocorrências mais recentes. A migração `072-rollout-support.sql` depende da autorização de corte da migração `063-rollout-parallel-run.sql`.

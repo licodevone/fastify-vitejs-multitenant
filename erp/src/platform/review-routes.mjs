@@ -8,6 +8,7 @@ import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves }
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
@@ -219,6 +220,25 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const window = await mutate(request, actor, { module: 'rollout-cutover-windows', action: 'review', id, windowId, payload },
       client => reviewCutoverWindow(client, actor, id, windowId, payload));
     return { window };
+  });
+  const supportPath = '/api/rollout/waves/:id/support';
+  app.get(supportPath, async request => listRolloutSupport(pool, requireActor(request), request.params.id));
+  app.post(supportPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const issue = await mutate(request, actor, { module: 'rollout-support', action: 'create', id, payload },
+      client => createRolloutSupportIssue(client, actor, id, payload));
+    return reply.code(201).send({ issue });
+  });
+  app.post(`${supportPath}/:issueId/actions/:action`, async request => {
+    const actor = requireActor(request);
+    const { id, issueId, action } = request.params;
+    const { reason, evidenceReference } = bodyObject(request);
+    const payload = { action, reason, evidenceReference };
+    const issue = await mutate(request, actor, { module: 'rollout-support', id, issueId, payload },
+      client => actOnRolloutSupportIssue(client, actor, id, issueId, payload));
+    return { issue };
   });
   app.post('/api/rollout/waves', async (request, reply) => {
     const actor = requireActor(request);

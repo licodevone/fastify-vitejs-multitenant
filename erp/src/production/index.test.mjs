@@ -10,7 +10,7 @@ import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
-import { actOnProductionLotStock, getProductionLotStock } from './lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('ordens congelam a estrutura e concluem com consumo atômico, saldo disponível e segregação', { skip: !url }, async t => {
@@ -64,6 +64,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   await db.query(await readFile(new URL('./062-production-lot-stock.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./065-sales-production-lots.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./068-sales-lot-returns.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./071-production-lot-quality.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -398,8 +399,44 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await assert.rejects(warehouseAction(controller, 'release', 1), { code: 'PRODUCTION_LOT_STOCK_INSUFFICIENT' });
 
     const shipmentLine = { ...line, allocationId: 'A', quantity: 1, lotCode: 'IGNORADO' };
+    const inspector = { ...planner, id: 'inspector', role: 'quality_inspector' };
+    const qualityManager = { ...planner, id: 'quality-manager', role: 'quality_manager' };
+    const quality = (actor, action, input = {}) => transaction(db, client =>
+      actOnProductionLotQuality(client, actor, { ...lot, action, reason, ...input }));
+    await assert.rejects(quality(warehouse, 'hold'), { statusCode: 403 });
+    await assert.rejects(quality(inspector, 'hold', { inspectionId: randomUUID() }), { code: 'PRODUCTION_LOT_INSPECTION_NOT_FOUND' });
+    const inspectionId = randomUUID();
+    await db.query(`INSERT INTO erp_quality_inspection (id, company_id, branch_id, production_order_id, sku, produced_quantity,
+      inspected_quantity, defective_quantity, inspector_id) VALUES ($1,'co','main',$2,'AA',2,2,1,$3)`, [inspectionId, production.id, inspector.id]);
+    await db.query(`INSERT INTO erp_quality_treatment (inspection_id, status) VALUES ($1, 'OPEN')`, [inspectionId]);
+    const holds = await Promise.allSettled([quality(inspector, 'hold', { inspectionId }), quality(inspector, 'hold', { inspectionId })]);
+    assert.equal(holds.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(holds.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_LOT_ALREADY_HELD');
+    const holdId = holds.find(result => result.status === 'fulfilled').value.lot.qualityHold.id;
+    assert.equal((await lotStock()).lotReserved, '2');
+    assert.equal((await lotStock()).lotAvailable, '0');
+    await assert.rejects(mutate(warehouse, winner, 'ship', { shipmentId: 'BLOQUEADA', items: [shipmentLine] }),
+      { code: 'PRODUCTION_LOT_QUALITY_HELD' });
+    await assert.rejects(warehouseAction(warehouse, 'issue', 1), { code: 'PRODUCTION_LOT_QUALITY_HELD' });
+    await assert.rejects(warehouseAction(controller, 'release', 1), { code: 'PRODUCTION_LOT_QUALITY_HELD' });
+    await assert.rejects(quality({ ...qualityManager, id: inspector.id }, 'release', { holdId }), { statusCode: 403 });
+    await assert.rejects(quality(qualityManager, 'release', { holdId: randomUUID() }), { code: 'PRODUCTION_LOT_HOLD_CHANGED' });
+    await assert.rejects(getProductionLotQuality(db, { ...inspector, branchId: 'other' }, lot), { statusCode: 404 });
     const released = await mutate(warehouse, winner, 'release', { releaseId: 'R', reason, items: [shipmentLine] });
     assert.equal(released.releases[0].items[0].lotCode, lot.lotCode);
+    assert.equal((await lotStock()).lotAvailable, '0');
+    await assert.rejects(reserve(pending, 'A', 1), { code: 'PRODUCTION_LOT_QUALITY_HELD' });
+    await assert.rejects(quality(qualityManager, 'release', { holdId }), { code: 'PRODUCTION_LOT_TREATMENT_PENDING' });
+    await db.query(`UPDATE erp_quality_treatment SET status = 'RESOLVED', owner_id = 'operator', action_plan = 'Inspecionar unidades',
+      assigned_by = 'quality-manager', assigned_at = clock_timestamp(), resolution = 'Unidades inspecionadas',
+      resolved_by = 'operator', resolved_at = clock_timestamp() WHERE inspection_id = $1`, [inspectionId]);
+    const releaseReview = await quality(qualityManager, 'release', { holdId });
+    assert.equal(releaseReview.lot.qualityHold, null);
+    assert.equal(releaseReview.lot.lotAvailable, '1');
+    assert.equal(releaseReview.holds[0].inspectionId, inspectionId);
+    assert.equal(releaseReview.holds[0].releasedBy, qualityManager.id);
+    await assert.rejects(db.query('DELETE FROM erp_production_lot_quality_release WHERE hold_id = $1', [holdId]));
+    await assert.rejects(db.query('DELETE FROM erp_production_lot_quality_hold WHERE id = $1', [holdId]));
     const retryKey = randomUUID();
     const queued = await reserve(pending, 'A', 1, warehouse, retryKey);
     assert.deepEqual(await reserve(pending, 'A', 1, warehouse, retryKey), queued);

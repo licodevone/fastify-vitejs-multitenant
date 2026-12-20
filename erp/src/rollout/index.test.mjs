@@ -8,6 +8,7 @@ import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, 
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -21,7 +22,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql']) {
+    './029-rollout-waves.sql', './063-rollout-parallel-run.sql', './067-rollout-rehearsals.sql', './069-rollout-cutover-windows.sql',
+    './072-rollout-support.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -106,11 +108,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       createCutoverWindow(client, actor, id, { ...windowPayload, ...fields }));
     const reviewWindow = (windowId, decision = 'confirm', actor = approver) => transaction(db, client =>
       reviewCutoverWindow(client, actor, id, windowId, { decision, reason: 'Confirmação independente da comunicação' }));
+    const recordIssue = (fields = {}, actor = planner) => transaction(db, client => createRolloutSupportIssue(client, actor, id, {
+      category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'SUP-1', summary: 'Documento rejeitado na conferência pós-corte', ...fields,
+    }));
+    const issueAction = (issueId, action, fields = {}, actor = planner) => transaction(db, client =>
+      actOnRolloutSupportIssue(client, actor, id, issueId, { action, reason: 'Registro da tratativa', ...fields }));
 
     assert.deepEqual(await listCutoverRehearsals(db, planner, id), { rehearsals: [], truncated: false });
     await assert.rejects(recordRehearsal(), { code: 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED' });
     assert.deepEqual(await listCutoverWindows(db, planner, id), { windows: [], effectiveWindowId: null, truncated: false });
     await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_AUTHORIZATION_REQUIRED' });
+    assert.deepEqual(await listRolloutSupport(db, approver, id), { issues: [], truncated: false });
+    await assert.rejects(recordIssue(), { code: 'ROLLOUT_SUPPORT_CUTOVER_REQUIRED' });
     await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
     const mismatch = await observe('2025-11-14', '9007199254740994');
@@ -215,5 +224,35 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(recordRehearsal({ reference: 'ENSAIO-5' }), { code: 'ROLLOUT_REHEARSAL_WAVE_STATE' });
     await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_WAVE_STATE' });
     assert.equal((await listCutoverRehearsals(db, planner, id)).rehearsals.length, 3);
+    await parallelTest.test('suporte pós-corte registra tratativas imutáveis e requer validação independente', async () => {
+      await assert.rejects(listRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(recordIssue({}, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(recordIssue({}, approver), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
+      await assert.rejects(recordIssue({ category: 'UNSUPPORTED' }), { code: 'INVALID_ROLLOUT_SUPPORT_CLASSIFICATION' });
+      const registrations = await Promise.allSettled([recordIssue(), recordIssue({ reference: 'sup-1' })]);
+      const issue = registrations.find(result => result.status === 'fulfilled').value;
+      assert.equal(registrations.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_SUPPORT_DUPLICATE_REFERENCE');
+      assert.deepEqual([issue.cutoverId, issue.status, issue.history], [cutover.id, 'OPEN', []]);
+      await assert.rejects(issueAction(issue.id, 'close', {}, approver), { code: 'ROLLOUT_SUPPORT_STATE_CONFLICT' });
+      await assert.rejects(issueAction(issue.id, 'start', {}, other), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      assert.equal((await issueAction(issue.id, 'start')).status, 'IN_PROGRESS');
+      await assert.rejects(issueAction(issue.id, 'resolve'), { code: 'INVALID_ROLLOUT_SUPPORT_INPUT' });
+      assert.equal((await issueAction(issue.id, 'resolve', { evidenceReference: 'REL-1' }, assistant)).status, 'RESOLVED');
+      for (const id of [planner.id, assistant.id]) {
+        await assert.rejects(issueAction(issue.id, 'close', {}, { ...approver, id }), { code: 'ROLLOUT_SUPPORT_SEGREGATION_REQUIRED' });
+      }
+      assert.equal((await issueAction(issue.id, 'reopen', {}, approver)).status, 'IN_PROGRESS');
+      await issueAction(issue.id, 'resolve', { evidenceReference: 'REL-2' });
+      const decisions = await Promise.allSettled([issueAction(issue.id, 'close', {}, approver), issueAction(issue.id, 'close', {}, approver)]);
+      assert.equal(decisions.find(result => result.status === 'fulfilled').value.status, 'CLOSED');
+      assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'ROLLOUT_SUPPORT_STATE_CONFLICT');
+      const { issues: [listed] } = await listRolloutSupport(db, approver, id);
+      assert.deepEqual(listed.history.map(event => [event.action, event.evidenceReference]), [
+        ['start', null], ['resolve', 'REL-1'], ['reopen', null], ['resolve', 'REL-2'], ['close', null],
+      ]);
+      assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
+      await assert.rejects(db.query('DELETE FROM erp_rollout_support_issue WHERE id = $1', [issue.id]), { code: 'P0001' });
+      await assert.rejects(db.query('UPDATE erp_rollout_support_issue_event SET reason = $2 WHERE issue_id = $1', [issue.id, 'Direto']), { code: 'P0001' });
+    });
   });
 });

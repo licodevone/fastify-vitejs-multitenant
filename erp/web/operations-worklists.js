@@ -396,6 +396,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
           tracked ? lot.quantity : "Aguardando contagem física", lot.lotReserved ?? "—", lot.lotAvailable ?? "—",
           lot.onHand, lot.reserved, lot.unassignedAvailable,
         ]]));
+      if (lot.qualityHold) result.append(element("p", `Bloqueado pela qualidade · ${lot.qualityHold.reason}`));
       const actions = [];
       if (actor.role === "controller" && !tracked) actions.push("initialize");
       if (tracked && BigInt(lot.lotAvailable ?? lot.quantity) > 0n) actions.push(actor.role === "controller" ? "release" : "issue");
@@ -416,6 +417,79 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
     finally { submit.disabled = false; }
   });
   section.append(element("h3", "Saldos por lote de fabricação"), form, result);
+  return section;
+}
+
+export function renderProductionLotQuality(inspections, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = "/api/quality/production-lots";
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Conferir situação do lote", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU", { maxLength: 80 }), field("lotCode", "Código do lote", { maxLength: 80 }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Consultando lote…";
+    try {
+      const params = new URLSearchParams(new FormData(form));
+      const { lot, holds, truncated } = await api(`${path}?${params}`);
+      const active = lot.qualityHold;
+      const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+      const selection = { sku: lot.sku, lotCode: lot.lotCode };
+      const status = active ? "Bloqueado pela qualidade" : lot.status === "TRACKED" ? "Sem bloqueio de qualidade" : "Aguardando contagem física";
+      output.replaceChildren(element("h4", `${lot.sku} · ${lot.lotCode}`), element("p", status));
+      if (actor.role === "quality_inspector" && !active && lot.status === "TRACKED") {
+        const choices = inspections.filter(item => item.productionOrderId === lot.productionOrderId).map(item => [item.id,
+          `${item.result === "PASS" ? "Aprovada" : "Reprovada"} · ${activityDate(item.inspectedAt)} · ${item.id.slice(0, 8)}`]);
+        const fields = choices.length ? [{ name: "inspectionId", label: "Inspeção vinculada", options: { optional: true,
+          choices: [["", "Sem inspeção vinculada"], ...choices] } }, reason] : [reason];
+        output.append(button("Bloquear lote", () => openOperationalForm("Bloquear lote pela qualidade", path, fields, "", { ...selection, action: "hold" })));
+      }
+      if (actor.role === "quality_manager" && active && active.heldBy !== actor.id) output.append(button("Liberar lote",
+        () => openOperationalForm("Liberar lote pela qualidade", path, [reason], "", { ...selection, action: "release", holdId: active.id })));
+      if (holds.length) output.append(makeTable(["Bloqueado em", "Responsável", "Inspeção", "Motivo", "Liberado em", "Responsável pela liberação", "Justificativa"],
+        holds.map(row => [activityDate(row.heldAt), row.heldBy, row.inspectionId ?? "—", row.reason,
+          row.releasedAt ? activityDate(row.releasedAt) : "—", row.releasedBy ?? "—", row.releaseReason ?? "—"])));
+      if (truncated) output.append(element("p", "Exibindo os bloqueios mais recentes."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("h3", "Bloqueios de lotes pela qualidade"), form, output);
+  return section;
+}
+
+export function renderDemandForecast({ api, element, field, makeTable }) {
+  const path = "/api/planning/demand-forecast";
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const now = new Date();
+  const lastMonth = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1)).toISOString().slice(0, 7);
+  const submit = element("button", "Calcular previsão", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("sku", "SKU da demanda", { maxLength: 80 }), field("throughMonth", "Último mês do histórico", { type: "month", value: lastMonth }),
+    field("months", "Quantidade de meses", { type: "number", min: 1, max: 12, value: 3 }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    output.textContent = "Calculando previsão…";
+    const params = new URLSearchParams(new FormData(form));
+    params.set("sku", params.get("sku").trim().toUpperCase());
+    try {
+      const { forecast } = await api(`${path}?${params}`);
+      output.replaceChildren(element("h4", `${forecast.sku} · ${forecast.forecastMonth}`),
+        element("p", forecast.status === "ESTIMATED" ?
+          `Demanda estimada de ${forecast.forecastQuantity} ${forecast.unit} · média mensal de expedições, arredondada para cima.`
+          : "Nenhuma expedição no período selecionado. Escolha outro recorte para estimar a demanda."),
+        makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity])));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("h3", "Previsão de demanda pelo histórico de expedições"), form, output);
   return section;
 }
 

@@ -4,8 +4,9 @@ import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
-import { renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity, renderManufacturingRoutings, renderProductionLots, renderProductionSchedule,
-  renderProductionLotStock, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
+import { renderDemandForecast, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderManufacturingCapacity,
+  renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
+  renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderStockMovements } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
 
@@ -555,7 +556,8 @@ function renderManufacturing(container) {
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaterialsPlanning(), renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
+  }), renderDemandForecast({ api, element, field, makeTable }), renderMaterialsPlanning(),
+  renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
     state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
   ), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
@@ -859,11 +861,14 @@ function renderQuality(container) {
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   });
-  container.replaceChildren(heading, element("p", "O registro da inspeção não bloqueia nem libera o estoque."),
+  container.replaceChildren(heading,
     rows.length ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"], rows)
       : element("p", "Nenhuma inspeção registrada nesta filial.", "empty"), renderQualitySpecifications(specifications, {
       actor: state.actor, element, button, makeTable, openOperationalForm,
     }));
+  if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+  }));
 }
 
 function renderMaintenance(container) {

@@ -70,3 +70,9 @@ A consulta exige etapas de ordens em rascunho ou liberadas e recusa uma etapa j�
 A gerência de manufatura registra, com justificativa, uma janela local de funcionamento ou o fechamento de um recurso em uma data. Cada alteração preserva a revisão anterior. Uma revisão que conflita com uma alocação ativa exige o cancelamento ou reagendamento da alocação antes da mudança do calendário.
 
 Nas datas configuradas, as sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A confirmação verifica também as datas atravessadas pela alocação. Nas datas sem configuração, o planejamento segue as janelas da consulta e as alocações existentes. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
+
+## Previsão de demanda por SKU
+
+O planejamento e a gerência de manufatura podem consultar a projeção do mês seguinte ao recorte informado. O histórico usa de 1 a 12 meses completos no fuso da filial. Cada mês mostra as quantidades efetivamente expedidas em vendas, inclusive zero. O total bruto é dividido pela quantidade de meses e arredondado para cima até a unidade inteira. Quando nenhum item do SKU foi expedido no recorte, a consulta indica ausência de dados e a projeção fica em branco.
+
+O cálculo mede a saída física registrada. Pedidos em aberto, devoluções e movimentos internos ficam fora da série. A consulta apresenta as quantidades como texto decimal para preservar a precisão e não grava pedidos, movimentações ou parâmetros de planejamento.

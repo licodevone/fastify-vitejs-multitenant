@@ -432,6 +432,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(capacityResult.statusCode, 200, capacityResult.payload);
   assert.equal(capacityResult.json().simulation.total.allocatedMinutes, 2);
   assert.equal(capacityResult.json().simulation.total.unscheduledMinutes, 1);
+  const forecastPath = '/api/planning/demand-forecast?sku=KIT&throughMonth=2025-11&months=2';
+  assert.equal((await app.inject({ url: forecastPath, headers: { cookie: warehouse } })).statusCode, 403);
+  const { forecast } = await get(forecastPath, planner);
+  assert.equal(forecast.status, 'NO_DATA');
+  assert.equal(forecast.forecastQuantity, null);
+  assert.deepEqual(forecast.history, [{ month: '2025-10', shippedQuantity: '0' }, { month: '2025-11', shippedQuantity: '0' }]);
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -959,6 +965,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const completedWave = await app.inject({ url: wavePath, headers: { cookie: rolloutPlanner } });
   assert.equal(completedWave.json().wave.status, 'CONCLUDED');
   assert.ok(completedWave.json().wave.history.some(event => event.action === 'pause'));
+  const supportPath = `${wavePath}/support`;
+  const reportedIssue = await post(rolloutPlanner, supportPath, {
+    category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'APOIO-01', summary: 'Documento rejeitado no ensaio',
+  });
+  assert.equal(reportedIssue.statusCode, 201, reportedIssue.payload);
+  const supportActions = `${supportPath}/${reportedIssue.json().issue.id}/actions`;
+  const startedIssue = await post(rolloutPlanner, `${supportActions}/start`, { reason: 'Triagem concluída' });
+  assert.equal(startedIssue.statusCode, 200, startedIssue.payload);
+  const resolvedIssue = await post(rolloutPlanner, `${supportActions}/resolve`, { reason: 'Dados corrigidos', evidenceReference: 'CORRECAO-01' });
+  assert.equal(resolvedIssue.statusCode, 200, resolvedIssue.payload);
+  const closedIssue = await post(rolloutApprover, `${supportActions}/close`, { reason: 'Evidência conferida' });
+  assert.equal(closedIssue.statusCode, 200, closedIssue.payload);
+  assert.equal((await get(supportPath, rolloutPlanner)).issues[0].status, 'CLOSED');
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -1383,9 +1402,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedLot.statusCode, 200, releasedLot.payload);
   assert.equal((await get(lotQuery, warehouse)).lot.lotAvailable, '1');
   assert.equal((await allocateLot('KIT-RES-2')).statusCode, 200);
-  const shippedLot = await post(warehouse, `${lotSalePath}/ship`, {
+  const shipment = {
     shipmentId: 'KIT-EXP-1', items: [{ ...allocationLine, allocationId: 'KIT-RES-2' }],
-  });
+  };
+  const lotQualityPath = '/api/quality/production-lots';
+  const qualityBlocked = await post(inspector, lotQualityPath, { ...lotSelection, action: 'hold', inspectionId: inspected.id, reason: 'Revisão da inspeção' });
+  assert.equal(qualityBlocked.statusCode, 200, qualityBlocked.payload);
+  const holdId = qualityBlocked.json().lot.qualityHold.id;
+  assert.equal((await post(warehouse, `${lotSalePath}/ship`, shipment)).statusCode, 409);
+  const qualityRelease = await post(qualityManager, lotQualityPath, { ...lotSelection, action: 'release', holdId, reason: 'Ação corretiva verificada' });
+  assert.equal(qualityRelease.statusCode, 200, qualityRelease.payload);
+  assert.equal(qualityRelease.json().lot.qualityHold, null);
+  assert.equal((await get(`${lotQualityPath}?${new URLSearchParams(lotSelection)}`, inspector)).holds[0].id, holdId);
+  const shippedLot = await post(warehouse, `${lotSalePath}/ship`, shipment);
   assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
   assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
   const depletedLot = (await get(lotQuery, warehouse)).lot;
