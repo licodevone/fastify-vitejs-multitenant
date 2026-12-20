@@ -1,0 +1,136 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+
+const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const readers = ['risk_owner', 'risk_reviewer', 'controller'];
+const pageSize = 100;
+const projection = `SELECT rule.id, rule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
+    risk.reviewer_id AS "reviewerId", rule.anchor_id AS "scheduleId", rule.control_code AS "controlCode",
+    to_char(rule.starts_in, 'YYYY-MM') AS "startsIn", to_char(rule.ends_in, 'YYYY-MM') AS "endsIn",
+    rule.interval_months AS "intervalMonths", rule.reason, rule.status, rule.created_by AS "createdBy",
+    rule.created_at AS "createdAt", rule.reviewed_by AS "reviewedBy", rule.reviewed_at AS "reviewedAt",
+    rule.review_note AS "reviewNote", anchor.evidence_reference AS "evidenceReference"
+  FROM erp_control_test_recurrence rule JOIN erp_risk_register risk ON risk.company_id = rule.company_id
+    AND risk.branch_id = rule.branch_id AND risk.id = rule.risk_id
+  JOIN erp_control_test_schedule anchor ON anchor.id = rule.anchor_id
+  WHERE rule.company_id = $1 AND rule.branch_id = $2`;
+
+function scope(actor, roles = readers) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à recorrência de testes.', 'CONTROL_TEST_RECURRENCE_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(id, message, code) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, message, code);
+  return id;
+}
+
+function riskScope(actor, riskId, role) {
+  return [...scope(actor, [role]), identifier(riskId, 'Risco não encontrado.', 'RISK_NOT_FOUND')];
+}
+
+function periodDate(period) {
+  if (typeof period !== 'string' || !periodPattern.test(period)) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'CONTROL_TEST_RECURRENCE_INVALID_PERIOD');
+  }
+  return `${period}-01`;
+}
+
+function periodIndex(period) {
+  const [year, month] = period.split('-').map(Number);
+  return year * 12 + month;
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > max || value.includes('\0')) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'CONTROL_TEST_RECURRENCE_INVALID_INPUT');
+  }
+  return value.trim();
+}
+
+async function findRecurrence(db, keys, id, lock = false) {
+  identifier(id, 'Recorrência de testes não encontrada.', 'CONTROL_TEST_RECURRENCE_NOT_FOUND');
+  const { rows: [rule] } = await db.query(`${projection} AND rule.risk_id = $3 AND rule.id = $4${lock ? ' FOR UPDATE OF rule' : ''}`, [...keys, id]);
+  if (!rule) fail(404, 'Recorrência de testes não encontrada.', 'CONTROL_TEST_RECURRENCE_NOT_FOUND');
+  return rule;
+}
+
+export async function listControlTestRecurrences(db, actor) {
+  const { rows } = await db.query(`${projection} ORDER BY rule.created_at DESC, rule.id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
+  return { recurrences: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function createControlTestRecurrence(client, actor, riskId, { scheduleId, intervalMonths, endsIn, reason } = {}) {
+  const keys = riskScope(actor, riskId, 'risk_owner');
+  identifier(scheduleId, 'Programação-base não encontrada.', 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_FOUND');
+  if (![1, 3, 6, 12].includes(intervalMonths)) {
+    fail(400, 'Escolha uma cadência de 1, 3, 6 ou 12 meses.', 'CONTROL_TEST_RECURRENCE_INVALID_INTERVAL');
+  }
+  const end = periodDate(endsIn);
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  const { rows: [risk] } = await client.query(`SELECT owner_id AS "ownerId" FROM erp_risk_register
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, keys);
+  if (!risk) fail(404, 'Risco não encontrado.', 'RISK_NOT_FOUND');
+  if (risk.ownerId !== actor.id) fail(403, 'A proposta exige o responsável designado pelo risco.', 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED');
+  const { rows: [anchor] } = await client.query(`SELECT control_code AS "controlCode", to_char(period, 'YYYY-MM') AS period, status
+    FROM erp_control_test_schedule WHERE company_id = $1 AND branch_id = $2 AND risk_id = $3 AND id = $4`, [...keys, scheduleId]);
+  if (!anchor) fail(404, 'Programação-base não encontrada.', 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_FOUND');
+  if (anchor.status !== 'APPROVED') fail(409, 'A recorrência exige uma programação-base aprovada.', 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_APPROVED');
+  const duration = periodIndex(endsIn) - periodIndex(anchor.period);
+  if (duration < intervalMonths || duration > 60) {
+    fail(400, 'Indique um período com ao menos uma ocorrência e até cinco anos após a base.', 'CONTROL_TEST_RECURRENCE_INVALID_PERIOD');
+  }
+  const start = periodDate(anchor.period);
+  const { rowCount: overlaps } = await client.query(`SELECT 1 FROM erp_control_test_recurrence WHERE company_id = $1
+    AND branch_id = $2 AND risk_id = $3 AND control_code = $4 AND status <> 'REJECTED'
+    AND starts_in <= $6::date AND ends_in >= $5::date LIMIT 1`, [...keys, anchor.controlCode, start, end]);
+  if (overlaps) fail(409, 'O controle já tem uma recorrência no intervalo informado.', 'CONTROL_TEST_RECURRENCE_CONFLICT');
+  const id = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_control_test_recurrence
+    (company_id, branch_id, risk_id, id, anchor_id, control_code, starts_in, ends_in, interval_months, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING`,
+  [...keys, id, scheduleId, anchor.controlCode, start, end, intervalMonths, explanation, actor.id]);
+  if (!rowCount) fail(409, 'A programação-base já tem uma recorrência.', 'CONTROL_TEST_RECURRENCE_CONFLICT');
+  return findRecurrence(client, keys, id);
+}
+
+export async function reviewControlTestRecurrence(client, actor, riskId, id, { decision, note } = {}) {
+  const keys = riskScope(actor, riskId, 'risk_reviewer');
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'CONTROL_TEST_RECURRENCE_INVALID_DECISION');
+  const explanation = requiredText(note, 'o parecer', 800);
+  const rule = await findRecurrence(client, keys, id, true);
+  if (rule.reviewerId !== actor.id || rule.createdBy === actor.id) {
+    fail(403, 'A revisão exige o revisor designado, distinto de quem propôs.', 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED');
+  }
+  if (rule.status !== 'PENDING') fail(409, 'A recorrência já recebeu uma decisão.', 'CONTROL_TEST_RECURRENCE_ALREADY_REVIEWED');
+  await client.query(`UPDATE erp_control_test_recurrence SET status = $5, reviewed_by = $6,
+    reviewed_at = greatest(clock_timestamp(), created_at), review_note = $7
+    WHERE company_id = $1 AND branch_id = $2 AND risk_id = $3 AND id = $4`,
+  [...keys, id, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, explanation]);
+  return findRecurrence(client, keys, id);
+}
+
+export async function generateRecurringControlTest(client, actor, riskId, id, { period } = {}) {
+  const keys = riskScope(actor, riskId, 'risk_owner');
+  const date = periodDate(period);
+  const rule = await findRecurrence(client, keys, id, true);
+  if (rule.ownerId !== actor.id) fail(403, 'A geração exige o responsável designado pelo risco.', 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED');
+  if (rule.status !== 'APPROVED') fail(409, 'A recorrência precisa estar aprovada.', 'CONTROL_TEST_RECURRENCE_NOT_APPROVED');
+  const offset = periodIndex(period) - periodIndex(rule.startsIn);
+  if (offset <= 0 || offset % rule.intervalMonths || period > rule.endsIn) {
+    fail(400, 'A competência deve pertencer à cadência aprovada e ser posterior à base.', 'CONTROL_TEST_RECURRENCE_INVALID_OCCURRENCE');
+  }
+  const { rows: [existing] } = await client.query(`SELECT id FROM erp_control_test_schedule
+    WHERE recurrence_id = $1 AND period = $2`, [id, date]);
+  if (existing) return { scheduleId: existing.id, period, created: false };
+  const scheduleId = randomUUID();
+  const { rowCount } = await client.query(`INSERT INTO erp_control_test_schedule
+    (company_id, branch_id, risk_id, id, control_code, period, evidence_reference, reason, created_by, recurrence_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`,
+  [...keys, scheduleId, rule.controlCode, date, rule.evidenceReference, rule.reason, actor.id, id]);
+  if (!rowCount) fail(409, 'Já existe uma programação pendente ou aprovada para esta competência.', 'CONTROL_TEST_SCHEDULE_CONFLICT');
+  return { scheduleId, period, created: true };
+}

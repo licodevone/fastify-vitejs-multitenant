@@ -21,3 +21,8 @@ Cada controle e competência pode ter uma revisão pendente por risco. Novas rev
 O responsável do risco propõe um teste por código de controle e competência, com referência de evidência e justificativa. O revisor designado decide em etapa separada. Um pedido rejeitado permanece no histórico e permite uma nova proposta. O vínculo entre uma programação aprovada e a revisão vigente do teste é calculado pela mesma empresa, filial, risco, controle e competência.
 
 As situações de acompanhamento distinguem espera por teste, revisão, ajustes e teste revisado. Um teste revisado registra que a evidência recebeu parecer. O resultado de eficácia continua no registro do teste.
+### Recorrência de testes
+
+Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.
+
+O responsável gera explicitamente uma competência posterior à base e alinhada à cadência. A programação gerada fica pendente para revisão no fluxo existente e guarda o vínculo com a regra. Repetir a geração retorna o mesmo identificador e preserva a trilha da competência, inclusive se a programação tiver sido rejeitada depois. Uma programação manual pendente ou aprovada da mesma competência impede a geração de uma duplicata. A regra não inicia tarefas externas nem cria ocorrências em segundo plano.

@@ -1,5 +1,6 @@
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
+import { createControlTestRecurrence, generateRecurringControlTest, listControlTestRecurrences, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -57,6 +58,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
   app.get('/api/governance/control-check-queue', async request => listControlCheckQueue(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
+  app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request)));
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
   const controlPath = '/api/governance/risks/:id/control-checks';
   app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, { period: request.query.period }));
@@ -92,6 +94,30 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     const schedule = await mutate(request, actor, { module: 'control-test-schedules', action: 'review', id, scheduleId, payload },
       client => reviewControlTestSchedule(client, actor, id, scheduleId, payload));
     return { schedule };
+  });
+  const recurrencePath = '/api/governance/risks/:id/control-test-recurrences';
+  app.post(recurrencePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const recurrence = await mutate(request, actor, { module: 'control-test-recurrences', action: 'create', id, payload },
+      client => createControlTestRecurrence(client, actor, id, payload));
+    return reply.code(201).send({ recurrence });
+  });
+  app.post(`${recurrencePath}/:recurrenceId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, recurrenceId } = request.params;
+    const payload = bodyObject(request);
+    const recurrence = await mutate(request, actor, { module: 'control-test-recurrences', action: 'review', id, recurrenceId, payload },
+      client => reviewControlTestRecurrence(client, actor, id, recurrenceId, payload));
+    return { recurrence };
+  });
+  app.post(`${recurrencePath}/:recurrenceId/generate`, async request => {
+    const actor = requireActor(request);
+    const { id, recurrenceId } = request.params;
+    const payload = bodyObject(request);
+    return mutate(request, actor, { module: 'control-test-recurrences', action: 'generate', id, recurrenceId, payload },
+      client => generateRecurringControlTest(client, actor, id, recurrenceId, payload));
   });
   app.post('/api/governance/risks', async (request, reply) => {
     const actor = requireActor(request);

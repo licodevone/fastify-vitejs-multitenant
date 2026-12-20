@@ -6,7 +6,7 @@ O gerente e o controle consultam os apontamentos da filial. Cada membro consulta
 
 O gerente também pode alocar um colaborador da filial cujo vínculo de RH cubra todo o intervalo. As datas são inclusivas e a última não pode passar do prazo do projeto. Cada colaborador pode ter uma alocação vigente por data, mesmo entre projetos, com carga planejada de até 2.400 minutos semanais. A liberação encerra a alocação e preserva o registro original, o responsável e a justificativa. Gerência e controladoria consultam o histórico.
 
-A alocação planeja a disponibilidade. Faturamento, contratos de serviço, conciliação contábil e comparação de custo com orçamento seguem pendentes.
+A alocação planeja a disponibilidade. Faturamento, contratos de serviço e conciliação contábil seguem pendentes.
 
 ## Apuração interna de custo de trabalho
 
@@ -38,3 +38,6 @@ Cada marco mostra as contagens de medições por decisão, a última medição r
 ## Aceite formal de marcos
 
 `GET /api/projects/:id/milestones/:milestoneId/acceptances` apresenta o estado atual, o histórico das solicitações e as medições aprovadas do marco. O gerente solicita o aceite pelo `POST` na mesma rota, com evidência e justificativa. Se informar uma medição, ela precisa estar aprovada e pertencer ao marco. A controladoria revisa em `POST .../:acceptanceId/review` com aprovação ou rejeição justificada por outra identidade. Uma rejeição permite nova solicitação e preserva a anterior. Um marco legado sem solicitação aparece como aberto. Medições e preparações de cobrança continuam com suas próprias decisões.
+## Execução financeira do projeto
+
+`GET /api/projects/:id/financial-overview` é uma consulta por projeto, acessível ao gerente de projetos e à controladoria da filial. O filtro opcional `period=AAAA-MM` utiliza a competência registrada no custo ou o mês da medição vinculada à cobrança. A consulta lê orçamento, custos aprovados e preparos de cobrança no mesmo snapshot do PostgreSQL e retorna valores exatos como strings de unidades mínimas. Os resultados agrupam cada moeda separadamente. O saldo estimado do orçamento considera os custos aprovados acumulados na moeda do projeto e pode ficar negativo. As colunas de cobrança representam situações de preparos internos. Uma medição pode aparecer em mais de uma situação se o preparo rejeitado for substituído.

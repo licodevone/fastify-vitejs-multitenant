@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
+import { createProjectLaborCost, reviewProjectLaborCost } from './costs.mjs';
+import { projectFinancialOverview } from './financial-overview.mjs';
+import { createProjectIndirectCost, reviewProjectIndirectCost } from './indirect-costs.mjs';
+import { addProjectMilestone, createProject, reviewProjectTime, submitProjectTime } from './index.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('execução financeira separa competência, moeda, custos aprovados e estados de cobrança', { skip: !url }, async t => {
+  const schema = `erp_project_financial_qa_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './101-project-labor-costs.sql',
+    './104-project-contracts.sql', './106-project-billing.sql', './113-project-indirect-costs.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+    INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
+  const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
+  const member = { ...manager, id: 'member', role: 'project_member' };
+  const reviewer = { ...manager, id: 'controller', role: 'controller' };
+  const reason = 'Registro de execução';
+  const period = '2027-02';
+  const write = (fn, ...args) => transaction(db, client => fn(client, ...args));
+  const project = await write(createProject, manager, { name: 'Obra', budgetMinor: 1000, currency: 'EUR', dueDate: '2027-12-31' });
+  const milestone = await write(addProjectMilestone, manager, project.id, { name: 'Execução', dueDate: '2027-10-31' });
+  const work = await write(submitProjectTime, member, project.id, { milestoneId: milestone.id, workDate: '2027-02-28', minutes: 120, description: reason });
+  await write(reviewProjectTime, manager, project.id, work.id, 'approve', { reason });
+  const labor = await write(createProjectLaborCost, manager, project.id, { period, hourlyRateMinor: '60', reason });
+  await write(reviewProjectLaborCost, reviewer, project.id, labor.id, { decision: 'approve', reason });
+  const large = '90071992547409999999999999';
+  for (const [currency, costPeriod, amountMinor, evidenceReference] of [['BRL', period, large, 'BRL-APROVADO'],
+    ['EUR', period, '100', 'EUR-APROVADO'], ['EUR', '2027-03', '50', 'EUR-MARÇO']]) {
+    const cost = await write(createProjectIndirectCost, manager, project.id, { currency, period: costPeriod, amountMinor, evidenceReference, reason });
+    await write(reviewProjectIndirectCost, reviewer, project.id, cost.id, { decision: 'approve', reason });
+  }
+  await write(createProjectIndirectCost, manager, project.id, { currency: 'EUR', period, amountMinor: '300', evidenceReference: 'PENDENTE', reason });
+  await write(createProjectContract, manager, project.id, { reference: 'CONTRATO-01', agreedMinor: '1000', reason });
+  const measure = async (reference, measuredOn, amountMinor) => {
+    const record = await write(createProjectMeasurement, manager, project.id,
+      { milestoneId: milestone.id, reference, measuredOn, amountMinor, evidenceReference: reference, reason });
+    return write(reviewProjectMeasurement, reviewer, project.id, record.id, { decision: 'approve', reason });
+  };
+  const february = await measure('MED-02', '2027-02-28', '400');
+  const march = await measure('MED-03', '2027-03-01', '500');
+  const draft = (measurement, reference) => write(createProjectBilling, manager, project.id, { measurementId: measurement.id, reference, reason });
+  const review = (item, decision) => write(reviewProjectBilling, reviewer, project.id, item.id, { decision, reason });
+  await review(await draft(february, 'FAT-01'), 'reject');
+  await review(await draft(february, 'FAT-02'), 'approve');
+  await draft(march, 'FAT-03');
+
+  await assert.rejects(projectFinancialOverview(db, member, project.id), { code: 'PROJECT_FINANCIAL_OVERVIEW_DENIED' });
+  await assert.rejects(projectFinancialOverview(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(projectFinancialOverview(db, manager, project.id, { period: '2027-13' }), { code: 'INVALID_PROJECT_FINANCIAL_PERIOD' });
+  const report = await projectFinancialOverview(db, reviewer, project.id, { period });
+  assert.deepEqual(report.budget, { currency: 'EUR', amountMinor: '1000', approvedCostMinor: '270', remainingMinor: '730' });
+  assert.deepEqual(report.currencies, [
+    { currency: 'BRL', laborMinor: '0', indirectMinor: large, approvedCostMinor: large,
+      billingPendingMinor: '0', billingApprovedMinor: '0', billingRejectedMinor: '0' },
+    { currency: 'EUR', laborMinor: '120', indirectMinor: '100', approvedCostMinor: '220',
+      billingPendingMinor: '0', billingApprovedMinor: '400', billingRejectedMinor: '400' },
+  ]);
+  assert.deepEqual((await projectFinancialOverview(db, reviewer, project.id, { period: '2027-03' })).currencies, [
+    { currency: 'EUR', laborMinor: '0', indirectMinor: '50', approvedCostMinor: '50',
+      billingPendingMinor: '500', billingApprovedMinor: '0', billingRejectedMinor: '0' },
+  ]);
+  assert.equal((await projectFinancialOverview(db, reviewer, project.id)).currencies[1].approvedCostMinor, '270');
+});

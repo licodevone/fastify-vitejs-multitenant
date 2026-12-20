@@ -7,6 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from './control-test-schedules.mjs';
+import { createControlTestRecurrence, generateRecurringControlTest, listControlTestRecurrences, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const owner = { id: 'owner', companyId: 'a', branchId: 'sp', role: 'risk_owner' };
@@ -39,7 +40,7 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
   await admin.query(`CREATE SCHEMA ${schema}`);
   await transaction(db, async client => {
     for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-      './018-governance.sql', './090-control-effectiveness.sql', './116-control-test-schedules.sql']) {
+      './018-governance.sql', './090-control-effectiveness.sql', './116-control-test-schedules.sql', './119-control-test-recurrences.sql']) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
     await client.query("INSERT INTO erp_company VALUES ('a', 'Empresa A'), ('b', 'Empresa B')");
@@ -137,13 +138,49 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.equal((await getRisk(db, owner, risk.id)).version, audited.version);
   });
 
+  await t.test('gera uma única programação por competência com recorrência aprovada e histórico de origem', async () => {
+    function schedule(period) {
+      return transaction(db, client => createControlTestSchedule(client, owner, risk.id, { period, controlCode: 'REC-TEST',
+        evidenceReference: 'PLANO-REC-01', reason: 'Programação-base da recorrência' }));
+    }
+    const base = await schedule('2026-10');
+    const input = { scheduleId: base.id, intervalMonths: 3, endsIn: '2027-10', reason: 'Teste trimestral' };
+    const propose = (actor = owner, overrides = {}) => transaction(db, client => createControlTestRecurrence(client, actor, risk.id, { ...input, ...overrides }));
+    await assert.rejects(propose(), { code: 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_APPROVED' });
+    await transaction(db, client => reviewControlTestSchedule(client, reviewer, risk.id, base.id, { decision: 'approve', note: 'Programação conferida' }));
+    const recurrence = await propose();
+    assert.equal(recurrence.status, 'PENDING');
+    assert.deepEqual((await listControlTestRecurrences(db, outsider)).recurrences, []);
+    await assert.rejects(propose(), { code: 'CONTROL_TEST_RECURRENCE_CONFLICT' });
+    const generate = (period, actor = owner) => transaction(db, client => generateRecurringControlTest(client, actor, risk.id, recurrence.id, { period }));
+    await assert.rejects(generate('2027-01'), { code: 'CONTROL_TEST_RECURRENCE_NOT_APPROVED' });
+    const review = actor => transaction(db, client => reviewControlTestRecurrence(client, actor, risk.id, recurrence.id, {
+      decision: 'approve', note: 'Cadência e janela conferidas',
+    }));
+    await assert.rejects(review({ ...reviewer, id: owner.id }), { code: 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED' });
+    assert.equal((await review(reviewer)).status, 'APPROVED');
+    await assert.rejects(review(reviewer), { code: 'CONTROL_TEST_RECURRENCE_ALREADY_REVIEWED' });
+    await assert.rejects(generate('2027-01', { ...owner, branchId: 'mg' }), { code: 'CONTROL_TEST_RECURRENCE_NOT_FOUND' });
+    for (const period of ['2026-10', '2027-02', '2028-01']) {
+      await assert.rejects(generate(period), { code: 'CONTROL_TEST_RECURRENCE_INVALID_OCCURRENCE' });
+    }
+    const pair = await Promise.all([generate('2027-01'), generate('2027-01')]);
+    assert.equal(pair[0].scheduleId, pair[1].scheduleId);
+    assert.deepEqual(pair.map(result => result.created).sort(), [false, true]);
+    const { rows: [generated] } = await db.query('SELECT recurrence_id, status FROM erp_control_test_schedule WHERE id = $1', [pair[0].scheduleId]);
+    assert.deepEqual(generated, { recurrence_id: recurrence.id, status: 'PENDING' });
+    await schedule('2027-04');
+    await assert.rejects(generate('2027-04'), { code: 'CONTROL_TEST_SCHEDULE_CONFLICT' });
+    await assert.rejects(db.query('DELETE FROM erp_control_test_recurrence WHERE id = $1', [recurrence.id]), { code: '55000' });
+  });
+
   await t.test('programa competências explícitas e acompanha somente a revisão vigente do teste correspondente', async () => {
     const input = { controlCode: 'prazo-01', period: '2027-01', reason: 'Repetir a amostra no início da operação', evidenceReference: 'PLANO-27' };
     const propose = (actor, data = input) => transaction(db, client => createControlTestSchedule(client, actor, risk.id, data));
     const decide = (actor, id, decision) => transaction(db, client => reviewControlTestSchedule(client, actor, risk.id, id, { decision, note: 'Planejamento conferido.' }));
     const list = async (actor = reviewer, period = input.period) => (await listControlTestSchedules(db, actor, { period })).schedules;
 
-    assert.deepEqual((await listControlTestSchedules(db, reviewer)).schedules, []);
+    assert.ok(!(await listControlTestSchedules(db, reviewer)).schedules.some(item => item.controlCode === 'PRAZO-01'));
     await assert.rejects(propose({ ...owner, id: 'wrong-owner' }), { code: 'CONTROL_TEST_SCHEDULE_ASSIGNMENT_REQUIRED' });
     await assert.rejects(propose(owner, { ...input, period: '2027-00' }), { code: 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD' });
     const proposals = await Promise.allSettled([propose(owner), propose(owner)]);

@@ -15,6 +15,9 @@ import { renderControlCheckQueue } from './control-check-queue.js';
 import { renderControlTestSchedules } from './control-test-schedules.js';
 import { renderCarrierPerformance } from './carrier-performance.js';
 import { renderCustodyIssues } from './custody-issues.js';
+import { renderCustodyIssueReversals } from './custody-issue-reversals.js';
+import { renderControlTestRecurrences } from './control-test-recurrences.js';
+import { renderProjectFinancialOverview } from './project-financial-overview.js';
 import { renderSalesReturnsReview } from './sales-returns-review.js';
 import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
@@ -462,7 +465,7 @@ function renderAlternate() {
       return;
     }
     renderGovernance(container, { ...options, data: state.governance });
-    container.append(renderControlTestSchedules({ ...options, data: state.governance }), renderControlCheckQueue(options));
+    container.append(renderControlTestSchedules({ ...options, data: state.governance }), renderControlTestRecurrences(options), renderControlCheckQueue(options));
     return;
   }
   if (["orcamentos", "patrimonio", "grupo"].includes(state.view)) {
@@ -524,6 +527,8 @@ function renderAlternate() {
     }), renderStockTransfers({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderCustodyIssues({
+      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    }), renderCustodyIssueReversals({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -1054,6 +1059,7 @@ function renderProjects(container) {
     });
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
     if (["project_manager", "controller"].includes(state.actor.role)) section.append(
+      renderProjectFinancialOverview(project, { api, element, field, makeTable, accountingMoney }),
       renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectIndirectCosts(project, {
         actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
       }), renderProjectContract(project),

@@ -1,0 +1,107 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { moveStock } from '../platform/stock.mjs';
+
+const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const pageSize = 100;
+const issueData = `issue.id AS "issueId", issue.report_id AS "reportId", lot.lot_sku AS sku,
+  lot.lot_code AS "lotCode", lot.lot_branch_id AS "originBranchId", issue.quantity::text`;
+const original = `erp_transferred_lot_release issue JOIN erp_production_report lot ON lot.id = issue.report_id
+  JOIN erp_transferred_lot_release_review original_review ON original_review.release_id = issue.id AND original_review.status = 'APPROVED'`;
+const records = `SELECT reversal.id, ${issueData}, reversal.evidence_reference AS "evidenceReference",
+    reversal.reason, reversal.created_by AS "createdBy", reversal.created_at AS "createdAt",
+    coalesce(review.status, 'PENDING') AS status, review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt",
+    review.reason AS "reviewReason"
+  FROM ${original} JOIN erp_custody_issue_reversal reversal ON reversal.issue_id = issue.id
+  LEFT JOIN erp_custody_issue_reversal_review review ON review.reversal_id = reversal.id
+  WHERE reversal.company_id = $1 AND reversal.branch_id = $2`;
+const hasActive = `SELECT 1 FROM erp_custody_issue_reversal request
+  LEFT JOIN erp_custody_issue_reversal_review review ON review.reversal_id = request.id
+  WHERE request.issue_id = issue.id AND review.status IS DISTINCT FROM 'REJECTED'`;
+
+function scope(actor, roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso ao estorno da baixa em custódia.', 'CUSTODY_ISSUE_REVERSAL_ACCESS_DENIED');
+  }
+  return [actor.companyId, actor.branchId];
+}
+
+function identifier(value) {
+  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'INVALID_CUSTODY_ISSUE_REVERSAL_ID');
+  return value;
+}
+
+function requiredText(value, label, max) {
+  if (typeof value !== 'string' || value.includes('\0') || !value.trim() || value.trim().length > max) {
+    fail(400, `Informe ${label} com até ${max} caracteres.`, 'INVALID_CUSTODY_ISSUE_REVERSAL_INPUT');
+  }
+  return value.trim();
+}
+
+async function lockIssue(client, params, issueId) {
+  const { rowCount } = await client.query(`SELECT issue.id FROM ${original}
+    WHERE issue.company_id = $1 AND issue.branch_id = $2 AND issue.id = $3 AND issue.purpose = 'ISSUE' FOR UPDATE OF issue`, [...params, issueId]);
+  if (!rowCount) fail(404, 'Baixa aprovada não encontrada nesta filial.', 'CUSTODY_ISSUE_NOT_FOUND');
+}
+
+async function readRequest(client, params, id) {
+  const { rows: [request] } = await client.query(`${records} AND reversal.id = $3`, [...params, id]);
+  if (!request) fail(404, 'Estorno não encontrado nesta filial.', 'CUSTODY_ISSUE_REVERSAL_NOT_FOUND');
+  return request;
+}
+
+export async function listCustodyIssueReversals(db, actor) {
+  const params = scope(actor, ['warehouse', 'controller']);
+  const { rows: [result] } = await db.query(`SELECT
+    ARRAY(SELECT to_jsonb(entry) FROM (${records} ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $3) entry) AS reversals,
+    ARRAY(SELECT to_jsonb(entry) FROM (
+      SELECT ${issueData}, issue.evidence_reference AS "evidenceReference" FROM ${original}
+      WHERE issue.company_id = $1 AND issue.branch_id = $2 AND issue.purpose = 'ISSUE' AND NOT EXISTS (${hasActive})
+      ORDER BY original_review.reviewed_at DESC, issue.id DESC LIMIT $3
+    ) entry) AS "eligibleIssues"`, [...params, pageSize + 1]);
+  const { reversals, eligibleIssues } = result;
+  return { reversals: reversals.slice(0, pageSize), eligibleIssues: eligibleIssues.slice(0, pageSize),
+    truncated: reversals.length > pageSize || eligibleIssues.length > pageSize };
+}
+
+export async function createCustodyIssueReversal(client, actor, { issueId, evidenceReference, reason } = {}) {
+  const params = scope(actor, ['warehouse']);
+  issueId = identifier(issueId);
+  const evidence = requiredText(evidenceReference, 'a referência da conferência do retorno físico', 160);
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  await lockIssue(client, params, issueId);
+  const { rowCount } = await client.query(`SELECT 1 FROM erp_transferred_lot_release issue
+    WHERE issue.id = $1 AND EXISTS (${hasActive})`, [issueId]);
+  if (rowCount) fail(409, 'A baixa já tem um estorno pendente ou aprovado.', 'CUSTODY_ISSUE_REVERSAL_CONFLICT');
+  const id = randomUUID();
+  await client.query(`INSERT INTO erp_custody_issue_reversal (id, company_id, branch_id, issue_id, evidence_reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, ...params, issueId, evidence, explanation, actor.id]);
+  return readRequest(client, params, id);
+}
+
+export async function reviewCustodyIssueReversal(client, actor, id, { decision, reason } = {}) {
+  const params = scope(actor, ['controller']);
+  id = identifier(id);
+  if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe uma decisão válida.', 'INVALID_CUSTODY_ISSUE_REVERSAL_DECISION');
+  const explanation = requiredText(reason, 'a justificativa', 400);
+  const { issueId } = await readRequest(client, params, id);
+  await lockIssue(client, params, issueId);
+  const request = await readRequest(client, params, id);
+  if (request.createdBy === actor.id) fail(403, 'O estorno exige revisão independente.', 'CUSTODY_ISSUE_REVERSAL_SEGREGATION');
+  if (request.status !== 'PENDING') fail(409, 'O estorno já foi revisado.', 'CUSTODY_ISSUE_REVERSAL_ALREADY_REVIEWED');
+  if (decision === 'approve') {
+    const { rows: [originalEffect] } = await client.query(`SELECT
+      (SELECT sum(quantity)::text FROM erp_transferred_lot_release_allocation WHERE release_id = $4) AS "allocatedQuantity",
+      count(*)::text AS "movementCount", sum(-on_hand_delta)::text AS "physicalQuantity"
+      FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2 AND sku = $3
+        AND source_type = 'custody_lot_issue' AND source_id = $4 AND on_hand_delta < 0 AND reserved_delta = 0`,
+    [...params, request.sku, issueId]);
+    if (originalEffect.movementCount !== '1' || originalEffect.allocatedQuantity !== request.quantity || originalEffect.physicalQuantity !== request.quantity) {
+      fail(409, 'A baixa original diverge do movimento físico ou das alocações de custódia.', 'CUSTODY_ISSUE_REVERSAL_DIVERGENCE');
+    }
+    await moveStock(client, actor, 'custody_lot_issue_reversal', id, new Map([[request.sku, { onHand: Number(request.quantity), reserved: 0 }]]));
+  }
+  await client.query(`INSERT INTO erp_custody_issue_reversal_review (reversal_id, issue_id, created_by, status, reviewed_by, reason)
+    VALUES ($1,$2,$3,$4,$5,$6)`, [id, issueId, request.createdBy, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, explanation]);
+  return readRequest(client, params, id);
+}

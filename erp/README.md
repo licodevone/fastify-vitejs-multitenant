@@ -35,6 +35,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/stock/transferred-lots/trace` consulta por SKU e código do lote os despachos, recebimentos, liberações e baixas da filial de destino, inclusive com saldo protegido zerado.
 - `/api/stock/transferred-lots/releases` permite liberar para saldo genérico quantidades conferidas de lotes sem validade registrada e sem bloqueio de qualidade. A revisão independente preserva a evidência e os recebimentos de origem.
 - `/api/stock/transferred-lots/issues` registra a solicitação de baixa física identificada no destino. A revisão independente revalida o saldo, a qualidade e a validade e baixa estoque e custódia na mesma transação.
+- `/api/stock/transferred-lots/issue-reversals` registra o retorno físico do lote após uma baixa. O estorno integral aprovado recompõe o estoque protegido nas origens da baixa e mantém a evidência separada.
 - `/api/stock/serials` registra a evidência de identificação física por SKU e série. O encerramento por outro responsável preserva a trilha de auditoria, e o saldo operacional continua agregado por SKU.
 - `/api/stock/serials/:id/issues` solicita saída de uma unidade fisicamente identificada. A revisão independente baixa apenas saldo genérico disponível e encerra a série na mesma transação.
 - `/api/stock/serials/:id/returns` vincula o retorno físico à saída previamente aprovada. A revisão independente credita uma única unidade de estoque genérico e preserva o histórico da série encerrada.
@@ -102,6 +103,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/governance/risks/:id/control-checks` registra testes mensais de eficácia vinculados ao risco, com método, amostra, evidência e decisão independente por revisão.
 - `/api/governance/control-check-queue` reúne as revisões vigentes dos testes registrados por risco, controle e competência. A consulta prioriza revisões pendentes e ajustes solicitados.
 - `/api/governance/control-test-schedules` acompanha a programação aprovada por risco, controle e competência. A situação da execução usa o teste mais recente do mesmo escopo.
+- `/api/governance/control-test-recurrences` registra regras de recorrência a partir de programações aprovadas. A geração explícita de uma competência elegível é idempotente e cria uma programação para revisão.
 - `/api/consolidation/groups` e `/api/consolidation/groups/:id/trial-balance?period=AAAA-MM` para o balancete de movimentos do grupo sob concessão explícita, com detalhe por empresa, contas mapeadas e moedas separadas. Conversão e eliminações estão pendentes.
 - `/api/consolidation/groups/:id/elimination-preview` lista linhas mapeadas de compras e vendas. O POST calcula contrapartidas a partir de duas linhas em empresas distintas, com valores opostos e moeda idêntica. A seleção do operador identifica o par para conferência interna.
 - `/api/consolidation/groups/:id/reconciliations` guarda o par de lançamentos e uma referência de evidência por empresa. O revisor independente aprova ou rejeita o registro. A aprovação revalida a prévia e mantém as linhas reservadas. A rejeição permite reutilizá-las. O processo serve ao controle interno e mantém os livros contábeis intactos.
@@ -135,6 +137,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
 - `/api/projects/:id/indirect-costs` registra custos indiretos documentados por competência e moeda. A aprovação independente libera o valor para os totais internos do projeto.
+- `/api/projects/:id/financial-overview` consolida custos internos aprovados e preparações de cobrança por competência e moeda. O saldo acumulado do orçamento considera apenas custos na moeda do projeto.
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
 - `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.
 - `/api/quality/purchase-quarantine` retém quantidades fisicamente separadas de recebimentos ativos de compras. A retenção protege o saldo genérico e a liberação exige outro responsável.

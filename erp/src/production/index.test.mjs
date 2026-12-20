@@ -7,6 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
@@ -74,7 +75,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
   await db.query('ALTER TABLE erp_sales_order ADD UNIQUE (company_id, branch_id, id)');
   await db.query(await readFile(new URL('../sales/083-dispatch-packing.sql', import.meta.url), 'utf8'));
   for (const migration of ['073-stock-transfers.sql', '076-stock-transfer-receipts.sql', '082-transferred-lot-custody.sql',
-    '085-transferred-lot-custody-release.sql', '115-transferred-lot-custody-issue.sql']) {
+    '085-transferred-lot-custody-release.sql', '115-transferred-lot-custody-issue.sql', '118-custody-issue-reversal.sql']) {
     await db.query(await readFile(new URL(`../inventory/${migration}`, import.meta.url), 'utf8'));
   }
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
@@ -700,7 +701,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       destinationBranchId: receiver.branchId, reference: 'TRANSFERENCIA-BAIXA-CUSTODIA', reason, items,
     }));
     await transaction(db, client => actOnStockTransfer(client, origin, transfer.id, { action: 'dispatch', reason }));
-    await transaction(db, client => actOnStockTransfer(client, receiver, transfer.id, { action: 'receive', reason, receiptReference: 'REC-BAIXA', items }));
+    for (const receiptReference of ['REC-BAIXA-1', 'REC-BAIXA-2']) {
+      await transaction(db, client => actOnStockTransfer(client, receiver, transfer.id, { action: 'receive', reason,
+        receiptReference, items: [{ ...lot, quantity: 1 }] }));
+    }
 
     const input = { reportId: counted.reportId, quantity: '2', evidenceReference: 'CONFERIDA-BAIXA', reason };
     const create = (actor, quantity = '2') => transaction(db, client => createCustodyIssue(client, actor, { ...input, quantity }));
@@ -736,6 +740,37 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       WHERE company_id = $1 AND branch_id = $2 AND source_type = 'custody_lot_issue' AND source_id = $3`,
     [receiver.companyId, receiver.branchId, issue.id]);
     assert.deepEqual(movements, [{ delta: '-1' }]);
+
+    const returnInput = { issueId: issue.id, evidenceReference: 'RETORNO-CONFERIDO', reason };
+    const requestReturn = (actor = receiver, payload = returnInput) => transaction(db, client => createCustodyIssueReversal(client, actor, payload));
+    const decideReturn = (id, decision, actor = reviewer) => transaction(db, client => reviewCustodyIssueReversal(client, actor, id, { decision, reason }));
+    await assert.rejects(requestReturn(origin), { code: 'CUSTODY_ISSUE_NOT_FOUND' });
+    await assert.rejects(requestReturn(receiver, { ...returnInput, issueId: remaining.id }), { code: 'CUSTODY_ISSUE_NOT_FOUND' });
+    assert.ok((await listCustodyIssueReversals(db, receiver)).eligibleIssues.some(row => row.issueId === issue.id));
+    const rejected = await requestReturn();
+    await assert.rejects(decideReturn(rejected.id, 'approve', { ...reviewer, id: receiver.id }), { code: 'CUSTODY_ISSUE_REVERSAL_SEGREGATION' });
+    await decideReturn(rejected.id, 'reject');
+    assert.equal((await position()).onHand, before.onHand - 1);
+
+    const submissions = await Promise.allSettled([requestReturn(), requestReturn()]);
+    const approvedCandidate = submissions.find(row => row.status === 'fulfilled').value;
+    assert.equal(submissions.find(row => row.status === 'rejected').reason.code, 'CUSTODY_ISSUE_REVERSAL_CONFLICT');
+    const approvals = await Promise.allSettled([decideReturn(approvedCandidate.id, 'approve'), decideReturn(approvedCandidate.id, 'approve')]);
+    assert.equal(approvals.find(row => row.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(approvals.find(row => row.status === 'rejected').reason.code, 'CUSTODY_ISSUE_REVERSAL_ALREADY_REVIEWED');
+    await assert.rejects(requestReturn(), { code: 'CUSTODY_ISSUE_REVERSAL_CONFLICT' });
+    assert.deepEqual(await position(), before);
+    const { lots: [returnedTrace] } = await getTransferredLotTrace(db, receiver, lot);
+    assert.deepEqual([returnedTrace.receivedQuantity, returnedTrace.releasedQuantity, returnedTrace.issuedQuantity,
+      returnedTrace.reversedQuantity, returnedTrace.protectedQuantity], ['2', '0', '0', '1', '2']);
+    assert.deepEqual(returnedTrace.receipts.map(row => [row.receiptReference, row.protectedQuantity]),
+      [['REC-BAIXA-2', '1'], ['REC-BAIXA-1', '1']]);
+    assert.equal(returnedTrace.reversals.find(row => row.id === approvedCandidate.id).issueId, issue.id);
+    assert.ok(!(await listCustodyIssueReversals(db, receiver)).eligibleIssues.some(row => row.issueId === issue.id));
+    await assert.rejects(db.query('DELETE FROM erp_custody_issue_reversal WHERE id = $1', [approvedCandidate.id]), { code: 'P0001' });
+    const { rows: restoration } = await db.query(`SELECT on_hand_delta::text AS delta FROM erp_stock_movement
+      WHERE source_type = 'custody_lot_issue_reversal' AND source_id = $1`, [approvedCandidate.id]);
+    assert.deepEqual(restoration, [{ delta: '1' }]);
   });
 
   await t.test('consome lotes de insumos sem duplicar a baixa e preserva a ligaÃ§Ã£o nos dois sentidos', async () => {

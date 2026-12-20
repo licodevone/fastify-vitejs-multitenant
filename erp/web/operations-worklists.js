@@ -77,6 +77,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
         opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais", custody_lot_issue: "Baixa de lote transferido",
+        custody_lot_issue_reversal: "Estorno de baixa de lote transferido",
         stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_part_reversal: "Estorno de consumo de peça",

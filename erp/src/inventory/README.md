@@ -31,6 +31,10 @@ O armazém da filial de destino solicita a liberação para estoque genérico us
 
 ### Baixa identificada na filial de destino
 
-O armazém também pode solicitar a baixa física de um lote em custódia pelo apontamento original, com quantidade, referência da conferência e justificativa. A aprovação independente revalida o saldo, a qualidade e o vencimento na filial de destino. A decisão aprovada baixa a posição física e o saldo protegido na mesma transação, com um movimento de estoque vinculado à solicitação e alocação por comprovante de recebimento. O dossiê distingue a baixa da liberação para estoque genérico. Reservas, vendas e reversão de baixas exigem fluxos próprios.
+O armazém também pode solicitar a baixa física de um lote em custódia pelo apontamento original, com quantidade, referência da conferência e justificativa. A aprovação independente revalida o saldo, a qualidade e o vencimento na filial de destino. A decisão aprovada baixa a posição física e o saldo protegido na mesma transação, com um movimento de estoque vinculado à solicitação e alocação por comprovante de recebimento. O dossiê distingue a baixa da liberação para estoque genérico. Reservas comerciais e vendas seguem fluxos próprios.
 
 Lotes com validade registrada ou com bloqueio de qualidade na origem permanecem protegidos. A aprovação confere novamente as restrições e o saldo. O registro conserva a solicitação, o parecer e as parcelas, e nunca altera os comprovantes originais. A liberação mantém a rastreabilidade da transição no histórico. As movimentações posteriores de unidades liberadas seguem o estoque genérico.
+
+### Estorno de baixa com retorno físico conferido
+
+O armazém registra a evidência de devolução integral da baixa aprovada. A revisão independente restaura o saldo físico com um movimento vinculado ao estorno e recompõe o saldo protegido nos comprovantes de recebimento originais. O lote devolvido continua sujeito aos mesmos bloqueios de validade e qualidade. A baixa, as alocações e as decisões anteriores permanecem no histórico, e o dossiê mostra a quantidade estornada e a baixa líquida.

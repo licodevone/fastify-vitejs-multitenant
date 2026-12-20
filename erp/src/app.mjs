@@ -35,6 +35,7 @@ import { createProjectContract, createProjectMeasurement, listProjectContracts, 
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
+import { projectFinancialOverview } from './projects/financial-overview.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
@@ -73,6 +74,9 @@ const assets = {
   '/custody-issues.js': ['custody-issues.js', 'text/javascript; charset=utf-8'],
   '/control-test-schedules.js': ['control-test-schedules.js', 'text/javascript; charset=utf-8'],
   '/carrier-performance.js': ['carrier-performance.js', 'text/javascript; charset=utf-8'],
+  '/custody-issue-reversals.js': ['custody-issue-reversals.js', 'text/javascript; charset=utf-8'],
+  '/control-test-recurrences.js': ['control-test-recurrences.js', 'text/javascript; charset=utf-8'],
+  '/project-financial-overview.js': ['project-financial-overview.js', 'text/javascript; charset=utf-8'],
   '/sales-returns-review.js': ['sales-returns-review.js', 'text/javascript; charset=utf-8'],
   '/access-and-contacts.js': ['access-and-contacts.js', 'text/javascript; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
@@ -267,6 +271,7 @@ export function buildApp({ pool, logger = false }) {
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/projects/milestone-deadlines', async request => listProjectMilestoneDeadlines(pool, requireActor(request), request.query));
   const contractPath = '/api/projects/:id/contract';
   app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));

@@ -11,6 +11,7 @@ import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/servi
 import { listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, listPurchaseQuarantineCandidates, listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine } from '../inventory/purchase-quarantine.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
@@ -176,6 +177,23 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const issue = await mutate(request, actor, { module: 'custody-issue', action: 'review', id, payload },
       client => reviewCustodyIssue(client, actor, id, payload));
     return { issue };
+  });
+  const custodyIssueReversalPath = '/api/stock/transferred-lots/issue-reversals';
+  app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request)));
+  app.post(custodyIssueReversalPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const reversal = await mutate(request, actor, { module: 'custody-issue-reversal', action: 'create', payload },
+      client => createCustodyIssueReversal(client, actor, payload));
+    return reply.code(201).send({ reversal });
+  });
+  app.post(`${custodyIssueReversalPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const reversal = await mutate(request, actor, { module: 'custody-issue-reversal', action: 'review', id, payload },
+      client => reviewCustodyIssueReversal(client, actor, id, payload));
+    return { reversal };
   });
   const stockSerialPath = '/api/stock/serials';
   app.get(stockSerialPath, async request => listStockSerials(pool, requireActor(request), request.query));

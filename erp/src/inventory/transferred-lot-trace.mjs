@@ -27,14 +27,18 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
     ), receipts AS (
       SELECT dispatch.report_id, dispatch.reference AS "transferReference", custody.transfer_id AS "transferId",
         custody.receipt_id, receipt.reference AS "receiptReference", receipt.occurred_at AS "receivedAt",
-        receipt.actor_id AS "receivedBy", custody.quantity, custody.available, coalesce(issued.quantity, 0) AS issued
+        receipt.actor_id AS "receivedBy", custody.quantity, custody.available, coalesce(issued.quantity, 0) AS issued,
+        coalesce(issued.reversed, 0) AS reversed
       FROM dispatched dispatch JOIN sources source USING (report_id)
       JOIN erp_transferred_lot_custody_balance custody ON custody.transfer_id = dispatch.id
         AND custody.company_id = $1 AND custody.branch_id = $2 AND custody.sku = $3 AND custody.lot_code = $4
       JOIN erp_stock_transfer_receipt receipt ON receipt.id = custody.receipt_id AND receipt.transfer_id = custody.transfer_id
       LEFT JOIN LATERAL (
-        SELECT sum(allocation.quantity) AS quantity FROM erp_transferred_lot_release_allocation allocation
+        SELECT sum(allocation.quantity) FILTER (WHERE review.issue_id IS NULL) AS quantity,
+          sum(allocation.quantity) FILTER (WHERE review.issue_id IS NOT NULL) AS reversed
+        FROM erp_transferred_lot_release_allocation allocation
         JOIN erp_transferred_lot_release request ON request.id = allocation.release_id AND request.purpose = 'ISSUE'
+        LEFT JOIN erp_custody_issue_reversal_review review ON review.issue_id = request.id AND review.status = 'APPROVED'
         WHERE allocation.receipt_id = custody.receipt_id AND allocation.sku = custody.sku AND allocation.lot_code = custody.lot_code
       ) issued ON true
     )
@@ -45,14 +49,16 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
       source.quantity::text AS "dispatchedQuantity", totals.received::text AS "receivedQuantity",
       (source.quantity - totals.received)::text AS "inTransitQuantity",
       (totals.received - totals.protected - totals.issued)::text AS "releasedQuantity", totals.issued::text AS "issuedQuantity",
+      totals.reversed::text AS "reversedQuantity",
       totals.protected::text AS "protectedQuantity", dispatch_history.events AS dispatches, receipt_history.events AS receipts,
-      disposition_history.releases, disposition_history.issues
+      disposition_history.releases, disposition_history.issues, reversal_history.events AS reversals
     FROM sources source
     JOIN erp_branch branch ON branch.company_id = $1 AND branch.id = source."originBranchId"
     JOIN erp_production_report report ON report.id = source.report_id
     LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = source.report_id
     CROSS JOIN LATERAL (
-      SELECT coalesce(sum(quantity), 0) AS received, coalesce(sum(available), 0) AS protected, coalesce(sum(issued), 0) AS issued
+      SELECT coalesce(sum(quantity), 0) AS received, coalesce(sum(available), 0) AS protected,
+        coalesce(sum(issued), 0) AS issued, coalesce(sum(reversed), 0) AS reversed
       FROM receipts WHERE report_id = source.report_id
     ) totals
     CROSS JOIN LATERAL (
@@ -78,10 +84,21 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
             WHERE request.company_id = $1 AND request.branch_id = $2 AND request.report_id = source.report_id
             ) entry WHERE ordinal <= $6
     ) disposition_history
+    CROSS JOIN LATERAL (
+      SELECT coalesce(jsonb_agg(to_jsonb(entry) ORDER BY entry."createdAt" DESC, entry.id DESC), '[]') AS events
+      FROM (SELECT reversal.id, reversal.issue_id AS "issueId", issue.quantity::text, reversal.evidence_reference AS "evidenceReference",
+              reversal.created_at AS "createdAt", reversal.created_by AS "createdBy", coalesce(review.status, 'PENDING') AS status,
+              review.reviewed_at AS "reviewedAt", review.reviewed_by AS "reviewedBy"
+            FROM erp_custody_issue_reversal reversal JOIN erp_transferred_lot_release issue ON issue.id = reversal.issue_id
+            LEFT JOIN erp_custody_issue_reversal_review review ON review.reversal_id = reversal.id
+            WHERE reversal.company_id = $1 AND reversal.branch_id = $2 AND issue.report_id = source.report_id
+            ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $6) entry
+    ) reversal_history
     ORDER BY source."originBranchId", source.report_id`, [actor.companyId, actor.branchId, product, code, lotLimit + 1, eventLimit + 1]);
-  const lots = rows.slice(0, lotLimit).map(({ dispatches, receipts, releases, issues, ...lot }) => ({ ...lot,
+  const lots = rows.slice(0, lotLimit).map(({ dispatches, receipts, releases, issues, reversals, ...lot }) => ({ ...lot,
     dispatches: dispatches.slice(0, eventLimit), receipts: receipts.slice(0, eventLimit), releases: releases.slice(0, eventLimit),
-    issues: issues.slice(0, eventLimit), historyTruncated: [dispatches, receipts, releases, issues].some(events => events.length > eventLimit),
+    issues: issues.slice(0, eventLimit), reversals: reversals.slice(0, eventLimit),
+    historyTruncated: [dispatches, receipts, releases, issues, reversals].some(events => events.length > eventLimit),
   }));
   return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit };
 }
