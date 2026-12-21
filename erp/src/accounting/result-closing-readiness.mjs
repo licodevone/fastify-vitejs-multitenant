@@ -20,8 +20,9 @@ export async function inspectCompanyResultClosing(db, actor, { period, lockBranc
   }
 
   const { rows: postings } = await db.query(`
-    SELECT posting.branch_id AS "branchId", posting.id, reversal.id IS NOT NULL AS reversed
+    SELECT posting.branch_id AS "branchId", branch.name AS "branchName", posting.id, reversal.id IS NOT NULL AS reversed
     FROM erp_result_closing_posting posting
+    JOIN erp_branch branch ON branch.company_id = posting.company_id AND branch.id = posting.branch_id
     LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
     WHERE posting.company_id = $1 AND posting.period = $2
       AND NOT EXISTS (
@@ -30,14 +31,19 @@ export async function inspectCompanyResultClosing(db, actor, { period, lockBranc
     ORDER BY posting.branch_id`, [actor.companyId, `${period}-01`]);
 
   const branches = [];
-  for (const { branchId, id, reversed } of postings) {
+  for (const { branchId, branchName, id, reversed } of postings) {
     const { currencies } = await previewResultClosing(db, { ...actor, branchId }, { period });
     const residualAccounts = currencies.flatMap(({ currency, lines }) =>
       lines.map(({ account, type, closingMinor }) => ({ currency, account, type, closingMinor })));
     let status = 'READY';
     if (reversed) status = 'POSTING_REQUIRED';
     else if (residualAccounts.length) status = 'RESIDUAL_BALANCES';
-    branches.push({ branchId, status, postingId: reversed ? null : id, residualAccounts });
+    branches.push({ branchId, branchName, status, postingId: reversed ? null : id, residualAccounts });
   }
   return { period, ready: branches.every(branch => branch.status === 'READY'), branches };
+}
+
+export async function exportCompanyResultClosingReadiness(db, actor, { period } = {}) {
+  const report = await inspectCompanyResultClosing(db, actor, { period });
+  return { schemaVersion: 1, ...report };
 }

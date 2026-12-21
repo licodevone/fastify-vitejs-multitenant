@@ -130,6 +130,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       { sku: 'CC', consumedQuantity: '4', unitCostMinor: null, costMinor: null },
     ],
     pricedSubtotalMinor: '36028797018963972', totalMinor: null, complete: false,
+    comparison: { processedQuantity: '2', inputs: [
+      { sku: 'BB', expectedQuantity: '4', consumedQuantity: '4', varianceQuantity: '0' },
+      { sku: 'CC', expectedQuantity: '4', consumedQuantity: '4', varianceQuantity: '0' },
+    ] },
   });
   assert.deepEqual(await costPreview({ ...manager, role: 'controller' }, {
     ...costAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'CC', unitCostMinor: '0' }],
@@ -137,6 +141,19 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     ...preview, inputs: [preview.inputs[0], { ...preview.inputs[1], unitCostMinor: '0', costMinor: '0' }],
     totalMinor: '36028797018963972', complete: true,
   });
+  const rollbackComparison = new Error('Descartar movimentos sintÃ©ticos de divergÃªncia');
+  await assert.rejects(transaction(db, async client => {
+    await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+      VALUES ($1,$2,'BB','production_order',$3,-1,0), ($1,$2,'CC','production_order',$3,4,0)`,
+    [planner.companyId, planner.branchId, original.id]);
+    const divergent = await previewProductionInputCost(client, planner, original.id, costAssumptions);
+    assert.deepEqual(divergent.inputs.map(row => row.sku), ['BB']);
+    assert.deepEqual(divergent.comparison, { processedQuantity: '2', inputs: [
+      { sku: 'BB', expectedQuantity: '4', consumedQuantity: '5', varianceQuantity: '1' },
+      { sku: 'CC', expectedQuantity: '4', consumedQuantity: '0', varianceQuantity: '-4' },
+    ] });
+    throw rollbackComparison;
+  }), rollbackComparison);
   await assert.rejects(costPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });
   await assert.rejects(costPreview({ ...manager, branchId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
   await assert.rejects(costPreview({ ...manager, companyId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
@@ -243,6 +260,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reversed.producedQuantity, 0);
     assert.deepEqual(await preview(), {
       orderId: order.id, currency: 'BRL', inputs: [], pricedSubtotalMinor: '0', totalMinor: '0', complete: true,
+      comparison: { processedQuantity: '0', inputs: [
+        { sku: 'BB', expectedQuantity: '0', consumedQuantity: '0', varianceQuantity: '0' },
+        { sku: 'CC', expectedQuantity: '0', consumedQuantity: '0', varianceQuantity: '0' },
+      ] },
     });
     assert.equal(reversed.reports[0].reversal.reversedBy, manager.id);
     assert.deepEqual(await listStock(db, planner), stockBefore);
@@ -292,7 +313,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const preview = () => previewProductionInputCost(db, manager, order.id, {
       currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: 5 }, { sku: 'CC', unitCostMinor: 5 }],
     });
-    assert.equal((await preview()).totalMinor, '60');
+    const completedPreview = await preview();
+    assert.equal(completedPreview.totalMinor, '60');
+    assert.equal(completedPreview.comparison.processedQuantity, '2');
     const reverse = (actor, reportId = lossId) => transaction(db, client =>
       actOnProductionOrder(client, actor, order.id, 'reverse-loss', { reason, reportId }));
     await assert.rejects(reverse(operator), { code: 'PRODUCTION_ACCESS_DENIED' });
@@ -307,7 +330,12 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reopened.status, 'RELEASED');
     assert.equal(reopened.completedAt, null);
     assert.equal(reopened.lostQuantity, 0);
-    assert.equal((await preview()).totalMinor, '30');
+    const reopenedPreview = await preview();
+    assert.equal(reopenedPreview.totalMinor, '30');
+    assert.deepEqual(reopenedPreview.comparison, { processedQuantity: '1', inputs: [
+      { sku: 'BB', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' },
+      { sku: 'CC', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' },
+    ] });
     assert.equal(reopened.producedQuantity, 1);
     assert.equal(reopened.remainingQuantity, 1);
     const reversal = reopened.reports.find(report => report.id === lossId).reversal;

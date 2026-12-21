@@ -7,7 +7,7 @@ import { createAccount, listAccountHistory, listAccounts, reviseAccount } from '
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
-import { inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
+import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -811,6 +811,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/result-closing-readiness', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => inspectCompanyResultClosing(client, actor, { period: request.query.period }), { consistentSnapshot: true });
+  });
+  app.get('/api/accounting/result-closing-readiness/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const period = request.query.period;
+    const report = await transaction(pool, client => exportCompanyResultClosingReadiness(client, actor, { period }), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', `attachment; filename="encerramento-resultado-${report.period}.json"`)
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
     const actor = requireActor(request);

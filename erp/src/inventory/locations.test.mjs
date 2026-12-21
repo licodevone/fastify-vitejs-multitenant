@@ -33,10 +33,10 @@ test('endereços preservam o histórico por filial e registram atribuições con
   const target = { ...warehouse, branchId: 'target' };
   const outside = { ...warehouse, companyId: 'outside' };
   const reason = 'Endereçamento conferido no piloto';
-  const create = (actor, code) => transaction(db, client => createStockLocation(client, actor, { code, name: 'Gaveta', zone: 'A', reason }));
+  const create = (actor, code, zone = 'A') => transaction(db, client => createStockLocation(client, actor, { code, name: 'Gaveta', zone, reason }));
   const assign = (actor, locationId, sku = 'A') => transaction(db, client => assignStockLocation(client, actor, { sku, locationId, reason }));
   await assert.rejects(create(warehouse, 'A-01'), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
-  const first = await create(controller, 'a-01');
+  const first = await create(controller, 'a-01', 'Área inicial');
   await assert.rejects(create(controller, ' A-01 '), { code: 'STOCK_LOCATION_DUPLICATE_CODE' });
   const second = await create(controller, 'A-02');
   const targetLocation = await create({ ...controller, branchId: 'target' }, 'A-01');
@@ -71,6 +71,19 @@ test('endereços preservam o histórico por filial e registram atribuições con
     summary: { assigned: '1', unassigned: '1', total: '2' }, truncated: true,
   });
   assert.deepEqual(await exportStockLocationCoverage(db, warehouse, { limit: '1' }), { schemaVersion: 1, ...coverage });
+  const zoneCoverage = await listStockLocationCoverage(db, warehouse, { zone: ' A ', limit: 1 });
+  assert.deepEqual(zoneCoverage, {
+    positions: coverage.positions, summary: { assigned: '1', unassigned: '0', total: '1' }, truncated: false,
+  });
+  assert.deepEqual(await exportStockLocationCoverage(db, warehouse, { zone: 'A', sku: 'a', status: 'ASSIGNED', limit: 1 }),
+    { schemaVersion: 1, ...zoneCoverage });
+  assert.deepEqual(await listStockLocationCoverage(db, warehouse, { zone: 'A', status: 'UNASSIGNED', limit: 1 }),
+    { ...zoneCoverage, positions: [] });
+  for (const zone of ['Área inicial', 'a']) {
+    assert.deepEqual(await listStockLocationCoverage(db, warehouse, { zone }), {
+      positions: [], summary: { assigned: '0', unassigned: '0', total: '0' }, truncated: false,
+    });
+  }
   const missing = await listStockLocationCoverage(db, controller, { status: 'UNASSIGNED', limit: 1 });
   assert.deepEqual(missing, {
     positions: [{ sku: 'B', onHand: '0', reserved: '0', addressStatus: 'UNASSIGNED',
@@ -89,6 +102,9 @@ test('endereços preservam o histórico por filial e registram atribuições con
   assert.equal(companyCoverage.positions[0].onHand, '5');
   assert.equal(companyCoverage.positions[0].addressStatus, 'UNASSIGNED');
   assert.deepEqual(await exportStockLocationCoverage(db, outside), { schemaVersion: 1, ...companyCoverage });
+  assert.deepEqual((await listStockLocationCoverage(db, outside, { zone: 'A' })).positions, []);
+  await assert.rejects(listStockLocationCoverage(db, warehouse, { zone: ' ' }), { code: 'INVALID_STOCK_LOCATION_TEXT' });
+  await assert.rejects(exportStockLocationCoverage(db, warehouse, { zone: 'a'.repeat(81) }), { code: 'INVALID_STOCK_LOCATION_TEXT' });
   await assert.rejects(listStockLocationCoverage(db, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
   await assert.rejects(exportStockLocationCoverage(db, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
   await assert.rejects(listStockLocationCoverage(db, warehouse, { status: 'INVALID' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });

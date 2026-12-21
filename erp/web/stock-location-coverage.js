@@ -6,6 +6,7 @@ export function renderStockLocationCoverage({ api, element, field, makeTable }) 
   const submit = element('button', 'Consultar posições', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
+    field('zone', 'Zona exata do endereço', { optional: true, maxLength: 80 }),
     field('status', 'Endereço padrão', { choices: [['', 'Todos'], ...Object.entries(statusLabels)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -23,8 +24,8 @@ export function renderStockLocationCoverage({ api, element, field, makeTable }) 
       const path = '/api/stock/locations/coverage';
       const filters = query.size ? `?${query}` : '';
       const { positions, summary, truncated } = await api(path + filters);
-      output.replaceChildren(element('p', `Das ${summary.total} posições no recorte de SKU, ${summary.assigned} têm endereço padrão e ${summary.unassigned} estão sem endereço padrão.`),
-        positions.length ? makeTable(['SKU', 'Saldo na filial', 'Reservado na filial', 'Situação', 'Endereço padrão', 'Área', 'Revisão'],
+      output.replaceChildren(element('p', `Das ${summary.total} posições no recorte de SKU e zona, ${summary.assigned} têm endereço padrão e ${summary.unassigned} estão sem endereço padrão.`),
+        positions.length ? makeTable(['SKU', 'Saldo na filial', 'Reservado na filial', 'Situação', 'Endereço padrão', 'Zona', 'Revisão'],
           positions.map(row => [row.sku, row.onHand, row.reserved, statusLabels[row.addressStatus],
             row.locationCode ? `${row.locationCode} · ${row.locationName}` : '—', row.zone ?? '—', row.revision ?? '—']))
           : element('p', 'Nenhuma posição atende aos filtros.'));

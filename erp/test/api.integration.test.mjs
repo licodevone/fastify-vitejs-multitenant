@@ -741,6 +741,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inputCost = await post(productionManager, inputCostPath, { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }] });
   assert.equal(inputCost.statusCode, 200, inputCost.payload);
   assert.equal(inputCost.json().totalMinor, '375');
+  assert.deepEqual(inputCost.json().comparison, { processedQuantity: '3',
+    inputs: [{ sku: 'CAIXA', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' }],
+  });
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
   assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
 
@@ -1919,6 +1922,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const blockedReadiness = await get(readinessPath, localAccountingManager);
   assert.equal(blockedReadiness.ready, false);
   assert.ok(blockedReadiness.branches.some(branch => branch.status === 'POSTING_REQUIRED' && branch.postingId === null));
+  const readinessExportPath = '/api/accounting/result-closing-readiness/export?period=2027-01';
+  await get(readinessExportPath, warehouse, 403);
+  await get('/api/accounting/result-closing-readiness/export?period=2027-13', localAccountingManager, 400);
+  const readinessExport = await app.inject({ url: readinessExportPath, headers: { cookie: localAccountingManager } });
+  assert.equal(readinessExport.statusCode, 200, readinessExport.payload);
+  assert.equal(readinessExport.headers['content-disposition'], 'attachment; filename="encerramento-resultado-2027-01.json"');
+  assert.equal(readinessExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(readinessExport.json(), { schemaVersion: 1, ...blockedReadiness });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });
@@ -2509,13 +2520,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
   const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
   assert.equal(addresses.assignments[0].revision, 1);
-  const locationCoveragePath = `${locationsPath}/coverage?sku=CAIXA&status=ASSIGNED`;
+  const locationCoveragePath = `${locationsPath}/coverage?sku=CAIXA&status=ASSIGNED&zone=EXPEDICAO`;
   await get(locationCoveragePath, requester, 403);
   const stockLocationCoverage = await get(locationCoveragePath, warehouse);
   assert.equal(stockLocationCoverage.summary.assigned, '1');
   assert.equal(stockLocationCoverage.positions[0].locationCode, 'A-01');
+  assert.equal(stockLocationCoverage.positions[0].zone, 'EXPEDICAO');
   assert.equal(stockLocationCoverage.positions[0].onHand, String(originBefore - 2));
-  const locationExportPath = `${locationsPath}/coverage/export?sku=CAIXA&status=ASSIGNED`;
+  assert.deepEqual(await get(`${locationsPath}/coverage?sku=CAIXA&zone=RECEBIMENTO`, warehouse), {
+    positions: [], summary: { total: '0', assigned: '0', unassigned: '0' }, truncated: false,
+  });
+  const locationExportPath = `${locationsPath}/coverage/export?sku=CAIXA&status=ASSIGNED&zone=EXPEDICAO`;
   await get(locationExportPath, requester, 403);
   const locationExport = await app.inject({ url: locationExportPath, headers: { cookie: warehouse } });
   assert.equal(locationExport.statusCode, 200, locationExport.payload);
@@ -2741,6 +2756,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reversedOutput = await post(productionManager, reverseOutputPath, reverseOutputInput);
   assert.equal(reversedOutput.statusCode, 200, reversedOutput.payload);
   assert.equal(reversedOutput.json().order.producedQuantity, 0);
+  const reversedInputCost = await post(productionManager, `${productionUrl}/${reversibleOrder.json().order.id}/input-cost-preview`, { currency: 'BRL' });
+  assert.equal(reversedInputCost.statusCode, 200, reversedInputCost.payload);
+  assert.deepEqual(reversedInputCost.json().comparison, { processedQuantity: '0',
+    inputs: [{ sku: 'CAIXA', expectedQuantity: '0', consumedQuantity: '0', varianceQuantity: '0' }],
+  });
   assert.ok(reversedOutput.json().order.reports.find(row => row.id === outputToReverse.id).reversal);
   const stockAfterOutputReversal = (await get('/api/stock', warehouse)).positions;
   for (const sku of ['KIT', 'CAIXA']) {

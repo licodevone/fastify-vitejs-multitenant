@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, lockBranchLedger, postJournalDelta } from './index.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
   reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
-import { inspectCompanyResultClosing } from './result-closing-readiness.mjs';
+import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './result-closing-readiness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
@@ -49,9 +49,13 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   }));
   const readiness = (options = {}, actor = manager) => transaction(db,
     client => inspectCompanyResultClosing(client, actor, { period, ...options }), { consistentSnapshot: !options.lockBranches });
+  const exportReadiness = (options = {}, actor = manager) => transaction(db,
+    client => exportCompanyResultClosingReadiness(client, actor, { period, ...options }), { consistentSnapshot: true });
   const emptyReadiness = { period, ready: true, branches: [] };
   await assert.rejects(readiness({}, controller), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(readiness({ period: '0000-12' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(exportReadiness({}, controller), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportReadiness({ period: '0000-12' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(create(manager), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
   await assert.rejects(create(), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
   await post('J-1', Number.MAX_SAFE_INTEGER);
@@ -124,9 +128,10 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(beforeReversal.status, 'POSTED');
   assert.equal(beforeReversal.summary.entryCount, '0');
   assert.equal(beforeReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, '0');
-  const readyBranch = { branchId: 'sp', status: 'READY', postingId: posting.id, residualAccounts: [] };
+  const readyBranch = { branchId: 'sp', branchName: 'São Paulo', status: 'READY', postingId: posting.id, residualAccounts: [] };
   assert.deepEqual(await readiness({}, { ...manager, branchId: 'mg' }), { period, ready: true, branches: [readyBranch] });
   assert.deepEqual(await readiness({}, { ...manager, companyId: 'other' }), emptyReadiness);
+  assert.deepEqual(await exportReadiness({}, { ...manager, companyId: 'other' }), { schemaVersion: 1, ...emptyReadiness });
   await assert.rejects(db.query('DELETE FROM erp_result_closing_posting WHERE id = $1', [posting.id]), /history is append-only/);
 
   const reverse = (actor = manager) => transaction(db, client => reverseResultClosingPosting(client, actor,
@@ -153,8 +158,10 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const restored = await listPeriodBalances(db, controller, { period });
   assert.equal(restored.balances.find(row => row.account === 'SALES').closingMinor, `-${result}`);
   assert.equal(restored.balances.find(row => row.account === 'RESULT').closingMinor, '0');
-  assert.deepEqual(await readiness(), { period, ready: false, branches: [{ branchId: 'sp', status: 'POSTING_REQUIRED',
-    postingId: null, residualAccounts: [{ currency: 'BRL', account: 'SALES', type: 'REVENUE', closingMinor: `-${result}` }] }] });
+  const blockedReadiness = { period, ready: false, branches: [{ ...readyBranch, status: 'POSTING_REQUIRED',
+    postingId: null, residualAccounts: [{ currency: 'BRL', account: 'SALES', type: 'REVENUE', closingMinor: `-${result}` }] }] };
+  assert.deepEqual(await readiness(), blockedReadiness);
+  assert.deepEqual(await exportReadiness({}, { ...manager, branchId: 'mg' }), { schemaVersion: 1, ...blockedReadiness });
   const listed = await listResultClosingProposals(db, manager, { period });
   assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_reversal WHERE id = $1', [reversal.id]), /history is append-only/);

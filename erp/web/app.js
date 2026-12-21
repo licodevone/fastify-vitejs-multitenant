@@ -855,10 +855,10 @@ function renderProductionInputCost(order, path) {
   const panel = element("details");
   const form = element("form", undefined, "filter");
   form.append(field("currency", "Moeda", { value: "BRL", maxLength: 3 }));
-  for (const { sku } of order.components) {
-    form.append(field(`cost-${sku}`, `Preço unitário de ${sku} em unidades mínimas da moeda`,
-      { optional: true, inputMode: "numeric" }));
-  }
+  const costField = sku => field(`cost-${sku}`, `Preço unitário de ${sku} em unidades mínimas da moeda`,
+    { optional: true, inputMode: "numeric", maxLength: 26 });
+  const knownSkus = new Set(order.components.map(({ sku }) => sku));
+  for (const sku of knownSkus) form.append(costField(sku));
   const submit = element("button", "Calcular prévia", "secondary");
   submit.type = "submit";
   form.append(submit);
@@ -872,7 +872,7 @@ function renderProductionInputCost(order, path) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const values = new FormData(form);
-    const unitCosts = order.components.flatMap(({ sku }) => {
+    const unitCosts = Array.from(knownSkus).flatMap(sku => {
       const unitCostMinor = values.get(`cost-${sku}`).trim();
       return unitCostMinor ? [{ sku, unitCostMinor }] : [];
     });
@@ -889,9 +889,21 @@ function renderProductionInputCost(order, path) {
       const unit = `unidades mínimas de ${preview.currency}`;
       message.textContent = preview.complete ? `Total estimado de insumos: ${format(preview.totalMinor)} ${unit}.`
         : `Subtotal com preços informados: ${format(preview.pricedSubtotalMinor)} ${unit}. Informe os preços dos demais insumos para calcular o total.`;
-      if (preview.inputs.length) {
-        result.append(makeTable(["Insumo", "Consumo líquido", "Preço unitário", "Custo estimado"],
-          preview.inputs.map(row => [row.sku, row.consumedQuantity, format(row.unitCostMinor), format(row.costMinor)])));
+      const costs = new Map(preview.inputs.map(row => [row.sku, row]));
+      const { processedQuantity, inputs: comparison } = preview.comparison;
+      for (const { sku } of preview.inputs) {
+        if (knownSkus.has(sku)) continue;
+        knownSkus.add(sku);
+        submit.before(costField(sku));
+      }
+      result.append(element("p", `Quantidade apontada após estornos, incluindo perdas: ${format(processedQuantity)}.`));
+      if (comparison.length) {
+        result.append(makeTable(["Insumo", "Consumo de referência", "Consumo líquido", "Diferença", "Preço unitário", "Custo estimado"],
+          comparison.map(row => {
+            const cost = costs.get(row.sku);
+            return [row.sku, format(row.expectedQuantity), format(row.consumedQuantity), format(row.varianceQuantity),
+              cost ? format(cost.unitCostMinor) : "—", cost ? format(cost.costMinor) : "—"];
+          })));
       }
     } catch (error) {
       message.textContent = error.message;
@@ -1926,6 +1938,8 @@ function renderTrialBalanceComparison(month) {
 
 function renderCompanyResultClosingReadiness(month) {
   const section = element("section", undefined, "accounting-section");
+  const path = "/api/accounting/result-closing-readiness";
+  const query = new URLSearchParams({ period: month });
   const message = element("p");
   message.setAttribute("role", "status");
   const result = element("div");
@@ -1934,14 +1948,14 @@ function renderCompanyResultClosingReadiness(month) {
     result.replaceChildren();
     message.textContent = "Consultando as filiais.";
     try {
-      const report = await api(`/api/accounting/result-closing-readiness?${new URLSearchParams({ period: month })}`);
+      const report = await api(`${path}?${query}`);
       message.textContent = report.branches.length
         ? (report.ready ? "As filiais participantes concluíram o encerramento do resultado." : "Há filiais com pendências de encerramento do resultado.")
         : "Nenhuma filial efetivou encerramento de resultado nesta competência.";
       if (!report.branches.length) return;
       const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais" };
       result.append(makeTable(["Filial", "Situação", "Saldos em contas de resultado"],
-        report.branches.map(row => [row.branchId, labels[row.status] ?? row.status,
+        report.branches.map(row => [row.branchName, labels[row.status] ?? row.status,
           row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—"])));
     } catch (error) {
       message.textContent = error.message;
@@ -1949,7 +1963,12 @@ function renderCompanyResultClosingReadiness(month) {
       consult.disabled = false;
     }
   });
-  section.append(element("h3", "Encerramento de resultado por filial"), consult, message, result);
+  const download = element("a", "Baixar diagnóstico em JSON", "secondary");
+  download.href = `${path}/export?${query}`;
+  download.download = `encerramento-resultado-${month}.json`;
+  const controls = element("div", undefined, "filter");
+  controls.append(consult, download);
+  section.append(element("h3", "Encerramento de resultado por filial"), controls, message, result);
   return section;
 }
 

@@ -36,7 +36,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
 
   const { rows } = await db.query(`
     WITH scoped_order AS (
-      SELECT id, company_id, branch_id, sku
+      SELECT id, company_id, branch_id, sku, quantity, produced_quantity + lost_quantity AS processed_quantity
       FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $3
     ), reports AS (
       SELECT report.id, report.kind
@@ -58,21 +58,32 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
       JOIN movement_sources source ON movement.source_type = source.source_type AND movement.source_id = source.id
       GROUP BY movement.sku
       HAVING SUM(movement.on_hand_delta) <> 0
+    ), reference AS (
+      SELECT part.sku, div(part.quantity::numeric * ord.processed_quantity, ord.quantity)::text AS quantity
+      FROM scoped_order ord JOIN erp_production_order_component part
+        ON part.company_id = ord.company_id AND part.order_id = ord.id
+    ), compared AS (
+      SELECT sku, COALESCE(reference.quantity, '0') AS "expectedQuantity",
+        COALESCE(consumption.quantity, '0') AS "consumedQuantity"
+      FROM reference FULL JOIN consumption USING (sku)
     )
-    SELECT ord.id AS "orderId", consumption.sku, consumption.quantity AS "consumedQuantity"
-    FROM scoped_order ord LEFT JOIN consumption ON true ORDER BY consumption.sku COLLATE "C"`,
+    SELECT ord.id AS "orderId", ord.processed_quantity::text AS "processedQuantity", compared.*
+    FROM scoped_order ord LEFT JOIN compared ON true ORDER BY compared.sku COLLATE "C"`,
   [actor.companyId, actor.branchId, orderId]);
   if (!rows.length) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
 
   let pricedSubtotal = 0n;
   let complete = true;
   const inputs = [];
-  for (const { sku, consumedQuantity } of rows) {
+  const comparison = { processedQuantity: rows[0].processedQuantity, inputs: [] };
+  for (const { sku, consumedQuantity, expectedQuantity } of rows) {
     if (sku === null) continue;
     const quantity = BigInt(consumedQuantity);
     if (quantity < 0n) {
       fail(409, 'O estorno de insumos supera o consumo registrado na ordem.', 'PRODUCTION_INPUT_COST_MOVEMENT_MISMATCH');
     }
+    comparison.inputs.push({ sku, expectedQuantity, consumedQuantity, varianceQuantity: (quantity - BigInt(expectedQuantity)).toString() });
+    if (quantity === 0n) continue;
     const price = prices.get(sku);
     if (price === undefined) {
       complete = false;
@@ -84,5 +95,6 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
     }
   }
   const pricedSubtotalMinor = pricedSubtotal.toString();
-  return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null, complete };
+  return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null,
+    complete, comparison };
 }

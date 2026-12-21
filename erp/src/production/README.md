@@ -38,6 +38,8 @@ A consulta soma as baixas físicas de insumos registradas na ordem, incluindo as
 
 A resposta apresenta `consumedQuantity`, `unitCostMinor` e `costMinor` como texto. Para um insumo sem premissa, `unitCostMinor` e `costMinor` ficam nulos. O campo `pricedSubtotalMinor` soma os itens precificados e `totalMinor` é nulo enquanto `complete` for falso. Premissas de SKUs sem consumo líquido ficam fora da resposta. A prévia usa os preços informados na consulta e não cria movimentos nem lançamentos contábeis.
 
+O objeto `comparison` informa `processedQuantity`, que soma as unidades boas e as perdas líquidas de estornos, e uma lista de insumos. A referência por SKU é proporcional às unidades processadas sobre a quantidade total da ordem e usa a estrutura congelada. Cada item contém `expectedQuantity`, `consumedQuantity` e `varianceQuantity` como inteiros em texto. O desvio é o consumo líquido menos a referência. A lista inclui os componentes congelados com consumo zero e registra referência zero se houver consumo de um SKU fora da estrutura.
+
 ## Saldo reconciliado por lote
 
 O apontamento identifica a fabricação original. O saldo do lote começa desconhecido, pois o histórico anterior pode conter saídas sem identificação. O controlador pode reconciliar uma contagem física com `initialize`, inclusive zero. A quantidade é limitada à produção do lote e ao saldo livre da posição principal que ainda não foi atribuído a outro lote.
