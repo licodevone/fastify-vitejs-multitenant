@@ -19,6 +19,10 @@ test('protege a fila e valida o recorte antes de consultar o banco', async () =>
     { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
   await assert.rejects(listProjectMilestoneDeadlines(null, manager, { status: 'APPROVED' }),
     { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  for (const projectId of ['', 'invalid-id', [randomUUID()]]) {
+    await assert.rejects(listProjectMilestoneDeadlines(null, manager, { projectId }),
+      { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  }
 });
 
 test('reúne prazos locais e evidências por filial sem inferir conclusão do marco', { skip: !url }, async t => {
@@ -111,4 +115,15 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(truncated.truncated, true);
   assert.deepEqual(truncated.projectSummary, [{ projectId: crowded.id, projectName: 'Outro projeto', open: '105',
     awaitingAcceptance: '0', accepted: '0', overdue: '105', dueToday: '0', upcoming: '0' }]);
+  const narrowed = await listProjectMilestoneDeadlines(db, reviewer, { projectId: project.id.toUpperCase(), days: 1, acceptance: 'OPEN' });
+  assert.deepEqual(narrowed.milestones.map(row => row.id), [current.id, next.id]);
+  assert.equal(narrowed.truncated, false);
+  assert.deepEqual(narrowed.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '2',
+    awaitingAcceptance: '0', accepted: '0', overdue: '0', dueToday: '1', upcoming: '1' }]);
+  const crowdedOnly = await listProjectMilestoneDeadlines(db, manager, { projectId: crowded.id, days: 1, acceptance: 'OPEN' });
+  assert.equal(crowdedOnly.truncated, true);
+  assert.deepEqual(crowdedOnly.projectSummary, truncated.projectSummary);
+  const otherBranch = await listProjectMilestoneDeadlines(db, reviewer, { projectId: outside.id });
+  assert.deepEqual(otherBranch.milestones, []);
+  assert.deepEqual(otherBranch.projectSummary, []);
 });

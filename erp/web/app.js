@@ -1129,7 +1129,7 @@ function renderProjects(container) {
   ])));
   container.replaceChildren(header);
   if (["project_manager", "controller"].includes(state.actor.role)) {
-    container.append(renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate }));
+    container.append(renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects: state.projects }));
   }
   for (const project of state.projects) {
     const path = `${base}/${encodeURIComponent(project.id)}`;

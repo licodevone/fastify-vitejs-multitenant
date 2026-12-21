@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
-import { acknowledgeServiceEscalation, createServiceEscalation, listServiceEscalationQueue, listServiceEscalations,
+import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from './service-escalations.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -25,6 +25,8 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(listServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { ownership: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
+  await assert.rejects(exportServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
+  await assert.rejects(exportServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
   await assert.rejects(summarizeServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
   await assert.rejects(summarizeServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
 });
@@ -164,11 +166,17 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const closedSummary = await summarizeServiceEscalationQueue(db, manager);
     const closedCounts = { pending: '1', acknowledged: '0', pendingClosed: '1' };
     assert.deepEqual(closedSummary, { status: 'ALL', ownership: 'BRANCH', owners: [{ createdBy: agent.id, ...closedCounts }], totals: closedCounts });
+    assert.deepEqual(await exportServiceEscalationQueue(db, manager), {
+      schemaVersion: 1, ...pendingEscalations, owners: closedSummary.owners, totals: closedCounts,
+    });
     const emptySummary = { pending: '0', acknowledged: '0', pendingClosed: '0' };
     assert.deepEqual((await summarizeServiceEscalationQueue(db, { ...manager, branchId: 'other' })).totals, emptySummary);
     assert.deepEqual((await summarizeServiceEscalationQueue(db, manager, { ownership: 'MINE' })).owners, []);
     assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, branchId: 'other' })).escalations, []);
     assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, companyId: 'external' })).escalations, []);
+    assert.deepEqual(await exportServiceEscalationQueue(db, { ...manager, branchId: 'other' }), {
+      schemaVersion: 1, status: 'PENDING', ownership: 'BRANCH', escalations: [], truncated: false, owners: [], totals: emptySummary,
+    });
     assert.deepEqual((await listServiceEscalationQueue(db, manager, { ownership: 'MINE' })).escalations, []);
     assert.equal((await listServiceEscalationQueue(db, agent, { ownership: 'MINE' })).escalations[0].id, firstEscalation.id);
     const closedLate = await listServiceSlaQueue(db, manager, { bucket: 'RESOLVED_LATE', soonMinutes: 15 });
@@ -224,5 +232,13 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.deepEqual(complete.owners, [{ createdBy: 'another-agent', pending: '101', acknowledged: '0', pendingClosed: '0' },
       { createdBy: agent.id, pending: '1', acknowledged: '1', pendingClosed: '0' }]);
     assert.deepEqual(complete.totals, { pending: '102', acknowledged: '1', pendingClosed: '0' });
+    assert.deepEqual(await exportServiceEscalationQueue(db, manager, { status: 'ALL' }), {
+      schemaVersion: 1, ...capped, owners: complete.owners, totals: complete.totals,
+    });
+    const ownedExport = await exportServiceEscalationQueue(db, manager, { status: 'ACKNOWLEDGED', ownership: 'MINE' });
+    assert.deepEqual(ownedExport, {
+      schemaVersion: 1, ...reviewedEscalations, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],
+      totals: { pending: '0', acknowledged: '1', pendingClosed: '0' },
+    });
   });
 });

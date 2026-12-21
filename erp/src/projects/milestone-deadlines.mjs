@@ -4,14 +4,16 @@ const pageSize = 100;
 const roles = new Set(['project_manager', 'controller']);
 const deadlineStatuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING']);
 const acceptanceStatuses = new Set(['ALL', 'OPEN', 'PENDING', 'APPROVED']);
+const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
-export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL' } = {}) {
+export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId } = {}) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso aos prazos do portfólio.', 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED');
   }
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
-  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)) {
-    fail(400, 'Escolha filtros válidos de prazo, aceite e janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
+  if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
+    || (projectId !== undefined && (typeof projectId !== 'string' || !identifier.test(projectId)))) {
+    fail(400, 'Escolha filtros válidos de projeto, prazo, aceite e janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
   }
   const { rows: [result] } = await db.query(`WITH zone AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -33,6 +35,7 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       LEFT JOIN erp_project_milestone_acceptance request ON request.milestone_id = mark.id AND request.status <> 'REJECTED'
       CROSS JOIN local_clock clock
       WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
+        AND ($7::uuid IS NULL OR mark.project_id = $7)
     ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
     ), project_summary AS (
@@ -75,7 +78,7 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       coalesce((SELECT jsonb_agg(to_jsonb(project_summary) ORDER BY "projectName" COLLATE "C", "projectId")
         FROM project_summary), '[]') AS "projectSummary",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
-    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance]);
+    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance, projectId ?? null]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
   const { milestones, ...window } = result;
   return { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };

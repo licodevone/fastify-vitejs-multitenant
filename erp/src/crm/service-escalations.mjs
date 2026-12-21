@@ -104,6 +104,13 @@ export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL
   return { status, ownership, owners, totals: { pending, acknowledged, pendingClosed } };
 }
 
+export async function exportServiceEscalationQueue(client, actor, filters) {
+  const report = await listServiceEscalationQueue(client, actor, filters);
+  const { owners, totals } = await summarizeServiceEscalationQueue(client, actor,
+    { status: report.status, ownership: report.ownership });
+  return { schemaVersion: 1, ...report, owners, totals };
+}
+
 export async function createServiceEscalation(client, actor, ticketId, { reason, evidenceReference } = {}) {
   const params = scope(actor, ticketId, 'crm_agent');
   const explanation = requiredText(reason, 'a justificativa', 400);

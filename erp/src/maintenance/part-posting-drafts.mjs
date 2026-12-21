@@ -90,25 +90,42 @@ function sourceKey(sku, basisId, mappingId, date) {
   return JSON.stringify([sku, basisId, mappingId, date]);
 }
 
-export async function listMaintenancePartPostingDrafts(db, actor, orderId, { draftId } = {}) {
-  const keys = scopedOrder(actor, orderId, readers);
-  if (draftId !== undefined && (typeof draftId !== 'string' || !uuid.test(draftId))) {
+function requireDraftId(draftId) {
+  if (typeof draftId !== 'string' || !uuid.test(draftId)) {
     fail(404, 'Proposta contábil não encontrada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND');
   }
+}
+
+async function selectDraftEvidence(db, keys, draftId, preview) {
+  const { rows: [draft] } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
+    WHERE ${orderScope} AND id = $4`, [...keys, draftId]);
+  if (!draft) fail(404, 'Proposta contábil não encontrada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND');
+  const row = preview.rows.find(candidate => candidate.sku === draft.sku);
+  const selected = {
+    selectedDraft: currentDraft(draft, preview, row),
+    currentEvidence: { accountingPeriod: preview.accountingPeriod, row: row ?? null },
+  };
+  if (draft.status === 'APPROVED') selected.postingReadiness = postingReadiness(draft, preview, row);
+  return selected;
+}
+
+export async function exportMaintenancePartPostingReadiness(db, actor, orderId, { draftId } = {}) {
+  const keys = scopedOrder(actor, orderId, readers);
+  requireDraftId(draftId);
+  const preview = await getMaintenancePartPostingPreview(db, actor, orderId);
+  const evidence = await selectDraftEvidence(db, keys, draftId, preview);
+  if (!evidence.postingReadiness) {
+    fail(409, 'A proposta contábil precisa estar aprovada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_APPROVED');
+  }
+  return { schemaVersion: 1, ...evidence };
+}
+
+export async function listMaintenancePartPostingDrafts(db, actor, orderId, { draftId } = {}) {
+  const keys = scopedOrder(actor, orderId, readers);
+  if (draftId !== undefined) requireDraftId(draftId);
   const preview = await getMaintenancePartPostingPreview(db, actor, orderId);
   const bySku = new Map(preview.rows.map(row => [row.sku, row]));
-  let selected;
-  if (draftId !== undefined) {
-    const { rows: [draft] } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
-      WHERE ${orderScope} AND id = $4`, [...keys, draftId]);
-    if (!draft) fail(404, 'Proposta contábil não encontrada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND');
-    const row = bySku.get(draft.sku);
-    selected = {
-      selectedDraft: currentDraft(draft, preview, row),
-      currentEvidence: { accountingPeriod: preview.accountingPeriod, row: row ?? null },
-    };
-    if (draft.status === 'APPROVED') selected.postingReadiness = postingReadiness(draft, preview, row);
-  }
+  const selected = draftId === undefined ? undefined : await selectDraftEvidence(db, keys, draftId, preview);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
     WHERE ${orderScope} ORDER BY created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);
   const { rows: active } = await db.query(`SELECT sku, status, basis_id AS "basisId", mapping_id AS "mappingId",

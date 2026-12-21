@@ -868,18 +868,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postingDraftHistory = await get(partPostingDraftPath, maintenancePlanner);
   assert.equal(postingDraftHistory.drafts.find(row => row.id === draftPartPostingId).current, true);
   const selectedPartPostingPath = `${partPostingDraftPath}?draftId=${draftPartPostingId}`;
+  const maintenanceReadinessExportPath = `${partPostingDraftPath}/posting-readiness/export?draftId=${draftPartPostingId}`;
   const { selectedDraft: validPartPosting } = await get(selectedPartPostingPath, controller);
   assert.equal(validPartPosting.id, draftPartPostingId);
   assert.equal(validPartPosting.current, true);
+  await get(maintenanceReadinessExportPath, controller, 409);
   const confirmedPartPosting = await post(controller, `${partPostingDraftPath}/${draftPartPostingId}/review`, {
     decision: 'approve', reason: 'Competência, contas e valor conferidos de forma independente',
   });
   assert.equal(confirmedPartPosting.statusCode, 200, confirmedPartPosting.payload);
   assert.equal(confirmedPartPosting.json().draft.status, 'APPROVED');
-  const { postingReadiness: approvedReadiness } = await get(selectedPartPostingPath, controller);
+  const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
+    await get(selectedPartPostingPath, controller);
   assert.equal(approvedReadiness.status, 'BLOCKED');
   assert.equal(approvedReadiness.costSource.inventoryValuationId, null);
   assert.deepEqual(approvedReadiness.blockers, ['NO_INVENTORY_VALUATION_LINK']);
+  const maintenanceReadinessDownload = await app.inject({ url: maintenanceReadinessExportPath, headers: { cookie: controller } });
+  assert.equal(maintenanceReadinessDownload.statusCode, 200, maintenanceReadinessDownload.payload);
+  assert.equal(maintenanceReadinessDownload.headers['content-disposition'], 'attachment; filename="prontidao-contabil-pecas.json"');
+  assert.equal(maintenanceReadinessDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(maintenanceReadinessDownload.json(), {
+    schemaVersion: 1, selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness,
+  });
   assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
@@ -976,6 +986,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const acceptedPortfolio = await get(`${projectDeadlinesPath}&acceptance=APPROVED`, controller);
   assert.ok(acceptedPortfolio.milestones.some(row => row.id === milestone.json().milestone.id && row.acceptanceStatus === 'APPROVED'));
   assert.equal(projectDeadlineSummary(acceptedPortfolio).accepted, '1');
+  const scopedDeadlines = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}`, controller);
+  assert.deepEqual(scopedDeadlines.milestones.map(row => row.id), [milestone.json().milestone.id]);
+  assert.deepEqual(scopedDeadlines.projectSummary.map(row => row.projectId), [projectRes.json().project.id]);
+  const unmatchedDeadlines = await get(`${projectDeadlinesPath}&projectId=${randomUUID()}`, controller);
+  assert.deepEqual([unmatchedDeadlines.milestones, unmatchedDeadlines.projectSummary], [[], []]);
+  await get(`${projectDeadlinesPath}&projectId=invalido`, controller, 400);
   assert.ok((await get(projectBillingPath, projectManager)).eligibleMeasurements.some(row => row.id === billingMeasurementId));
   const preparedBilling = await post(projectManager, projectBillingPath, {
     measurementId: billingMeasurementId, reference: 'COBRANCA-PILOTO-01', reason: 'Preparação a partir da medição aprovada',
@@ -2288,6 +2304,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(escalationSummary.ownership, 'MINE');
   assert.deepEqual(escalationSummary.owners, []);
   assert.deepEqual(escalationSummary.totals, { pending: '0', acknowledged: '0', pendingClosed: '0' });
+  const escalationExportPath = `${escalationQueuePath}/export?ownership=MINE`;
+  await get(escalationExportPath, requester, 403);
+  const escalationDownload = await app.inject({ url: escalationExportPath, headers: { cookie: crmAgent } });
+  assert.equal(escalationDownload.statusCode, 200, escalationDownload.payload);
+  assert.equal(escalationDownload.headers['content-disposition'], 'attachment; filename="fila-escalonamentos.json"');
+  assert.equal(escalationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(escalationDownload.json(), { schemaVersion: 1, ...escalationQueue,
+    owners: escalationSummary.owners, totals: escalationSummary.totals });
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
     assert.equal(decision.statusCode, 200, decision.payload);

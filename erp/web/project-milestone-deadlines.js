@@ -1,4 +1,4 @@
-export function renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate }) {
+export function renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects }) {
   const section = element('details', undefined, 'accounting-section');
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar marcos', 'secondary');
@@ -6,7 +6,9 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   const statuses = { OVERDUE: 'Prazo vencido', DUE_TODAY: 'Prazo de hoje', UPCOMING: 'Prazo futuro' };
   const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
   const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
-  filters.append(field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
+  const projectChoices = projects.map(project => [project.id, project.name]);
+  filters.append(field('projectId', 'Projeto', { optional: true, choices: [['', 'Todos'], ...projectChoices] }),
+    field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
   const result = element('div');
@@ -28,6 +30,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     result.textContent = 'Consultando prazos…';
     try {
       const params = new URLSearchParams(new FormData(filters));
+      if (!params.get('projectId')) params.delete('projectId');
       const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`/api/projects/milestone-deadlines?${params}`);
       const rows = milestones.map(row => {
         const { pending, approved, rejected } = row.measurementCounts;
@@ -51,7 +54,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
       }
       result.append(rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
         : element('p', 'Nenhum marco no recorte.'));
-      if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use o filtro de prazo para refinar a consulta.`));
+      if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use os filtros para refinar a consulta.`));
       loaded = true;
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }

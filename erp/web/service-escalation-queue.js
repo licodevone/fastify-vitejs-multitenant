@@ -12,6 +12,7 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
   let loaded = false;
 
   async function load() {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando escalonamentos…';
     try {
@@ -42,6 +43,10 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
       output.replaceChildren(summary, rows.length ? makeTable(['Chamado', 'Situação', 'Ciclo', 'Prazo original', 'Escalonado por', 'Evidência', 'Ciência', 'Ação'], rows)
         : element('p', 'Nenhum escalonamento para os filtros selecionados.'));
       if (truncated) output.append(element('p', `Exibindo os primeiros ${rows.length} registros na ordem de atendimento.`));
+      const download = element('a', 'Baixar fila de escalonamentos em JSON', 'secondary');
+      download.href = `${base}/escalation-queue/export?${params}`;
+      download.download = 'fila-escalonamentos.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

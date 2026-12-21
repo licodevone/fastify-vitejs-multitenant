@@ -15,7 +15,7 @@ import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
-import { createMaintenancePartPostingDraft, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
+import { createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
   reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -281,6 +281,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const drafts = () => transaction(db, client => listMaintenancePartPostingDrafts(client, tech, active.id), { consistentSnapshot: true });
     const lookup = (id, actor = controller) => transaction(db, client => listMaintenancePartPostingDrafts(client,
       actor, active.id, { draftId: id }), { consistentSnapshot: true });
+    const exportReadiness = (id, actor = controller) => transaction(db, client => exportMaintenancePartPostingReadiness(client,
+      actor, active.id, { draftId: id }), { consistentSnapshot: true });
     await assert.rejects(proposeDraft(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
     await db.query("INSERT INTO erp_accounting_policy VALUES ('a', 'America/Sao_Paulo')");
@@ -296,6 +298,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(firstDraft.snapshot.row.netQuantity, '3');
     assert.equal((await listMaintenancePartPostingDraftQueue(db, controller)).drafts[0].id, firstDraft.id);
     assert.equal((await lookup(firstDraft.id)).postingReadiness, undefined);
+    await assert.rejects(exportReadiness(firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_APPROVED', statusCode: 409 });
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' })).drafts, []);
     await assert.rejects(reviewDraft({ ...controller, id: planner.id }, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_SEGREGATION' });
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
@@ -328,11 +331,18 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(readiness.postingReadiness, { status: 'BLOCKED',
       costSource: { type: 'MANUAL', basisId, evidenceReference, inventoryValuationId: null },
       blockers: ['NO_INVENTORY_VALUATION_LINK'] });
+    assert.deepEqual(await exportReadiness(draft.id, tech), { schemaVersion: 1, selectedDraft: readiness.selectedDraft,
+      currentEvidence: readiness.currentEvidence, postingReadiness: readiness.postingReadiness });
+    assert.equal((await exportReadiness(draft.id)).selectedDraft.snapshot.row.basis.costMinor, '27021597764222979');
+    await assert.rejects(exportReadiness(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND', statusCode: 404 });
+    await assert.rejects(exportReadiness(draft.id, { ...controller, role: 'warehouse' }), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
+    await assert.rejects(exportReadiness(draft.id, { ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
     const closedReadiness = await lookup(draft.id);
     assert.equal(closedReadiness.selectedDraft.current, false);
     assert.equal(closedReadiness.currentEvidence.accountingPeriod.status, 'CLOSED');
     assert.deepEqual(closedReadiness.postingReadiness.blockers, ['PERIOD_NOT_OPEN', 'NO_INVENTORY_VALUATION_LINK']);
+    assert.deepEqual((await exportReadiness(draft.id)).postingReadiness, closedReadiness.postingReadiness);
     await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_posting_draft WHERE id = $1', [draft.id]), { code: '55000' });

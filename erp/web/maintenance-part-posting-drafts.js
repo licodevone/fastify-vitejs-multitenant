@@ -65,12 +65,15 @@ function compareEvidence(saved, current, makeTable) {
   ].map((label, index) => [label, savedFields[index], currentFields[index]]));
 }
 
-function renderPostingReadiness(readiness, element) {
+function renderPostingReadiness(readiness, exportPath, element) {
   const section = element('section');
   const blockers = element('ul');
   for (const code of readiness.blockers) blockers.append(element('li', readinessBlockers[code] ?? code));
+  const download = element('a', 'Baixar diagnóstico em JSON', 'secondary');
+  download.href = exportPath;
+  download.download = 'prontidao-contabil-pecas.json';
   section.append(element('h4', 'Prontidão para lançamento'),
-    element('p', `Lançamento bloqueado. Base manual · ${readiness.costSource.evidenceReference}`), blockers);
+    element('p', `Lançamento bloqueado. Base manual · ${readiness.costSource.evidenceReference}`), blockers, download);
   return section;
 }
 
@@ -105,7 +108,7 @@ function renderOrderLookup(options) {
         output.append(element('h4', 'Proposta consultada'),
           compareEvidence(selectedDraft.snapshot, currentEvidence, makeTable),
           renderDraftTable([selectedDraft], options));
-        if (postingReadiness) output.append(renderPostingReadiness(postingReadiness, element));
+        if (postingReadiness) output.append(renderPostingReadiness(postingReadiness, `${pathFor(orderId)}/posting-readiness/export${query}`, element));
         output.append(element('h4', 'Demais propostas da ordem'));
       }
       output.append(renderDraftTable(drafts.filter(draft => draft.id !== selectedDraft?.id), { ...options, inspect }));
