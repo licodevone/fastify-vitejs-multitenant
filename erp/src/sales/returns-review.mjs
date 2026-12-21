@@ -96,3 +96,8 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, li
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   return { ...report, returns: report.returns.slice(0, size), truncated: report.returns.length > size };
 }
+
+export async function exportSalesReturnsReview(db, actor, filters) {
+  const report = await listSalesReturnsReview(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}

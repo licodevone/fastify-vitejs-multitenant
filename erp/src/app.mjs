@@ -44,7 +44,7 @@ import { listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from '
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
-import { listSalesReturnsReview } from './sales/returns-review.mjs';
+import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
@@ -583,6 +583,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/sales', async request => ({ orders: await sales.list(requireActor(request)) }));
   app.get('/api/sales/returns-review', async request => listSalesReturnsReview(pool, requireActor(request), request.query));
+  app.get('/api/sales/returns-review/export', async (request, reply) => {
+    const report = await exportSalesReturnsReview(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="conferencia-devolucoes-reembolsos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/sales/:id', async request => ({ order: await sales.get(requireActor(request), purchaseId(request)) }));
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });

@@ -8,7 +8,7 @@ import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/i
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { getCarrierPerformance } from '../transport/carrier-performance.mjs';
-import { listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
+import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -44,6 +44,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/transport/records', async request => ({ records: await listTransportRecords(pool, requireActor(request)) }));
   app.get('/api/transport/carrier-performance', async request => getCarrierPerformance(pool, requireActor(request), request.query));
   app.get('/api/transport/load-deadlines', async request => listTransportLoadDeadlines(pool, requireActor(request), request.query));
+  app.get('/api/transport/load-deadlines/export', async (request, reply) => {
+    const report = await exportTransportLoadDeadlines(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-cargas.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/records/:id', async request => ({ record: await getTransportRecord(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/records', async (request, reply) => {
     const actor = requireActor(request);

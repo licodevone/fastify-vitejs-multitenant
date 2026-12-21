@@ -36,8 +36,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     entries: await listBankStatementEntries(pool, requireActor(request), { accountCode: request.query.accountCode }),
   }));
   app.get('/api/bank/reconciliation-worklist', async request => {
-    const { asOf, currency, direction, ageBucket, limit } = request.query;
-    return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, ageBucket, limit });
+    const { asOf, currency, direction, source, ageBucket, limit } = request.query;
+    return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, ageBucket, limit });
   });
   app.post('/api/bank/statements', async (request, reply) => {
     const actor = requireActor(request);

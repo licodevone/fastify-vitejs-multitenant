@@ -10,7 +10,7 @@ import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligible
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
 import { getCarrierPerformance } from './carrier-performance.mjs';
-import { listTransportLoadDeadlines } from './load-deadlines.mjs';
+import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -267,6 +267,15 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       [upcoming.id, 'DRAFT', 'UPCOMING', dates.next, 1],
       [without.id, 'DRAFT', 'NO_DEADLINE', null, 2],
     ]);
+    assert.deepEqual(await exportTransportLoadDeadlines(db, receiver), { schemaVersion: 1, ...report });
+    const exportFilters = { days: '1', status: 'NO_DEADLINE' };
+    assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, exportFilters),
+      { schemaVersion: 1, ...await listTransportLoadDeadlines(db, receiver, exportFilters) });
+    assert.deepEqual((await exportTransportLoadDeadlines(db, other)).loads.map(row => row.id), [foreign.id]);
+    assert.deepEqual((await exportTransportLoadDeadlines(db, external)).loads, []);
+    await assert.rejects(exportTransportLoadDeadlines(db, actor('warehouse')), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
+    await assert.rejects(exportTransportLoadDeadlines(db, receiver, { status: 'UNKNOWN' }),
+      { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
     assert.deepEqual((await listTransportLoadDeadlines(db, other)).loads.map(row => row.id), [foreign.id]);
     assert.deepEqual((await listTransportLoadDeadlines(db, external)).loads, []);
     assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { days: '1', status: 'UPCOMING' })).loads, []);

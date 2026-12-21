@@ -48,3 +48,8 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
   const { loads, ...window } = result;
   return { ...window, days: horizon, status, loads: loads.slice(0, pageSize), truncated: loads.length > pageSize };
 }
+
+export async function exportTransportLoadDeadlines(db, actor, filters) {
+  const report = await listTransportLoadDeadlines(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}

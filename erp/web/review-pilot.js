@@ -63,15 +63,16 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   const form = element("form", undefined, "filter");
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const ageLabels = { DAYS_0_7: "0 a 7 dias", DAYS_8_30: "8 a 30 dias", DAYS_31_60: "31 a 60 dias", DAYS_61_PLUS: "61 dias ou mais" };
+  const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
+    SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
   form.append(field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
+    field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
-    SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -82,6 +83,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const currency = fields.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
+    if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
     try {
       const data = await api(`/api/bank/reconciliation-worklist?${params}`);

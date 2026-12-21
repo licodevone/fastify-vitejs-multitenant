@@ -1,4 +1,5 @@
 export function renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }) {
+  const path = '/api/sales/returns-review';
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar devoluções', 'secondary');
@@ -20,7 +21,7 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim().toUpperCase());
     try {
-      const { from, to, timeZone, summary, orderSummary, returns, truncated } = await api(`/api/sales/returns-review?${params}`);
+      const { from, to, timeZone, summary, orderSummary, returns, truncated } = await api(`${path}?${params}`);
       output.replaceChildren(element('p', `De ${from} a ${to} · ${timeZone}`));
       if (!returns.length) output.append(element('p', 'Nenhuma devolução no recorte.'));
       else {
@@ -53,6 +54,12 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
           makeTable(['Data', 'Pedido', 'Fatura', 'Devolução', 'Crédito', 'Crédito residual', 'Elegível a reembolso', 'Reembolso', 'Conciliação', 'Evidências'], rows));
       }
       if (truncated) output.append(element('p', 'A tabela exibe as devoluções mais recentes. Os totais cobrem todo o recorte.'));
+      params.set('from', from);
+      params.set('to', to);
+      const download = element('a', 'Baixar conferência em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      download.download = 'conferencia-devolucoes-reembolsos.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

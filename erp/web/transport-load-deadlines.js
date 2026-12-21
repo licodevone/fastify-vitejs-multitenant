@@ -2,6 +2,7 @@ const deadlineLabels = {
   OVERDUE: 'Em atraso', DUE_TODAY: 'Vence hoje', UPCOMING: 'Próxima', NO_DEADLINE: 'Sem prazo',
 };
 const loadLabels = { DRAFT: 'Rascunho', RELEASED: 'Liberada' };
+const path = '/api/transport/load-deadlines';
 
 export function renderTransportLoadDeadlines({ api, element, field, makeTable }) {
   const section = element('details', undefined, 'accounting-section');
@@ -20,13 +21,17 @@ export function renderTransportLoadDeadlines({ api, element, field, makeTable })
     output.textContent = 'Consultando prazos das cargas…';
     try {
       const params = new URLSearchParams(new FormData(filters));
-      const { asOf, through, timeZone, loads, truncated } = await api(`/api/transport/load-deadlines?${params}`);
+      const { asOf, through, timeZone, loads, truncated } = await api(`${path}?${params}`);
       const rows = loads.map(row => [row.reference, row.carrierName, loadLabels[row.loadStatus], row.dueOn ?? '—',
         deadlineLabels[row.deadlineStatus], row.pendingShipments, row.pendingWithoutPromise]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`),
         rows.length ? makeTable(['Carga', 'Transportadora', 'Situação', 'Menor prazo pendente', 'Prazo',
           'Embarques pendentes', 'Pendentes sem prazo'], rows) : element('p', 'Nenhuma carga no recorte.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 100 cargas. Use os filtros para refinar a consulta.'));
+      const download = element('a', 'Baixar fila de cargas em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      download.download = 'fila-prazos-cargas.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

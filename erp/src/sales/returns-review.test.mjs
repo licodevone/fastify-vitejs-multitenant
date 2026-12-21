@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { listSalesReturnsReview } from './returns-review.mjs';
+import { exportSalesReturnsReview, listSalesReturnsReview } from './returns-review.mjs';
 
 const actor = { companyId: 'a', branchId: 'sp', id: 'controller', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -12,6 +12,8 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
   await assert.rejects(listSalesReturnsReview(null, actor, { currency: 'brl' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { from: '2026-12-20', to: '2026-12-19' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(exportSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
+  await assert.rejects(exportSalesReturnsReview(null, actor, { limit: 101 }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -58,7 +60,8 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
     currency, direction, amount_minor, imported_by, matched_sale_id, matched_refund_id, sale_matched_by, sale_matched_at)
     VALUES ($1,'a','sp',$2,'EXTRATO-1','2026-12-21','BRL','DEBIT',100,'treasury',$3,'REEMB-1','controller',now())`, [bankId, account, originalOrder]);
 
-  const report = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19', limit: 1, currency: 'BRL' });
+  const filters = { from: '2026-12-19', to: '2026-12-19', limit: 1, currency: 'BRL' };
+  const report = await listSalesReturnsReview(db, actor, filters);
   assert.equal(report.timeZone, 'America/Sao_Paulo');
   assert.equal(report.truncated, true);
   assert.deepEqual(report.summary, [{ currency: 'BRL', returnCount: '3', creditMinor: '9007199254741021', pendingRefundMinor: '145',
@@ -73,6 +76,8 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.equal(report.returns[0].refundReconciliationStatus, 'PARTIAL');
   assert.equal(report.returns[0].residualCreditMinor, '9007199254740766');
   assert.equal(report.returns[0].eligibleRefundMinor, '99');
+  const download = await exportSalesReturnsReview(db, actor, filters);
+  assert.deepEqual(JSON.parse(JSON.stringify(download)), { schemaVersion: 1, ...report });
   const all = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19' });
   assert.deepEqual(all.summary.map(row => row.currency), ['BRL', 'USD']);
   const full = all.returns.find(row => row.returnId === secondReturn.id);

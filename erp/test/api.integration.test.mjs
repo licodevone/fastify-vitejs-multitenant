@@ -1510,6 +1510,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const returnsReviewPath = '/api/sales/returns-review?currency=BRL';
   await get(returnsReviewPath, warehouse, 403);
   const returnsReview = await get(returnsReviewPath, treasury);
+  const returnsExportPath = `/api/sales/returns-review/export?${new URLSearchParams({
+    currency: 'BRL', from: returnsReview.from, to: returnsReview.to,
+  })}`;
+  await get(returnsExportPath, warehouse, 403);
+  const returnsReviewDownload = await app.inject({ url: returnsExportPath, headers: { cookie: treasury } });
+  assert.equal(returnsReviewDownload.statusCode, 200, returnsReviewDownload.payload);
+  assert.equal(returnsReviewDownload.headers['content-disposition'], 'attachment; filename="conferencia-devolucoes-reembolsos.json"');
+  assert.equal(returnsReviewDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(returnsReviewDownload.json(), { schemaVersion: 1, ...returnsReview });
   const reviewedReturn = returnsReview.returns.find(row => row.orderId === refunded.id && row.returnId === 'DEV-1');
   assert.ok(reviewedReturn, 'A devolução de teste deve constar na conferência de vendas');
   assert.equal(reviewedReturn.refunds.length, 1);
@@ -2150,6 +2159,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!oldWorklist.lines.some(line => line.statementEntryId === wrongEntry.id));
   assert.deepEqual(oldWorklist.agingBuckets, worklist.agingBuckets);
   await get(`${worklistUrl}&ageBucket=UNKNOWN`, controller, 400);
+  const statementOnly = await get(`${worklistUrl}&source=STATEMENT&ageBucket=DAYS_0_7`, controller);
+  assert.ok(statementOnly.lines.some(line => line.statementEntryId === wrongEntry.id));
+  assert.ok(statementOnly.lines.every(line => line.source === 'STATEMENT' && line.ageDays <= 7));
+  assert.deepEqual(statementOnly.agingBuckets, worklist.agingBuckets.filter(row => row.source === 'STATEMENT'));
+  await get(`${worklistUrl}&source=UNKNOWN`, controller, 400);
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -2286,6 +2300,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pendingLoad.pendingShipments, 2);
   assert.equal(pendingLoad.pendingWithoutPromise, 2);
   assert.equal(pendingLoad.dueOn, null);
+  const loadDeadlinesExportPath = `${loadDeadlinesPath}/export?status=NO_DEADLINE`;
+  await get(loadDeadlinesExportPath, requester, 403);
+  const loadDeadlinesDownload = await app.inject({ url: loadDeadlinesExportPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(loadDeadlinesDownload.statusCode, 200, loadDeadlinesDownload.payload);
+  assert.equal(loadDeadlinesDownload.headers['content-disposition'], 'attachment; filename="fila-prazos-cargas.json"');
+  assert.equal(loadDeadlinesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(loadDeadlinesDownload.json(), { schemaVersion: 1, ...loadDeadlines });
 
   const freightPath = loadUrl + '/freight-estimates';
   const freightDraft = await post(dispatcher, freightPath, {

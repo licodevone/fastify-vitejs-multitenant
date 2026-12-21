@@ -44,3 +44,5 @@ O relatório retorna contagens e duração total em microssegundos como strings 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.
 
 Os perfis de despacho e recebimento podem filtrar por `status` (`ALL`, `OVERDUE`, `DUE_TODAY`, `UPCOMING` ou `NO_DEADLINE`) e pelo horizonte de `days` dias (1–180, padrão de 30). O horizonte limita os prazos futuros. Atrasos e cargas sem prazo continuam visíveis quando selecionados. A consulta usa as mesmas regras de fuso do desempenho das transportadoras.
+
+`GET /api/transport/load-deadlines/export` baixa a fila em JSON com `schemaVersion: 1`. O arquivo aplica os mesmos filtros, permissões, ordenação e limite da consulta. O painel mantém no link os filtros da última busca concluída, e o arquivo reflete a situação das entregas no momento do download.

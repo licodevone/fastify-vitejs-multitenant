@@ -132,6 +132,8 @@ test('reembolso concilia apenas débito livre com valor exato e retorna para a f
   assert.equal(undone.refunds[0].reconciliationHistory[0].unmatchReason, undo.reason);
   assert.deepEqual((await worklist()).filter(line => line.reference === refundId || line.statementEntryId === debit.id)
     .map(({ source, amountMinor, ageDays }) => [source, amountMinor, ageDays]), [['CUSTOMER_REFUND', '250', 1], ['STATEMENT', '250', 1]]);
+  const refunds = await listBankReconciliationWorklist(db, controller, { asOf: '2026-12-20', source: 'CUSTOMER_REFUND' });
+  assert.deepEqual(refunds.lines.map(line => line.reference), [refundId]);
   await bindPurchase();
   await assert.rejects(mutate(controller, 'reconcile'), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
 });
@@ -142,7 +144,7 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
   await assert.rejects(listBankReconciliationWorklist(db, { role: 'requester' }, { asOf: '2026-12-20' }),
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
-    { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }]) {
+    { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
@@ -200,6 +202,19 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(credits.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]),
     [['C-ERP', '2026-12-18', 1], ['C-01', '2026-12-18', 1]]);
   assert.deepEqual(credits.agingBuckets, agingBuckets.filter(row => row.currency === 'USD' && row.direction === 'CREDIT'));
+  const statements = await listBankReconciliationWorklist(db, treasury, {
+    asOf, currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7', limit: 1,
+  });
+  assert.equal(statements.truncated, true);
+  assert.deepEqual(statements.lines.map(line => line.reference), ['D-01']);
+  assert.deepEqual(statements.summary, [summary[0]]);
+  assert.deepEqual(statements.agingBuckets, [agingBuckets[0]]);
+  const olderPayments = await listBankReconciliationWorklist(db, treasury, { asOf, source: 'SUPPLIER_PAYMENT', ageBucket: 'DAYS_8_30' });
+  assert.deepEqual(olderPayments.lines, []);
+  assert.deepEqual(olderPayments.summary, []);
+  assert.deepEqual(olderPayments.agingBuckets, [agingBuckets[1]]);
+  const receiptsOnly = await listBankReconciliationWorklist(db, treasury, { asOf, source: 'CUSTOMER_RECEIPT' });
+  assert.deepEqual(receiptsOnly.lines.map(line => line.reference), ['C-ERP']);
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf })).lines.map(line => line.reference), ['OUTRA-FILIAL']);
   assert.deepEqual((await listBankReconciliationWorklist(db, external, { asOf })).lines.map(line => line.reference), ['C-ERP']);
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf, currency: 'USD' })).agingBuckets, []);
