@@ -8,6 +8,8 @@ O calendário mostra a projeção interna. A contabilização da depreciação s
 
 `createAsset` e `actOnAsset` devem receber um cliente PostgreSQL vinculado a uma transação. `getAsset` inclui a trilha, `listAssets` lista até 100 cadastros por filial, e `getAssetSchedule` devolve os períodos e valores projetados. A migração `021-fixed-assets.sql` depende da estrutura de empresas e filiais.
 
+O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.
+
 ## Contabilização mensal
 
 A gestão patrimonial pode encaminhar para revisão a depreciação positiva calculada pelo cronograma linear de um ativo para uma competência. A solicitação preserva o valor, as contas analíticas de despesa e de ativo e a justificativa. Um gestor contábil distinto avalia o registro. A aprovação revalida contas e cronograma, exige competência aberta e contabiliza as partidas no último dia do mês, no fuso contábil da empresa. Apenas um lançamento ativo é permitido por ativo e competência. A rejeição libera outra solicitação.

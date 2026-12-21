@@ -102,3 +102,7 @@ export async function getTransferredLotTrace(db, actor, { sku, lotCode } = {}) {
   }));
   return { sku: product, lotCode: code, lots, truncated: rows.length > lotLimit };
 }
+
+export async function exportTransferredLotTrace(db, actor, filters) {
+  return { schemaVersion: 1, ...await getTransferredLotTrace(db, actor, filters) };
+}

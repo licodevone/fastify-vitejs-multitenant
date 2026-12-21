@@ -127,6 +127,16 @@ export async function getAssetSchedule(db, actor, id) {
   return projectDepreciation(await getAsset(db, actor, id));
 }
 
+export async function exportAssetSchedule(db, actor, id) {
+  const asset = await getAsset(db, actor, id);
+  const { assetTag, name, status, activationDate, disposalDate } = asset;
+  return {
+    schemaVersion: 1,
+    asset: { id: asset.id, assetTag, name, status, activationDate, disposalDate },
+    schedule: projectDepreciation(asset),
+  };
+}
+
 export async function createAsset(client, actor, payload) {
   authorize(actor, 'asset_registrar');
   const { acquisitionDate, acquisitionAmountMinor, residualAmountMinor = 0, usefulLifeMonths, currency = 'BRL' } = payload;

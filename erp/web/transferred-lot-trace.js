@@ -1,4 +1,5 @@
 export function renderTransferredLotTrace({ api, element, field, makeTable, activityDate }) {
+  const path = '/api/stock/transferred-lots/trace';
   const section = element('section', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar origem do lote', 'secondary');
@@ -10,10 +11,11 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando a custódia do lote…';
     try {
-      const { lots, truncated } = await api(`/api/stock/transferred-lots/trace?${new URLSearchParams(new FormData(form))}`);
+      const { sku, lotCode, lots, truncated } = await api(`${path}?${new URLSearchParams(new FormData(form))}`);
       output.replaceChildren();
       if (!lots.length) output.append(element('p', 'Nenhum lote com esse SKU e código foi expedido para esta filial.'));
       for (const lot of lots) {
@@ -37,6 +39,10 @@ export function renderTransferredLotTrace({ api, element, field, makeTable, acti
         output.append(history);
       }
       if (truncated) output.append(element('p', 'Exibindo as primeiras 25 origens encontradas.'));
+      const download = element('a', 'Baixar rastreabilidade em JSON', 'secondary');
+      download.href = `${path}/export?${new URLSearchParams({ sku, lotCode })}`;
+      download.download = 'rastreabilidade-lote-transferido.json';
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

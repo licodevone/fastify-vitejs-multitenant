@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
+import { actOnAsset, createAsset, exportAssetSchedule, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
 
 const pureAsset = {
   id: 'fixture', currency: 'BRL', acquisitionAmountMinor: 130, residualAmountMinor: 30,
@@ -69,6 +69,13 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.equal(asset.assetTag, 'MAQUINA-01');
   assert.equal(asset.status, 'DRAFT');
   assert.deepEqual((await getAssetSchedule(db, stateManager, asset.id)).periods, []);
+  assert.deepEqual((await exportAssetSchedule(db, stateManager, asset.id)).asset, {
+    id: asset.id, assetTag: 'MAQUINA-01', name: draft.name, status: 'DRAFT', activationDate: null, disposalDate: null,
+  });
+  await assert.rejects(exportAssetSchedule(db, { ...stateManager, role: 'requester' }, asset.id), { code: 'ASSET_ACCESS_DENIED' });
+  await assert.rejects(exportAssetSchedule(db, stateManager, 'inválido'), { code: 'INVALID_ASSET_IDENTIFIER' });
+  await assert.rejects(exportAssetSchedule(db, outside, asset.id), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(exportAssetSchedule(db, external, asset.id), { code: 'ASSET_NOT_FOUND' });
   assert.deepEqual(await listAssets(db, outside), []);
   await assert.rejects(getAsset(db, outside, asset.id), { code: 'ASSET_NOT_FOUND' });
   assert.equal((await create(external)).assetTag, 'MAQUINA-01');
@@ -89,5 +96,19 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.deepEqual(disposed.history.map(({ action }) => action), ['create', 'activate', 'dispose']);
   assert.equal(disposed.history[2].effectiveDate, '2027-02-01');
   assert.equal((await getAssetSchedule(db, stateManager, asset.id)).projectedBookValueMinor, 63);
+  const exported = JSON.parse(JSON.stringify(await exportAssetSchedule(db, stateManager, asset.id)));
+  assert.deepEqual(exported, {
+    schemaVersion: 1,
+    asset: { id: asset.id, assetTag: 'MAQUINA-01', name: draft.name, status: 'DISPOSED', activationDate: '2026-12-17', disposalDate: '2027-02-01' },
+    schedule: await getAssetSchedule(db, stateManager, asset.id),
+  });
   await assert.rejects(act(stateManager, 'dispose', '2027-02-01'), { code: 'ASSET_STATE_CONFLICT' });
+
+  const largest = await create(registrar, { ...draft, assetTag: 'MAQUINA-02', acquisitionAmountMinor: Number.MAX_SAFE_INTEGER, residualAmountMinor: 1 });
+  await transaction(db, client => actOnAsset(client, manager, largest.id, 'activate',
+    { effectiveDate: '2026-12-17', reason: 'Ativação para conferência de precisão' }));
+  const largestExport = JSON.parse(JSON.stringify(await exportAssetSchedule(db, registrar, largest.id)));
+  assert.equal(largestExport.asset.status, 'ACTIVE');
+  assert.equal(largestExport.schedule.projectedDepreciationMinor, Number.MAX_SAFE_INTEGER - 1);
+  assert.equal(largestExport.schedule.projectedBookValueMinor, 1);
 });

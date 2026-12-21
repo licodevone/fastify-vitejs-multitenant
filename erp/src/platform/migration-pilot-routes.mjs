@@ -28,7 +28,7 @@ import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, listStockLocationCoverage,
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
-import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
+import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
@@ -51,7 +51,7 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { backtestDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
+import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
@@ -234,6 +234,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
+  app.get('/api/stock/transferred-lots/trace/export', async (request, reply) => {
+    const report = await exportTransferredLotTrace(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="rastreabilidade-lote-transferido.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/transferred-lots/reconciliation', async request => listCustodyReconciliation(pool, requireActor(request), request.query));
   const custodyReleasePath = '/api/stock/transferred-lots/releases';
   app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request)));
@@ -397,6 +402,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/demand-forecast', async request => ({
     forecast: await previewDemandForecast(pool, requireActor(request), request.query),
   }));
+  app.get('/api/planning/demand-forecast/export', async (request, reply) => {
+    const report = await exportDemandForecast(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="previsao-demanda.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/planning/demand-forecast/backtest', async request => ({
     backtest: await backtestDemandForecast(pool, requireActor(request), request.query),
   }));

@@ -1,4 +1,4 @@
-import { actOnAsset, createAsset, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { actOnAsset, createAsset, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
@@ -126,6 +126,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request)) }));
   app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id) }));
   app.get('/api/assets/:id/schedule', async request => ({ schedule: await getAssetSchedule(pool, requireActor(request), request.params.id) }));
+  app.get('/api/assets/:id/schedule/export', async (request, reply) => {
+    const report = await exportAssetSchedule(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="cronograma-depreciacao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [kind, list, create, review] of [
     ['acquisition', listAssetAcquisition, createAssetAcquisition, reviewAssetAcquisition],
     ['depreciation', listAssetDepreciation, createAssetDepreciation, reviewAssetDepreciation],

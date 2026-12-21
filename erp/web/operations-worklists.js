@@ -997,6 +997,7 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
     method, months, years, submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Calculando previsão…";
     const params = new URLSearchParams(new FormData(form));
@@ -1009,8 +1010,11 @@ export function renderDemandForecast({ api, element, field, makeTable }) {
         `Demanda estimada de ${forecast.forecastQuantity} ${forecast.unit} pela ${basis}, arredondada para cima.`
         : seasonal ? `Há ${forecast.usablePeriods} período(s) comparável(is) com expedições registradas. São necessários pelo menos dois.`
           : "Nenhuma expedição no período selecionado. Escolha outro recorte para estimar a demanda.";
+      const download = element("a", "Baixar previsão em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      download.download = "previsao-demanda.json";
       output.replaceChildren(element("h4", `${forecast.sku} · ${forecast.forecastMonth}`),
-        element("p", message), makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity ?? "Sem expedição registrada"])));
+        element("p", message), makeTable(["Mês", "Quantidade expedida"], forecast.history.map(row => [row.month, row.shippedQuantity ?? "Sem expedição registrada"])), download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

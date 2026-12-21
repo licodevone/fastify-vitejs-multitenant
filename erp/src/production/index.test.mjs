@@ -9,7 +9,7 @@ import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } fr
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
-import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
+import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
@@ -945,6 +945,13 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(trace.receipts.map(row => row.receiptReference).sort(), ['CONFERENCIA-1', 'CONFERENCIA-2']);
     assert.deepEqual(trace.receipts.map(row => row.protectedQuantity), ['0', '0']);
     assert.deepEqual(trace.releases.map(row => [row.id, row.status, row.reviewedBy]), [[record.id, 'APPROVED', reviewer.id]]);
+    const traceExport = await exportTransferredLotTrace(db, receiver, { sku: ' aa ', lotCode: lot.lotCode.toLowerCase() });
+    assert.deepEqual(JSON.parse(JSON.stringify(traceExport)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...lookup })));
+    assert.deepEqual(await exportTransferredLotTrace(db, origin, lot), { schemaVersion: 1, sku: lot.sku,
+      lotCode: lot.lotCode, lots: [], truncated: false });
+    assert.deepEqual((await exportTransferredLotTrace(db, { ...receiver, companyId: 'external' }, lot)).lots, []);
+    await assert.rejects(exportTransferredLotTrace(db, inspector, lot), { code: 'CUSTODY_TRACE_ACCESS_DENIED' });
+    await assert.rejects(exportTransferredLotTrace(db, receiver, { sku: 'AA' }), { code: 'INVALID_CUSTODY_TRACE_FILTER' });
     assert.deepEqual((await getTransferredLotTrace(db, origin, lot)).lots, []);
     assert.deepEqual((await getTransferredLotTrace(db, { ...receiver, companyId: 'external' }, lot)).lots, []);
     await assert.rejects(getTransferredLotTrace(db, inspector, lot), { code: 'CUSTODY_TRACE_ACCESS_DENIED' });

@@ -154,6 +154,11 @@ export async function backtestDemandForecast(db, actor, input = {}) {
       signedErrorQuantity: comparedMonths ? signedError.toString() : null } };
 }
 
+export async function exportDemandForecast(db, actor, input) {
+  const forecast = await previewDemandForecast(db, actor, input);
+  return { schemaVersion: 1, forecast };
+}
+
 export async function exportDemandForecastBacktest(db, actor, input) {
   const backtest = await backtestDemandForecast(db, actor, input);
   return { schemaVersion: 1, backtest };

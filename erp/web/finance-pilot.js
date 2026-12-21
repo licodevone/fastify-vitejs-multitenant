@@ -83,10 +83,13 @@ export function renderFixedAssets(container, { data, actor, api, element, button
       try {
         const { schedule } = await api(`${path}/schedule`);
         if (selection !== current) return;
+        const download = element("a", "Baixar cronograma em JSON", "secondary");
+        download.href = `${path}/schedule/export`;
+        download.download = "cronograma-depreciacao.json";
         detail.replaceChildren(element("h3", `Projeção para ${asset.assetTag}`),
           makeTable(["Período", "Depreciação", "Acumulada", "Valor projetado"], schedule.periods.map(period => [period.period,
             ...[period.depreciationMinor, period.accumulatedDepreciationMinor, period.projectedBookValueMinor].map(value => accountingMoney(value, schedule.currency)),
-          ])));
+          ])), download);
       } catch (error) { if (selection === current) detail.textContent = error.message; }
     }));
     const postingKinds = asset.status === "DISPOSED" ? ["depreciation", "acquisition", "disposal"] : ["depreciation", "acquisition"];
