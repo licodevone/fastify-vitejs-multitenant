@@ -35,8 +35,11 @@ function validReason(value) {
   return value.trim();
 }
 
-export async function listMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
+export async function listMaintenanceAssetLinks(db, actor, { assetCode, status } = {}) {
   authorize(actor, planner, manager, reader);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as solicitações de vínculo.', 'INVALID_MAINTENANCE_ASSET_LINK_STATUS');
+  }
   const key = [...scope(actor), assetCode === undefined ? null : validCode(assetCode)];
   const { rows: links } = await db.query(
     `SELECT link.asset_code AS "assetCode", link.fixed_asset_id AS "fixedAssetId", asset.asset_tag AS "assetTag",
@@ -48,7 +51,8 @@ export async function listMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
   const { rows: requests } = await db.query(
     `SELECT ${requestFields} FROM erp_maintenance_asset_link_request
      WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3)
-     ORDER BY (status = 'PENDING') DESC, requested_at DESC, id DESC LIMIT $4`, [...key, linkReportLimit + 1]);
+       AND ($4::text IS NULL OR status = $4)
+     ORDER BY (status = 'PENDING') DESC, requested_at DESC, id DESC LIMIT $5`, [...key, status ?? null, linkReportLimit + 1]);
   return {
     links: links.slice(0, linkReportLimit),
     requests: requests.slice(0, linkReportLimit),
@@ -56,9 +60,11 @@ export async function listMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
   };
 }
 
-export async function exportMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
-  const report = await listMaintenanceAssetLinks(db, actor, { assetCode });
-  return { schemaVersion: 1, ...report, filters: { assetCode: assetCode ?? null, limit: linkReportLimit } };
+export async function exportMaintenanceAssetLinks(db, actor, { assetCode, status } = {}) {
+  const report = await listMaintenanceAssetLinks(db, actor, { assetCode, status });
+  const filters = { assetCode: assetCode ?? null, limit: linkReportLimit };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, ...report, filters };
 }
 
 export async function listEligibleFixedAssets(db, actor) {

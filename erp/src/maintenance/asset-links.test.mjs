@@ -21,6 +21,7 @@ test('exige perfis separados e valida os identificadores antes de consultar o ba
   await assert.rejects(requestMaintenanceAssetLink(null, planner, { assetCode: '../../x' }), { code: 'INVALID_MAINTENANCE_ASSET_LINK' });
   await assert.rejects(exportMaintenanceAssetLinks(null, registrar), { code: 'MAINTENANCE_ASSET_LINK_ACCESS_DENIED' });
   await assert.rejects(exportMaintenanceAssetLinks(null, technician, { assetCode: '../../x' }), { code: 'INVALID_MAINTENANCE_ASSET_LINK' });
+  await assert.rejects(exportMaintenanceAssetLinks(null, technician, { status: 'INVALID' }), { code: 'INVALID_MAINTENANCE_ASSET_LINK_STATUS' });
 });
 
 test('vínculo patrimonial por filial exige decisão, evita duplicidade e preserva histórico e depreciação', { skip: !testUrl }, async t => {
@@ -74,6 +75,8 @@ test('vínculo patrimonial por filial exige decisão, evita duplicidade e preser
     schemaVersion: 1, ...JSON.parse(JSON.stringify(current)), filters: { assetCode: approved.assetCode, limit: 100 },
   });
   assert.equal(filteredExport.requests[0].reviewReason, 'Cadastro conferido');
+  const pendingForApprovedAsset = await listMaintenanceAssetLinks(db, technician, { assetCode: approved.assetCode, status: 'PENDING' });
+  assert.deepEqual(pendingForApprovedAsset, { links: current.links, requests: [], truncated: false });
   for (const outside of [{ ...technician, branchId: 'mg' }, { ...technician, companyId: 'b' }]) {
     assert.deepEqual(await exportMaintenanceAssetLinks(db, outside, { assetCode: approved.assetCode }), {
       schemaVersion: 1, links: [], requests: [], truncated: false, filters: { assetCode: approved.assetCode, limit: 100 },
@@ -100,4 +103,12 @@ test('vínculo patrimonial por filial exige decisão, evita duplicidade e preser
   assert.equal(truncatedExport.requests.length, 100);
   assert.equal(truncatedExport.truncated, true);
   assert.deepEqual(truncatedExport.filters, { assetCode: null, limit: 100 });
+  const filters = { assetCode: approved.assetCode, status: 'APPROVED' };
+  const approvedHistory = await listMaintenanceAssetLinks(db, manager, filters);
+  assert.deepEqual(approvedHistory.requests.map(row => row.id).sort(), [approved.id, detach.id].sort());
+  assert.equal(approvedHistory.truncated, false);
+  assert.deepEqual(await exportMaintenanceAssetLinks(db, manager, filters), {
+    schemaVersion: 1, ...approvedHistory, filters: { ...filters, limit: 100 },
+  });
+  assert.deepEqual((await listMaintenanceAssetLinks(db, { ...technician, branchId: 'mg' }, filters)).requests, []);
 });

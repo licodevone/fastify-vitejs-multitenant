@@ -24,7 +24,7 @@ import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIss
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
-import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
+import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
@@ -178,6 +178,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;
     return transaction(pool, client => listShipmentPackages(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+  });
+  app.get(`${packagingPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId, shipmentId } = request.params;
+    const report = await transaction(pool, client => exportShipmentPackages(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="embalagens-expedicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(packagingPath, async (request, reply) => {
     const actor = requireActor(request);
@@ -917,10 +924,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.code(201).send(result);
   });
 
-  app.get('/api/maintenance/asset-links', async request => listMaintenanceAssetLinks(pool, requireActor(request), { assetCode: request.query.assetCode }));
+  const assetLinkFilters = ({ query }) => ({ assetCode: query.assetCode, status: query.status });
+  app.get('/api/maintenance/asset-links', async request => listMaintenanceAssetLinks(pool, requireActor(request), assetLinkFilters(request)));
   app.get('/api/maintenance/asset-links/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportMaintenanceAssetLinks(client, actor, { assetCode: request.query.assetCode }),
+    const report = await transaction(pool, client => exportMaintenanceAssetLinks(client, actor, assetLinkFilters(request)),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="vinculos-patrimoniais-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);

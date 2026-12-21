@@ -142,4 +142,15 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   }
   await assert.rejects(exportAssetRegistry(db, stateManager, { status: '' }), { code: 'INVALID_ASSET_STATUS' });
   await assert.rejects(exportAssetRegistry(db, { ...stateManager, role: 'requester' }), { code: 'ASSET_ACCESS_DENIED' });
+  assert.deepEqual(new Set((await listAssets(db, stateManager, { q: 'MáQUINA PIL' })).map(row => row.id)), new Set([asset.id, largest.id]));
+  const selection = { status: 'DISPOSED', q: '  maquina-0  ' };
+  const matched = await listAssets(db, stateManager, selection);
+  assert.deepEqual(matched.map(row => row.id), [asset.id]);
+  assert.deepEqual(await listAssets(db, stateManager, { q: '%' }), []);
+  assert.deepEqual(await exportAssetRegistry(db, stateManager, selection),
+    { schemaVersion: 1, filters: { status: 'DISPOSED', q: 'maquina-0' }, assets: matched, truncated: false });
+  for (const outsider of [outside, external]) assert.deepEqual(await listAssets(db, outsider, selection), []);
+  assert.deepEqual(await exportAssetRegistry(db, stateManager, { q: '  ' }), await exportAssetRegistry(db, stateManager));
+  await assert.rejects(listAssets(db, stateManager, { q: '\0' }), { code: 'INVALID_ASSET_SEARCH' });
+  await assert.rejects(exportAssetRegistry(db, stateManager, { q: 'x'.repeat(161) }), { code: 'INVALID_ASSET_SEARCH' });
 });

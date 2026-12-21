@@ -214,18 +214,19 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
   const form = element("form", undefined, "filter");
   const search = element("button", "Consultar ativos", "secondary");
   search.type = "submit";
-  form.append(field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), search);
+  form.append(field("q", "Nome ou identificação patrimonial", { optional: true, maxLength: 160 }),
+    field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), search);
   const result = element("section");
   const notice = element("p");
   notice.setAttribute("role", "status");
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (search.disabled) return;
-    const status = new FormData(form).get("status");
+    const query = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     search.disabled = true;
     notice.textContent = "Consultando ativos…";
     try {
-      const params = status ? `?${new URLSearchParams({ status })}` : "";
+      const params = query.size ? `?${query}` : "";
       const { assets } = await api(`${base}${params}`);
       selection += 1;
       detail.replaceChildren();

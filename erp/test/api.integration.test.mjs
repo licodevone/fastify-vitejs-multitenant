@@ -2000,6 +2000,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fixedAssetsDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fixedAssetsDownload.json(), { schemaVersion: 1, filters: { status: 'DISPOSED' },
     ...disposedAssets, truncated: false });
+  const matchingFixedAssets = await get('/api/assets?status=DISPOSED&q=eq-019', assetManager);
+  assert.deepEqual(matchingFixedAssets.assets.map(row => row.id), [fixedAssetId]);
+  assert.deepEqual(await get(`${fixedAssetsExport}&q=eq-019`, assetManager),
+    { schemaVersion: 1, filters: { status: 'DISPOSED', q: 'eq-019' }, ...matchingFixedAssets, truncated: false });
+  assert.equal((await get('/api/assets?q=%00', assetManager, 400)).code, 'INVALID_ASSET_SEARCH');
   const disposalPath = `${assetUrl}/disposal`;
   const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
   assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
@@ -2039,6 +2044,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assetLinksDownload.headers['content-disposition'], 'attachment; filename="vinculos-patrimoniais-manutencao.json"');
   assert.equal(assetLinksDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(assetLinksDownload.json(), { schemaVersion: 1, ...disposedLink.json(), filters: { assetCode: 'MONT-01', limit: 100 } });
+  const approvedLinkRequests = await get(`${linksUrl}?assetCode=MONT-01&status=APPROVED`, technician);
+  assert.ok(approvedLinkRequests.requests.some(row => row.fixedAssetId === fixedAssetId));
+  assert.ok(approvedLinkRequests.requests.every(row => row.status === 'APPROVED'));
+  assert.deepEqual(approvedLinkRequests.links, disposedLink.json().links);
+  assert.deepEqual(await get(`${assetLinksExportPath}&status=APPROVED`, technician),
+    { schemaVersion: 1, ...approvedLinkRequests, filters: { assetCode: 'MONT-01', limit: 100, status: 'APPROVED' } });
+  assert.equal((await get(`${linksUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_ASSET_LINK_STATUS');
   const detachRequested = await post(maintenancePlanner, linksUrl, {
     assetCode: 'MONT-01', fixedAssetId, action: 'detach', reason: 'Retirar vínculo após baixa',
   });
@@ -3645,7 +3657,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const packedLot = await post(warehouse, lotPackagesPath, { reference: 'KIT-VOL-01', kind: 'BOX', reason: 'Volume conferido', items: [packagedItem] });
   assert.equal(packedLot.statusCode, 201, packedLot.payload);
   assert.equal(packedLot.json().package.items[0].lotCode, lotSelection.lotCode);
-  assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, []);
+  const packedShipment = await get(lotPackagesPath, warehouse);
+  assert.deepEqual(packedShipment.remainingItems, []);
+  const packagesExportPath = `${lotPackagesPath}/export`;
+  await get(packagesExportPath, requester, 403);
+  const packagesDownload = await app.inject({ url: packagesExportPath, headers: { cookie: warehouse } });
+  assert.equal(packagesDownload.statusCode, 200, packagesDownload.payload);
+  assert.equal(packagesDownload.headers['content-disposition'], 'attachment; filename="embalagens-expedicao.json"');
+  assert.equal(packagesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(packagesDownload.json(), { schemaVersion: 1, saleId: lotSale.json().order.id, shipmentId: 'KIT-EXP-1', ...packedShipment });
   const packedTwice = await post(warehouse, lotPackagesPath, { reference: 'KIT-VOL-02', kind: 'BOX', reason: 'Excesso de unidades conferidas', items: [packagedItem] });
   assert.equal(packedTwice.statusCode, 409, packedTwice.payload);
   const depletedLot = (await get(lotQuery, warehouse)).lot;

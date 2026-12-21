@@ -22,6 +22,8 @@ O crédito residual é o saldo da devolução após todos os reembolsos registra
 
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 
+`GET /api/sales/:saleId/shipments/:shipmentId/packages/export` baixa o registro em JSON versionado. O arquivo inclui os identificadores da venda e da expedição, os volumes mais recentes, o indicador de truncamento e o saldo por SKU e lote considerando todos os volumes. O download usa as mesmas permissões e o mesmo escopo por empresa, filial e expedição da consulta.
+
 ### Conferência antes da expedição
 
 O perfil de armazém registra uma conferência por identificador proposto de expedição, com referência, justificativa e quantidades por reserva, SKU e posição. O lote vem da reserva existente. A conferência é validada contra o saldo ainda reservado e preserva as unidades declaradas para conferência física.

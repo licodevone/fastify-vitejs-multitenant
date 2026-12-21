@@ -46,7 +46,7 @@ O planejador de manutenção solicita a associação entre um ativo operacional 
 
 A desassociação segue a mesma revisão e preserva todas as solicitações e decisões anteriores. A baixa patrimonial mantém a associação visível, com a situação atual do bem, até a equipe aprovar sua desassociação. A depreciação, o cadastro operacional e as ordens de manutenção seguem seus próprios fluxos.
 
-`GET /api/maintenance/asset-links/export` baixa a consulta em JSON versionado. O parâmetro opcional `assetCode` usa o mesmo código exato da consulta. O arquivo reúne vínculos vigentes e solicitações com autoria, datas, justificativas e pareceres, com até 100 registros por lista e indicação de truncamento. O download consulta o estado vigente, com os mesmos perfis e escopo da filial.
+`GET /api/maintenance/asset-links/export` baixa a consulta em JSON versionado. O parâmetro opcional `assetCode` usa o mesmo código exato da consulta. A consulta e a exportação aceitam o filtro opcional `status` (`PENDING`, `APPROVED` ou `REJECTED`), aplicado às solicitações antes do limite. Os vínculos vigentes seguem o recorte por ativo. O arquivo reúne vínculos vigentes e solicitações com autoria, datas, justificativas e pareceres, com até 100 registros por lista e indicação de truncamento. O download consulta o estado vigente, com os mesmos perfis e escopo da filial.
 
 ## Estorno de peças consumidas
 

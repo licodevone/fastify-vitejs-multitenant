@@ -1257,7 +1257,7 @@ function renderMaintenance(container) {
   work.append(rows.length ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], rows)
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
-    actor: state.actor, element, button, makeTable, openOperationalForm,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
   renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,

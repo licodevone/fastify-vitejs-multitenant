@@ -157,7 +157,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
   return section;
 }
 
-export function renderMaintenanceAssetLinks(registry, operationalAssets, eligible, { actor, element, button, makeTable, openOperationalForm }) {
+export function renderMaintenanceAssetLinks(registry, operationalAssets, eligible, { actor, api, element, field, button, makeTable, openOperationalForm }) {
   const path = "/api/maintenance/asset-links";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -177,13 +177,13 @@ export function renderMaintenanceAssetLinks(registry, operationalAssets, eligibl
       reason,
     ], "", { action: "link" })));
   const patrimonyStatus = { ACTIVE: "Ativo", DRAFT: "Em preparação", DISPOSED: "Baixado" };
-  const links = registry.links.map(link => [
+  const linkRow = link => [
     link.assetCode, link.assetTag, link.assetName, patrimonyStatus[link.fixedAssetStatus] ?? link.fixedAssetStatus,
     planner && !pending.has(link.assetCode) ? button("Solicitar desvínculo", () => openOperationalForm("Desvincular ativo operacional", path,
       [reason], "", { action: "detach", assetCode: link.assetCode, fixedAssetId: link.fixedAssetId })) : "—",
-  ]);
+  ];
   const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
-  const requests = registry.requests.map(request => {
+  const requestRow = request => {
     const controls = element("div", undefined, "filter");
     if (manager && request.status === "PENDING") {
       for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
@@ -191,12 +191,49 @@ export function renderMaintenanceAssetLinks(registry, operationalAssets, eligibl
     }
     return [request.assetCode, request.assetTag, request.action === "link" ? "Vincular" : "Desvincular", statuses[request.status],
       request.reason, request.reviewReason ?? "—", controls];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar vínculos", "secondary");
+  submit.type = "submit";
+  form.append(field("assetCode", "Código do ativo operacional", { optional: true, maxLength: 60 }),
+    field("status", "Situação da solicitação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const result = element("div");
+  function show({ links, requests, truncated }, query = "") {
+    result.replaceChildren(links.length
+      ? makeTable(["Ativo operacional", "Plaqueta", "Bem patrimonial", "Situação patrimonial", "Ações"], links.map(linkRow))
+      : element("p", "Nenhum vínculo vigente neste recorte."),
+    element("h4", "Solicitações de vínculo"), requests.length
+      ? makeTable(["Ativo operacional", "Plaqueta", "Ação", "Situação", "Motivo", "Parecer", "Ações"], requests.map(requestRow))
+      : element("p", "Nenhuma solicitação de vínculo neste recorte."));
+    if (truncated) result.append(element("p", "Exibindo até 100 registros por lista."));
+    download.href = `${path}/export${query}`;
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const data = new FormData(form);
+    const status = data.get("status");
+    const assetCode = data.get("assetCode").trim().toUpperCase();
+    const params = new URLSearchParams();
+    if (assetCode) params.set("assetCode", assetCode);
+    if (status) params.set("status", status);
+    const query = params.size ? `?${params}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando vínculos…";
+    try {
+      show(await api(`${path}${query}`), query);
+      notice.textContent = "";
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  section.append(header, links.length ? makeTable(["Ativo operacional", "Plaqueta", "Bem patrimonial", "Situação patrimonial", "Ações"], links)
-    : element("p", "Nenhum vínculo patrimonial nesta filial."),
-  element("h4", "Solicitações de vínculo"), requests.length ? makeTable(["Ativo operacional", "Plaqueta", "Ação", "Situação", "Motivo", "Parecer", "Ações"], requests)
-    : element("p", "Nenhuma solicitação de vínculo nesta filial."));
-  if (registry.truncated || eligible.truncated) section.append(element("p", "A consulta exibe um recorte do cadastro e das solicitações."));
+  show(registry);
+  section.append(header, form, notice, result);
+  if (eligible.truncated) section.append(element("p", "Exibindo um recorte dos bens elegíveis para vínculo."));
   return section;
 }
 
@@ -1628,6 +1665,9 @@ export function renderShipmentPackaging(order, { actor, api, element, field, mak
         output.append(element("p", remainingItems.length ? `Sem volume registrado · ${itemSummary(remainingItems)}` : "Todos os itens expedidos têm volume registrado."));
         if (actor.role === "warehouse" && remainingItems.length) output.append(renderPackageForm(remainingItems));
         if (truncated) output.append(element("p", "Exibindo os volumes mais recentes. O saldo considera todos os volumes."));
+        const download = element("a", "Baixar embalagens desta expedição em JSON", "secondary");
+        download.href = `${path}/export`;
+        output.append(download);
         details.dataset.loaded = "true";
       } catch (error) { output.textContent = error.message; }
       finally { delete details.dataset.loading; }

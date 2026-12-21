@@ -169,9 +169,10 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { budget };
   });
 
-  app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request), { status: request.query.status }) }));
+  const assetFilters = ({ query }) => ({ status: query.status, q: query.q });
+  app.get('/api/assets', async request => ({ assets: await listAssets(pool, requireActor(request), assetFilters(request)) }));
   app.get('/api/assets/export', async (request, reply) => {
-    const report = await exportAssetRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportAssetRegistry(pool, requireActor(request), assetFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

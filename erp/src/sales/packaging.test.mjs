@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createShipmentPackage, listShipmentPackages } from './packaging.mjs';
+import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from './packaging.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -31,7 +31,8 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
     { allocationId: 'R-1', sku: 'CAIXA', lotCode: 'L-1', quantity: 2 },
     { allocationId: 'R-2', sku: 'CAIXA', lotCode: 'L-1', quantity: 1 },
     { allocationId: 'R-3', sku: 'CAIXA', quantity: 1 },
-  ] }, { id: 'ENVIO-2', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }] }] };
+  ] }, { id: 'ENVIO-2', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }] },
+  { id: 'ENVIO-3', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 103 }] }] };
   await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)', [saleId, 'co', 'main', snapshot]);
   const warehouse = { id: 'logistica', role: 'warehouse', companyId: 'co', branchId: 'main' };
   const seller = { ...warehouse, id: 'vendas', role: 'sales' };
@@ -54,6 +55,21 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
   const result = await listShipmentPackages(db, seller, saleId, shipmentId);
   assert.deepEqual(result.remainingItems, [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }, { sku: 'CAIXA', quantity: 1 }]);
   assert.equal(result.packages[0].id, pkg.id);
+  assert.deepEqual(await exportShipmentPackages(db, seller, saleId.toUpperCase(), ` ${shipmentId} `),
+    { schemaVersion: 1, saleId, shipmentId, ...result });
+  await assert.rejects(exportShipmentPackages(db, { ...seller, role: 'requester' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_ACCESS_DENIED' });
+  await assert.rejects(exportShipmentPackages(db, { ...seller, branchId: 'other' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await db.query(`INSERT INTO erp_shipment_package
+    (id, company_id, branch_id, sale_id, shipment_id, reference, kind, items, reason, created_by)
+    SELECT gen_random_uuid(), 'co', 'main', $1, 'ENVIO-3', 'V-' || n, 'BOX',
+      '[{"sku":"CAIXA","lotCode":"L-1","quantity":1}]'::jsonb, 'Conferido', $2
+    FROM generate_series(1,101) n`, [saleId, warehouse.id]);
+  const bulkReport = await exportShipmentPackages(db, seller, saleId, 'ENVIO-3');
+  assert.equal(bulkReport.truncated, true);
+  assert.equal(bulkReport.packages.length, 100);
+  assert.deepEqual(bulkReport.remainingItems, [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 2 }]);
   await save('CX-3', result.remainingItems);
   assert.deepEqual((await listShipmentPackages(db, warehouse, saleId, shipmentId)).remainingItems, []);
   await save(pkg.reference, [{ ...lot, quantity: 1 }], warehouse, 'ENVIO-2');

@@ -102,27 +102,33 @@ async function event(client, assetId, actor, action, previous, next, effectiveDa
   );
 }
 
-async function readAssetRegistry(db, actor, status) {
+async function readAssetRegistry(db, actor, { status, q = '' } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para o cadastro patrimonial.', 'INVALID_ASSET_STATUS');
   }
+  if (typeof q !== 'string' || q.includes('\0') || q.trim().length > 160) {
+    fail(400, 'Informe até 160 caracteres do nome ou da identificação patrimonial.', 'INVALID_ASSET_SEARCH');
+  }
+  const term = q.trim();
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_fixed_asset a WHERE company_id = $1 AND branch_id = $2
      AND ($3::text IS NULL OR status = $3)
-     ORDER BY created_at DESC, id DESC LIMIT $4`, [actor.companyId, actor.branchId, status ?? null, registryLimit + 1],
+     AND ($4 = '' OR strpos(lower(asset_tag), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
+     ORDER BY created_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, status ?? null, term, registryLimit + 1],
   );
-  return { assets: rows.slice(0, registryLimit).map(assetData), truncated: rows.length > registryLimit };
+  return { filters: { status: status ?? null, ...(term ? { q: term } : {}) },
+    assets: rows.slice(0, registryLimit).map(assetData), truncated: rows.length > registryLimit };
 }
 
-export async function listAssets(db, actor, { status } = {}) {
-  const { assets } = await readAssetRegistry(db, actor, status);
+export async function listAssets(db, actor, selection) {
+  const { assets } = await readAssetRegistry(db, actor, selection);
   return assets;
 }
 
-export async function exportAssetRegistry(db, actor, { status } = {}) {
-  const registry = await readAssetRegistry(db, actor, status);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function exportAssetRegistry(db, actor, selection) {
+  const registry = await readAssetRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function getAsset(db, actor, id) {

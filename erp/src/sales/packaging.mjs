@@ -88,6 +88,11 @@ export async function listShipmentPackages(db, actor, saleId, shipmentId) {
     remainingItems: [...remaining(shipment, packed).values()].filter(item => item.quantity > 0) };
 }
 
+export async function exportShipmentPackages(db, actor, saleId, shipmentId) {
+  const report = await listShipmentPackages(db, actor, saleId, shipmentId);
+  return { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipmentId.trim(), ...report };
+}
+
 export async function createShipmentPackage(client, actor, saleId, shipmentId, payload = {}) {
   const params = scope(actor, saleId, shipmentId, ['warehouse']);
   const reference = requiredText(payload.reference, 'a referência do volume', 120);

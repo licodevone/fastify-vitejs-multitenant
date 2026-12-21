@@ -8,9 +8,9 @@ O calendário mostra a projeção interna. A contabilização da depreciação s
 
 `createAsset` e `actOnAsset` devem receber um cliente PostgreSQL vinculado a uma transação. `getAsset` inclui a trilha, `listAssets` lista até 100 cadastros por filial, e `getAssetSchedule` devolve os períodos e valores projetados. A migração `021-fixed-assets.sql` depende da estrutura de empresas e filiais.
 
-O painel de ativos permite filtrar a situação. `GET /api/assets` aceita o parâmetro opcional `status` com os valores `DRAFT`, `ACTIVE` ou `DISPOSED`. A consulta aplica o filtro antes do limite, dentro da empresa e da filial do perfil autenticado.
+O painel de ativos combina a situação com a busca por trecho literal do nome ou da identificação patrimonial, sem distinção entre maiúsculas e minúsculas. `GET /api/assets` aceita os parâmetros opcionais `status` (`DRAFT`, `ACTIVE` ou `DISPOSED`) e `q` (até 160 caracteres após remover espaços nas extremidades). A consulta aplica os filtros antes do limite, dentro da empresa e da filial do perfil autenticado.
 
-`GET /api/assets/export` baixa a mesma consulta em JSON com `schemaVersion: 1`, `filters.status` e `assets`. O arquivo traz até 100 ativos, preserva os valores em unidades monetárias mínimas e sinaliza com `truncated` quando há mais registros no recorte. O download refaz a consulta vigente com as mesmas permissões.
+`GET /api/assets/export` baixa a mesma consulta em JSON com `schemaVersion: 1`, `filters.status`, `filters.q` quando há termo de busca e `assets`. O arquivo traz até 100 ativos, preserva os valores em unidades monetárias mínimas e sinaliza com `truncated` quando há mais registros no recorte. O download refaz a consulta vigente com as mesmas permissões.
 
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.
 
