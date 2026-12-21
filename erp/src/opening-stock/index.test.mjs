@@ -94,6 +94,27 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     await assert.rejects(exportOpeningStockBatches(db, { ...controller, role: 'requester' }), { code: 'OPENING_STOCK_ACCESS_DENIED' });
   });
 
+  await t.test('filtra a situação antes do limite na consulta e no download', async () => {
+    const recentIds = Array.from({ length: 101 }, () => randomUUID());
+    await db.query(`WITH recent AS (
+      INSERT INTO erp_opening_stock_batch (id, company_id, branch_id, reference, cutoff_date, status, created_by, created_at)
+      SELECT fixture.id, 'co', 'main', 'RECENTE-' || fixture.sequence, '2026-12-20', 'DRAFT', 'warehouse', clock_timestamp() + interval '1 day'
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS fixture(id, sequence)
+      RETURNING id
+    ) INSERT INTO erp_opening_stock_line (company_id, branch_id, batch_id, line, sku, quantity)
+      SELECT 'co', 'main', id, 1, 'C', 1 FROM recent`, [recentIds]);
+    const newest = await listOpeningStockBatches(db, warehouse);
+    assert.equal(newest.length, 100);
+    assert.ok(newest.every(row => row.status === 'DRAFT'));
+    const appliedOnly = { status: 'APPLIED' };
+    assert.deepEqual(await listOpeningStockBatches(db, controller, appliedOnly), [applied]);
+    assert.deepEqual(await exportOpeningStockBatches(db, warehouse, appliedOnly), { schemaVersion: 1, batches: [applied] });
+    assert.deepEqual(await listOpeningStockBatches(db, controller, { status: 'REJECTED' }).then(batches => batches.map(row => row.id)), [skipped.id]);
+    assert.deepEqual(await listOpeningStockBatches(db, remote, appliedOnly), []);
+    assert.deepEqual(await listOpeningStockBatches(db, external, appliedOnly), []);
+    await assert.rejects(listOpeningStockBatches(db, controller, { status: '' }), { code: 'INVALID_OPENING_STOCK_STATUS' });
+  });
+
   await t.test('concilia a origem do lote e protege a evidência da revisão independente', async () => {
     const checker = { ...controller, id: 'accounting', role: 'accounting_manager' };
     const request = (batchId, actor = warehouse) => transaction(db, client => createOpeningStockReconciliation(client, actor, batchId,

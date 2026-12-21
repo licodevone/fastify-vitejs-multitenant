@@ -25,6 +25,9 @@ O despachante informa moeda, tarifa fixa, distância inteira em quilômetros, ta
 Cada estimativa registra a situação da carga, a transportadora e as expedições no momento da criação. Um recebedor distinto do despachante aprova ou rejeita a revisão. A próxima estimativa só pode ser criada depois da decisão da anterior. Uma carga cancelada conserva suas estimativas e permite rejeitar a revisão pendente.
 
 `/api/transport/loads/:id/freight-estimates` lista até 100 revisões ou registra a próxima estimativa. `/api/transport/loads/:id/freight-estimates/:estimateId/review` registra a decisão. A aprovação confirma uma estimativa interna. Emissão fiscal, contabilização e pagamento seguem seus fluxos próprios.
+
+`GET /api/transport/loads/:id/freight-estimates/export` baixa o mesmo recorte em JSON com `schemaVersion: 1`, `loadId`, `estimates` e `truncated`. O arquivo mantém as revisões, a composição do valor em unidades monetárias mínimas, o retrato da carga, a autoria e a decisão da revisão, com os mesmos perfis e escopo da consulta.
+
 ## Contratação interna de frete
 
 O perfil de despacho solicita a contratação com a revisão mais recente da estimativa aprovada, uma referência interna e uma justificativa. A carga precisa estar liberada, com transportadora ativa e todas as expedições aguardando despacho. A contratação preserva a estimativa exata e a sua composição, além da moeda e das expedições capturadas.

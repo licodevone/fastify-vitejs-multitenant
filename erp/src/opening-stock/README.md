@@ -6,7 +6,9 @@ O controle, com identidade diferente de quem criou o lote, aplica ou rejeita com
 
 O piloto carrega quantidades na posição de estoque da filial. Valoração, contabilidade, lotes, séries, saldos de terceiros e migração de documentos de origem continuam fora deste recorte.
 
-`GET /api/stock/opening-batches/export` baixa em JSON com `schemaVersion: 1` os últimos 100 lotes do cadastro. O arquivo mantém o escopo da empresa e filial e as permissões da consulta, com data de corte, linhas, quantidades inteiras, situação, autoria e decisão.
+`GET /api/stock/opening-batches` aceita o filtro opcional `status` com os valores `DRAFT`, `APPLIED` e `REJECTED`. A situação é aplicada antes do limite de 100 registros da empresa e filial. Omitir o parâmetro retorna as situações combinadas.
+
+`GET /api/stock/opening-batches/export` baixa em JSON com `schemaVersion: 1` os últimos 100 lotes no mesmo recorte. O arquivo preserva as permissões da consulta, data de corte, linhas, quantidades inteiras, situação, autoria e decisão.
 
 ## Conferência de lotes aplicados
 

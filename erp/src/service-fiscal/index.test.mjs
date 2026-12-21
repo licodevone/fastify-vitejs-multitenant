@@ -75,4 +75,21 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   const staleCustomer = await create(biller, { ...input, profileId: third.id, reference: 'SERV-03' });
   await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [customerId]);
   await assert.rejects(act(reviewer, staleCustomer.id, 'ready'), { code: 'SERVICE_FISCAL_CUSTOMER_STALE' });
+
+  await db.query(`INSERT INTO erp_service_fiscal_draft
+    (id, company_id, branch_id, profile_id, customer_snapshot, reference, description, performed_on,
+     amount_minor, currency, environment, verification, status, created_by, created_at)
+    SELECT gen_random_uuid(), source.company_id, source.branch_id, source.profile_id, source.customer_snapshot,
+      'FILA-' || entry, source.description, source.performed_on, source.amount_minor, source.currency,
+      source.environment, source.verification, 'DRAFT', source.created_by, clock_timestamp() + interval '1 day'
+    FROM erp_service_fiscal_draft source CROSS JOIN generate_series(1, 100) entry WHERE source.id = $1`, [staleCustomer.id]);
+  const unfiltered = await listServiceFiscalRegistry(db, biller);
+  assert.equal(unfiltered.drafts.length, 100);
+  assert.ok(unfiltered.drafts.every(row => row.status === 'DRAFT'));
+  const cancelled = await listServiceFiscalRegistry(db, reviewer, { status: 'CANCELLED' });
+  assert.deepEqual(cancelled.drafts.map(row => row.id).sort(), [draft.id, staleProfile.id].sort());
+  assert.deepEqual(cancelled.profiles, unfiltered.profiles);
+  assert.deepEqual(await listServiceFiscalRegistry(db, remote, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
+  assert.deepEqual(await listServiceFiscalRegistry(db, external, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
+  await assert.rejects(listServiceFiscalRegistry(db, biller, { status: '' }), { code: 'INVALID_SERVICE_FISCAL_STATUS' });
 });

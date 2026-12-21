@@ -202,6 +202,9 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, button, m
       result.replaceChildren(rows.length ? makeTable(["Revisão", "Situação", "Total", "Detalhamento", "Registro", "Ações"], rows)
         : element("p", "Nenhuma estimativa nesta carga."));
       if (truncated) result.append(element("p", "Exibindo as revisões mais recentes."));
+      const download = element("a", "Baixar estimativas de frete em JSON", "secondary");
+      download.href = `${path}/export`;
+      result.append(download);
       if (actor.role === "transport_dispatcher" && load.status !== "CANCELLED" && !estimates.some(item => item.status === "DRAFT")) {
         const moneyField = (name, label) => ({ name, label, minor: true, options: { inputMode: "decimal", value: "0,00" } });
         result.prepend(button("Criar estimativa", () => openOperationalForm("Estimar frete da carga", path, [

@@ -45,7 +45,7 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
     finally { submit.disabled = false; }
   });
   const labels = { DRAFT: 'Aguardando aprovação', APPLIED: 'Aplicado', REJECTED: 'Rejeitado' };
-  const rows = data.batches.map(batch => {
+  const rowFor = batch => {
     const actions = element('div', undefined, 'filter');
     if (actor.role === 'controller' && batch.status === 'DRAFT') {
       for (const [action, label] of [['apply', 'Aplicar saldo'], ['reject', 'Rejeitar lote']]) {
@@ -53,14 +53,39 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
       }
     }
     return [batch.reference, batch.cutoffDate, labels[batch.status], batch.entries.map(entry => `${entry.sku} × ${entry.quantity}`).join(' · '), batch.reason ?? '—', actions];
-  });
+  };
+  const filters = element('form', undefined, 'filter');
+  const search = element('button', 'Consultar lotes de abertura', 'secondary');
+  search.type = 'submit';
+  filters.append(field('status', 'Situação do lote de abertura', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), search);
+  const output = element('div');
+  const status = element('p');
+  status.setAttribute('role', 'status');
   const download = element('a', 'Baixar lotes de abertura em JSON', 'secondary');
-  download.href = `${base}/export`;
-  container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), download, rows.length ? makeTable(['Referência', 'Corte', 'Situação', 'Itens', 'Decisão', 'Ações'], rows)
-    : element('p', 'Nenhum lote registrado nesta filial.'));
-  for (const batch of data.batches.filter(row => row.status === 'APPLIED')) container.append(renderOpeningStockReconciliations({
-    batch, actor, api, element, button, makeTable, openOperationalForm,
-  }));
+  function show(batches, query = '') {
+    output.replaceChildren(batches.length ? makeTable(['Referência', 'Corte', 'Situação', 'Itens', 'Decisão', 'Ações'], batches.map(rowFor))
+      : element('p', 'Nenhum lote neste recorte da filial.'));
+    for (const batch of batches.filter(row => row.status === 'APPLIED')) output.append(renderOpeningStockReconciliations({
+      batch, actor, api, element, button, makeTable, openOperationalForm,
+    }));
+    download.href = `${base}/export${query}`;
+    status.textContent = batches.length === 100 ? 'Exibindo até 100 lotes.' : '';
+  }
+  filters.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (search.disabled) return;
+    const selected = new FormData(filters).get('status');
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : '';
+    search.disabled = true;
+    status.textContent = 'Consultando lotes de abertura…';
+    try {
+      const { batches } = await api(base + query);
+      show(batches, query);
+    } catch (error) { status.textContent = error.message; }
+    finally { search.disabled = false; }
+  });
+  show(data.batches);
+  container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), filters, status, download, output);
 }
 
 export function renderOpeningStockReconciliations({ batch, actor, api, element, button, makeTable, openOperationalForm }) {

@@ -193,7 +193,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { report };
   });
 
-  app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request)));
+  app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), { status: request.query.status }));
   for (const [segment, label, create] of [['profiles', 'profile', createServiceFiscalProfile], ['drafts', 'draft', createServiceFiscalDraft]]) {
     app.post(`/api/fiscal/services/${segment}`, async (request, reply) => {
       const actor = requireActor(request);

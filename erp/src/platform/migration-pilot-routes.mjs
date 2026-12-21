@@ -59,7 +59,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
-import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
+import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
@@ -633,6 +633,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/transport/loads/:id/freight-estimates', async request => listFreightEstimates(
     pool, requireActor(request), request.params.id,
   ));
+  app.get('/api/transport/loads/:id/freight-estimates/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportFreightEstimates(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="estimativas-frete.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
     pool, requireActor(request), request.params.id,
   ));
@@ -1108,9 +1115,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.code(201).send({ policy });
   });
 
-  app.get('/api/stock/opening-batches', async request => ({ batches: await listOpeningStockBatches(pool, requireActor(request)) }));
+  app.get('/api/stock/opening-batches', async request => ({
+    batches: await listOpeningStockBatches(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/stock/opening-batches/export', async (request, reply) => {
-    const report = await exportOpeningStockBatches(pool, requireActor(request));
+    const report = await exportOpeningStockBatches(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="lotes-abertura-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

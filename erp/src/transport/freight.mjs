@@ -73,6 +73,11 @@ export async function listFreightEstimates(db, actor, loadId) {
   return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportFreightEstimates(db, actor, loadId) {
+  const report = await listFreightEstimates(db, actor, loadId);
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...report };
+}
+
 export async function createFreightEstimate(client, actor, loadId, payload = {}) {
   const scope = scoped(actor, ['transport_dispatcher']);
   const { currency, distanceKm } = payload;

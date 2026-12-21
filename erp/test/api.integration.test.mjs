@@ -2149,6 +2149,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const serviceApproved = await post(fiscalReviewer, `${serviceUrl}/drafts/${serviceDraft.id}/actions/ready`, { reason: 'Dados internos revisados' });
   assert.equal(serviceApproved.statusCode, 200, serviceApproved.payload);
   assert.equal(serviceApproved.json().draft.verification, 'unverified');
+  const readyMunicipalDrafts = await get(`${serviceUrl}?status=READY`, billing);
+  assert.ok(readyMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
+  assert.ok(readyMunicipalDrafts.drafts.every(row => row.status === 'READY'));
+  const pendingMunicipalDrafts = await get(`${serviceUrl}?status=DRAFT`, billing);
+  assert.ok(!pendingMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
+  assert.deepEqual(pendingMunicipalDrafts.profiles, readyMunicipalDrafts.profiles);
+  assert.equal((await get(`${serviceUrl}?status=INVALID`, billing, 400)).code, 'INVALID_SERVICE_FISCAL_STATUS');
+  await get(`${serviceUrl}?status=READY`, requester, 403);
 
   const [rolloutPlanner, rolloutApprover] = await Promise.all(['rollout_planner', 'rollout_approver'].map(role => login(`horizonte-sp-${role}`)));
   const rolloutUrl = '/api/rollout/waves';
@@ -2353,6 +2361,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingStockDownload.headers['cache-control'], 'private, no-store');
   assert.ok(openingStockRegistry.batches.some(row => row.id === applied.json().batch.id && row.status === 'APPLIED'));
   assert.deepEqual(openingStockDownload.json(), { schemaVersion: 1, ...openingStockRegistry });
+  const appliedOpeningStock = await get(`${openingUrl}?status=APPLIED`, controller);
+  assert.ok(appliedOpeningStock.batches.some(row => row.id === applied.json().batch.id));
+  assert.ok(appliedOpeningStock.batches.every(row => row.status === 'APPLIED'));
+  assert.ok(!(await get(`${openingUrl}?status=DRAFT`, warehouse)).batches.some(row => row.id === applied.json().batch.id));
+  assert.deepEqual(await get(`${openingStockExportPath}?status=APPLIED`, warehouse), { schemaVersion: 1, ...appliedOpeningStock });
+  assert.equal((await get(`${openingUrl}?status=INVALID`, controller, 400)).code, 'INVALID_OPENING_STOCK_STATUS');
   const balances = await app.inject({ url: '/api/stock', headers: { cookie: warehouse } });
   assert.equal(balances.json().positions.find(row => row.sku === 'CX-01').onHand, 8);
   const repeatedOpening = await post(warehouse, openingUrl + '/preview', { ...opening, reference: 'CORTE-02' });
@@ -2976,6 +2990,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedFreight.statusCode, 200, approvedFreight.payload);
   assert.equal(approvedFreight.json().estimate.status, 'APPROVED');
+  const freightEstimateRegistry = await get(freightPath, dispatcher);
+  const freightEstimateExportPath = `${freightPath}/export`;
+  await get(freightEstimateExportPath, requester, 403);
+  const freightEstimateDownload = await app.inject({ url: freightEstimateExportPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(freightEstimateDownload.statusCode, 200, freightEstimateDownload.payload);
+  assert.equal(freightEstimateDownload.headers['content-disposition'], 'attachment; filename="estimativas-frete.json"');
+  assert.equal(freightEstimateDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(freightEstimateDownload.json(), { schemaVersion: 1, loadId: stagedLoad.json().load.id, ...freightEstimateRegistry });
   const contractsPath = loadUrl + '/freight-contracts';
   const requestedContract = await post(dispatcher, contractsPath, {
     estimateId: freightDraft.json().estimate.id, reference: 'FRETE-PILOTO', reason: 'Contratação interna para carga conferida',

@@ -56,7 +56,7 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
   void load();
 }
 
-export function renderServiceFiscal(container, { data, actor, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderServiceFiscal(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const base = '/api/fiscal/services';
   const heading = element('div', undefined, 'panel-head');
   heading.append(element('h2', 'Documentos de serviços em preparação'));
@@ -76,7 +76,7 @@ export function renderServiceFiscal(container, { data, actor, element, button, m
     { name: 'amountMinor', label: 'Valor do serviço (R$)', minor: true, options: { inputMode: 'decimal' } },
   ])));
   const states = { DRAFT: 'Em preparação', READY: 'Revisado para simulação', CANCELLED: 'Cancelado internamente' };
-  const rows = data.drafts.map(draft => {
+  const draftRow = draft => {
     const tools = element('div', undefined, 'filter');
     if (actor.role === 'fiscal_reviewer' && draft.status !== 'CANCELLED') {
       for (const [action, label] of [['ready', 'Revisar prontidão'], ['cancel', 'Cancelar preparação']]) {
@@ -88,10 +88,41 @@ export function renderServiceFiscal(container, { data, actor, element, button, m
     }
     return [draft.reference, draft.customer.name, draft.performedOn, draft.profile.municipalityName, accountingMoney(draft.amountMinor, draft.currency),
       states[draft.status] ?? draft.status, tools];
+  };
+  const results = element('div');
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar preparações', 'secondary');
+  submit.type = 'submit';
+  filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }), submit);
+
+  function showDrafts(drafts) {
+    results.replaceChildren(drafts.length
+      ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
+      : element('p', 'Nenhuma preparação neste recorte da filial.'));
+    notice.textContent = drafts.length === 100 ? 'Exibindo até 100 preparações.' : '';
+  }
+
+  filters.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get('status');
+    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    submit.disabled = true;
+    notice.textContent = 'Consultando preparações…';
+    try {
+      const { drafts } = await api(base + query);
+      showDrafts(drafts);
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
+  showDrafts(data.drafts);
   container.replaceChildren(heading, element('p', 'Preparação interna com dados de teste. Os perfis declarados não confirmam integração com o município.'),
-    rows.length ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Valor', 'Situação', 'Ações'], rows)
-      : element('p', 'Nenhum documento de serviço preparado nesta filial.'));
+    filters, notice, results);
   if (data.profiles.length) container.append(element('h3', 'Perfis municipais cadastrados'),
     makeTable(['Município', 'Código', 'Emissor declarado', 'Modelo', 'Versão'], data.profiles.map(profile => [profile.municipalityName,
       profile.municipalityCode, profile.authorityLabel, models[profile.integrationModel], profile.version])));
