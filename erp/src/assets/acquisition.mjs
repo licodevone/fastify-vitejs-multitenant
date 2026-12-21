@@ -53,6 +53,11 @@ export async function listAssetAcquisition(db, actor, assetId) {
   return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportAssetAcquisition(db, actor, assetId) {
+  const report = await listAssetAcquisition(db, actor, assetId);
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...report };
+}
+
 export async function createAssetAcquisition(client, actor, assetId, { sourceType, sourceReference, debitAccount, creditAccount, reason } = {}) {
   const params = scope(actor, 'asset_manager');
   if (sourceType !== 'CAPITAL_CONTRIBUTION' || typeof debitAccount !== 'string' || !account.test(debitAccount)

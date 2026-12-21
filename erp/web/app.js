@@ -1316,6 +1316,9 @@ function renderProjectBilling(project) {
       output.append(rows.length ? makeTable(["Referência", "Medição", "Valor", "Situação", "Justificativa", "Ações"], rows)
         : element("p", "Nenhuma preparação de cobrança neste recorte."));
       if (truncated) output.append(element("p", "Há registros adicionais neste recorte."));
+      const download = element("a", "Baixar preparações de cobrança em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

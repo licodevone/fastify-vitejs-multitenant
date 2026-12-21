@@ -38,7 +38,7 @@ import { createIntegrationAlertMonitor } from './observability/integration-alert
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts,
   reviewProjectMeasurement } from './projects/contracts.mjs';
-import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
+import { createProjectBilling, exportProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -365,6 +365,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const { status } = request.query;
     return transaction(pool, client => listProjectBilling(client, actor, request.params.id, { status }), { consistentSnapshot: true });
+  });
+  app.get(`${billingPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { status } = request.query;
+    const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, { status }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="preparacoes-cobranca-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(billingPath, async (request, reply) => {
     const actor = requireActor(request);

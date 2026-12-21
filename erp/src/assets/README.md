@@ -22,6 +22,8 @@ O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido
 
 O responsável contábil revisa o documento, o valor e as contas em separado. A aprovação debita o ativo e credita o patrimônio líquido na data de aquisição, em competência aberta. O lançamento integra a reconciliação do razão e preserva a evidência da decisão. O fluxo atende aporte em bens, enquanto as compras seguem pelo módulo de compras.
 
+O painel de capitalização por aporte permite baixar o dossiê em `GET /api/assets/:id/acquisition/export`. O JSON com `schemaVersion: 1` inclui o identificador do ativo e as propostas da consulta, com a referência do documento, as contas, os valores em unidades monetárias mínimas, as justificativas, a autoria, a revisão e o vínculo com o lançamento aprovado. A exportação respeita os perfis e o escopo de filial da consulta e indica com `truncated` quando há mais de 100 propostas.
+
 ## Baixa contábil sem receita
 
 A gestão patrimonial solicita a baixa contábil depois da baixa operacional de um ativo capitalizado. O cálculo exige contabilização de todas as competências positivas de depreciação anteriores à baixa e uma única conta de depreciação acumulada. A solicitação registra o valor capitalizado, a depreciação aprovada, o valor residual contábil e a justificativa. Quando existe valor residual contábil, a solicitação indica a conta de despesa da perda.

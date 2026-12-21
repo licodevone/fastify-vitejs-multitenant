@@ -85,23 +85,50 @@ export function renderCommercialContacts(registry, { actor, api, element, button
           [reason], "", { version: contact.version })));
       }
       return [contact.name, contact.partnerName, contact.jobTitle ?? "—", contact.workEmail ?? "—", contact.active ? "Ativo" : "Inativo", controls];
-    })) : element("p", "Nenhum contato registrado nesta filial.");
+    })) : element("p", "Nenhum contato encontrado nesta consulta.");
   }
   let cursor = registry.nextCursor;
-  const more = button("Carregar mais contatos", async () => {
-    more.disabled = true;
+  let appliedStatus = "ALL";
+  const form = element("form", undefined, "filter");
+  const label = element("label", "Situação do contato", "field");
+  const select = element("select");
+  for (const [value, caption] of [["ALL", "Todos"], ["ACTIVE", "Ativos"], ["INACTIVE", "Inativos"]]) {
+    const option = element("option", caption);
+    option.value = value;
+    select.append(option);
+  }
+  label.append(select);
+  const submit = element("button", "Consultar contatos", "secondary");
+  submit.type = "submit";
+  form.append(label, submit);
+  const more = button("Carregar mais contatos", () => load(true));
+  async function load(append) {
+    const requestedStatus = append ? appliedStatus : select.value;
+    const params = new URLSearchParams({ status: requestedStatus });
+    if (append) params.set("cursor", cursor);
+    more.disabled = select.disabled = submit.disabled = true;
+    status.textContent = "Consultando contatos…";
     try {
-      const page = await api(`${base}?cursor=${encodeURIComponent(cursor)}`);
-      result.append(render(page.contacts));
+      const page = await api(`${base}?${params}`);
+      if (append && page.contacts.length) result.append(render(page.contacts));
+      if (!append) result.replaceChildren(render(page.contacts));
+      appliedStatus = requestedStatus;
       cursor = page.nextCursor;
       more.hidden = !cursor;
-      status.textContent = "";
-    } catch (error) { status.textContent = error.message; }
-    finally { more.disabled = false; }
+      status.textContent = `${page.contacts.length} contato(s) nesta página.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      more.disabled = select.disabled = submit.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!submit.disabled) void load(false);
   });
   more.hidden = !cursor;
   result.append(render(registry.contacts));
-  section.append(header, result, more, status);
+  section.append(header, form, status, result, more);
   return section;
 }
 

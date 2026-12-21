@@ -67,16 +67,21 @@ async function addEvent(client, actor, contact, action, reason, changedFields) {
   );
 }
 
-export async function listContacts(db, actor, { partnerId, cursor } = {}) {
+export async function listContacts(db, actor, { partnerId, cursor, status = 'ALL' } = {}) {
   authorize(actor);
   if (partnerId !== undefined) identifier(partnerId, 'um cliente');
   if (cursor !== undefined) identifier(cursor, 'um cursor');
+  if (!['ALL', 'ACTIVE', 'INACTIVE'].includes(status)) {
+    fail(400, 'Informe uma situação válida para filtrar os contatos comerciais.', 'CRM_CONTACT_INVALID_STATUS');
+  }
+  const active = status === 'ALL' ? null : status === 'ACTIVE';
   const { rows } = await db.query(
     `SELECT ${fields}, partner.name AS "partnerName"
      FROM erp_crm_contact contact ${partnerJoin}
      WHERE contact.company_id = $1 AND contact.branch_id = $2 AND ($3::uuid IS NULL OR contact.partner_id = $3)
        AND ($4::uuid IS NULL OR contact.id > $4)
-     ORDER BY contact.id LIMIT $5`, [...scope(actor, partnerId ?? null), cursor ?? null, pageSize + 1],
+       AND ($5::boolean IS NULL OR contact.active = $5)
+     ORDER BY contact.id LIMIT $6`, [...scope(actor, partnerId ?? null), cursor ?? null, active, pageSize + 1],
   );
   return { contacts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
 }

@@ -700,8 +700,8 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/crm/contacts', async request => {
-    const { partnerId, cursor } = request.query;
-    return listContacts(pool, requireActor(request), { partnerId, cursor });
+    const { partnerId, cursor, status } = request.query;
+    return listContacts(pool, requireActor(request), { partnerId, cursor, status });
   });
   app.get('/api/crm/contacts/:id', async request => ({ contact: await getContact(pool, requireActor(request), request.params.id) }));
   app.post('/api/crm/contacts', async (request, reply) => {

@@ -15,6 +15,7 @@ test('contatos validam perfil, campos e filtros antes de acessar o banco', async
   const offline = { query: async () => assert.fail('O banco não deveria ser consultado.') };
   await assert.rejects(listContacts(offline, outsider), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(listContacts(offline, agent, { cursor: '' }), { code: 'CRM_CONTACT_INVALID_ID' });
+  await assert.rejects(listContacts(offline, agent, { status: '' }), { code: 'CRM_CONTACT_INVALID_STATUS' });
   await assert.rejects(createContact(offline, manager, {}), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(createContact(offline, agent, { name: 'Contato', workEmail: 'texto@' }), { code: 'CRM_CONTACT_INVALID_EMAIL' });
   await assert.rejects(createContact(offline, agent, { name: 'Contato', documentNumber: 'proibido' }), { code: 'CRM_CONTACT_INVALID_FIELDS' });
@@ -75,9 +76,29 @@ test('contatos comerciais versionam revisões e decisões com escopo e históric
   await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [customer]);
   const inactive = await act(created.id, 'deactivate', manager, 2);
   assert.equal(inactive.active, false);
+  await db.query(`INSERT INTO erp_crm_contact (id, company_id, branch_id, partner_id, name, created_by)
+    SELECT ('00000000-0000-0000-0000-' || lpad(position::text, 12, '0'))::uuid,
+      'co', 'main', $1, 'Contatos ativos para paginação', 'agent'
+    FROM generate_series(1, 51) position`, [customer]);
+  const all = await listContacts(db, manager, { partnerId: customer, status: 'ALL' });
+  assert.equal(all.contacts.length, 50);
+  assert.ok(!all.contacts.some(contact => contact.id === created.id));
+  const activePage = await listContacts(db, manager, { partnerId: customer, status: 'ACTIVE' });
+  assert.equal(activePage.contacts.length, 50);
+  assert.ok(activePage.contacts.every(contact => contact.active));
+  const lastActive = await listContacts(db, manager, { partnerId: customer, status: 'ACTIVE', cursor: activePage.nextCursor });
+  assert.equal(lastActive.contacts.length, 1);
+  assert.equal(lastActive.contacts[0].active, true);
+  assert.equal(lastActive.nextCursor, null);
+  const archived = await listContacts(db, manager, { partnerId: customer, status: 'INACTIVE' });
+  assert.deepEqual(archived.contacts.map(contact => contact.id), [created.id]);
+  assert.equal(archived.nextCursor, null);
+  assert.deepEqual((await listContacts(db, remote, { partnerId: customer, status: 'INACTIVE' })).contacts, []);
+  assert.deepEqual((await listContacts(db, externalAgent, { status: 'INACTIVE' })).contacts, []);
   await assert.rejects(act(created.id, 'reactivate', manager, 3), { code: 'INVALID_CUSTOMER' });
   await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [customer]);
   assert.equal((await act(created.id, 'reactivate', manager, 3)).active, true);
+  assert.deepEqual((await listContacts(db, manager, { partnerId: customer, status: 'INACTIVE' })).contacts, []);
   const { history } = await getContact(db, manager, created.id);
   assert.deepEqual(history.map(event => event.action), ['reactivate', 'deactivate', 'revise', 'create']);
   assert.deepEqual(history[2].changedFields, ['workEmail']);

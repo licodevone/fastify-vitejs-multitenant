@@ -1191,6 +1191,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedProjectBilling.statusCode, 200, reviewedProjectBilling.payload);
   const approvedBilling = await get(`${projectBillingPath}?status=APPROVED`, controller);
   assert.deepEqual(approvedBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
+  const billingExportPath = `${projectBillingPath}/export?status=APPROVED`;
+  await get(billingExportPath, projectMember, 403);
+  const billingDownload = await app.inject({ url: billingExportPath, headers: { cookie: controller } });
+  assert.equal(billingDownload.statusCode, 200, billingDownload.payload);
+  assert.equal(billingDownload.headers['content-disposition'], 'attachment; filename="preparacoes-cobranca-projeto.json"');
+  assert.equal(billingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(billingDownload.json(), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED' }, ...approvedBilling,
+  });
   assert.deepEqual((await get(`${projectBillingPath}?status=PENDING`, controller)).drafts, []);
   await get(`${projectBillingPath}?status=INVALID`, projectManager, 400);
   assert.equal((await get(projectBillingPath, projectManager)).eligibleMeasurements.length, 0);
@@ -1588,6 +1597,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedCapitalization.statusCode, 200, approvedCapitalization.payload);
   assert.equal(approvedCapitalization.json().posting.amountMinor, '10001');
+  const acquisitionReport = await get(acquisitionPath, assetManager);
+  await get(`${acquisitionPath}/export`, budgetManager, 403);
+  const acquisitionDownload = await app.inject({ url: `${acquisitionPath}/export`, headers: { cookie: assetManager } });
+  assert.equal(acquisitionDownload.statusCode, 200, acquisitionDownload.payload);
+  assert.equal(acquisitionDownload.headers['content-disposition'], 'attachment; filename="dossie-aquisicao-patrimonial.json"');
+  assert.equal(acquisitionDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(acquisitionDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...acquisitionReport });
   const acquisitionMonth = approvedCapitalization.json().posting.acquisitionDate.slice(0, 7);
   const acquisitionLedger = await get(`/api/accounting/ledger?period=${acquisitionMonth}`, controller);
   assert.equal(acquisitionLedger.entries.find(row => row.module === 'asset_acquisition').lines.find(line => line.account === '1.46').debitMinor, '10001');
@@ -2485,6 +2501,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const retiredContact = await post(crmReviewer, actions + '/deactivate', { version: revisedContact.json().contact.version, reason: 'Contato substituído' });
   assert.equal(retiredContact.statusCode, 200, retiredContact.payload);
   assert.equal(retiredContact.json().contact.active, false);
+  const inactiveContacts = await get(`${contactsUrl}?partnerId=${customerId}&status=INACTIVE`, crmWriter);
+  assert.deepEqual(inactiveContacts.contacts.map(row => row.id), [contact.id]);
+  const activeContacts = await get(`${contactsUrl}?partnerId=${customerId}&status=ACTIVE`, crmReviewer);
+  assert.deepEqual(activeContacts.contacts, []);
+  assert.equal((await get(`${contactsUrl}?status=INVALID`, crmWriter, 400)).code, 'CRM_CONTACT_INVALID_STATUS');
+  await get(`${contactsUrl}?status=INACTIVE`, controller, 403);
 
   const accessUrl = '/api/access-review/reviews';
   const { grants } = await get('/api/access-review/grants', accessRequester);

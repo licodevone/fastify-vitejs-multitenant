@@ -13,6 +13,8 @@ O pipeline permite filtrar as oportunidades por situação antes de aplicar o li
 
 Os perfis de CRM consultam contatos da filial e podem filtrar a lista pelo cliente cadastrado. O agente registra nome profissional, função opcional e e-mail profissional opcional. Use dados sintéticos na demonstração, como endereços de exemplo. A vinculação exige um cliente ativo da empresa.
 
+`GET /api/crm/contacts` aceita `status=ALL` (padrão), `ACTIVE` ou `INACTIVE`. O filtro por situação é aplicado antes da paginação e pode ser combinado com `partnerId`. Para a próxima página, reenvie os mesmos filtros e use o `nextCursor` como `cursor`. O painel disponibiliza o filtro por situação. Valores inválidos retornam HTTP 400 com o código `CRM_CONTACT_INVALID_STATUS`.
+
 O agente revisa os dados da versão atual. A gerência pode desativar ou reativar o contato informando a versão e a justificativa. Reativar exige que o cliente continue ativo. Cada alteração preserva a autoria, a data, a justificativa e os nomes dos campos alterados no histórico, sem copiar os valores anteriores desses campos. O histórico de detalhe mostra até os últimos 100 eventos.
 
 As funções de gravação devem ser executadas dentro de uma transação. O módulo guarda referências comerciais e não executa envios ou campanhas.

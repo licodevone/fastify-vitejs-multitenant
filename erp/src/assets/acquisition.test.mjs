@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
+import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -65,6 +65,26 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   const { entries } = await listLedger(db, independent, { period: '2026-01' });
   assert.equal(entries[0].module, 'asset_acquisition');
   assert.equal(entries[0].sourceReference, accepted.sourceReference);
+  const registrar = actor('asset_registrar', branch);
+  const report = await exportAssetAcquisition(db, registrar, accepted.assetId.toUpperCase());
+  const listing = await listAssetAcquisition(db, independent, accepted.assetId);
+  assert.deepEqual(report, { schemaVersion: 1, assetId: accepted.assetId, ...listing });
+  const [posting] = report.postings;
+  assert.equal(posting.sourceReference, accepted.sourceReference);
+  assert.equal(posting.amountMinor, '9007199254740991');
+  assert.equal(posting.createdBy, issuer.id);
+  assert.equal(posting.reviewedBy, independent.id);
+  assert.equal(posting.reviewReason, 'Documento e contas conferidos');
+  assert.equal(posting.status, 'APPROVED');
+  assert.equal(posting.postedEntryId, String(entries[0].id));
+  const otherBranch = winner === 0 ? 'horizonte-mg' : 'horizonte-sp';
+  const otherAsset = winner === 0 ? other : asset;
+  await assert.rejects(exportAssetAcquisition(db, actor('asset_registrar', otherBranch), accepted.assetId), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(exportAssetAcquisition(db, actor('controller', branch), accepted.assetId), { code: 'ASSET_ACQUISITION_ACCESS_DENIED' });
+  await assert.rejects(exportAssetAcquisition(db, registrar, 'ativo-invalido'), { code: 'INVALID_ASSET_IDENTIFIER' });
+  assert.deepEqual(await exportAssetAcquisition(db, actor('asset_registrar', otherBranch), otherAsset.id), {
+    schemaVersion: 1, assetId: otherAsset.id, postings: [], truncated: false,
+  });
   assert.deepEqual(entries[0].lines, [
     { account: 'ASSET_CONTRIBUTED', debitMinor: '9007199254740991', creditMinor: '0' },
     { account: 'EQUITY_CONTRIBUTION', debitMinor: '0', creditMinor: '9007199254740991' },

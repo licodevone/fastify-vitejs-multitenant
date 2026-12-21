@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectBilling, exportProjectBilling, listProjectBilling, reviewProjectBilling } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -72,6 +72,16 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).drafts.map(row => row.status), ['APPROVED', 'REJECTED']);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'APPROVED' })).drafts.map(row => row.id), [replacement.id]);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'REJECTED' })).drafts.map(row => row.id), [pending.id]);
+  const filters = { status: 'APPROVED' };
+  const report = await exportProjectBilling(db, reviewer, project.id.toUpperCase(), filters);
+  assert.deepEqual(report, {
+    schemaVersion: 1, projectId: project.id, filters, ...await listProjectBilling(db, reviewer, project.id, filters),
+  });
+  assert.equal(report.drafts[0].amountMinor, amountMinor);
+  assert.equal((await exportProjectBilling(db, manager, project.id)).filters.status, null);
+  await assert.rejects(exportProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id, filters), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportProjectBilling(db, { ...reviewer, role: 'sales' }, project.id, filters), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+  await assert.rejects(exportProjectBilling(db, reviewer, project.id, { status: 'INVALID' }), { code: 'PROJECT_BILLING_INVALID_STATUS' });
   await assert.rejects(db.query('UPDATE erp_project_billing SET reference = $1 WHERE id = $2', ['OUTRA', replacement.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_billing WHERE id = $1', [pending.id]), { code: '55000' });
 });

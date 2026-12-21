@@ -55,6 +55,11 @@ export async function listProjectBilling(db, actor, projectId, { status } = {}) 
     truncated: drafts.rowCount > pageSize || measurements.rowCount > pageSize };
 }
 
+export async function exportProjectBilling(db, actor, projectId, { status } = {}) {
+  const report = await listProjectBilling(db, actor, projectId, { status });
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters: { status: status ?? null }, ...report };
+}
+
 export async function createProjectBilling(client, actor, projectId, { measurementId, reference, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   if (typeof measurementId !== 'string' || !uuid.test(measurementId)) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
