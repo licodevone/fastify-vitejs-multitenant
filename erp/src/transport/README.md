@@ -38,3 +38,9 @@ O despacho pode registrar a data local prometida de entrega no momento da criaç
 `/api/transport/carrier-performance` aceita `from` e `to` como datas locais e consulta os despachos do período da filial ativa por transportadora. O padrão são os últimos 30 dias e o máximo é de 366 dias. Uma entrega posterior ao fim do último dia entra como pendente no corte. A entrega na própria data prometida conta no prazo, e uma pendência passa a atrasada no dia seguinte. Ocorrências operacionais seguem no histórico do transporte.
 
 O relatório retorna contagens e duração total em microssegundos como strings inteiras. O painel apresenta o tempo médio do despacho à entrega com arredondamento de segundos. A filial portuguesa segue o fuso de Lisboa. As demais filiais seguem o fuso contábil da empresa, com o horário de São Paulo para o caso brasileiro sem configuração e UTC para os demais.
+
+## Prazos das cargas
+
+`/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.
+
+Os perfis de despacho e recebimento podem filtrar por `status` (`ALL`, `OVERDUE`, `DUE_TODAY`, `UPCOMING` ou `NO_DEADLINE`) e pelo horizonte de `days` dias (1–180, padrão de 30). O horizonte limita os prazos futuros. Atrasos e cargas sem prazo continuam visíveis quando selecionados. A consulta usa as mesmas regras de fuso do desempenho das transportadoras.

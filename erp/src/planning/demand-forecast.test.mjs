@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { backtestDemandForecast, previewDemandForecast } from './demand-forecast.mjs';
+import { backtestDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from './demand-forecast.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', role: 'manufacturing_planner' };
@@ -22,6 +22,7 @@ test('previsão rejeita perfis e parâmetros inválidos antes de consultar a bas
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, months: 3 }), { code: 'INVALID_DEMAND_FORECAST_HORIZON' });
   await assert.rejects(previewDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0003-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
   await assert.rejects(backtestDemandForecast(db, { ...planner, role: 'warehouse' }, selection), { statusCode: 403 });
+  await assert.rejects(exportDemandForecastBacktest(db, { ...planner, role: 'warehouse' }, selection), { statusCode: 403 });
   await assert.rejects(backtestDemandForecast(db, planner, { ...selection, evaluationMonths: '13' }), { code: 'INVALID_DEMAND_BACKTEST_HORIZON' });
   await assert.rejects(backtestDemandForecast(db, planner, { ...seasonalSelection, throughMonth: '0004-03' }), { code: 'INVALID_DEMAND_FORECAST_MONTH' });
 });
@@ -116,5 +117,10 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     assert.equal(branch.rows[0].status, 'INSUFFICIENT_HISTORY');
     assert.equal(branch.summary.absoluteErrorQuantity, null);
     await assert.rejects(backtestDemandForecast(db, planner, { ...input, throughMonth: '9999-11' }), { code: 'DEMAND_FORECAST_MONTH_NOT_CLOSED' });
+    assert.deepEqual(await exportDemandForecastBacktest(db, planner, input), { schemaVersion: 1, backtest: result });
+    assert.deepEqual(await exportDemandForecastBacktest(db, { ...planner, branchId: 'other' }, seasonalInput),
+      { schemaVersion: 1, backtest: branch });
+    await assert.rejects(exportDemandForecastBacktest(db, planner, { ...input, evaluationMonths: 13 }),
+      { code: 'INVALID_DEMAND_BACKTEST_HORIZON' });
   });
 });

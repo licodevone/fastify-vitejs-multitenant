@@ -84,3 +84,5 @@ O cálculo mede a saída física registrada. Pedidos em aberto, devoluções e m
 `GET /api/planning/demand-forecast/backtest` avalia o método escolhido para um SKU da filial. `throughMonth` é o último mês avaliado e deve estar completo no fuso da filial. `evaluationMonths` controla quantos meses consecutivos avaliar, de 1 a 12, com padrão de 6. A previsão de cada mês só usa movimentos com data de ocorrência anterior ao início desse mês. A comparação usa as expedições registradas atualmente no razão de estoque, de modo que apontamentos retroativos podem alterar a avaliação.
 
 A diferença de cada comparação é a previsão menos a quantidade expedida. O resumo soma os valores absolutos e as diferenças com sinal. Quantidades e somas usam inteiros textuais. Meses sem expedição registrada ou sem estimativa ficam fora desses totais, com a situação indicada na resposta.
+
+`GET /api/planning/demand-forecast/backtest/export` recalcula a avaliação com os mesmos parâmetros e permissões da consulta e baixa o JSON com `schemaVersion` e `backtest`. A tela usa os parâmetros da última avaliação concluída. As quantidades, as lacunas e os totais preservam os formatos da consulta.

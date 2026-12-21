@@ -71,6 +71,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/plans` cria planos preventivos com primeiro vencimento e intervalo em dias. O planejador pode gerar uma ordem da próxima ocorrência vencida, pausar ou retomar, com controle de versão e histórico no detalhe do plano.
 - `/api/maintenance/plans/deadlines` agrega ocorrências preventivas vencidas e próximas do prazo com ordens abertas, usando o fuso cadastrado de cada plano.
 - `/api/planning/demand-forecast/backtest` compara previsões históricas com expedições observadas por SKU e filial. Cada estimativa usa competências anteriores ao mês avaliado.
+- `/api/planning/demand-forecast/backtest/export` baixa a avaliação em JSON versionado com os mesmos filtros da consulta.
 - `/api/maintenance/orders/:id/parts` lista ou reserva peças. O técnico pode consumir uma reserva durante a execução. A conclusão ou o cancelamento libera as reservas remanescentes na mesma transação da ordem.
 - `/api/maintenance/orders/:id/part-cost-evidence` confere consumos e estornos aprovados com os movimentos físicos. A consulta mostra o consumo líquido por SKU e identifica itens sem base de custo.
 - `/api/maintenance/orders/:id/part-cost-basis` registra a base de custo interna documentada de uma ordem concluída, com revisão independente. A consulta sinaliza a base desatualizada quando o consumo líquido muda.
@@ -93,6 +94,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/payroll/categories`, `/api/payroll/assignments`, `/api/payroll/inputs` e `/api/payroll/preview?period=AAAA-MM` para preparar e revisar quantidades mensais conforme a atribuição no RH. Consulte os [limites do piloto de folha](src/payroll/README.md).
 - `/api/transport/records` para despacho, ocorrências e entrega vinculados a uma expedição de vendas. A transportadora é um fornecedor ativo do cadastro mestre. O fluxo não emite documentos fiscais nem movimenta estoque ou pagamentos.
 - `/api/transport/carrier-performance` compara despachos, entregas e tempos em trânsito por transportadora. Os indicadores de prazo usam a data de entrega informada no registro de transporte.
+- `/api/transport/load-deadlines` classifica cargas com entregas pendentes pelo prazo mais próximo entre os embarques em aberto, usando a data local da filial.
 - `/api/transport/loads` permite montar cargas internas com 2 a 30 transportes prontos da mesma filial e transportadora. A liberação da carga registra a conferência e cada transporte conserva seu fluxo de despacho.
 - `/api/transport/loads/:id/freight-estimates` calcula e versiona estimativas internas de frete a partir dos componentes informados. A revisão preserva a composição e as expedições da carga.
 - `/api/transport/loads/:id/freight-contracts` solicita a contratação interna a partir da última estimativa aprovada. Outro perfil decide a confirmação, e a carga depende do encerramento da contratação ativa para ser cancelada.
@@ -150,6 +152,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
 - `/api/projects/:id/indirect-costs` registra custos indiretos documentados por competência e moeda. A aprovação independente libera o valor para os totais internos do projeto.
 - `/api/projects/:id/financial-overview` consolida custos internos aprovados e preparações de cobrança por competência e moeda. O saldo acumulado do orçamento considera apenas custos na moeda do projeto.
+- `/api/projects/:id/financial-overview/export` exporta a execução financeira em JSON versionado com a mesma competência e os valores monetários exatos.
 - `/api/projects/:id/budget-revisions` versiona propostas de alteração do orçamento com evidência e revisão independente. A aprovação atualiza o limite vigente e preserva os valores anterior e original.
 - `/api/projects/:id/contract` registra um acordo interno e as medições vinculadas aos marcos. Medições em revisão e aprovadas consomem o saldo acordado; a revisão é independente.
 - `/api/projects/:id/billing` prepara a cobrança interna com o valor integral da medição aprovada, vincula a evidência de origem e exige revisão independente.

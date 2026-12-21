@@ -23,6 +23,7 @@ import { renderMilestoneAcceptance } from './milestone-acceptance.js';
 import { renderControlCheckQueue } from './control-check-queue.js';
 import { renderControlTestSchedules } from './control-test-schedules.js';
 import { renderCarrierPerformance } from './carrier-performance.js';
+import { renderTransportLoadDeadlines } from './transport-load-deadlines.js';
 import { renderCustodyIssues } from './custody-issues.js';
 import { renderCustodyIssueReversals } from './custody-issue-reversals.js';
 import { renderControlTestRecurrences } from './control-test-recurrences.js';
@@ -472,7 +473,7 @@ function renderAlternate() {
     if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
     if (state.view === "transporte") {
       renderTransport(container, { ...options, data: state.transport });
-      container.append(renderCarrierPerformance(options));
+      container.append(renderTransportLoadDeadlines(options), renderCarrierPerformance(options));
       return;
     }
     renderGovernance(container, { ...options, data: state.governance });

@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { createProjectBilling, reviewProjectBilling } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { createProjectLaborCost, reviewProjectLaborCost } from './costs.mjs';
-import { projectFinancialOverview } from './financial-overview.mjs';
+import { exportProjectFinancialOverview, projectFinancialOverview } from './financial-overview.mjs';
 import { createProjectIndirectCost, reviewProjectIndirectCost } from './indirect-costs.mjs';
 import { addProjectMilestone, createProject, reviewProjectTime, submitProjectTime } from './index.mjs';
 
@@ -77,5 +77,15 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
     { currency: 'EUR', laborMinor: '0', indirectMinor: '50', approvedCostMinor: '50',
       billingPendingMinor: '500', billingApprovedMinor: '0', billingRejectedMinor: '0' },
   ]);
-  assert.equal((await projectFinancialOverview(db, reviewer, project.id)).currencies[1].approvedCostMinor, '270');
+  const cumulative = await projectFinancialOverview(db, reviewer, project.id);
+  assert.equal(cumulative.currencies[1].approvedCostMinor, '270');
+  const exported = await exportProjectFinancialOverview(db, manager, project.id, { period });
+  assert.deepEqual(exported, { schemaVersion: 1, projectId: project.id, ...report });
+  assert.equal(JSON.parse(JSON.stringify(exported)).currencies[0].approvedCostMinor, large);
+  assert.deepEqual(await exportProjectFinancialOverview(db, reviewer, project.id),
+    { schemaVersion: 1, projectId: project.id, ...cumulative });
+  await assert.rejects(exportProjectFinancialOverview(db, member, project.id), { code: 'PROJECT_FINANCIAL_OVERVIEW_DENIED' });
+  await assert.rejects(exportProjectFinancialOverview(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportProjectFinancialOverview(db, manager, project.id, { period: '2027-13' }),
+    { code: 'INVALID_PROJECT_FINANCIAL_PERIOD' });
 });

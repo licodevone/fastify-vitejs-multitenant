@@ -35,7 +35,7 @@ import { createProjectContract, createProjectMeasurement, listProjectContracts, 
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
-import { projectFinancialOverview } from './projects/financial-overview.mjs';
+import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
@@ -87,6 +87,7 @@ const assets = {
   '/custody-issues.js': ['custody-issues.js', 'text/javascript; charset=utf-8'],
   '/control-test-schedules.js': ['control-test-schedules.js', 'text/javascript; charset=utf-8'],
   '/carrier-performance.js': ['carrier-performance.js', 'text/javascript; charset=utf-8'],
+  '/transport-load-deadlines.js': ['transport-load-deadlines.js', 'text/javascript; charset=utf-8'],
   '/custody-issue-reversals.js': ['custody-issue-reversals.js', 'text/javascript; charset=utf-8'],
   '/control-test-recurrences.js': ['control-test-recurrences.js', 'text/javascript; charset=utf-8'],
   '/project-financial-overview.js': ['project-financial-overview.js', 'text/javascript; charset=utf-8'],
@@ -287,6 +288,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   }));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
+  app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
+    const evidence = await exportProjectFinancialOverview(pool, requireActor(request), request.params.id, request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="execucao-financeira-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(evidence);
+  });
   const projectBudgetPath = '/api/projects/:id/budget-revisions';
   app.get(projectBudgetPath, async request => listProjectBudgetRevisions(pool, requireActor(request), request.params.id));
   app.post(projectBudgetPath, async (request, reply) => {

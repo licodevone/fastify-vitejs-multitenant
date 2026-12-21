@@ -54,3 +54,8 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   return { period: period ?? null, ...result };
 }
+
+export async function exportProjectFinancialOverview(db, actor, projectId, query) {
+  const overview = await projectFinancialOverview(db, actor, projectId, query);
+  return { schemaVersion: 1, projectId, ...overview };
+}

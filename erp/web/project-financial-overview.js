@@ -17,7 +17,11 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
     try {
       const path = `/api/projects/${encodeURIComponent(project.id)}/financial-overview`;
       const period = new FormData(form).get('period');
-      const { budget, currencies } = await api(period ? `${path}?${new URLSearchParams({ period })}` : path);
+      const query = period ? `?${new URLSearchParams({ period })}` : '';
+      const { budget, currencies } = await api(path + query);
+      const download = element('a', 'Baixar execução financeira em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      download.download = 'execucao-financeira-projeto.json';
       const budgetMoney = amount => formatAmount(amount, budget.currency);
       output.replaceChildren(element('h4', 'Orçamento acumulado na moeda do projeto'),
         makeTable(['Moeda', 'Orçamento', 'Custos aprovados', 'Saldo estimado'], [[budget.currency,
@@ -33,6 +37,7 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
       if (budget.currency !== 'BRL' || currencies.some(row => row.currency !== 'BRL')) {
         output.append(element('p', 'Moedas diferentes de BRL são exibidas em unidades monetárias mínimas.'));
       }
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

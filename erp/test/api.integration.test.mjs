@@ -42,7 +42,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
-    'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'custody-issue-reversals.js',
+    'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
     'rollout-evidence-bundle.js', 'maintenance-part-cost-evidence.js', 'purchase-quarantine-sampling.js',
     'rollout-evidence-attestations.js', 'maintenance-part-cost-basis.js', 'purchase-quarantine-sampling-report.js',
@@ -612,11 +612,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(seasonalForecast.forecastQuantity, null);
   assert.equal(seasonalForecast.usablePeriods, 0);
   assert.deepEqual(seasonalForecast.history.map(row => row.month).sort(), ['2023-12', '2024-12']);
-  const backtestPath = '/api/planning/demand-forecast/backtest?sku=KIT&throughMonth=2025-11&months=2&evaluationMonths=2';
+  const backtestQuery = '?sku=KIT&throughMonth=2025-11&months=2&evaluationMonths=2';
+  const backtestPath = `/api/planning/demand-forecast/backtest${backtestQuery}`;
   await get(backtestPath, warehouse, 403);
   const { backtest } = await get(backtestPath, planner);
   assert.deepEqual(backtest.rows.map(row => row.month).sort(), ['2025-10', '2025-11']);
   assert.ok(backtest.rows.every(row => row.actualQuantity === null && row.absoluteErrorQuantity === null));
+  const backtestExportPath = `/api/planning/demand-forecast/backtest/export${backtestQuery}`;
+  await get(backtestExportPath, warehouse, 403);
+  const backtestExport = await app.inject({ url: backtestExportPath, headers: { cookie: planner } });
+  assert.equal(backtestExport.statusCode, 200, backtestExport.payload);
+  assert.equal(backtestExport.headers['content-disposition'], 'attachment; filename="avaliacao-previsao-demanda.json"');
+  assert.equal(backtestExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(backtestExport.json(), { schemaVersion: 1, backtest });
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -873,6 +881,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const expectedCost = 9500n + 9007199254740993n;
   assert.equal(financialOverview.budget.approvedCostMinor, expectedCost.toString());
   assert.equal(financialOverview.budget.remainingMinor, (50000n - expectedCost).toString());
+  const financialExportPath = `${financialOverviewPath}/export?period=2026-12`;
+  await get(financialExportPath, projectMember, 403);
+  const financialExport = await app.inject({ url: financialExportPath, headers: { cookie: controller } });
+  assert.equal(financialExport.statusCode, 200, financialExport.payload);
+  assert.equal(financialExport.headers['content-disposition'], 'attachment; filename="execucao-financeira-projeto.json"');
+  assert.equal(financialExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(financialExport.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...financialOverview });
   const projectBudgetRevisionsPath = `${projectUrl}/budget-revisions`;
   await get(projectBudgetRevisionsPath, projectMember, 403);
   const originalBudget = (await get(projectBudgetRevisionsPath, projectManager)).budget;
@@ -1901,6 +1916,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedLoad.json().load.status, 'RELEASED');
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
+  const loadDeadlinesPath = '/api/transport/load-deadlines';
+  await get(loadDeadlinesPath, requester, 403);
+  await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);
+  const loadDeadlines = await get(`${loadDeadlinesPath}?status=NO_DEADLINE`, deliveryReceiver);
+  const pendingLoad = loadDeadlines.loads.find(row => row.id === stagedLoad.json().load.id);
+  assert.equal(pendingLoad.loadStatus, 'RELEASED');
+  assert.equal(pendingLoad.deadlineStatus, 'NO_DEADLINE');
+  assert.equal(pendingLoad.pendingShipments, 2);
+  assert.equal(pendingLoad.pendingWithoutPromise, 2);
+  assert.equal(pendingLoad.dueOn, null);
 
   const freightPath = loadUrl + '/freight-estimates';
   const freightDraft = await post(dispatcher, freightPath, {

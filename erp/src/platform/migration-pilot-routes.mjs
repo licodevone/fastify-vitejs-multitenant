@@ -44,7 +44,7 @@ import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceA
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { backtestDemandForecast, previewDemandForecast } from '../planning/demand-forecast.mjs';
+import { backtestDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
@@ -376,6 +376,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/demand-forecast/backtest', async request => ({
     backtest: await backtestDemandForecast(pool, requireActor(request), request.query),
   }));
+  app.get('/api/planning/demand-forecast/backtest/export', async (request, reply) => {
+    const evidence = await exportDemandForecastBacktest(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="avaliacao-previsao-demanda.json"')
+      .header('Cache-Control', 'private, no-store').send(evidence);
+  });
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {
     const actor = requireActor(request);

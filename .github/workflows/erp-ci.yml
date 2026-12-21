@@ -67,3 +67,6 @@ jobs:
           node --check web/access-and-contacts.js
           node --check web/maintenance-part-posting-drafts.js
           node --check web/supplier-corrective-action-summary.js
+          node --check web/demand-backtest.js
+          node --check web/project-financial-overview.js
+          node --check web/transport-load-deadlines.js

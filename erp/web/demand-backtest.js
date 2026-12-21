@@ -1,3 +1,5 @@
+const backtestPath = "/api/planning/demand-forecast/backtest";
+
 export function renderDemandBacktest({ api, element, field, makeTable }) {
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -28,13 +30,16 @@ export function renderDemandBacktest({ api, element, field, makeTable }) {
     output.textContent = "Avaliando previsões…";
     const params = new URLSearchParams(new FormData(form));
     try {
-      const { backtest } = await api(`/api/planning/demand-forecast/backtest?${params}`);
+      const { backtest } = await api(`${backtestPath}?${params}`);
       const { summary, unit, rows } = backtest;
       const comparison = `${summary.comparedMonths} de ${backtest.evaluationMonths} meses com previsão e expedição comparáveis.`;
       output.replaceChildren(element("h4", `${backtest.sku} · ${unit}`), element("p", comparison));
       if (summary.comparedMonths) output.append(element("p", `Soma dos erros absolutos de ${summary.absoluteErrorQuantity} ${unit}. Diferença líquida de ${summary.signedErrorQuantity} ${unit}.`));
       output.append(makeTable(["Mês", "Previsão", "Expedido", "Diferença", "Erro absoluto", "Situação"], rows.map(row => [row.month,
         row.forecastQuantity ?? "—", row.actualQuantity ?? "—", row.signedErrorQuantity ?? "—", row.absoluteErrorQuantity ?? "—", statuses[row.status]])));
+      const download = element("a", "Exportar avaliação em JSON");
+      download.href = `${backtestPath}/export?${params}`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

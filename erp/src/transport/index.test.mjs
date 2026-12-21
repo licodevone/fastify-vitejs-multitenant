@@ -10,6 +10,7 @@ import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligible
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
 import { getCarrierPerformance } from './carrier-performance.mjs';
+import { listTransportLoadDeadlines } from './load-deadlines.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('transporte usa expedição real do agregado, evita duplicação e mantém a trilha da entrega', { skip: !url }, async t => {
@@ -234,6 +235,58 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal((await db.query('SELECT count(*)::text AS total FROM erp_stock_movement')).rows[0].total, '0');
   });
 
+  await t.test('fila de cargas usa o menor prazo pendente na data local e isola filial', async () => {
+    const { rows: [dates] } = await db.query(`SELECT to_char(today - 1, 'YYYY-MM-DD') AS yesterday,
+      to_char(today, 'YYYY-MM-DD') AS today, to_char(today + 3, 'YYYY-MM-DD') AS next
+      FROM (SELECT (statement_timestamp() AT TIME ZONE 'America/Sao_Paulo')::date AS today) clock`);
+    async function makeLoad(reference, promises, who = dispatcher) {
+      const transports = await Promise.all(promises.map(async promise =>
+        create(who, (await sale(who.branchId, true)).id, carrier, 'E-1', promise)));
+      const { id } = await transaction(db, client => createTransportLoad(client, who, {
+        reference, transportIds: transports.map(transport => transport.id), reason: 'Conferir prazo da carga',
+      }));
+      return { id, transports };
+    }
+    const [overdue, today, upcoming, without, cancelled, foreign] = await Promise.all([
+      makeLoad('Prazo vencido', [dates.yesterday, dates.next]),
+      makeLoad('Prazo de hoje', [dates.today, null]),
+      makeLoad('Prazo futuro', [dates.next, null]),
+      makeLoad('Sem prazo', [null, null]),
+      makeLoad('Com prazo e cancelada', [dates.yesterday, null]),
+      makeLoad('Prazo em outra filial', [dates.yesterday, null], other),
+    ]);
+    await transaction(db, client => actOnTransportLoad(client, dispatchShift, overdue.id, 'release', { reason: 'Liberar carga de teste' }));
+    await transaction(db, client => actOnTransportLoad(client, dispatcher, cancelled.id, 'cancel', { reason: 'Retirar carga de teste' }));
+    const report = await listTransportLoadDeadlines(db, receiver);
+    assert.equal(report.timeZone, 'America/Sao_Paulo');
+    assert.equal(report.asOf, dates.today);
+    assert.equal(report.truncated, false);
+    assert.deepEqual(report.loads.map(row => [row.id, row.loadStatus, row.deadlineStatus, row.dueOn, row.pendingWithoutPromise]), [
+      [overdue.id, 'RELEASED', 'OVERDUE', dates.yesterday, 0],
+      [today.id, 'DRAFT', 'DUE_TODAY', dates.today, 1],
+      [upcoming.id, 'DRAFT', 'UPCOMING', dates.next, 1],
+      [without.id, 'DRAFT', 'NO_DEADLINE', null, 2],
+    ]);
+    assert.deepEqual((await listTransportLoadDeadlines(db, other)).loads.map(row => row.id), [foreign.id]);
+    assert.deepEqual((await listTransportLoadDeadlines(db, external)).loads, []);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { days: '1', status: 'UPCOMING' })).loads, []);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { status: 'NO_DEADLINE' })).loads.map(row => row.id), [without.id]);
+    await assert.rejects(listTransportLoadDeadlines(db, actor('warehouse')), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
+    await assert.rejects(listTransportLoadDeadlines(db, receiver, { days: '181' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
+    await assert.rejects(listTransportLoadDeadlines(db, receiver, { status: 'UNKNOWN' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
+
+    async function deliver(transport) {
+      await transaction(db, client => actOnTransportRecord(client, dispatchShift, transport.id, 'dispatch', { reason: 'Despachar no teste' }));
+      await transaction(db, client => actOnTransportRecord(client, receiver, transport.id, 'deliver', { reason: 'Confirmar entrega no teste' }));
+    }
+    await deliver(overdue.transports[0]);
+    const partiallyDelivered = (await listTransportLoadDeadlines(db, receiver)).loads.find(row => row.id === overdue.id);
+    assert.equal(partiallyDelivered.pendingShipments, 1);
+    assert.equal(partiallyDelivered.dueOn, dates.next);
+    await deliver(overdue.transports[1]);
+    assert.equal((await listTransportLoadDeadlines(db, receiver)).loads.some(row => row.id === overdue.id), false);
+  });
+
   await t.test('desempenho usa a data local de despacho e prazo registrado, com corte histórico e isolamento', async () => {
     async function seed(branch, promisedOn, deliveredAt) {
       const source = await sale(branch, true);
@@ -267,6 +320,7 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const portugal = await getCarrierPerformance(db, other, { from: '2026-01-06', to: '2026-01-06' });
     assert.equal(portugal.timeZone, 'Europe/Lisbon');
     assert.equal(portugal.carriers[0].dispatched, '1');
+    assert.equal((await listTransportLoadDeadlines(db, other)).timeZone, 'Europe/Lisbon');
     await assert.rejects(getCarrierPerformance(db, actor('warehouse'), range), { code: 'TRANSPORT_ACCESS_DENIED' });
     await assert.rejects(getCarrierPerformance(db, dispatcher, { from: '2024-01-01', to: '2026-01-06' }),
       { code: 'INVALID_TRANSPORT_PERFORMANCE_PERIOD' });
