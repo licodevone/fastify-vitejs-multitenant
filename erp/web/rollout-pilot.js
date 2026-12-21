@@ -267,6 +267,9 @@ async function renderRolloutSupport(wavePath, { actor, api, element, button, mak
     section.append(rows.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], rows)
       : element('p', 'Nenhuma ocorrência registrada.'));
     if (truncated) section.append(element('p', 'Exibindo as ocorrências mais recentes.'));
+    const download = element('a', 'Baixar ocorrências pós-corte em JSON', 'secondary');
+    download.href = `${path}/export`;
+    section.append(download);
     section.append(renderRolloutExceptions(exceptionPath, issues, decisionData, { actor, element, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
   return section;

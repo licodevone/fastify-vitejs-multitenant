@@ -1,9 +1,9 @@
-export function renderReplenishmentProposals({ proposals, truncated }, { actor, element, button, makeTable, openOperationalForm }) {
+export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/planning/proposals";
   const section = element("section", undefined, "accounting-section");
   section.append(element("h3", "Propostas de reposição"));
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
-  const rows = proposals.map(proposal => {
+  const proposalRow = proposal => {
     const evidence = element("details");
     evidence.append(element("summary", "Ver cenário e sugestões"), element("p", proposal.reason), element("h4", "Demanda informada"),
       makeTable(["SKU", "Quantidade", "Necessário em"], proposal.scenario.demands.map(row => [row.sku, row.quantity, row.dueDate])),
@@ -26,10 +26,40 @@ export function renderReplenishmentProposals({ proposals, truncated }, { actor, 
           [{ name: "reason", label: "Justificativa" }], "", { decision })));
     }
     return [proposal.reference, proposal.plan.asOf, status[proposal.status], evidence, proposal.reviewReason ?? "—", controls];
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar propostas", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da proposta", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const output = element("div");
+  function show({ proposals, truncated }, selected) {
+    output.replaceChildren(proposals.length
+      ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], proposals.map(proposalRow))
+      : element("p", "Nenhuma proposta neste recorte da filial."));
+    if (truncated) output.append(element("p", selected ? "Exibindo até 100 propostas nesta situação."
+      : "Exibindo até 100 propostas, com prioridade para as pendentes de revisão."));
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(filters).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando propostas…";
+    try {
+      const result = await api(base + query);
+      show(result, selected);
+      notice.textContent = `${result.proposals.length} proposta(s) nesta consulta.`;
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  section.append(rows.length ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], rows)
-    : element("p", "Nenhuma proposta registrada nesta filial."));
-  if (truncated) section.append(element("p", "Exibindo até 100 propostas, com prioridade para as pendentes de revisão."));
+  show(registry);
+  section.append(filters, notice, output);
   return section;
 }
 

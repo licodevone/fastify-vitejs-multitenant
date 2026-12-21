@@ -8,7 +8,7 @@ import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, 
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
-import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, getEvidenceAttestation,
@@ -339,6 +339,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(listed.history.map(event => [event.action, event.evidenceReference]), [
         ['start', null], ['resolve', 'REL-1'], ['reopen', null], ['resolve', 'REL-2'], ['close', null],
       ]);
+      assert.deepEqual(await exportRolloutSupport(db, planner, id.toUpperCase()), {
+        schemaVersion: 1, waveId: id, issues: [listed], truncated: false,
+      });
+      await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportRolloutSupport(db, { ...planner, role: 'requester' }, id), { code: 'ROLLOUT_SUPPORT_ACCESS_DENIED' });
       assert.equal((await getRolloutWave(db, planner, id)).status, 'CONCLUDED');
       await assert.rejects(db.query('DELETE FROM erp_rollout_support_issue WHERE id = $1', [issue.id]), { code: 'P0001' });
       await assert.rejects(db.query('UPDATE erp_rollout_support_issue_event SET reason = $2 WHERE issue_id = $1', [issue.id, 'Direto']), { code: 'P0001' });

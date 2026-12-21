@@ -13,6 +13,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const datedFields = ['sku', 'dueDate', 'quantity', 'reference'];
 const policyFields = ['sku', 'safetyStock', 'leadTimeDays'];
 const scenarioFields = ['reference', 'reason', 'asOf', 'demands', 'policies', 'scheduledReceipts'];
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem permissão para esta operação de reposição.', 'REPLENISHMENT_ACCESS_DENIED');
@@ -37,8 +38,11 @@ function scenarioRows(rows, fields) {
   }
 }
 
-export async function listReplenishmentProposals(db, actor) {
+export async function listReplenishmentProposals(db, actor, { status } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${columns}, ARRAY(
        SELECT jsonb_build_object('lineNumber', conversion.line_number, 'productionOrderId', conversion.production_order_id,
@@ -48,7 +52,8 @@ export async function listReplenishmentProposals(db, actor) {
          AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number
      ) AS "productionConversions"
      FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2
-       ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId],
+       AND ($3::text IS NULL OR status = $3)
+       ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId, status ?? null],
   );
   return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
 }

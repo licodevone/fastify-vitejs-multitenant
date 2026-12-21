@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './budget-revisions.mjs';
+import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './budget-revisions.mjs';
 import { createProject, listProjects } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -33,10 +33,15 @@ test('revisão orçamentária preserva o orçamento original, segrega decisões 
   const decide = (actor, revision, decision = 'approve') => write(reviewProjectBudgetRevision, actor, project.id, revision.id,
     { decision, reason: 'Conferência do orçamento' });
   const list = (actor = manager) => listProjectBudgetRevisions(db, actor, project.id);
+  const exportRegistry = (actor = manager) => exportProjectBudgetRevisions(db, actor, project.id.toUpperCase());
 
   assert.deepEqual((await list()).budget, { currency: 'EUR', originalAmountMinor: '125', amountMinor: '125' });
+  assert.deepEqual(await exportRegistry(), { schemaVersion: 1, projectId: project.id, ...await list() });
   await assert.rejects(list({ ...controller, branchId: 'other' }), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(list({ ...controller, role: 'project_member' }), { code: 'PROJECT_BUDGET_REVISION_DENIED' });
+  await assert.rejects(exportRegistry({ ...controller, branchId: 'other' }), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportRegistry({ ...controller, companyId: 'another' }), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportRegistry({ ...controller, role: 'project_member' }), { code: 'PROJECT_BUDGET_REVISION_DENIED' });
   await assert.rejects(propose('9007199254740992'), { code: 'PROJECT_BUDGET_REVISION_INVALID_AMOUNT' });
   await assert.rejects(propose('125'), { code: 'PROJECT_BUDGET_REVISION_UNCHANGED' });
   const attempts = await Promise.allSettled([propose('130'), propose('135')]);
@@ -52,6 +57,11 @@ test('revisão orçamentária preserva o orçamento original, segrega decisões 
   assert.equal(decisions.find(item => item.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(decisions.find(item => item.status === 'rejected').reason.code, 'PROJECT_BUDGET_REVISION_ALREADY_REVIEWED');
   assert.deepEqual((await list()).budget, { currency: 'EUR', originalAmountMinor: '125', amountMinor: '9007199254740991' });
+  const exported = await exportRegistry(controller);
+  assert.deepEqual(exported, { schemaVersion: 1, projectId: project.id, ...await list(controller) });
+  assert.equal(exported.revisions[0].proposedAmountMinor, '9007199254740991');
+  assert.equal(exported.revisions[0].reviewedBy, controller.id);
+  assert.deepEqual(exported.revisions.map(row => row.status), ['APPROVED', 'REJECTED']);
   assert.equal((await listProjects(db, manager))[0].budgetMinor, Number.MAX_SAFE_INTEGER);
 
   const third = await propose('0');

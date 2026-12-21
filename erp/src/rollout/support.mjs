@@ -71,6 +71,11 @@ export async function listRolloutSupport(db, actor, waveId) {
   return { issues: rows[0].id ? rows.slice(0, limit) : [], truncated: rows.length > limit };
 }
 
+export async function exportRolloutSupport(db, actor, waveId) {
+  const support = await listRolloutSupport(db, actor, waveId);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...support };
+}
+
 export async function createRolloutSupportIssue(client, actor, waveId, payload) {
   const params = scope(actor, waveId, 'rollout_planner');
   const { category, severity, reference, summary } = payload ?? {};

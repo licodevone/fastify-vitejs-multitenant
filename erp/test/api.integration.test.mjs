@@ -1300,7 +1300,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedBudgetChange.statusCode, 200, approvedBudgetChange.payload);
   assert.equal((await get(financialOverviewPath, controller)).budget.remainingMinor, (65000n - expectedCost).toString());
-  assert.equal((await get(projectBudgetRevisionsPath, controller)).budget.originalAmountMinor, '50000');
+  const projectBudgetRegistry = await get(projectBudgetRevisionsPath, controller);
+  assert.equal(projectBudgetRegistry.budget.originalAmountMinor, '50000');
+  const budgetRevisionExportPath = `${projectBudgetRevisionsPath}/export`;
+  await get(budgetRevisionExportPath, projectMember, 403);
+  const budgetRevisionDownload = await app.inject({ url: budgetRevisionExportPath, headers: { cookie: controller } });
+  assert.equal(budgetRevisionDownload.statusCode, 200, budgetRevisionDownload.payload);
+  assert.equal(budgetRevisionDownload.headers['content-disposition'], 'attachment; filename="revisoes-orcamento-projeto.json"');
+  assert.equal(budgetRevisionDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(budgetRevisionDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...projectBudgetRegistry });
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -2143,7 +2151,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(resolvedIssue.statusCode, 200, resolvedIssue.payload);
   const closedIssue = await post(rolloutApprover, `${supportActions}/close`, { reason: 'Evidência conferida' });
   assert.equal(closedIssue.statusCode, 200, closedIssue.payload);
-  assert.equal((await get(supportPath, rolloutPlanner)).issues[0].status, 'CLOSED');
+  const supportRegistry = await get(supportPath, rolloutPlanner);
+  assert.equal(supportRegistry.issues[0].status, 'CLOSED');
+  const supportExportPath = `${supportPath}/export`;
+  await get(supportExportPath, requester, 403);
+  const supportDownload = await app.inject({ url: supportExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(supportDownload.statusCode, 200, supportDownload.payload);
+  assert.equal(supportDownload.headers['content-disposition'], 'attachment; filename="ocorrencias-pos-corte.json"');
+  assert.equal(supportDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(supportDownload.json(), { schemaVersion: 1, waveId: wavePath.split('/').at(-1), ...supportRegistry });
   const proposedContinuation = await post(rolloutPlanner, exceptionPath, continuation);
   assert.equal(proposedContinuation.statusCode, 201, proposedContinuation.payload);
   const confirmedContinuation = await post(rolloutApprover, `${exceptionPath}/${proposedContinuation.json().exception.id}/review`, {
@@ -2496,6 +2512,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { decision: 'approve', reason: 'Sugestões conferidas na filial' });
   assert.equal(proposalReview.statusCode, 200, proposalReview.payload);
   assert.equal(proposalReview.json().proposal.status, 'APPROVED');
+  const approvedReplenishment = await get(`${proposalsUrl}?status=APPROVED`, planner);
+  assert.ok(approvedReplenishment.proposals.some(row => row.id === proposal.id));
+  assert.ok(approvedReplenishment.proposals.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${proposalsUrl}?status=PENDING`, planner)).proposals.some(row => row.id === proposal.id));
+  assert.equal((await get(`${proposalsUrl}?status=INVALID`, planner, 400)).code, 'INVALID_REPLENISHMENT_STATUS');
+  await get(`${proposalsUrl}?status=APPROVED`, requester, 403);
   const buildLine = proposal.plan.suggestions.findIndex(row => row.action === 'MANUFACTURE' && row.sku === 'KIT') + 1;
   assert.ok(buildLine > 0);
   const conversionUrl = proposalsUrl + '/' + proposal.id + '/production-orders';

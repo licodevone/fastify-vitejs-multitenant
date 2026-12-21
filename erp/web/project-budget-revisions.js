@@ -39,6 +39,9 @@ export function renderProjectBudgetRevisions(project, { actor, api, element, but
       output.append(rows.length ? makeTable(['Solicitação', 'Orçamento anterior', 'Orçamento proposto', 'Evidência',
         'Justificativa', 'Situação', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma revisão orçamentária registrada.'));
       if (truncated) output.append(element('p', 'Exibindo as revisões mais recentes.'));
+      const download = element('a', 'Baixar revisões do orçamento em JSON', 'secondary');
+      download.href = `${path}/export`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }

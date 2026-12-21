@@ -50,6 +50,11 @@ export async function listProjectBudgetRevisions(db, actor, projectId) {
   return { budget: result.budget, revisions: result.revisions.slice(0, pageSize), truncated: result.revisions.length > pageSize };
 }
 
+export async function exportProjectBudgetRevisions(db, actor, projectId) {
+  const registry = await listProjectBudgetRevisions(db, actor, projectId);
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...registry };
+}
+
 export async function createProjectBudgetRevision(client, actor, projectId, { amountMinor, evidenceReference, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const amount = Number.isSafeInteger(amountMinor) ? String(amountMinor) : amountMinor;

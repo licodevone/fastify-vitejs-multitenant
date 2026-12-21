@@ -174,4 +174,23 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     const sent = await store.mutate({ actor: requester, id: purchase.id, action: 'submit', payload: {}, key: randomUUID() });
     assert.equal(sent.status, 'SUBMITTED');
   });
+
+  await t.test('filtra antes do limite e preserva escopo e prioridade da fila geral', async () => {
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by)
+      SELECT gen_random_uuid(), company_id, branch_id, 'PENDENTE-' || sequence, reason, scenario, plan, created_by
+      FROM erp_replenishment_proposal CROSS JOIN generate_series(1, 101) AS quantity(sequence)
+      WHERE id = $1`, [original.id]);
+    const unfiltered = await listReplenishmentProposals(pool, manager);
+    assert.equal(unfiltered.truncated, true);
+    assert.equal(unfiltered.proposals.length, 100);
+    assert.ok(unfiltered.proposals.every(row => row.status === 'PENDING'));
+    const reviewed = await listReplenishmentProposals(pool, planner, { status: success.value.status });
+    assert.equal(reviewed.truncated, false);
+    assert.ok(reviewed.proposals.some(row => row.id === original.id));
+    assert.ok(reviewed.proposals.every(row => row.status === success.value.status));
+    assert.deepEqual(await listReplenishmentProposals(pool, remote, { status: success.value.status }), { proposals: [], truncated: false });
+    await assert.rejects(listReplenishmentProposals(pool, manager, { status: 'ALL' }), { code: 'INVALID_REPLENISHMENT_STATUS' });
+    await assert.rejects(listReplenishmentProposals(pool, requester, { status: 'PENDING' }), { statusCode: 403 });
+  });
 });

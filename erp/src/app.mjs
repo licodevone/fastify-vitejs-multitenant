@@ -42,7 +42,7 @@ import { createProjectBilling, exportProjectBilling, listProjectBilling, reviewP
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
-import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
+import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
 import { exportSalesTimeline } from './sales/index.mjs';
@@ -305,6 +305,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const projectBudgetPath = '/api/projects/:id/budget-revisions';
   app.get(projectBudgetPath, async request => listProjectBudgetRevisions(pool, requireActor(request), request.params.id));
+  app.get(`${projectBudgetPath}/export`, async (request, reply) => {
+    const report = await exportProjectBudgetRevisions(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="revisoes-orcamento-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(projectBudgetPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

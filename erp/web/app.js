@@ -650,7 +650,7 @@ function renderManufacturing(container) {
   renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
     state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
   ), renderReplenishmentProposals(state.replenishmentProposals, {
-    actor: state.actor, element, button, makeTable, openOperationalForm,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionRouteWorklist({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }), renderProductionOrders());
 }

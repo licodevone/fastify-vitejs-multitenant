@@ -757,7 +757,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { review };
   });
 
-  app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request)));
+  app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request)));
   app.post('/api/planning/proposals/:id/purchases', async (request, reply) => {
     const actor = requireActor(request);

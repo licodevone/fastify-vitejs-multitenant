@@ -9,7 +9,7 @@ import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves }
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
-import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from '../rollout/support.mjs';
+import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
@@ -317,6 +317,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const supportPath = '/api/rollout/waves/:id/support';
   app.get(supportPath, async request => listRolloutSupport(pool, requireActor(request), request.params.id));
+  app.get(`${supportPath}/export`, async (request, reply) => {
+    const report = await exportRolloutSupport(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="ocorrencias-pos-corte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(supportPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

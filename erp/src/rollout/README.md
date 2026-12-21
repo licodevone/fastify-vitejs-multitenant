@@ -47,6 +47,8 @@ Um aprovador distinto de quem abriu e resolveu a ocorrência pode encerrá-la ou
 
 `createRolloutSupportIssue` e `actOnRolloutSupportIssue` usam um cliente PostgreSQL vinculado a uma transação. `listRolloutSupport` apresenta as 100 ocorrências mais recentes. A migração `072-rollout-support.sql` depende da autorização de corte da migração `063-rollout-parallel-run.sql`.
 
+`GET /api/rollout/waves/:id/support/export` baixa em JSON versionado as ocorrências pós-corte da onda, com situação, histórico de tratativas, responsáveis, justificativas e referências às evidências. O arquivo respeita os perfis de planejamento e aprovação, o escopo da filial e o limite da consulta do painel. O campo `truncated` indica se há ocorrências adicionais.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.
