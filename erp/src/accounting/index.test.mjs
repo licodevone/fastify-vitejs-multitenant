@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -21,6 +21,10 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   for (const sourceReference of ['', '   ', null, 'a\0b', 'x'.repeat(201), ['NF001', 'NF002']]) {
     await assert.rejects(listLedger(db, actor, { period: '2026-04', sourceReference }), { code: 'INVALID_ACCOUNTING_LEDGER_REFERENCE' });
   }
+  await assert.rejects(exportLedger(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportLedger(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(exportLedger(db, actor, { period: '2026-04', module: 'invalid' }), { code: 'INVALID_ACCOUNTING_LEDGER_MODULE' });
+  await assert.rejects(exportLedger(db, actor, { period: '2026-04', sourceReference: ' ' }), { code: 'INVALID_ACCOUNTING_LEDGER_REFERENCE' });
   await assert.rejects(listPeriodBalances(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(listPeriodBalances(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(comparePeriodBalances(db, { ...actor, role: 'treasury' }, { from: '2026-04', to: '2026-05' }),
@@ -139,6 +143,16 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
   const reference = await listLedger(pool, actor, { period: '2026-04', module: 'purchase', sourceReference: ' %_ ' });
   assert.deepEqual(reference.entries.map(entry => entry.sourceReference), ['received-%_2']);
   assert.deepEqual(reference.balances.map(row => [row.account, row.netMinor]), [['INVENTORY', '2'], ['RECEIPT_CLEARING', '-2']]);
+  const exportedReference = await exportLedger(pool, actor, { period: '2026-04', module: 'purchase', sourceReference: ' %_ ' });
+  assert.deepEqual(JSON.parse(JSON.stringify(exportedReference)), {
+    schemaVersion: 1, ...reference, filters: { period: '2026-04', module: 'purchase', sourceReference: '%_' },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(await exportLedger(pool, actor, { period: '2026-04' }))), {
+    schemaVersion: 1, ...report, filters: { period: '2026-04', module: null, sourceReference: null },
+  });
+  assert.deepEqual(await exportLedger(pool, { ...actor, branchId: 'mg' }, { period: '2026-04', sourceReference: '%_' }), {
+    schemaVersion: 1, entries: [], balances: [], filters: { period: '2026-04', module: null, sourceReference: '%_' },
+  });
   for (const filters of [
     { sourceReference: 'Received' }, { sourceReference: 'NF001' }, { module: 'sales', sourceReference: '%_' },
     { period: '2026-05', sourceReference: '%_' },

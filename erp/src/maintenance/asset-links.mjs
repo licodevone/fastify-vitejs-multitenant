@@ -6,6 +6,7 @@ const manager = 'asset_manager';
 const reader = 'maintenance_technician';
 const assetCodePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const linkReportLimit = 100;
 const requestFields = `id, asset_code AS "assetCode", fixed_asset_id AS "fixedAssetId", asset_tag AS "assetTag",
   asset_name AS "assetName", action, status, reason, requested_by AS "requestedBy", requested_at AS "requestedAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
@@ -43,12 +44,21 @@ export async function listMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
      FROM erp_maintenance_asset_link link
      JOIN erp_fixed_asset asset ON asset.company_id = link.company_id AND asset.branch_id = link.branch_id AND asset.id = link.fixed_asset_id
      WHERE link.company_id = $1 AND link.branch_id = $2 AND ($3::text IS NULL OR link.asset_code = $3)
-     ORDER BY link.asset_code LIMIT 101`, key);
+     ORDER BY link.asset_code LIMIT $4`, [...key, linkReportLimit + 1]);
   const { rows: requests } = await db.query(
     `SELECT ${requestFields} FROM erp_maintenance_asset_link_request
      WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3)
-     ORDER BY (status = 'PENDING') DESC, requested_at DESC, id DESC LIMIT 101`, key);
-  return { links: links.slice(0, 100), requests: requests.slice(0, 100), truncated: links.length > 100 || requests.length > 100 };
+     ORDER BY (status = 'PENDING') DESC, requested_at DESC, id DESC LIMIT $4`, [...key, linkReportLimit + 1]);
+  return {
+    links: links.slice(0, linkReportLimit),
+    requests: requests.slice(0, linkReportLimit),
+    truncated: links.length > linkReportLimit || requests.length > linkReportLimit,
+  };
+}
+
+export async function exportMaintenanceAssetLinks(db, actor, { assetCode } = {}) {
+  const report = await listMaintenanceAssetLinks(db, actor, { assetCode });
+  return { schemaVersion: 1, ...report, filters: { assetCode: assetCode ?? null, limit: linkReportLimit } };
 }
 
 export async function listEligibleFixedAssets(db, actor) {

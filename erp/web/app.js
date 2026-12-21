@@ -789,16 +789,20 @@ function renderMaterialPolicyComparison(base) {
   output.setAttribute("aria-live", "polite");
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     try {
       const params = new URLSearchParams(new FormData(form));
       params.set("sku", params.get("sku").trim());
       const result = await api(`${base}/compare?${params}`);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${base}/compare/export?${params}`;
+      download.download = "comparacao-politicas-materiais.json";
       output.replaceChildren(element("p", result.changed ? "A versão vigente mudou entre as datas." : "A versão vigente é a mesma nas duas datas."),
         makeTable(["Data consultada", "Versão", "Situação", "Estoque de segurança", "Prazo em dias"], [result.from, result.to].map(({ asOf, policy }) => [
           asOf, policy?.version ?? "—", policy ? (policy.active ? "Ativa" : "Desativada") : "Sem política",
           policy?.safetyStock ?? "—", policy?.leadTimeDays ?? "—",
-        ])));
+        ])), download);
     } catch (error) {
       output.textContent = error.message;
     } finally {
@@ -2040,6 +2044,7 @@ function renderCompanyResultClosingReadiness(month) {
 }
 
 function renderLedgerEntries(month, entries) {
+  const path = "/api/accounting/ledger";
   const modules = { purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação",
     depreciation: "Depreciação", result_closing: "Encerramento do resultado", asset_acquisition: "Capitalização por aporte",
     asset_disposal: "Baixa contábil de ativo" };
@@ -2058,7 +2063,14 @@ function renderLedgerEntries(month, entries) {
         purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
         accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste recorte.", "empty");
   }
+  function appendDownload(query) {
+    const download = element("a", "Baixar razão em JSON", "secondary");
+    download.href = `${path}/export?${query}`;
+    download.download = "razao-contabil.json";
+    output.append(download);
+  }
   output.append(renderEntries(entries));
+  appendDownload(new URLSearchParams({ period: month }));
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -2071,7 +2083,7 @@ function renderLedgerEntries(month, entries) {
     submit.disabled = true;
     output.textContent = "Consultando lançamentos.";
     try {
-      const ledger = await api(`/api/accounting/ledger?${query}`);
+      const ledger = await api(`${path}?${query}`);
       output.replaceChildren(renderEntries(ledger.entries));
       if ((module || sourceReference) && ledger.balances.length) {
         output.append(element("h4", "Totais dos lançamentos filtrados"),
@@ -2079,6 +2091,7 @@ function renderLedgerEntries(month, entries) {
             row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
           ])));
       }
+      appendDownload(query);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

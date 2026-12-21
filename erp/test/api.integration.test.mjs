@@ -432,6 +432,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const ledgerByReference = await get(`${ledgerUrl}&${ledgerReferenceQuery}`, controller);
   assert.deepEqual(ledgerByReference.entries, purchaseOnlyLedger.entries.filter(row => row.sourceReference?.includes(purchaseReference)));
   assert.ok(ledgerByReference.balances.length);
+  const filteredLedgerExportPath = `/api/accounting/ledger/export?period=${date}&${ledgerReferenceQuery}`;
+  await get(filteredLedgerExportPath, warehouse, 403);
+  const ledgerDownload = await app.inject({ url: filteredLedgerExportPath, headers: { cookie: controller } });
+  assert.equal(ledgerDownload.statusCode, 200, ledgerDownload.payload);
+  assert.equal(ledgerDownload.headers['content-disposition'], 'attachment; filename="razao-contabil.json"');
+  assert.equal(ledgerDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(ledgerDownload.json(), { schemaVersion: 1, ...ledgerByReference, filters: {
+    period: date, module: 'purchase', sourceReference: purchaseReference,
+  } });
   await get(`${ledgerUrl}&sourceReference=%20`, controller, 400);
   await get(`${ledgerUrl}&module=INVALID`, controller, 400);
   await get(`${ledgerUrl}&module=purchase`, warehouse, 403);
@@ -629,6 +638,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(comparedPolicy.statusCode, 200, comparedPolicy.payload);
   assert.equal(comparedPolicy.json().from.policy, null);
   assert.equal(comparedPolicy.json().to.policy.version, 1);
+  const policyExportPath = `${policyUrl}/compare/export?sku=CAIXA&from=2026-12-19&to=2026-12-20`;
+  await get(policyExportPath, warehouse, 403);
+  const policyDownload = await app.inject({ url: policyExportPath, headers: { cookie: planner } });
+  assert.equal(policyDownload.statusCode, 200, policyDownload.payload);
+  assert.equal(policyDownload.headers['content-disposition'], 'attachment; filename="comparacao-politicas-materiais.json"');
+  assert.equal(policyDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(policyDownload.json(), { schemaVersion: 1, ...comparedPolicy.json() });
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const [operator, inspector, qualityManager, qualityOwner, maintenancePlanner, technician] = await Promise.all(
     ['production_operator', 'quality_inspector', 'quality_manager', 'quality_operator', 'maintenance_planner', 'maintenance_technician']
@@ -1571,6 +1587,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(assetScheduleDownload.json().schedule, discontinued.json().schedule);
   const disposedLink = await app.inject({ url: linksUrl + '?assetCode=MONT-01', headers: { cookie: technician } });
   assert.equal(disposedLink.json().links[0].fixedAssetStatus, 'DISPOSED');
+  const assetLinksExportPath = `${linksUrl}/export?assetCode=MONT-01`;
+  await get(assetLinksExportPath, requester, 403);
+  const assetLinksDownload = await app.inject({ url: assetLinksExportPath, headers: { cookie: technician } });
+  assert.equal(assetLinksDownload.statusCode, 200, assetLinksDownload.payload);
+  assert.equal(assetLinksDownload.headers['content-disposition'], 'attachment; filename="vinculos-patrimoniais-manutencao.json"');
+  assert.equal(assetLinksDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(assetLinksDownload.json(), { schemaVersion: 1, ...disposedLink.json(), filters: { assetCode: 'MONT-01', limit: 100 } });
   const detachRequested = await post(maintenancePlanner, linksUrl, {
     assetCode: 'MONT-01', fixedAssetId, action: 'detach', reason: 'Retirar vínculo após baixa',
   });

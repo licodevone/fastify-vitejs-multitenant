@@ -180,6 +180,14 @@ export async function listLedger(pool, actor, { period, module, sourceReference 
   return result;
 }
 
+export async function exportLedger(db, actor, { period, module, sourceReference } = {}) {
+  const report = await listLedger(db, actor, { period, module, sourceReference });
+  return {
+    schemaVersion: 1, ...report,
+    filters: { period, module: module ?? null, sourceReference: sourceReference?.trim() ?? null },
+  };
+}
+
 export async function listPeriodBalances(pool, actor, { period } = {}) {
   requireRead(actor);
   const date = periodDate(period);

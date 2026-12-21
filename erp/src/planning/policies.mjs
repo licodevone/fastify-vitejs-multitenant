@@ -101,6 +101,11 @@ export async function compareMaterialPolicy(db, actor, { sku, from, to } = {}) {
   };
 }
 
+export async function exportMaterialPolicyComparison(db, actor, filters) {
+  const comparison = await compareMaterialPolicy(db, actor, filters);
+  return { schemaVersion: 1, ...comparison };
+}
+
 export async function saveMaterialPolicy(client, actor, payload) {
   authorize(actor, true);
   const { version, effectiveFrom, safetyStock, leadTimeDays, reason, active = true } = payload;

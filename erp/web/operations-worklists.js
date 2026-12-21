@@ -128,7 +128,10 @@ export function renderMaintenanceAssetLinks(registry, operationalAssets, eligibl
   const path = "/api/maintenance/asset-links";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
-  header.append(element("h3", "Vínculos com patrimônio"));
+  const download = element("a", "Baixar vínculos e solicitações em JSON", "secondary");
+  download.href = `${path}/export`;
+  download.download = "vinculos-patrimoniais-manutencao.json";
+  header.append(element("h3", "Vínculos com patrimônio"), download);
   const planner = actor.role === "maintenance_planner";
   const manager = actor.role === "asset_manager";
   const reason = { name: "reason", label: "Justificativa" };

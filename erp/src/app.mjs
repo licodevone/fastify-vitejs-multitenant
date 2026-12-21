@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -639,6 +639,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/ledger', async request => {
     const { period, module, sourceReference } = request.query;
     return listLedger(pool, requireActor(request), { period, module, sourceReference });
+  });
+  app.get('/api/accounting/ledger/export', async (request, reply) => {
+    const { period, module, sourceReference } = request.query;
+    const report = await exportLedger(pool, requireActor(request), { period, module, sourceReference });
+    return reply.header('Content-Disposition', 'attachment; filename="razao-contabil.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/result-closing-preview', async request => {

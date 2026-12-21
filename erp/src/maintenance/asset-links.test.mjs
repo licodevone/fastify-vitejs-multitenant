@@ -6,7 +6,8 @@ import pg from 'pg';
 import { createAsset as createFixedAsset, actOnAsset, getAssetSchedule } from '../assets/index.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createAsset } from './index.mjs';
-import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from './asset-links.mjs';
+import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
+  reviewMaintenanceAssetLink } from './asset-links.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -18,6 +19,8 @@ test('exige perfis separados e valida os identificadores antes de consultar o ba
   await assert.rejects(requestMaintenanceAssetLink(null, manager), { code: 'MAINTENANCE_ASSET_LINK_ACCESS_DENIED' });
   await assert.rejects(reviewMaintenanceAssetLink(null, planner, randomUUID()), { code: 'MAINTENANCE_ASSET_LINK_ACCESS_DENIED' });
   await assert.rejects(requestMaintenanceAssetLink(null, planner, { assetCode: '../../x' }), { code: 'INVALID_MAINTENANCE_ASSET_LINK' });
+  await assert.rejects(exportMaintenanceAssetLinks(null, registrar), { code: 'MAINTENANCE_ASSET_LINK_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenanceAssetLinks(null, technician, { assetCode: '../../x' }), { code: 'INVALID_MAINTENANCE_ASSET_LINK' });
 });
 
 test('vínculo patrimonial por filial exige decisão, evita duplicidade e preserva histórico e depreciação', { skip: !testUrl }, async t => {
@@ -65,6 +68,17 @@ test('vínculo patrimonial por filial exige decisão, evita duplicidade e preser
   assert.equal(approved.status, 'APPROVED');
   const current = await listMaintenanceAssetLinks(db, technician, { assetCode: approved.assetCode });
   assert.equal(current.links[0].fixedAssetId, fixed.id);
+  const filteredExport = await transaction(db, client => exportMaintenanceAssetLinks(client, technician, { assetCode: approved.assetCode }),
+    { consistentSnapshot: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(filteredExport)), {
+    schemaVersion: 1, ...JSON.parse(JSON.stringify(current)), filters: { assetCode: approved.assetCode, limit: 100 },
+  });
+  assert.equal(filteredExport.requests[0].reviewReason, 'Cadastro conferido');
+  for (const outside of [{ ...technician, branchId: 'mg' }, { ...technician, companyId: 'b' }]) {
+    assert.deepEqual(await exportMaintenanceAssetLinks(db, outside, { assetCode: approved.assetCode }), {
+      schemaVersion: 1, links: [], requests: [], truncated: false, filters: { assetCode: approved.assetCode, limit: 100 },
+    });
+  }
   assert.deepEqual((await listEligibleFixedAssets(db, planner)).assets, []);
   assert.deepEqual(await getAssetSchedule(db, manager, fixed.id), scheduleBefore);
   await transact(client => actOnAsset(client, manager, fixed.id, 'dispose', { effectiveDate: '2026-03-01', reason: 'Baixa patrimonial' }));
@@ -76,4 +90,14 @@ test('vínculo patrimonial por filial exige decisão, evita duplicidade e preser
   assert.equal(history.requests.find(row => row.id === approved.id).status, 'APPROVED');
   assert.equal(history.requests.find(row => row.id === detach.id).status, 'APPROVED');
   await assert.rejects(db.query("UPDATE erp_maintenance_asset_link_request SET reason = 'Alteração' WHERE id = $1", [approved.id]), { code: '23514' });
+  await db.query(`INSERT INTO erp_maintenance_asset_link_request
+    (id, company_id, branch_id, asset_code, fixed_asset_id, asset_tag, asset_name, action, status,
+      reason, requested_by, reviewed_by, reviewed_at, review_reason)
+    SELECT gen_random_uuid(), 'a', 'sp', $1, $2, 'PAT-1', 'Bem de teste', 'link', 'REJECTED',
+      'Solicitação de teste', 'planner', 'asset-manager', now(), 'Parecer de teste'
+    FROM generate_series(1, 100)`, [approved.assetCode, fixed.id]);
+  const truncatedExport = await exportMaintenanceAssetLinks(db, manager);
+  assert.equal(truncatedExport.requests.length, 100);
+  assert.equal(truncatedExport.truncated, true);
+  assert.deepEqual(truncatedExport.filters, { assetCode: null, limit: 100 });
 });

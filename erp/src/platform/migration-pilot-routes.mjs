@@ -47,9 +47,10 @@ import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDr
   listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
-import { listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink, reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
+import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
+  reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
-import { compareMaterialPolicy, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
+import { compareMaterialPolicy, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
@@ -785,6 +786,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/asset-links', async request => listMaintenanceAssetLinks(pool, requireActor(request), { assetCode: request.query.assetCode }));
+  app.get('/api/maintenance/asset-links/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportMaintenanceAssetLinks(client, actor, { assetCode: request.query.assetCode }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="vinculos-patrimoniais-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/asset-links/eligible-assets', async request => listEligibleFixedAssets(pool, requireActor(request)));
   app.post('/api/maintenance/asset-links', async (request, reply) => {
     const actor = requireActor(request);
@@ -999,6 +1007,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/policies/compare', async request => {
     const { sku, from, to } = request.query;
     return compareMaterialPolicy(pool, requireActor(request), { sku, from, to });
+  });
+  app.get('/api/planning/policies/compare/export', async (request, reply) => {
+    const { sku, from, to } = request.query;
+    const report = await exportMaterialPolicyComparison(pool, requireActor(request), { sku, from, to });
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-politicas-materiais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/planning/policies', async (request, reply) => {
     const actor = requireActor(request);

@@ -5,7 +5,7 @@ import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import { calculateMaterialPlan, exportMaterialPlan } from './materials.mjs';
-import { compareMaterialPolicy, listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy } from './policies.mjs';
+import { compareMaterialPolicy, exportMaterialPolicyComparison, listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy } from './policies.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_manager' };
@@ -19,6 +19,9 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   await assert.rejects(compareMaterialPolicy(null, planner, { sku: 'CX-01', from: '2026-12-11', to: '2026-12-10' }),
     { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
+  await assert.rejects(exportMaterialPolicyComparison(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
+  await assert.rejects(exportMaterialPolicyComparison(null, planner, { sku: 'CX-01', from: '2026-12-11', to: '2026-12-10' }),
+    { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(saveMaterialPolicy(null, planner, {}), { statusCode: 403 });
   await assert.rejects(saveMaterialPolicy(null, manager, {
     sku: 'CX-01', version: 0, effectiveFrom: '2026-12-10', safetyStock: 1.5, leadTimeDays: 0, reason: 'Parâmetros iniciais',
@@ -72,13 +75,21 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.equal(historic.from.policy.version, 2);
   assert.deepEqual(historic.to.policy, retired);
   assert.equal(historic.changed, true);
+  const comparisonExport = await exportMaterialPolicyComparison(pool, planner, { ...dates, sku: ' CX-01 ' });
+  assert.deepEqual(JSON.parse(JSON.stringify(comparisonExport)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...historic })));
+  assert.equal(comparisonExport.to.policy.active, false);
   const branchComparison = await compareMaterialPolicy(pool, otherBranch, dates);
   assert.equal(branchComparison.from.policy.safetyStock, 40);
   assert.equal(branchComparison.changed, false);
+  assert.deepEqual(await exportMaterialPolicyComparison(pool, otherBranch, dates), { schemaVersion: 1, ...branchComparison });
+  const externalComparison = await exportMaterialPolicyComparison(pool, { ...planner, companyId: 'vertice', branchId: 'vertice-pr' }, dates);
+  assert.deepEqual([externalComparison.from.policy, externalComparison.to.policy, externalComparison.changed], [null, null, false]);
   const before = await compareMaterialPolicy(pool, planner, { ...dates, from: '2026-12-09', to: '2026-12-09' });
   assert.equal(before.from.policy, null);
   assert.equal(before.to.policy, null);
   assert.equal(before.changed, false);
+  assert.deepEqual(await exportMaterialPolicyComparison(pool, planner, { ...dates, from: '2026-12-09', to: '2026-12-09' }),
+    { schemaVersion: 1, ...before });
 
   const asOf = '2026-12-11';
   const demands = [{ sku: 'CX-01', quantity: 2, dueDate: '2026-12-15' }];
