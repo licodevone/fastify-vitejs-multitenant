@@ -37,6 +37,7 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment)
 }
 
 export function renderControlTestSchedules({ actor, data, api, element, button, field, makeTable, openOperationalForm, activityDate }) {
+  const path = '/api/governance/control-test-schedules';
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const output = element('div');
@@ -56,7 +57,7 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
     output.textContent = 'Consultando programação…';
     try {
       const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { schedules, truncated } = await api(`/api/governance/control-test-schedules?${params}`);
+      const { schedules, truncated } = await api(`${path}?${params}`);
       const rows = schedules.map(item => {
         const evidence = element('details');
         evidence.append(element('summary', item.evidenceReference), element('p', item.reason),
@@ -74,6 +75,9 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
       output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Programação', 'Teste vigente', 'Evidência', 'Ações'], rows)
         : element('p', 'Nenhuma programação registrada no recorte.'));
       if (truncated) output.append(element('p', 'Exibindo as programações mais recentes. Refine a competência para consultar as demais.'));
+      const download = element('a', 'Baixar programação de testes em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { search.disabled = false; }

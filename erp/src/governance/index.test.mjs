@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
-import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
+import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   generateBranchRecurringControlTests, previewBranchRecurringControlTests,
@@ -275,6 +275,17 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(await list(reviewer, '2026-12'), []);
     assert.deepEqual(await list(outsider), []);
     assert.deepEqual(await list({ ...reviewer, companyId: 'b' }), []);
+
+    const scheduleFilter = { period: input.period };
+    const exported = await exportControlTestSchedules(db, reviewer, scheduleFilter);
+    assert.deepEqual(exported, { schemaVersion: 1, filters: scheduleFilter,
+      ...await listControlTestSchedules(db, reviewer, scheduleFilter) });
+    assert.deepEqual(exported.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.status).sort(), ['APPROVED', 'REJECTED']);
+    assert.equal(exported.schedules.find(row => row.id === requested.id).reviewNote, 'Planejamento conferido.');
+    assert.deepEqual((await exportControlTestSchedules(db, outsider, scheduleFilter)).schedules, []);
+    assert.deepEqual((await exportControlTestSchedules(db, { ...reviewer, companyId: 'b' }, scheduleFilter)).schedules, []);
+    await assert.rejects(exportControlTestSchedules(db, { ...reviewer, role: 'requester' }, scheduleFilter), { code: 'CONTROL_TEST_SCHEDULE_ACCESS_DENIED' });
+    await assert.rejects(exportControlTestSchedules(db, reviewer, { period: '2027-13' }), { code: 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD' });
 
     const record = () => transaction(db, client => createControlCheck(client, owner, risk.id, { controlCode: input.controlCode,
       period: input.period, sampleCount: 1, passedCount: 1, method: 'Amostra da competência', evidenceReference: 'TESTE-27' }));

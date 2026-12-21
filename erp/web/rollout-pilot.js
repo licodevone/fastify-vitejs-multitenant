@@ -97,7 +97,7 @@ export function renderServiceFiscal(container, { data, actor, element, button, m
       profile.municipalityCode, profile.authorityLabel, models[profile.integrationModel], profile.version])));
 }
 
-export function renderRollout(container, { data, actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderRollout(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = '/api/rollout/waves';
   const heading = element('div', undefined, 'panel-head');
   heading.append(element('h2', 'Ondas de implantação da filial'));
@@ -110,8 +110,7 @@ export function renderRollout(container, { data, actor, api, element, button, ma
     start: 'Registrar início', pause: 'Pausar onda', resume: 'Retomar onda', conclude: 'Concluir acompanhamento' };
   container.replaceChildren(heading, element('p', 'O acompanhamento registra o estado da implantação. Nenhuma ação nesta tela publica software ou migra dados.'));
   container.append(renderEvidenceAttestationWorklist({ api, actor, element, button, makeTable, openOperationalForm }));
-  if (!data.waves.length) container.append(element('p', 'Nenhuma onda planejada nesta filial.'));
-  for (const wave of data.waves) {
+  const renderWave = wave => {
     const path = `${base}/${encodeURIComponent(wave.id)}`;
     const section = element('section', undefined, 'accounting-section');
     const controls = element('div', undefined, 'filter');
@@ -152,8 +151,37 @@ export function renderRollout(container, { data, actor, api, element, button, ma
       ])), history, renderParallelRun(wave, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
       renderEvidenceAttestations(path, { api, actor, element, button, makeTable, openOperationalForm, activityDate }));
-    container.append(section);
+    return section;
+  };
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar ondas', 'secondary');
+  submit.type = 'submit';
+  filters.append(field('status', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const results = element('div');
+  function show(waves) {
+    results.replaceChildren(...(waves.length ? waves.map(renderWave) : [element('p', 'Nenhuma onda neste recorte da filial.')]));
+    notice.textContent = waves.length === 100 ? 'Exibindo até 100 ondas.' : '';
   }
+  filters.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get('status');
+    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    submit.disabled = true;
+    notice.textContent = 'Consultando ondas…';
+    try {
+      const { waves } = await api(base + query);
+      show(waves);
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  show(data.waves);
+  container.append(filters, notice, results);
 }
 
 function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

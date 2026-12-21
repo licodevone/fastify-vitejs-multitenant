@@ -211,7 +211,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { draft };
   });
 
-  app.get('/api/rollout/waves', async request => ({ waves: await listRolloutWaves(pool, requireActor(request)) }));
+  app.get('/api/rollout/waves', async request => ({
+    waves: await listRolloutWaves(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/rollout/evidence-attestation-worklist', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listEvidenceAttestationWorklist(client, actor, request.query), { consistentSnapshot: true });

@@ -1042,7 +1042,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const decideReturn = (id, decision, actor = reviewer) => transaction(db, client => reviewCustodyIssueReversal(client, actor, id, { decision, reason }));
     await assert.rejects(requestReturn(origin), { code: 'CUSTODY_ISSUE_NOT_FOUND' });
     await assert.rejects(requestReturn(receiver, { ...returnInput, issueId: remaining.id }), { code: 'CUSTODY_ISSUE_NOT_FOUND' });
-    assert.ok((await listCustodyIssueReversals(db, receiver)).eligibleIssues.some(row => row.issueId === issue.id));
+    assert.ok((await listCustodyIssueReversals(db, receiver, { status: 'APPROVED' })).eligibleIssues.some(row => row.issueId === issue.id));
     const rejected = await requestReturn();
     await assert.rejects(decideReturn(rejected.id, 'approve', { ...reviewer, id: receiver.id }), { code: 'CUSTODY_ISSUE_REVERSAL_SEGREGATION' });
     await decideReturn(rejected.id, 'reject');
@@ -1067,6 +1067,24 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const { rows: restoration } = await db.query(`SELECT on_hand_delta::text AS delta FROM erp_stock_movement
       WHERE source_type = 'custody_lot_issue_reversal' AND source_id = $1`, [approvedCandidate.id]);
     assert.deepEqual(restoration, [{ delta: '1' }]);
+    const discardQueue = new Error('Descartar a fila sintética de solicitações');
+    await assert.rejects(transaction(db, async client => {
+      await client.query(`INSERT INTO erp_custody_issue_reversal
+        (id, company_id, branch_id, issue_id, evidence_reference, reason, created_by, created_at)
+        SELECT id, $1, $2, $3, 'FILA-SINTETICA', $4, $5, clock_timestamp() + interval '1 hour'
+        FROM unnest($6::uuid[]) AS id`,
+      [receiver.companyId, receiver.branchId, issue.id, reason, receiver.id, Array.from({ length: 101 }, () => randomUUID())]);
+      const general = await listCustodyIssueReversals(client, receiver);
+      assert.equal(general.truncated, true);
+      assert.ok(general.reversals.every(row => row.status === 'PENDING'));
+      const list = status => listCustodyIssueReversals(client, receiver, { status });
+      assert.deepEqual((await list('APPROVED')).reversals.map(row => row.id), [approvedCandidate.id]);
+      assert.deepEqual((await list('REJECTED')).reversals.map(row => row.id), [rejected.id]);
+      assert.deepEqual((await list('APPROVED')).eligibleIssues, general.eligibleIssues);
+      assert.deepEqual((await listCustodyIssueReversals(client, { ...receiver, branchId: 'outside' }, { status: 'APPROVED' })).reversals, []);
+      await assert.rejects(list(''), { code: 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS' });
+      throw discardQueue;
+    }), error => error === discardQueue);
     const reconcile = (actor = reviewer, options = { sku: lot.sku }) => listCustodyReconciliation(db, actor, options);
     const [balancedCustody] = (await reconcile()).rows;
     assert.deepEqual([balancedCustody.sku, balancedCustody.issuedQuantity, balancedCustody.reversedQuantity, balancedCustody.issues],

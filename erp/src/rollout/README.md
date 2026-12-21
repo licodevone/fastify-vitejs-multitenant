@@ -2,6 +2,8 @@
 
 O piloto registra ondas por empresa e filial. A equipe de planejamento abre a onda e aponta evidências para quatro critérios fixos. A data planejada é opcional e serve para coordenação. O status avança por decisões explícitas.
 
+A consulta `GET /api/rollout/waves` aceita `status` opcional com `DRAFT`, `APPROVED`, `IN_PROGRESS`, `PAUSED` ou `CONCLUDED`. O filtro é aplicado antes do limite de 100 ondas da filial. Omitir o filtro exibe todas as situações, em ordem decrescente de atualização.
+
 | Critério | Evidência sugerida |
 | --- | --- |
 | Treinamento | Registro da capacitação da equipe e responsáveis pelos processos |

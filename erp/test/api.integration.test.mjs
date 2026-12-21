@@ -1529,6 +1529,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedSchedule.statusCode, 200, reviewedSchedule.payload);
   const controlSchedulesPath = '/api/governance/control-test-schedules?period=2026-12';
   await get(controlSchedulesPath, warehouse, 403);
+  const plannedScheduleRegistry = await get(controlSchedulesPath, controller);
+  assert.ok(plannedScheduleRegistry.schedules.some(row => row.id === plannedTestId));
+  const scheduleRegistryExportPath = '/api/governance/control-test-schedules/export?period=2026-12';
+  await get(scheduleRegistryExportPath, warehouse, 403);
+  const scheduleRegistryDownload = await app.inject({ url: scheduleRegistryExportPath, headers: { cookie: controller } });
+  assert.equal(scheduleRegistryDownload.statusCode, 200, scheduleRegistryDownload.payload);
+  assert.equal(scheduleRegistryDownload.headers['content-disposition'], 'attachment; filename="programacao-testes-controle.json"');
+  assert.equal(scheduleRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(scheduleRegistryDownload.json(), { schemaVersion: 1, filters: { period: '2026-12' }, ...plannedScheduleRegistry });
   const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
   assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
   const overdueSchedulesPath = '/api/governance/control-test-schedules/overdue';
@@ -2138,6 +2147,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Validação do ensaio interno' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
   }
+  const activeWaves = await get(`${rolloutUrl}?status=IN_PROGRESS`, rolloutPlanner);
+  assert.ok(activeWaves.waves.some(row => row.id === wave.json().wave.id));
+  assert.ok(activeWaves.waves.every(row => row.status === 'IN_PROGRESS'));
+  assert.ok(!(await get(`${rolloutUrl}?status=DRAFT`, rolloutApprover)).waves.some(row => row.id === wave.json().wave.id));
+  assert.equal((await get(`${rolloutUrl}?status=INVALID`, rolloutPlanner, 400)).code, 'INVALID_ROLLOUT_WAVE_STATUS');
+  await get(`${rolloutUrl}?status=IN_PROGRESS`, requester, 403);
   const parallelRunPath = wavePath + '/parallel-run';
   const earlyCutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Validar pré-requisitos' });
   assert.equal(earlyCutover.statusCode, 409, earlyCutover.payload);
@@ -3530,6 +3545,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Conferência independente do retorno à custódia',
   });
   assert.equal(approvedIssueReversal.statusCode, 200, approvedIssueReversal.payload);
+  const approvedCustodyReversals = await get(`${issueReversalPath}?status=APPROVED`, remoteController);
+  assert.ok(approvedCustodyReversals.reversals.some(row => row.id === issueReversal.json().reversal.id));
+  assert.ok(approvedCustodyReversals.reversals.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${issueReversalPath}?status=PENDING`, receivingWarehouse)).reversals.some(row => row.id === issueReversal.json().reversal.id));
+  assert.equal((await get(`${issueReversalPath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS');
+  await get(`${issueReversalPath}?status=APPROVED`, requester, 403);
   const { lots: restoredTrace } = await get(`/api/stock/transferred-lots/trace?${new URLSearchParams(issueLotSelection)}`, receivingWarehouse);
   assert.deepEqual([restoredTrace[0].issuedQuantity, restoredTrace[0].reversedQuantity, restoredTrace[0].protectedQuantity], ['0', '1', '1']);
   const restoredPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku);

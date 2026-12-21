@@ -1,5 +1,5 @@
 import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
-import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
+import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
@@ -93,6 +93,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
+  app.get('/api/governance/control-test-schedules/export', async (request, reply) => {
+    const report = await exportControlTestSchedules(pool, requireActor(request), { period: request.query.period });
+    return reply.header('Content-Disposition', 'attachment; filename="programacao-testes-controle.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/governance/control-test-schedules/overdue', async request => listOverdueControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules/overdue/export', async (request, reply) => {
     const report = await exportOverdueControlTestSchedules(pool, requireActor(request), request.query);

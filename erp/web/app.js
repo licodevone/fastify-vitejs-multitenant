@@ -553,7 +553,7 @@ function renderAlternate() {
     }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderCustodyIssues({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderCustodyReconciliation({ api, element, field, makeTable }), renderCustodyIssueReversals({
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockLocationCoverage({ api, element, field, makeTable }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockSerials({

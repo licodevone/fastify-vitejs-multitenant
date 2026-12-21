@@ -52,6 +52,8 @@ Lotes com validade registrada ou com bloqueio de qualidade na origem permanecem 
 
 O armazém registra a evidência de devolução integral da baixa aprovada. A revisão independente restaura o saldo físico com um movimento vinculado ao estorno e recompõe o saldo protegido nos comprovantes de recebimento originais. O lote devolvido continua sujeito aos mesmos bloqueios de validade e qualidade. A baixa, as alocações e as decisões anteriores permanecem no histórico, e o dossiê mostra a quantidade estornada e a baixa líquida.
 
+`GET /api/stock/transferred-lots/issue-reversals` lista os estornos da filial e aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 solicitações. As baixas elegíveis para solicitar estorno continuam sujeitas ao próprio limite de 100.
+
 ### Conferência de custódia no destino
 
 `GET /api/stock/transferred-lots/reconciliation` confere por SKU os comprovantes de recebimento, as alocações das liberações e baixas aprovadas, os movimentos de baixa e estorno e o total protegido em relação ao saldo físico livre da filial. Aceita `sku` e `limit` de 1 a 100. A consulta mantém no recorte lotes com custódia esgotada e prioriza os SKUs com divergências.

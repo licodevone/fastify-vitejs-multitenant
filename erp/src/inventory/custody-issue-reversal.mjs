@@ -4,6 +4,7 @@ import { moveStock } from '../platform/stock.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const issueData = `issue.id AS "issueId", issue.report_id AS "reportId", lot.lot_sku AS sku,
   lot.lot_code AS "lotCode", lot.lot_branch_id AS "originBranchId", issue.quantity::text`;
 const original = `erp_transferred_lot_release issue JOIN erp_production_report lot ON lot.id = issue.report_id
@@ -50,15 +51,19 @@ async function readRequest(client, params, id) {
   return request;
 }
 
-export async function listCustodyIssueReversals(db, actor) {
+export async function listCustodyIssueReversals(db, actor, { status } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para o estorno.', 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS');
+  }
   const { rows: [result] } = await db.query(`SELECT
-    ARRAY(SELECT to_jsonb(entry) FROM (${records} ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $3) entry) AS reversals,
+    ARRAY(SELECT to_jsonb(entry) FROM (${records} AND ($4::text IS NULL OR coalesce(review.status, 'PENDING') = $4)
+      ORDER BY reversal.created_at DESC, reversal.id DESC LIMIT $3) entry) AS reversals,
     ARRAY(SELECT to_jsonb(entry) FROM (
       SELECT ${issueData}, issue.evidence_reference AS "evidenceReference" FROM ${original}
       WHERE issue.company_id = $1 AND issue.branch_id = $2 AND issue.purpose = 'ISSUE' AND NOT EXISTS (${hasActive})
       ORDER BY original_review.reviewed_at DESC, issue.id DESC LIMIT $3
-    ) entry) AS "eligibleIssues"`, [...params, pageSize + 1]);
+    ) entry) AS "eligibleIssues"`, [...params, pageSize + 1, status ?? null]);
   const { reversals, eligibleIssues } = result;
   return { reversals: reversals.slice(0, pageSize), eligibleIssues: eligibleIssues.slice(0, pageSize),
     truncated: reversals.length > pageSize || eligibleIssues.length > pageSize };

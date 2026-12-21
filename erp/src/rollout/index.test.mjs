@@ -159,6 +159,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.equal((await act(approver, 'resume')).status, 'IN_PROGRESS');
   const concluded = await act(approver, 'conclude');
   assert.equal(concluded.status, 'CONCLUDED');
+  await t.test('filtra a situação antes do limite e preserva a filial', async () => {
+    await db.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by, updated_at)
+      SELECT gen_random_uuid(), $1, $2, 'Onda de teste ' || ordinal, 'DRAFT', $3,
+        $4::timestamptz + make_interval(secs => ordinal)
+      FROM generate_series(1, 101) ordinal`, [planner.companyId, planner.branchId, planner.id, concluded.updatedAt]);
+    const recent = await listRolloutWaves(db, planner);
+    assert.equal(recent.length, 100);
+    assert.ok(recent.every(wave => wave.status === 'DRAFT'));
+    const matches = await listRolloutWaves(db, approver, { status: 'CONCLUDED' });
+    assert.deepEqual(matches.map(wave => wave.id), [concluded.id]);
+    assert.deepEqual(await listRolloutWaves(db, other, { status: 'CONCLUDED' }), []);
+    assert.deepEqual(await listRolloutWaves(db, external, { status: 'CONCLUDED' }), []);
+    await assert.rejects(listRolloutWaves(db, planner, { status: '' }), { code: 'INVALID_ROLLOUT_WAVE_STATUS' });
+    await assert.rejects(listRolloutWaves(db, { ...planner, role: 'requester' }, { status: 'CONCLUDED' }), { code: 'ROLLOUT_ACCESS_DENIED' });
+  });
   const removed = concluded.history.find(item => item.action === 'clear_evidence');
   assert.equal(removed.criterion, 'ROLLBACK');
   assert.equal(removed.previousEvidenceReference, 'REF-ROLLBACK');

@@ -26,6 +26,8 @@ O responsável do risco propõe um teste por código de controle e competência,
 
 As situações de acompanhamento distinguem espera por teste, revisão, ajustes e teste revisado. Um teste revisado registra que a evidência recebeu parecer. O resultado de eficácia continua no registro do teste.
 
+`GET /api/governance/control-test-schedules/export` baixa a programação da filial em JSON versionado, com a competência da última consulta (`period`, opcional), as evidências, os pareceres e a situação do teste vigente. O arquivo preserva a ordenação da consulta e indica truncamento acima de 100 programações no recorte.
+
 `GET /api/governance/control-test-schedules/overdue` consulta programações aprovadas com pendências na filial. O prazo é o último dia da competência, calculado com a data local da filial. A consulta considera a revisão mais recente do teste e aceita `period` (`AAAA-MM`), `status` (`AWAITING_TEST`, `IN_REVIEW` ou `REWORK`) e `limit` de 1 a 100. O resultado informa `dueOn` e `daysOverdue` e ordena os atrasos mais antigos primeiro.
 
 O painel oferece o download da fila em `GET /api/governance/control-test-schedules/overdue/export` com os filtros da última consulta. O JSON versionado inclui a data local, os filtros efetivos, a fila ordenada no momento do download e o indicador de truncamento. O download usa as mesmas permissões e o mesmo escopo da consulta.

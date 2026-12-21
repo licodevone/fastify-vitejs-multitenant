@@ -65,6 +65,11 @@ export async function listControlTestSchedules(db, actor, { period } = {}) {
   return { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportControlTestSchedules(db, actor, { period } = {}) {
+  const report = await listControlTestSchedules(db, actor, { period });
+  return { schemaVersion: 1, filters: { period: period ?? null }, ...report };
+}
+
 export async function listOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);

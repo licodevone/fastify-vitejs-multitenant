@@ -286,7 +286,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { issue };
   });
   const custodyIssueReversalPath = '/api/stock/transferred-lots/issue-reversals';
-  app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request)));
+  app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request), { status: request.query.status }));
   app.post(custodyIssueReversalPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
