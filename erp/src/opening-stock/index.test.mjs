@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
-import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
+import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
@@ -77,6 +77,22 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     .map(entry => ({ source_id: applied.id, sku: entry.sku, on_hand_delta: String(entry.quantity) })));
   const rolledBack = (await listStock(db, warehouse)).find(row => row.sku === skipped.entries.find(entry => entry.sku !== 'A').sku);
   assert.equal(rolledBack?.onHand ?? 0, 0);
+
+  await t.test('exporta os lotes da filial com situação, autoria e quantidades exatas', async () => {
+    const pending = await draft(warehouse, payload('ABERTURA-PENDENTE', [line('C', Number.MAX_SAFE_INTEGER)]));
+    const report = await exportOpeningStockBatches(db, controller);
+    assert.deepEqual(report, { schemaVersion: 1, batches: await listOpeningStockBatches(db, warehouse) });
+    const byId = new Map(report.batches.map(batch => [batch.id, batch]));
+    assert.equal(byId.get(pending.id).status, 'DRAFT');
+    assert.equal(byId.get(pending.id).createdBy, warehouse.id);
+    assert.equal(byId.get(pending.id).entries[0].quantity, Number.MAX_SAFE_INTEGER);
+    assert.equal(byId.get(applied.id).status, 'APPLIED');
+    assert.equal(byId.get(applied.id).decidedBy, controller.id);
+    assert.equal(byId.get(skipped.id).status, 'REJECTED');
+    assert.deepEqual(await exportOpeningStockBatches(db, remote), { schemaVersion: 1, batches: [] });
+    assert.deepEqual(await exportOpeningStockBatches(db, external), { schemaVersion: 1, batches: [] });
+    await assert.rejects(exportOpeningStockBatches(db, { ...controller, role: 'requester' }), { code: 'OPENING_STOCK_ACCESS_DENIED' });
+  });
 
   await t.test('concilia a origem do lote e protege a evidência da revisão independente', async () => {
     const checker = { ...controller, id: 'accounting', role: 'accounting_manager' };

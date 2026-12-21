@@ -6,6 +6,8 @@ O controle, com identidade diferente de quem criou o lote, aplica ou rejeita com
 
 O piloto carrega quantidades na posição de estoque da filial. Valoração, contabilidade, lotes, séries, saldos de terceiros e migração de documentos de origem continuam fora deste recorte.
 
+`GET /api/stock/opening-batches/export` baixa em JSON com `schemaVersion: 1` os últimos 100 lotes do cadastro. O arquivo mantém o escopo da empresa e filial e as permissões da consulta, com data de corte, linhas, quantidades inteiras, situação, autoria e decisão.
+
 ## Conferência de lotes aplicados
 
 A equipe de estoque pode registrar a conferência de um lote aplicado com referência da evidência física e justificativa. O registro compara as linhas esperadas com os movimentos do próprio lote por filial, origem e SKU. Cada linha deve ter um único movimento de carga, com a quantidade indicada e reserva igual a zero. A conferência distingue linhas ausentes, divergentes e inesperadas. Movimentos posteriores com outra origem ficam fora desse recorte.

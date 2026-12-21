@@ -458,6 +458,25 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const probe = await db.connect();
     try {
       await probe.query('BEGIN');
+      await probe.query(`INSERT INTO erp_maintenance_part_reversal
+        (id, company_id, branch_id, order_id, part_id, quantity, evidence_reference, reason, created_by)
+        SELECT pending.id, 'a', 'sp', $1, $2, 1, 'FILA', 'Registro sintético para paginação', $3
+        FROM unnest($4::uuid[]) pending(id)`, [active.id, part.id, planner.id, Array.from({ length: 101 }, () => randomUUID())]);
+      const defaultQueue = await listMaintenancePartReversals(probe, controller);
+      assert.equal(defaultQueue.truncated, true);
+      assert.equal(defaultQueue.reversals.length, 100);
+      assert.ok(defaultQueue.reversals.every(row => row.status === 'PENDING'));
+      const approvedQueue = await listMaintenancePartReversals(probe, controller, undefined, { status: 'APPROVED' });
+      assert.ok(approvedQueue.reversals.some(row => row.id === reversal.id));
+      assert.ok(approvedQueue.reversals.every(row => row.status === 'APPROVED'));
+      const rejectedQueue = await listMaintenancePartReversals(probe, controller, undefined, { status: 'REJECTED' });
+      assert.deepEqual(rejectedQueue.reversals.map(row => row.id), [rejected.id]);
+      assert.deepEqual(await listMaintenancePartReversals(probe, { ...controller, branchId: 'mg' }, undefined, { status: 'APPROVED' }),
+        { reversals: [], truncated: false });
+      await assert.rejects(listMaintenancePartReversals(probe, planner, undefined, { status: 'APPROVED' }),
+        { code: 'MAINTENANCE_PART_REVERSAL_ACCESS_DENIED' });
+      await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { status: '' }),
+        { code: 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS', statusCode: 400 });
       await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
         VALUES ('a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0)`, [item.sku, last.id]);
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);

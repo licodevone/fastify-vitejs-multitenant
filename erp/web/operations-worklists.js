@@ -315,29 +315,43 @@ export function renderMaintenanceParts(order, { actor, api, element, button, mak
   return details;
 }
 
-export function renderMaintenanceReversalQueue({ actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderMaintenanceReversalQueue({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const details = element("details", undefined, "accounting-section");
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar estornos", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(maintenanceReversalStates)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Revisão de estornos de manutenção"), output);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  details.append(element("summary", "Revisão de estornos de manutenção"), filters, output);
+  async function load() {
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
     output.textContent = "Consultando estornos…";
     try {
-      const { reversals, truncated } = await api("/api/maintenance/part-reversals");
+      const { reversals, truncated } = await api(`/api/maintenance/part-reversals${query}`);
       output.replaceChildren(reversals.length ? maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate })
-        : element("p", "Nenhuma solicitação de estorno na filial."));
-      if (truncated) output.append(element("p", "Exibindo as pendências e os registros recentes."));
+        : element("p", "Nenhuma solicitação de estorno nesta consulta."));
+      if (truncated) output.append(element("p", "Exibindo até 100 solicitações de estorno."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load();
+  });
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
   return details;
 }
 
+const maintenanceReversalStates = { PENDING: "Em revisão", APPROVED: "Estornado", REJECTED: "Rejeitado" };
+
 function maintenanceReversalTable(reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
-  const states = { PENDING: "Em revisão", APPROVED: "Estornado", REJECTED: "Rejeitado" };
   return makeTable(["Ordem", "SKU", "Quantidade", "Evidência", "Solicitada em", "Situação", "Parecer", "Ações"], reversals.map(row => {
     const actions = element("div", undefined, "filter");
     if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
@@ -345,7 +359,7 @@ function maintenanceReversalTable(reversals, { actor, element, button, makeTable
       for (const [decision, title] of [["approve", "Aprovar estorno"], ["reject", "Rejeitar estorno"]]) actions.append(button(title,
         () => openOperationalForm(title, path, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
     }
-    return [row.orderId.slice(0, 8).toUpperCase(), row.sku, row.quantity, row.evidenceReference, activityDate(row.createdAt), states[row.status],
+    return [row.orderId.slice(0, 8).toUpperCase(), row.sku, row.quantity, row.evidenceReference, activityDate(row.createdAt), maintenanceReversalStates[row.status],
       row.reviewReason ?? row.reason, actions];
   }));
 }
@@ -1235,8 +1249,9 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
     output.textContent = "Consultando calendário…";
     try {
       const selection = new URLSearchParams(new FormData(form));
+      const weeklySelection = new URLSearchParams({ resourceId: selection.get("resourceId") });
       const [{ days, timeZone }, { rules, truncated }] = await Promise.all([
-        api(`${path}?${selection}`), api(`${weeklyPath}?${new URLSearchParams({ resourceId: selection.get("resourceId") })}`),
+        api(`${path}?${selection}`), api(`${weeklyPath}?${weeklySelection}`),
       ]);
       output.replaceChildren(element("p", `Horários no fuso ${timeZone}. A configuração por data tem prioridade sobre a regra semanal.`),
         element("h4", "Datas configuradas"),
@@ -1250,7 +1265,9 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
       if (truncated) output.append(element("p", "Exibindo as revisões semanais mais recentes."));
       const download = element("a", "Baixar datas configuradas em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
-      output.append(download);
+      const weeklyDownload = element("a", "Baixar regras semanais em JSON", "secondary");
+      weeklyDownload.href = `${weeklyPath}/export?${weeklySelection}`;
+      output.append(download, weeklyDownload);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

@@ -95,6 +95,10 @@ export async function listOpeningStockBatches(db, actor) {
   return rows.map(expose);
 }
 
+export async function exportOpeningStockBatches(db, actor) {
+  return { schemaVersion: 1, batches: await listOpeningStockBatches(db, actor) };
+}
+
 export async function createOpeningStockBatch(client, actor, payload) {
   authorize(actor, ['warehouse']);
   const preview = await previewOpeningStock(client, actor, payload);

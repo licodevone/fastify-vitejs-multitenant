@@ -54,7 +54,9 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
     }
     return [batch.reference, batch.cutoffDate, labels[batch.status], batch.entries.map(entry => `${entry.sku} × ${entry.quantity}`).join(' · '), batch.reason ?? '—', actions];
   });
-  container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), rows.length ? makeTable(['Referência', 'Corte', 'Situação', 'Itens', 'Decisão', 'Ações'], rows)
+  const download = element('a', 'Baixar lotes de abertura em JSON', 'secondary');
+  download.href = `${base}/export`;
+  container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), download, rows.length ? makeTable(['Referência', 'Corte', 'Situação', 'Itens', 'Decisão', 'Ações'], rows)
     : element('p', 'Nenhum lote registrado nesta filial.'));
   for (const batch of data.batches.filter(row => row.status === 'APPLIED')) container.append(renderOpeningStockReconciliations({
     batch, actor, api, element, button, makeTable, openOperationalForm,

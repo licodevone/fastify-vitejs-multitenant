@@ -83,6 +83,8 @@ A agenda usa primeiro a configuração explícita da data, inclusive quando ela 
 
 `GET /api/planning/resource-calendar/export` baixa em JSON versionado as datas configuradas do recurso no período selecionado. O arquivo preserva o fuso horário, os filtros aplicados, a revisão vigente de cada data e a autoria. O download aplica as mesmas permissões e limites de intervalo da consulta diária.
 
+`GET /api/planning/resource-calendar/weekly/export?resourceId=...` baixa em JSON versionado as regras semanais do recurso selecionado. O arquivo preserva o fuso horário, as datas de início de vigência, as revisões com autoria e justificativa e o indicador de truncamento após 100 registros. A exportação usa as mesmas permissões da consulta semanal.
+
 As sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A reserva verifica cada data atravessada pela alocação. Uma mudança de calendário que conflita com uma reserva ativa exige cancelar ou reagendar a reserva antes da mudança. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
 
 ## Previsão de demanda por SKU

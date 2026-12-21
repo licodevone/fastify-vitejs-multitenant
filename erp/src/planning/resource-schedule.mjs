@@ -122,6 +122,11 @@ export async function listProductionWeeklyCalendar(db, actor, { resourceId } = {
   return { rules: rows.slice(0, 100), truncated: rows.length > 100, timeZone: zone };
 }
 
+export async function exportProductionWeeklyCalendar(db, actor, { resourceId } = {}) {
+  const report = await listProductionWeeklyCalendar(db, actor, { resourceId });
+  return { schemaVersion: 1, filters: { resourceId: resourceId.toLowerCase() }, ...report };
+}
+
 function validCalendarWindow(status, opensAt, closesAt) {
   return (status === 'OPEN' && typeof opensAt === 'string' && typeof closesAt === 'string'
     && time.test(opensAt) && (time.test(closesAt) || closesAt === '24:00') && opensAt < closesAt)

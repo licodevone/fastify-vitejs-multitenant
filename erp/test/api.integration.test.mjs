@@ -802,7 +802,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     resourceId: slotPayload.resourceId, effectiveFrom: '2026-12-01', weekday: 2, status: 'CLOSED', reason: 'Parada semanal da bancada',
   });
   assert.equal(weeklyClosure.statusCode, 201, weeklyClosure.payload);
-  assert.equal((await get(`${weeklyCalendarPath}?resourceId=${slotPayload.resourceId}`, planner)).rules[0].weekday, 2);
+  const weeklyCalendarQuery = new URLSearchParams({ resourceId: slotPayload.resourceId });
+  const weeklyCalendarRegistry = await get(`${weeklyCalendarPath}?${weeklyCalendarQuery}`, planner);
+  assert.equal(weeklyCalendarRegistry.rules[0].weekday, 2);
+  const weeklyCalendarExportPath = `${weeklyCalendarPath}/export?${weeklyCalendarQuery}`;
+  await get(weeklyCalendarExportPath, requester, 403);
+  const weeklyCalendarDownload = await app.inject({ url: weeklyCalendarExportPath, headers: { cookie: planner } });
+  assert.equal(weeklyCalendarDownload.statusCode, 200, weeklyCalendarDownload.payload);
+  assert.equal(weeklyCalendarDownload.headers['content-disposition'], 'attachment; filename="calendario-semanal-producao.json"');
+  assert.equal(weeklyCalendarDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(weeklyCalendarDownload.json(), { schemaVersion: 1, filters: { resourceId: slotPayload.resourceId }, ...weeklyCalendarRegistry });
   const blockedTuesday = await post(planner, agenda, { ...slotPayload, startsOn: '2026-12-29', startsAt: '10:00' });
   assert.equal(blockedTuesday.statusCode, 409, blockedTuesday.payload);
   const TuesdayOverride = await post(planner, agenda, { ...slotPayload, startsOn: calendarDate, startsAt: '10:00' });
@@ -2320,6 +2329,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const applied = await post(controller, openingUrl + '/' + openingBatch.json().batch.id + '/actions/apply', { reason: 'Saldo de corte conciliado' });
   assert.equal(applied.statusCode, 200, applied.payload);
   assert.equal(applied.json().batch.status, 'APPLIED');
+  const openingStockRegistry = await get(openingUrl, controller);
+  const openingStockExportPath = `${openingUrl}/export`;
+  await get(openingStockExportPath, requester, 403);
+  const openingStockDownload = await app.inject({ url: openingStockExportPath, headers: { cookie: warehouse } });
+  assert.equal(openingStockDownload.statusCode, 200, openingStockDownload.payload);
+  assert.equal(openingStockDownload.headers['content-disposition'], 'attachment; filename="lotes-abertura-estoque.json"');
+  assert.equal(openingStockDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(openingStockRegistry.batches.some(row => row.id === applied.json().batch.id && row.status === 'APPLIED'));
+  assert.deepEqual(openingStockDownload.json(), { schemaVersion: 1, ...openingStockRegistry });
   const balances = await app.inject({ url: '/api/stock', headers: { cookie: warehouse } });
   assert.equal(balances.json().positions.find(row => row.sku === 'CX-01').onHand, 8);
   const repeatedOpening = await post(warehouse, openingUrl + '/preview', { ...opening, reference: 'CORTE-02' });
@@ -3384,6 +3402,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Origem do consumo e peça retornada verificadas',
   });
   assert.equal(approvedPartReversal.statusCode, 200, approvedPartReversal.payload);
+  const maintenanceReversalQueue = '/api/maintenance/part-reversals';
+  const approvedMaintenanceReversals = await get(`${maintenanceReversalQueue}?status=APPROVED`, controller);
+  assert.ok(approvedMaintenanceReversals.reversals.some(row => row.id === reversalIdForPart));
+  assert.ok(approvedMaintenanceReversals.reversals.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${maintenanceReversalQueue}?status=PENDING`, controller)).reversals.some(row => row.id === reversalIdForPart));
+  assert.equal((await get(`${maintenanceReversalQueue}?status=INVALID`, controller, 400)).code, 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS');
+  await get(`${maintenanceReversalQueue}?status=APPROVED`, maintenancePlanner, 403);
   assert.equal((await get(reversalPath, maintenancePlanner)).reversals[0].status, 'APPROVED');
   const restoredPiece = (await get(maintenanceCostPath, controller)).rows.find(row => row.sku === 'CAIXA');
   assert.deepEqual([restoredPiece.consumedQuantity, restoredPiece.reversedQuantity, restoredPiece.netQuantity, restoredPiece.status],

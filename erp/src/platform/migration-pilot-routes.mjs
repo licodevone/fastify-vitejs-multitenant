@@ -1,4 +1,4 @@
-import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
+import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
@@ -53,7 +53,7 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPa
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
-import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -479,6 +479,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const weeklyCalendarPath = '/api/planning/resource-calendar/weekly';
   app.get(weeklyCalendarPath, async request => listProductionWeeklyCalendar(pool, requireActor(request), { resourceId: request.query.resourceId }));
+  app.get(`${weeklyCalendarPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { resourceId } = request.query;
+    const report = await transaction(pool, client => exportProductionWeeklyCalendar(client, actor, { resourceId }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="calendario-semanal-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(weeklyCalendarPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -986,7 +994,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { entry };
   });
   const partReversalPath = '/api/maintenance/orders/:id/part-reversals';
-  app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(pool, requireActor(request)));
+  app.get('/api/maintenance/part-reversals', async request => listMaintenancePartReversals(
+    pool, requireActor(request), undefined, { status: request.query.status },
+  ));
   app.get(partReversalPath, async request => listMaintenancePartReversals(pool, requireActor(request), request.params.id));
   app.post(`${partReversalPath}/:partId`, async (request, reply) => {
     const actor = requireActor(request);
@@ -1099,6 +1109,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/stock/opening-batches', async request => ({ batches: await listOpeningStockBatches(pool, requireActor(request)) }));
+  app.get('/api/stock/opening-batches/export', async (request, reply) => {
+    const report = await exportOpeningStockBatches(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="lotes-abertura-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
   app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(pool, requireActor(request)));
   app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));

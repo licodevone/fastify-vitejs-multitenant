@@ -6,9 +6,11 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const controller = 'controller';
 const planner = 'maintenance_planner';
 const readers = [planner, 'maintenance_technician', controller];
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const effectiveStatus = "COALESCE(review.status, 'PENDING')";
 const projection = `SELECT request.id, request.order_id AS "orderId", request.part_id AS "partId", part.sku,
   request.quantity::text, request.evidence_reference AS "evidenceReference", request.reason,
-  COALESCE(review.status, 'PENDING') AS status, request.created_by AS "createdBy", request.created_at AS "createdAt",
+  ${effectiveStatus} AS status, request.created_by AS "createdBy", request.created_at AS "createdAt",
   review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason"
   FROM erp_maintenance_part_reversal request JOIN erp_maintenance_part part ON part.id = request.part_id
   LEFT JOIN erp_maintenance_part_reversal_review review ON review.reversal_id = request.id
@@ -66,14 +68,18 @@ function ensureRemaining(part, approved, quantity) {
   }
 }
 
-export async function listMaintenancePartReversals(db, actor, orderId) {
+export async function listMaintenancePartReversals(db, actor, orderId, { status } = {}) {
   const keys = scope(actor, orderId === undefined ? [controller] : readers, orderId);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para o estorno de peças.', 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS');
+  }
   if (orderId !== undefined) {
     const order = await db.query('SELECT 1 FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
     if (!order.rowCount) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   }
   const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR request.order_id = $3)
-    ORDER BY (review.reversal_id IS NULL) DESC, request.created_at DESC, request.id DESC LIMIT 101`, keys);
+    AND ($4::text IS NULL OR ${effectiveStatus} = $4)
+    ORDER BY (review.reversal_id IS NULL) DESC, request.created_at DESC, request.id DESC LIMIT 101`, [...keys, status ?? null]);
   return { reversals: rows.slice(0, 100).map(expose), truncated: rows.length > 100 };
 }
 

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
-  listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
+  exportProductionWeeklyCalendar, listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -238,10 +238,14 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     assert.equal(weeklyBatch.results[0].suggestion.startsOn, '2027-01-12');
     await book({ orderId: candidate, startsOn: '2027-01-04' });
     await edit({ effectiveFrom: '2027-01-04', status: 'CLOSED', opensAt: undefined, closesAt: undefined });
-    const { rules } = await listProductionWeeklyCalendar(db, planner, { resourceId: machine.id });
-    assert.deepEqual(rules.map(row => [row.effectiveFrom, row.revision]), [
+    const weekly = await listProductionWeeklyCalendar(db, planner, { resourceId: machine.id });
+    assert.deepEqual(weekly.rules.map(row => [row.effectiveFrom, row.revision]), [
       ['2027-01-04', 2], ['2027-01-04', 1], ['2026-12-28', 2], ['2026-12-28', 1],
     ]);
+    assert.deepEqual(await exportProductionWeeklyCalendar(db, planner, { resourceId: machine.id.toUpperCase() }),
+      { schemaVersion: 1, filters: { resourceId: machine.id }, ...weekly });
+    await assert.rejects(exportProductionWeeklyCalendar(db, { ...planner, branchId: 'other' }, { resourceId: machine.id }), { statusCode: 404 });
+    await assert.rejects(exportProductionWeeklyCalendar(db, { ...planner, role: 'warehouse' }, { resourceId: machine.id }), { statusCode: 403 });
     await assert.rejects(listProductionWeeklyCalendar(db, { ...planner, branchId: 'other' }, { resourceId: machine.id }), { statusCode: 404 });
     await assert.rejects(db.query('DELETE FROM erp_production_resource_weekly_calendar WHERE resource_id = $1', [machine.id]), { code: 'P0001' });
     await edit({ resourceId: lisbonMachine.id, effectiveFrom: '2026-03-01', weekday: 7, opensAt: '01:30', closesAt: '04:00' },

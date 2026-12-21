@@ -46,6 +46,8 @@ O planejamento solicita estorno integral ou parcial de peça com consumo confirm
 
 O procedimento registra somente o retorno físico. Custos e lançamentos contábeis da manutenção seguem a política do módulo financeiro.
 
+A fila da controladoria, `GET /api/maintenance/part-reversals`, aceita `status=PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica antes do limite de 100 solicitações e mantém o escopo da filial. A consulta geral apresenta as pendências primeiro.
+
 ## Conferência para custeio de peças
 
 A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados e a quantidade líquida. Cada consumo e estorno é conferido com o movimento de estoque de origem. As quantidades são inteiros textuais e solicitações rejeitadas ou pendentes ficam fora do cálculo. Divergências de quantidade, vínculo, SKU ou reserva exigem conferência antes do custeio.
