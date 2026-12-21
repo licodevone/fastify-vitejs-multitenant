@@ -4,11 +4,12 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const limit = 100;
+const allocationStatus = "CASE WHEN release.staffing_id IS NULL THEN 'ALLOCATED' ELSE 'RELEASED' END";
 const projection = `SELECT staffing.id, staffing.project_id AS "projectId", staffing.collaborator_id AS "collaboratorId",
     collaborator.code AS "collaboratorCode", collaborator.name AS "collaboratorName",
     to_char(staffing.starts_on, 'YYYY-MM-DD') AS "startsOn", to_char(staffing.ends_on, 'YYYY-MM-DD') AS "endsOn",
     staffing.weekly_minutes AS "weeklyMinutes", staffing.reason, staffing.created_by AS "createdBy", staffing.created_at AS "createdAt",
-    CASE WHEN release.staffing_id IS NULL THEN 'ALLOCATED' ELSE 'RELEASED' END AS status,
+    ${allocationStatus} AS status,
     release.released_by AS "releasedBy", release.released_at AS "releasedAt", release.reason AS "releaseReason"
   FROM erp_project_staffing staffing
   JOIN erp_hr_collaborator collaborator ON collaborator.company_id = staffing.company_id
@@ -52,10 +53,14 @@ async function getAllocation(db, scope, id) {
   return row;
 }
 
-export async function listProjectStaffing(db, actor, projectId) {
+export async function listProjectStaffing(db, actor, projectId, { status } = {}) {
   const scope = scoped(actor, projectId);
+  if (status !== undefined && !['ALLOCATED', 'RELEASED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as alocações.', 'INVALID_PROJECT_STAFFING_STATUS');
+  }
   await findProject(db, scope);
-  const { rows } = await db.query(`${projection} ORDER BY staffing.created_at DESC, staffing.id DESC LIMIT $4`, [...scope, limit + 1]);
+  const { rows } = await db.query(`${projection} AND ($4::text IS NULL OR ${allocationStatus} = $4)
+    ORDER BY staffing.created_at DESC, staffing.id DESC LIMIT $5`, [...scope, status ?? null, limit + 1]);
   return { allocations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 

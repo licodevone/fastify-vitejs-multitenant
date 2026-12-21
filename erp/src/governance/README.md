@@ -38,6 +38,8 @@ Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. 
 
 `GET /api/governance/control-test-recurrences/export` baixa as regras da filial em JSON versionado. O arquivo contém `schemaVersion`, `recurrences` e `truncated`, com as mesmas permissões e o limite de 100 regras da consulta original. Inclui a competência-base, a cadência, a referência da evidência, a autoria e a decisão de revisão.
 
+A consulta e a exportação aceitam `status=PENDING|APPROVED|REJECTED`. O filtro é aplicado antes do limite de 100 regras da filial. Quando uma situação é informada, o JSON da exportação inclui o campo `filters.status`.
+
 O responsável gera explicitamente uma competência posterior à base e alinhada à cadência. A programação gerada fica pendente para revisão no fluxo existente e guarda o vínculo com a regra. Repetir a geração retorna o mesmo identificador e preserva a trilha da competência, inclusive se a programação tiver sido rejeitada depois. Uma programação manual pendente ou aprovada da mesma competência impede a geração de uma duplicata. A regra não inicia tarefas externas nem cria ocorrências em segundo plano.
 
 O responsável também pode pré-visualizar até 12 competências e confirmar a geração em lote. A consulta mostra as ocorrências alinhadas à cadência como disponíveis, já geradas ou em conflito. A confirmação reavalia o intervalo, mantém as programações existentes e gera apenas as competências ainda disponíveis. As novas programações começam pendentes para revisão.

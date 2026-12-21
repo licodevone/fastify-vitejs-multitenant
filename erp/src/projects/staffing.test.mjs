@@ -94,4 +94,22 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   ]);
   await assert.rejects(db.query('UPDATE erp_project_staffing SET weekly_minutes = 1 WHERE id = $1', [allocation.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_staffing_release WHERE staffing_id = $1', [allocation.id]), { code: '55000' });
+  // O recorte precisa localizar a liberação antiga mesmo após a primeira página de alocações.
+  await db.query(`INSERT INTO erp_project_staffing (id, company_id, branch_id, project_id, collaborator_id, assignment_id,
+      starts_on, ends_on, weekly_minutes, reason, created_by, created_at)
+    SELECT id, 'company', 'main', $1, $2, $3, '2027-05-20', '2027-05-20', 60, 'Alocação sintética', 'manager',
+      clock_timestamp() + interval '1 minute' FROM unnest($4::uuid[]) AS id`,
+  [allocation.projectId, staff, assignment, Array.from({ length: 101 }, () => randomUUID())]);
+  assert.ok((await listProjectStaffing(db, manager, allocation.projectId)).allocations.every(row => row.status === 'ALLOCATED'));
+  const allocated = await listProjectStaffing(db, manager, allocation.projectId, { status: 'ALLOCATED' });
+  assert.equal(allocated.allocations.length, 100);
+  assert.equal(allocated.truncated, true);
+  const released = await listProjectStaffing(db, controller, allocation.projectId, { status: 'RELEASED' });
+  assert.deepEqual(released.allocations.map(({ id, status }) => ({ id, status })), [{ id: allocation.id, status: 'RELEASED' }]);
+  assert.equal(released.truncated, false);
+  await assert.rejects(listProjectStaffing(db, manager, allocation.projectId, { status: 'UNKNOWN' }), { code: 'INVALID_PROJECT_STAFFING_STATUS' });
+  await assert.rejects(listProjectStaffing(db, otherBranch, allocation.projectId, { status: 'RELEASED' }), { code: 'PROJECT_NOT_FOUND' });
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId)).byPosition, [
+    { positionTitle: 'Analista', allocatedCount: '101', releasedCount: '1', allocatedWeeklyMinutes: '6060' },
+  ]);
 });

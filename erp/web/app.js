@@ -1534,32 +1534,47 @@ function renderProjectLaborCosts(project) {
 function renderProjectStaffing(project) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/staffing`;
   const details = element("details", undefined, "accounting-section");
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar alocações", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da alocação", { optional: true, choices: [
+    ["", "Todas"], ["ALLOCATED", "Alocada"], ["RELEASED", "Liberada"],
+  ] }), submit);
   const result = element("div");
   result.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Alocação de colaboradores"), result);
   const manager = state.actor.role === "project_manager";
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
-    details.dataset.loading = "true";
+  const download = element("a", "Baixar resumo completo por posição em JSON", "secondary");
+  download.href = `${path}/summary/export`;
+  details.append(element("summary", "Alocação de colaboradores"));
+  if (manager) details.append(renderCandidates());
+  details.append(filters, result, download);
+
+  async function load(status = "") {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     result.textContent = "Consultando alocações…";
     try {
-      const { allocations, truncated } = await api(path);
+      const { allocations, truncated } = await api(`${path}${query}`);
       result.replaceChildren();
-      if (manager) result.append(renderCandidates());
       const rows = allocations.map(record => [record.collaboratorName, record.collaboratorCode, record.startsOn, record.endsOn,
         record.weeklyMinutes, record.status === "ALLOCATED" ? "Alocado" : "Liberado", record.releaseReason ?? record.reason,
         manager && record.status === "ALLOCATED" ? button("Liberar alocação", () => openOperationalForm("Liberar alocação",
           `${path}/${encodeURIComponent(record.id)}/release`, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }])) : "—",
       ]);
       result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
-        : element("p", "Nenhuma alocação neste projeto."));
+        : element("p", "Nenhuma alocação neste recorte."));
       if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
-      const download = element("a", "Baixar resumo de alocações por posição em JSON", "secondary");
-      download.href = `${path}/summary/export`;
-      result.append(download);
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load(new FormData(filters).get("status"));
+  });
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(filters).get("status"));
   });
   function renderCandidates() {
     const panel = element("details");

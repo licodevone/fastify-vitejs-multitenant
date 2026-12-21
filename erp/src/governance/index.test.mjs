@@ -173,6 +173,7 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     await transaction(db, client => reviewControlTestSchedule(client, reviewer, risk.id, base.id, { decision: 'approve', note: 'Programação conferida' }));
     const recurrence = await propose();
     assert.equal(recurrence.status, 'PENDING');
+    assert.ok((await listControlTestRecurrences(db, reviewer, { status: 'PENDING' })).recurrences.some(row => row.id === recurrence.id));
     assert.deepEqual((await listControlTestRecurrences(db, outsider)).recurrences, []);
     await assert.rejects(propose(), { code: 'CONTROL_TEST_RECURRENCE_CONFLICT' });
     const generate = (period, actor = owner) => transaction(db, client => generateRecurringControlTest(client, actor, risk.id, recurrence.id, { period }));
@@ -185,6 +186,14 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const registry = await listControlTestRecurrences(db, reviewer);
     const exported = await exportControlTestRecurrences(db, reviewer);
     assert.deepEqual(exported, { schemaVersion: 1, ...registry });
+    const approved = await listControlTestRecurrences(db, reviewer, { status: 'APPROVED' });
+    assert.deepEqual(await exportControlTestRecurrences(db, reviewer, { status: 'APPROVED' }),
+      { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
+    assert.ok(approved.recurrences.some(row => row.id === recurrence.id));
+    assert.ok(approved.recurrences.every(row => row.status === 'APPROVED'));
+    assert.ok(!(await listControlTestRecurrences(db, reviewer, { status: 'PENDING' })).recurrences.some(row => row.id === recurrence.id));
+    assert.deepEqual(await listControlTestRecurrences(db, outsider, { status: 'APPROVED' }), { recurrences: [], truncated: false });
+    await assert.rejects(listControlTestRecurrences(db, reviewer, { status: 'UNKNOWN' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_STATUS' });
     const exportedRule = exported.recurrences.find(row => row.id === recurrence.id);
     assert.equal(exportedRule.status, 'APPROVED');
     assert.equal(exportedRule.reviewedBy, reviewer.id);

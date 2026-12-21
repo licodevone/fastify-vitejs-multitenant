@@ -3,7 +3,7 @@ import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
-import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
+import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
@@ -839,6 +839,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/access-review/reviews', async request => listAccessReviews(
     pool, requireActor(request, { accessReview: true }), { status: request.query.status },
   ));
+  app.get('/api/access-review/reviews/export', async (request, reply) => {
+    const report = await exportAccessReviewRegistry(pool, requireActor(request, { accessReview: true }), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="registro-recertificacao-acessos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/access-review/reviews/:id/export', async (request, reply) => {
     const actor = requireActor(request, { accessReview: true });
     const report = await exportAccessReview(pool, actor, request.params.id);

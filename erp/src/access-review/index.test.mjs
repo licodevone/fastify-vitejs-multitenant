@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from './index.mjs';
+import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -91,6 +91,17 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const reviewedPage = await listAccessReviews(db, reviewer, { status: 'REVIEWED' });
   assert.deepEqual(reviewedPage.reviews.map(review => review.id), [next.id, pending.id]);
   assert.equal(reviewedPage.truncated, false);
+  const minimized = ({ id, status, decision, createdAt, decidedAt }) => ({ id, status, decision, createdAt, decidedAt });
+  assert.deepEqual(await exportAccessReviewRegistry(db, reviewer, { status: 'REVIEWED' }),
+    { schemaVersion: 1, filters: { status: 'REVIEWED' }, reviews: reviewedPage.reviews.map(minimized), truncated: false });
+  assert.deepEqual(await exportAccessReviewRegistry(db, requester),
+    { schemaVersion: 1, filters: { status: null }, reviews: all.reviews.map(minimized), truncated: true });
+  for (const actor of [remote, { ...reviewer, companyId: 'vertice' }]) {
+    assert.deepEqual(await exportAccessReviewRegistry(db, actor, { status: 'REVIEWED' }),
+      { schemaVersion: 1, filters: { status: 'REVIEWED' }, reviews: [], truncated: false });
+  }
+  await assert.rejects(exportAccessReviewRegistry(db, reviewer, { status: 'INVALID' }), { code: 'INVALID_ACCESS_REVIEW_STATUS' });
+  await assert.rejects(exportAccessReviewRegistry(db, { ...reviewer, role: 'approver' }), { code: 'ACCESS_REVIEW_DENIED' });
   assert.deepEqual(await listAccessReviews(db, remote, { status: 'REVIEWED' }), { reviews: [], truncated: false });
   assert.deepEqual(await listAccessReviews(db, { ...reviewer, companyId: 'vertice' }, { status: 'PENDING' }), { reviews: [], truncated: false });
   await assert.rejects(listAccessReviews(db, reviewer, { status: 'INVALID' }), { code: 'INVALID_ACCESS_REVIEW_STATUS' });

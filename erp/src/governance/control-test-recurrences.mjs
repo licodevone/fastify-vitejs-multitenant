@@ -58,13 +58,19 @@ async function findRecurrence(db, keys, id, lock = false) {
   return rule;
 }
 
-export async function listControlTestRecurrences(db, actor) {
-  const { rows } = await db.query(`${projection} ORDER BY rule.created_at DESC, rule.id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
+export async function listControlTestRecurrences(db, actor, { status } = {}) {
+  const keys = scope(actor);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as recorrências.', 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
+  }
+  const { rows } = await db.query(`${projection} AND ($3::text IS NULL OR rule.status = $3)
+    ORDER BY rule.created_at DESC, rule.id DESC LIMIT $4`, [...keys, status ?? null, pageSize + 1]);
   return { recurrences: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportControlTestRecurrences(db, actor) {
-  return { schemaVersion: 1, ...await listControlTestRecurrences(db, actor) };
+export async function exportControlTestRecurrences(db, actor, { status } = {}) {
+  const registry = await listControlTestRecurrences(db, actor, { status });
+  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...registry };
 }
 
 export async function createControlTestRecurrence(client, actor, riskId, { scheduleId, intervalMonths, endsIn, reason } = {}) {

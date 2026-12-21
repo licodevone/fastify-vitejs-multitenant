@@ -8,6 +8,8 @@ O gerente também pode alocar um colaborador da filial cujo vínculo de RH cubra
 
 A alocação planeja a disponibilidade. Faturamento, contratos de serviço e conciliação contábil seguem pendentes.
 
+`GET /api/projects/:id/staffing` aceita o filtro opcional `status` com os valores `ALLOCATED` e `RELEASED`. A situação é aplicada antes do limite de 100 alocações e o campo `truncated` indica se há mais registros no recorte.
+
 `GET /api/projects/:id/staffing/summary/export` baixa um resumo JSON versionado do histórico completo de alocações do projeto. Agrupa pelo título da posição do vínculo de RH registrado na alocação e informa as contagens de alocações sem liberação e liberadas, além da soma das cargas semanais declaradas das alocações sem liberação. O resumo não usa data-base e a soma inclui intervalos distintos, portanto não representa capacidade simultânea nem horas apontadas. O arquivo preserva números inteiros em texto e inclui somente dados agregados, com o mesmo acesso da gerência e da controladoria por empresa e filial.
 
 ## Apuração interna de custo de trabalho

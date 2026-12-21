@@ -111,9 +111,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     return reply.header('Content-Disposition', 'attachment; filename="fila-testes-controles-atrasados.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request)));
+  app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request), {
+    status: request.query.status,
+  }));
   app.get('/api/governance/control-test-recurrences/export', async (request, reply) => {
-    const report = await exportControlTestRecurrences(pool, requireActor(request));
+    const report = await exportControlTestRecurrences(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="recorrencias-testes-controle.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

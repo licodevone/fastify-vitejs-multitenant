@@ -5,16 +5,20 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
   const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const registryPath = '/api/governance/control-test-recurrences';
   const base = riskId => `/api/governance/risks/${encodeURIComponent(riskId)}/control-test-recurrences`;
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar recorrências', 'secondary');
+  submit.type = 'submit';
+  form.append(field('status', 'Situação da recorrência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
   let loaded = false;
-  let loading = false;
 
-  section.addEventListener('toggle', async () => {
-    if (!section.open || loaded || loading) return;
-    loading = true;
+  async function load(status = '') {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = status ? `?${new URLSearchParams({ status })}` : '';
     output.textContent = 'Consultando recorrências…';
     try {
       const [{ recurrences, truncated }, { schedules, truncated: anchorsTruncated }] = await Promise.all([
-        api(registryPath),
+        api(`${registryPath}${query}`),
         actor.role === 'risk_owner' ? api('/api/governance/control-test-schedules') : { schedules: [] },
       ]);
       output.replaceChildren();
@@ -55,18 +59,23 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
         return [rule.riskTitle, rule.controlCode, rule.startsIn, rule.endsIn, rule.intervalMonths, labels[rule.status], evidence, actions];
       });
       output.append(rows.length ? makeTable(['Risco', 'Controle', 'Competência-base', 'Última competência', 'Intervalo em meses',
-        'Situação', 'Evidência e decisão', 'Ações'], rows) : element('p', 'Nenhuma recorrência registrada nesta filial.'));
+        'Situação', 'Evidência e decisão', 'Ações'], rows) : element('p', 'Nenhuma recorrência neste recorte da filial.'));
       if (truncated) output.append(element('p', 'Exibindo as recorrências mais recentes.'));
       const download = element('a', 'Baixar recorrências em JSON', 'secondary');
-      download.href = `${registryPath}/export`;
+      download.href = `${registryPath}/export${query}`;
       output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void load(new FormData(form).get('status'));
   });
   section.append(element('summary', 'Recorrência de testes de controle'));
   if (actor.role === 'risk_owner') section.append(renderBranchControlTestBatch({ api, element, button, field, makeTable }));
-  section.append(output);
+  section.append(form, output);
   return section;
 }
 

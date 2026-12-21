@@ -40,10 +40,12 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ reviews, truncated }) {
+  function show({ reviews, truncated }, query = "") {
+    const download = element("a", "Baixar resumo de revisões em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     output.replaceChildren(reviews.length
       ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(reviewRow))
-      : element("p", "Nenhuma revisão neste recorte da filial."));
+      : element("p", "Nenhuma revisão neste recorte da filial."), download);
     notice.textContent = truncated ? "Exibindo até 100 revisões." : "";
   }
   form.addEventListener("submit", async event => {
@@ -54,7 +56,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     submit.disabled = true;
     notice.textContent = "Consultando revisões…";
     try {
-      show(await api(base + query));
+      show(await api(base + query), query);
     } catch (error) {
       notice.textContent = error.message;
     } finally {

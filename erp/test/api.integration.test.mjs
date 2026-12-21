@@ -1644,6 +1644,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const staffingRelease = await post(projectManager, `${staffingPath}/${staffed.id}/release`, { reason: 'Alocação replanejada' });
   assert.equal(staffingRelease.statusCode, 200, staffingRelease.payload);
   assert.equal(staffingRelease.json().allocation.status, 'RELEASED');
+  const releasedStaffing = await get(`${staffingPath}?status=RELEASED`, controller);
+  assert.deepEqual(releasedStaffing.allocations.map(row => row.id), [staffed.id]);
+  assert.deepEqual((await get(`${staffingPath}?status=ALLOCATED`, projectManager)).allocations, []);
+  assert.equal((await get(`${staffingPath}?status=INVALID`, controller, 400)).code, 'INVALID_PROJECT_STAFFING_STATUS');
+  await get(`${staffingPath}?status=RELEASED`, projectMember, 403);
   const projectStaffingExportPath = `${staffingPath}/summary/export`;
   await get(projectStaffingExportPath, projectMember, 403);
   const projectStaffingDownload = await app.inject({ url: projectStaffingExportPath, headers: { cookie: projectManager } });
@@ -1780,6 +1785,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(recurrenceDownload.headers['content-disposition'], 'attachment; filename="recorrencias-testes-controle.json"');
   assert.equal(recurrenceDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(recurrenceDownload.json(), { schemaVersion: 1, ...recurrenceRegistry });
+  const approvedRecurrences = await get(`${recurrenceRegistryPath}?status=APPROVED`, riskReviewer);
+  assert.ok(approvedRecurrences.recurrences.some(row => row.id === recurrence.json().recurrence.id));
+  assert.ok(approvedRecurrences.recurrences.every(row => row.status === 'APPROVED'));
+  assert.deepEqual(await get(`${recurrenceExportPath}?status=APPROVED`, riskReviewer),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRecurrences });
+  assert.equal((await get(`${recurrenceRegistryPath}?status=INVALID`, riskReviewer, 400)).code, 'CONTROL_TEST_RECURRENCE_INVALID_STATUS');
   const nextControlTest = await post(riskOwner, `${recurrencePath}/generate`, { period: '2027-01' });
   assert.equal(nextControlTest.statusCode, 200, nextControlTest.payload);
   assert.equal(nextControlTest.json().created, true);
@@ -3178,6 +3189,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${accessUrl}?status=PENDING`, accessRequester)).reviews.some(row => row.id === review.id));
   assert.equal((await get(`${accessUrl}?status=INVALID`, accessReviewer, 400)).code, 'INVALID_ACCESS_REVIEW_STATUS');
   await get(`${accessUrl}?status=REVIEWED`, controller, 403);
+  const accessRegistryExport = `${accessUrl}/export?status=REVIEWED`;
+  await get(accessRegistryExport, controller, 403);
+  const accessRegistryDownload = await app.inject({ url: accessRegistryExport, headers: { cookie: accessReviewer } });
+  assert.equal(accessRegistryDownload.statusCode, 200, accessRegistryDownload.payload);
+  assert.equal(accessRegistryDownload.headers['content-disposition'], 'attachment; filename="registro-recertificacao-acessos.json"');
+  assert.equal(accessRegistryDownload.headers['cache-control'], 'private, no-store');
+  const minimizedAccessReviews = reviewedAccessQueue.reviews.map(({ id, status, decision, createdAt, decidedAt }) => (
+    { id, status, decision, createdAt, decidedAt }
+  ));
+  assert.deepEqual(accessRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'REVIEWED' },
+    reviews: minimizedAccessReviews, truncated: reviewedAccessQueue.truncated });
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
   const reviewedAccessPath = `${accessUrl}/${review.id}/export`;
   await get(reviewedAccessPath, controller, 403);

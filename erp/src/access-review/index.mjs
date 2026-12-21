@@ -7,9 +7,10 @@ const reviewers = ['access_review_reviewer', 'risk_reviewer'];
 const decisions = ['retain', 'remove', 'investigate'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pageSize = 100;
-const columns = `id, reference, reason, persona_id AS "personaId", grant_role AS "grantRole",
-  approval_limit_minor AS "approvalLimitMinor", created_by AS "createdBy", created_at AS "createdAt",
-  decision, decision_reason AS "decisionReason", decided_by AS "decidedBy", decided_at AS "decidedAt"`;
+const registryColumns = `id, decision, created_at AS "createdAt", decided_at AS "decidedAt"`;
+const columns = `${registryColumns}, reference, reason, persona_id AS "personaId", grant_role AS "grantRole",
+  approval_limit_minor AS "approvalLimitMinor", created_by AS "createdBy",
+  decision_reason AS "decisionReason", decided_by AS "decidedBy"`;
 
 function authorize(actor, roles = [requester, ...reviewers]) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à revisão de concessões.', 'ACCESS_REVIEW_DENIED');
@@ -35,8 +36,12 @@ function snapshot(persona) {
   return { personaId: persona.id, role: persona.role, approvalLimitMinor: persona.approvalLimitMinor ?? null };
 }
 
+function withStatus(record) {
+  return { ...record, status: record.decision === null ? 'PENDING' : 'REVIEWED' };
+}
+
 function expose({ personaId, grantRole, approvalLimitMinor, ...record }) {
-  return { ...record, status: record.decision === null ? 'PENDING' : 'REVIEWED',
+  return { ...withStatus(record),
     grant: { personaId, role: grantRole, approvalLimitMinor: approvalLimitMinor === null ? null : Number(approvalLimitMinor) } };
 }
 
@@ -45,17 +50,26 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-export async function listAccessReviews(db, actor, { status } = {}) {
+async function readAccessReviewRegistry(db, actor, status, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
   }
   const pending = status === undefined ? null : status === 'PENDING';
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
+    `SELECT ${projection} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
        AND ($3::boolean IS NULL OR (decision IS NULL) = $3)
      ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $4`, [...scope(actor), pending, pageSize + 1]);
-  return { reviews: rows.slice(0, pageSize).map(expose), truncated: rows.length > pageSize };
+  return { reviews: rows.slice(0, pageSize).map(serialize), truncated: rows.length > pageSize };
+}
+
+export async function listAccessReviews(db, actor, { status } = {}) {
+  return readAccessReviewRegistry(db, actor, status, columns, expose);
+}
+
+export async function exportAccessReviewRegistry(db, actor, { status } = {}) {
+  const registry = await readAccessReviewRegistry(db, actor, status, registryColumns, withStatus);
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
 }
 
 export async function exportAccessReview(db, actor, id) {
