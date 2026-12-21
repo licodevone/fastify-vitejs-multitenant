@@ -90,6 +90,11 @@ export async function getConsolidatedTrialBalance(db, actor, { groupId, period }
   return { ...snapshot, period, definitions };
 }
 
+export async function exportConsolidatedTrialBalance(db, actor, selection) {
+  const snapshot = await getConsolidatedTrialBalance(db, actor, selection);
+  return { schemaVersion: 1, ...snapshot };
+}
+
 const eliminationLines = `
 WITH allowed AS (
   ${authorizedGroups} AND groups.id = $4

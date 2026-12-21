@@ -76,14 +76,18 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-export async function listInspections(db, actor, { productionOrderId } = {}) {
+export async function listInspections(db, actor, { productionOrderId, result } = {}) {
   authorize(actor);
+  if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
+    fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
+  }
   const { rows } = await db.query(
     `SELECT ${inspectionColumns}
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
+       AND ($4::text IS NULL OR i.result = $4)
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT 100`,
-    [actor.companyId, actor.branchId, productionOrderId === undefined ? null : identifier(productionOrderId)],
+    [actor.companyId, actor.branchId, productionOrderId === undefined ? null : identifier(productionOrderId), result ?? null],
   );
   return rows.map(inspection);
 }

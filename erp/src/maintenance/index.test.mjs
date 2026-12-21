@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
@@ -26,6 +26,12 @@ const order = { assetCode: 'M-01', type: 'corrective', summary: 'Inspecionar con
 
 test('valida o perfil, os tipos e as datas antes de acessar o banco', async () => {
   await assert.rejects(createAsset(null, tech, { code: 'M-01', name: 'Máquina de teste' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenanceAssets(null, { ...tech, role: 'requester' }, { cursor: 'invalid' }),
+    { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenanceAssets(null, tech, { cursor: 'invalid' }), { statusCode: 400, code: 'INVALID_ASSET_CODE' });
+  for (const cursor of [' ', ['M-01']]) {
+    await assert.rejects(exportMaintenanceAssets(null, tech, { cursor }), { statusCode: 400, code: 'INVALID_MAINTENANCE_INPUT' });
+  }
   await assert.rejects(createWorkOrder(null, planner, { ...order, type: 'other' }), { code: 'INVALID_MAINTENANCE_TYPE' });
   // A client stub fails if invoked because a malformed calendar day must fail before querying.
   await assert.rejects(createWorkOrder({ query() { throw new Error('consulta inesperada'); } }, planner,
@@ -79,6 +85,31 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await assert.rejects(createAsset(db, planner, asset), { code: 'DUPLICATE_ASSET_CODE' });
   assert.equal((await listAssets(db, tech)).assets.length, 1);
   assert.equal((await listAssets(db, { ...tech, companyId: 'b' })).assets.length, 0);
+  await t.test('exporta a página do cadastro de ativos com o cursor e o escopo da listagem', async () => {
+    await db.query("INSERT INTO erp_branch VALUES ('a', 'rj', 'Rio de Janeiro', 'BR-RJ')");
+    const exportPlanner = { ...planner, branchId: 'rj' };
+    const exportTech = { ...tech, branchId: 'rj' };
+    await createAsset(db, exportPlanner, asset);
+    await db.query(`INSERT INTO erp_maintenance_asset (company_id, branch_id, code, name, created_by)
+      SELECT 'a', 'rj', 'Z-' || lpad(n::text, 3, '0'), 'Ativo ' || n, 'planner' FROM generate_series(1, 100) n`);
+    const firstPage = await listAssets(db, exportTech);
+    assert.equal(firstPage.assets.length, 100);
+    assert.equal(firstPage.nextCursor, 'Z-099');
+    assert.deepEqual(await exportMaintenanceAssets(db, exportTech), { schemaVersion: 1, filters: { cursor: null }, ...firstPage });
+    const cursor = firstPage.nextCursor;
+    const secondPage = await listAssets(db, exportPlanner, { cursor });
+    assert.deepEqual(secondPage.assets.map(row => row.code), ['Z-100']);
+    assert.equal(secondPage.nextCursor, null);
+    assert.deepEqual(await exportMaintenanceAssets(db, exportPlanner, { cursor: ` ${cursor} ` }), {
+      schemaVersion: 1, filters: { cursor }, ...secondPage,
+    });
+    const remote = await exportMaintenanceAssets(db, { ...tech, branchId: 'mg' });
+    assert.deepEqual(remote.assets.map(row => row.code), [asset.code]);
+    assert.equal(remote.nextCursor, null);
+    assert.deepEqual(await exportMaintenanceAssets(db, { ...tech, companyId: 'b' }), {
+      schemaVersion: 1, filters: { cursor: null }, assets: [], nextCursor: null,
+    });
+  });
   const create = (data = order) => transaction(db, client => createWorkOrder(client, planner, data));
   const act = (person, id, action, body) => transaction(db, client => applyWorkOrderAction(client, person, id, action, body));
   const first = await create();

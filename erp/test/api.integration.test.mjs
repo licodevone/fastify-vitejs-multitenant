@@ -1027,6 +1027,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inspected = inspection.json().inspection;
   assert.equal(inspected.result, 'FAIL');
   assert.equal(inspected.specification.id, specificationId);
+  const inspectionQuery = `${qualityUrl}?productionOrderId=${production.id}`;
+  const failedInspections = await get(`${inspectionQuery}&result=FAIL`, inspector);
+  assert.deepEqual(failedInspections.inspections.map(({ id, result }) => [id, result]), [[inspected.id, 'FAIL']]);
+  assert.deepEqual((await get(`${inspectionQuery}&result=PASS`, inspector)).inspections, []);
+  assert.equal((await get(`${qualityUrl}?result=OTHER`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_RESULT');
+  await get(`${qualityUrl}?result=FAIL`, requester, 403);
   const correctiveUrl = `${qualityUrl}/${inspected.id}/actions`;
   const wrongOwner = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-mg-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(wrongOwner.statusCode, 400);
@@ -1039,6 +1045,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
 
   const asset = await post(maintenancePlanner, '/api/maintenance/assets', { code: 'MONT-01', name: 'Montadora de kits' });
   assert.equal(asset.statusCode, 201, asset.payload);
+  const assetRegistry = '/api/maintenance/assets';
+  await get(`${assetRegistry}/export`, requester, 403);
+  const assetPage = await get(assetRegistry, technician);
+  const assetDownload = await app.inject({ url: `${assetRegistry}/export`, headers: { cookie: technician } });
+  assert.equal(assetDownload.statusCode, 200, assetDownload.payload);
+  assert.equal(assetDownload.headers['content-disposition'], 'attachment; filename="ativos-manutencao.json"');
+  assert.equal(assetDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(assetPage.assets.some(row => row.code === 'MONT-01'));
+  assert.deepEqual(assetDownload.json(), { schemaVersion: 1, filters: { cursor: null }, ...assetPage });
   const maintenanceUrl = '/api/maintenance/orders';
   const requested = await post(maintenancePlanner, maintenanceUrl, { assetCode: 'MONT-01', type: 'corrective', summary: 'Inspecionar ferramenta' });
   assert.equal(requested.statusCode, 201, requested.payload);
@@ -1923,6 +1938,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reportGroup.statusCode, 200, reportGroup.payload);
   assert.deepEqual(reportGroup.json().report.entities.map(row => row.companyId).sort(), ['horizonte', 'vertice']);
   assert.ok(reportGroup.json().report.totals.some(row => row.currency === 'BRL'));
+  const trialBalanceExport = `${groupUrl}/${groupId}/trial-balance/export?period=${date}`;
+  await get(trialBalanceExport, controller, 403);
+  const trialBalanceDownload = await app.inject({ url: trialBalanceExport, headers: { cookie: groupController } });
+  assert.equal(trialBalanceDownload.statusCode, 200, trialBalanceDownload.payload);
+  assert.equal(trialBalanceDownload.headers['content-disposition'], 'attachment; filename="balancete-consolidado.json"');
+  assert.equal(trialBalanceDownload.headers['cache-control'], 'private, no-store');
+  const { updatedAt, ...trialBalance } = trialBalanceDownload.json();
+  const { updatedAt: reportUpdatedAt, ...expectedTrialBalance } = reportGroup.json().report;
+  assert.ok(Date.parse(updatedAt) >= Date.parse(reportUpdatedAt));
+  assert.deepEqual(trialBalance, { schemaVersion: 1, ...expectedTrialBalance });
   const eliminationUrl = `${groupUrl}/${groupId}/elimination-preview`;
   const groupLines = await app.inject({ url: `${eliminationUrl}?period=${date}`, headers: { cookie: groupController } });
   assert.equal(groupLines.statusCode, 200, groupLines.payload);

@@ -6,7 +6,9 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
-import { exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from './index.mjs';
+import {
+  exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
+} from './index.mjs';
 import {
   createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
 } from './reconciliation.mjs';
@@ -97,6 +99,11 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.equal(view.unmappedBalanceRows, 2);
   assert.equal(getBalance(view.entities[0].balances, localAccount.code, 'BRL').groupAccount, null);
   assert.equal(getBalance(view.totals, localAccount.code, 'BRL'), undefined);
+  const snapshot = await exportConsolidatedTrialBalance(db, controller, april);
+  assert.equal(snapshot.updatedAt instanceof Date, true);
+  assert.deepEqual({ ...snapshot, updatedAt: view.updatedAt }, { schemaVersion: 1, ...view });
+  await assert.rejects(exportConsolidatedTrialBalance(db, { ...controller, id: 'outra-pessoa' }, april),
+    { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
   await db.query("UPDATE erp_consolidation_member SET after_last_period = '2026-05-01' WHERE company_id = 'vertice'");
   const may = await getConsolidatedTrialBalance(db, controller, { ...april, period: '2026-05' });
   assert.deepEqual(may.entities.map(row => row.companyId), ['horizonte']);

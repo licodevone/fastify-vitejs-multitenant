@@ -17,7 +17,7 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from '
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
@@ -856,7 +856,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
   app.get('/api/quality/inspections', async request => ({
-    inspections: await listInspections(pool, requireActor(request), { productionOrderId: request.query.productionOrderId }),
+    inspections: await listInspections(pool, requireActor(request), {
+      productionOrderId: request.query.productionOrderId, result: request.query.result,
+    }),
   }));
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
   app.post('/api/quality/inspections', async (request, reply) => {
@@ -884,6 +886,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/maintenance/assets', async request => listAssets(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/maintenance/assets/export', async (request, reply) => {
+    const result = await exportMaintenanceAssets(pool, requireActor(request), { cursor: request.query.cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="ativos-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(result);
+  });
   app.post('/api/maintenance/assets', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

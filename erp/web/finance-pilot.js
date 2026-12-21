@@ -227,12 +227,17 @@ export function renderConsolidation(container, options) {
     try {
       const base = `/api/consolidation/groups/${encodeURIComponent(selection.get("groupId"))}`;
       const period = selection.get("period");
-      const { report } = await api(`${base}/trial-balance?period=${encodeURIComponent(period)}`);
+      const path = `${base}/trial-balance`;
+      const query = new URLSearchParams({ period });
+      const { report } = await api(`${path}?${query}`);
+      const download = element("a", "Baixar balancete consolidado em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
       const columns = ["Conta", "Moeda", "Débito", "Crédito", "Movimento líquido"];
       const balances = rows => rows.map(row => [row.groupAccount ?? row.account ?? "—", row.currency,
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
       ]);
       result.replaceChildren(element("h3", `${report.group.name} · ${report.period}`),
+        download,
         element("p", "Os totais incluem contas mapeadas por moeda. O relatório não aplica câmbio ou eliminações entre empresas."),
         report.totals.length ? makeTable(columns, balances(report.totals)) : element("p", "Nenhum movimento mapeado neste período."));
       if (report.unmappedBalanceRows) result.append(element("p", `${report.unmappedBalanceRows} linha(s) sem mapeamento aparecem apenas nas entidades.`));

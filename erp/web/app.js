@@ -1071,7 +1071,7 @@ function renderQuality(container) {
   const eligible = state.personas.filter(person => person.branchId === state.actor.branchId && person.companyId === state.actor.companyId &&
     ["quality_manager", "quality_operator"].includes(person.role));
   const labels = { OPEN: "Aguardando responsável", ASSIGNED: "Em tratamento", RESOLVED: "Resolvido" };
-  const rows = inspections.map(inspection => {
+  const inspectionRow = inspection => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(inspection.id)}/actions`;
@@ -1089,10 +1089,38 @@ function renderQuality(container) {
     return [inspection.sku, inspection.specification?.revision ?? "—", inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
+  };
+  const results = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const renderInspections = records => results.replaceChildren(records.length
+    ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"],
+      records.map(inspectionRow))
+    : element("p", "Nenhuma inspeção neste recorte.", "empty"));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Filtrar inspeções", "secondary");
+  submit.type = "submit";
+  form.append(field("result", "Resultado", { optional: true, choices: [
+    ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
+  ] }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    const result = new FormData(form).get("result");
+    if (result) params.set("result", result);
+    submit.disabled = true;
+    try {
+      const records = (await api(`${base}?${params}`)).inspections;
+      renderInspections(records);
+      status.textContent = `Inspeções exibidas: ${records.length}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(heading,
-    rows.length ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"], rows)
-      : element("p", "Nenhuma inspeção registrada nesta filial.", "empty"), renderQualitySpecifications(specifications, {
+  renderInspections(inspections);
+  container.replaceChildren(heading, form, status, results, renderQualitySpecifications(specifications, {
       actor: state.actor, element, button, makeTable, openOperationalForm,
     }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
@@ -1113,8 +1141,35 @@ function renderMaintenance(container) {
   const { assets, orders, plans, assetLinks, eligibleAssets } = state.maintenance;
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Ativos da filial"));
-  const sections = [header, assets.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
-    assets.assets.map(asset => [asset.code, asset.name, asset.description || "—"])) : element("p", "Nenhum ativo cadastrado.", "empty")];
+  const registry = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  let cursor;
+  const next = button("Carregar mais ativos", async () => {
+    next.disabled = true;
+    try {
+      const params = new URLSearchParams({ cursor });
+      const page = await api(`${assetBase}?${params}`);
+      appendPage(page, params);
+      status.textContent = `Ativos carregados nesta página: ${page.assets.length}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      next.disabled = false;
+    }
+  });
+  function appendPage(page, params) {
+    const table = page.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
+      page.assets.map(asset => [asset.code, asset.name, asset.description || "—"]))
+      : element("p", "Nenhum ativo nesta página.", "empty");
+    const download = element("a", "Baixar esta página de ativos em JSON", "secondary");
+    download.href = `${assetBase}/export${params.size ? `?${params}` : ""}`;
+    registry.append(table, download);
+    cursor = page.nextCursor;
+    next.hidden = !cursor;
+  }
+  appendPage(assets, new URLSearchParams());
+  const sections = [header, registry, next, status];
   const work = element("section", undefined, "accounting-section");
   const workHeader = element("div", undefined, "panel-head");
   workHeader.append(element("h2", "Ordens de manutenção"));

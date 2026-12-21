@@ -106,6 +106,18 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.deepEqual(passed.treatmentHistory, []);
   assert.deepEqual(await listStock(db, planner), stockBefore);
 
+  await t.test('filtra inspeções por resultado e ordem dentro da filial', async () => {
+    assert.deepEqual((await listInspections(db, inspector)).map(row => row.id), [passed.id, tested.id]);
+    assert.deepEqual((await listInspections(db, inspector, { result: 'PASS' })).map(row => row.id), [passed.id]);
+    assert.deepEqual((await listInspections(db, inspector, { result: 'FAIL' })).map(row => row.id), [tested.id]);
+    assert.deepEqual(await listInspections(db, inspector, { productionOrderId: first.id, result: 'PASS' }), []);
+    assert.deepEqual(await listInspections(db, other, { result: 'FAIL' }), []);
+    assert.deepEqual(await listInspections(db, external, { result: 'FAIL' }), []);
+    await assert.rejects(listInspections(db, inspector, { result: '' }), { code: 'INVALID_QUALITY_INSPECTION_RESULT' });
+    await assert.rejects(listInspections(db, inspector, { result: 'fail' }), { code: 'INVALID_QUALITY_INSPECTION_RESULT' });
+    await assert.rejects(listInspections(db, planner, { result: 'FAIL' }), { code: 'QUALITY_ACCESS_DENIED' });
+  });
+
   await t.test('preserva critérios da inspeção após revisão e usa um único critério vigente por SKU e filial', async () => {
     const create = (actor, data = {}) => transaction(db, client => createQualitySpecification(client, actor,
       { sku: 'AA', minSampleQuantity: 3, maxDefectiveQuantity: 1, reason, ...data }));
@@ -170,5 +182,27 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     await assert.rejects(record(inspector, mixed.id, { inspectedQuantity: 3 }), { code: 'INVALID_INSPECTION_QUANTITY' });
     await assert.rejects(record(inspector, totalLoss.id, { inspectedQuantity: 1 }), { code: 'INVALID_INSPECTION_QUANTITY' });
     assert.equal((await record(inspector, mixed.id, { inspectedQuantity: 2 })).producedQuantity, 2);
+  });
+
+  await t.test('filtra os resultados antes do limite de 100 inspeções', async () => {
+    await db.query(`WITH orders AS (
+      INSERT INTO erp_production_order (
+        id, company_id, branch_id, sku, bill_id, bill_revision, quantity, produced_quantity,
+        status, created_by, released_by, released_at, release_reason, completed_by, completed_at, completion_reason
+      ) SELECT gen_random_uuid(), company_id, branch_id, sku, bill_id, bill_revision, quantity, produced_quantity,
+        status, created_by, released_by, released_at, release_reason, completed_by, completed_at, completion_reason
+        FROM erp_production_order CROSS JOIN generate_series(1, 100) WHERE id = $1
+      RETURNING id, company_id, branch_id, sku, produced_quantity
+    ) INSERT INTO erp_quality_inspection (
+      id, company_id, branch_id, production_order_id, sku, produced_quantity, inspected_quantity,
+      defective_quantity, inspector_id, inspected_at
+    ) SELECT gen_random_uuid(), company_id, branch_id, id, sku, produced_quantity, 1, 0, $2,
+        (SELECT max(inspected_at) FROM erp_quality_inspection) + interval '1 second'
+      FROM orders`, [second.id, inspector.id]);
+
+    const latest = await listInspections(db, inspector);
+    assert.equal(latest.length, 100);
+    assert.ok(latest.every(row => row.result === 'PASS'));
+    assert.ok((await listInspections(db, inspector, { result: 'FAIL' })).some(row => row.id === tested.id));
   });
 });

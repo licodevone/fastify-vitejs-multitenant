@@ -58,13 +58,25 @@ async function appendHistory(client, actor, previous, next, action, reason) {
   );
 }
 
-export async function listAssets(db, actor, { cursor = null } = {}) {
+async function readAssetPage(db, actor, cursor) {
   requireRole(actor, planner, technician);
+  const normalizedCursor = cursor === null ? null : code(cursor);
   const { rows } = await db.query(
     `SELECT ${assets} FROM erp_maintenance_asset WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR code > $3)
-     ORDER BY code LIMIT $4`, [actor.companyId, actor.branchId, cursor === null ? null : code(cursor), pageSize + 1],
+     ORDER BY code LIMIT $4`, [actor.companyId, actor.branchId, normalizedCursor, pageSize + 1],
   );
-  return { assets: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
+  const page = { assets: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
+  return { cursor: normalizedCursor, page };
+}
+
+export async function listAssets(db, actor, { cursor = null } = {}) {
+  const { page } = await readAssetPage(db, actor, cursor);
+  return page;
+}
+
+export async function exportMaintenanceAssets(db, actor, { cursor = null } = {}) {
+  const { cursor: normalizedCursor, page } = await readAssetPage(db, actor, cursor);
+  return { schemaVersion: 1, filters: { cursor: normalizedCursor }, ...page };
 }
 
 export async function createAsset(client, actor, input) {
