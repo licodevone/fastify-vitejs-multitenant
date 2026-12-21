@@ -283,7 +283,7 @@ function historyControl(element, api, path, key, render) {
   return details;
 }
 
-export function renderGovernance(container, { data, actor, personas, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderGovernance(container, { data, actor, personas, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/governance/risks";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Riscos operacionais da filial"));
@@ -297,7 +297,7 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   const statuses = { OPEN: "Aberto", MITIGATING: "Em mitigação", CLOSED: "Encerrado" };
   const labels = { create: "Registro", mitigate: "Registrar mitigação", review: "Revisar", close: "Encerrar", reopen: "Reabrir" };
   const decision = { approve: "Aprovada", changes_requested: "Revisão solicitada" };
-  const rows = data.risks.map(risk => {
+  function riskRow(risk) {
     const path = `${base}/${encodeURIComponent(risk.id)}`;
     const actions = element("div", undefined, "filter");
     actions.append(historyControl(element, api, path, "risk", value => makeTable(["Evento", "Quando", "Responsável"],
@@ -319,9 +319,51 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     }
     return [risk.title, risk.description, `${risk.likelihood} × ${risk.impact} = ${risk.score}`, statuses[risk.status],
       risk.mitigation || "—", decision[risk.reviewDecision] ?? "—", actions];
+  }
+  const filters = element("form", undefined, "filter");
+  const search = element("button", "Consultar riscos", "secondary");
+  search.type = "submit";
+  filters.append(field("status", "Situação do risco", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), search);
+  const output = element("div");
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const download = element("a", "Baixar esta página de riscos em JSON", "secondary");
+  const next = button("Próxima página", () => {
+    const query = new URLSearchParams(activeQuery);
+    query.set("cursor", nextCursor);
+    void load(query);
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Mitigação", "Parecer", "Ações"], rows)
-    : element("p", "Nenhum risco registrado nesta filial.", "empty"));
+  let activeQuery = new URLSearchParams();
+  let nextCursor = null;
+  function renderPage(page, query) {
+    const rows = page.risks.map(riskRow);
+    output.replaceChildren(rows.length ? makeTable(["Risco", "Descrição", "Avaliação", "Situação", "Mitigação", "Parecer", "Ações"], rows)
+      : element("p", "Nenhum risco neste recorte da filial.", "empty"));
+    activeQuery = query;
+    nextCursor = page.nextCursor;
+    next.hidden = !nextCursor;
+    download.href = query.size ? `${base}/export?${query}` : `${base}/export`;
+  }
+  async function load(query) {
+    if (search.disabled) return;
+    search.disabled = next.disabled = true;
+    feedback.textContent = "Consultando riscos…";
+    try {
+      renderPage(await api(query.size ? `${base}?${query}` : base), query);
+      feedback.textContent = "Consulta concluída.";
+    } catch (error) {
+      feedback.textContent = error.message;
+    } finally {
+      search.disabled = next.disabled = false;
+    }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const status = new FormData(filters).get("status");
+    void load(new URLSearchParams(status ? { status } : {}));
+  });
+  renderPage(data, activeQuery);
+  container.replaceChildren(heading, filters, feedback, output, download, next);
 }
 
 function renderControlChecks(risk, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

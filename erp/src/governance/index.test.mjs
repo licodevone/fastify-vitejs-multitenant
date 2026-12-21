@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
+import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
@@ -325,4 +325,23 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual((await overdue(query, outsider)).schedules, []);
     assert.deepEqual((await overdue(query, { ...reviewer, companyId: 'b' })).schedules, []);
   });
+
+  const syntheticIds = Array.from({ length: 101 }, (_, index) => `abcdef12-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+  await db.query(`INSERT INTO erp_risk_register (id, company_id, branch_id, title, description, likelihood, impact, owner_id, reviewer_id)
+    SELECT id, 'a', 'sp', 'Risco de teste', 'Conferência de paginação', 4, 3, 'owner', 'reviewer' FROM unnest($1::uuid[]) AS ids(id)`,
+  [syntheticIds]);
+  const first = await listRisks(db, reviewer, { status: 'OPEN' });
+  assert.equal(first.risks.length, 100);
+  assert.equal(first.nextCursor, syntheticIds[99]);
+  assert.deepEqual(await exportRisks(db, reviewer, { status: 'OPEN' }), {
+    schemaVersion: 1, filters: { status: 'OPEN', cursor: null }, ...first,
+  });
+  const nextFilters = { status: 'OPEN', cursor: first.nextCursor.toUpperCase() };
+  const last = await exportRisks(db, reviewer, nextFilters);
+  assert.deepEqual(last.filters, { status: 'OPEN', cursor: first.nextCursor });
+  assert.deepEqual(last.risks.map(row => row.id), [syntheticIds[100]]);
+  assert.equal(last.nextCursor, null);
+  assert.deepEqual((await exportRisks(db, outsider)).risks, []);
+  assert.deepEqual((await exportRisks(db, { ...reviewer, companyId: 'b' })).risks, []);
+  await assert.rejects(exportRisks(db, { ...reviewer, role: 'requester' }), { code: 'RISK_ACCESS_DENIED' });
 });

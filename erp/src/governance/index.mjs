@@ -80,6 +80,11 @@ export async function listRisks(db, actor, { cursor = null, status = null } = {}
   return { risks: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
 }
 
+export async function exportRisks(db, actor, { cursor = null, status = null } = {}) {
+  const report = await listRisks(db, actor, { cursor, status });
+  return { schemaVersion: 1, filters: { status, cursor: cursor?.toLowerCase() ?? null }, ...report };
+}
+
 export async function getRisk(db, actor, id) {
   requireRead(actor);
   const { rows: [risk] } = await db.query(

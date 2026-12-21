@@ -7,7 +7,7 @@ import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadline
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
-import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
+import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
@@ -287,6 +287,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const rehearsalPath = '/api/rollout/waves/:id/rehearsals';
   app.get(rehearsalPath, async request => listCutoverRehearsals(pool, requireActor(request), request.params.id));
+  app.get(`${rehearsalPath}/export`, async (request, reply) => {
+    const report = await exportCutoverRehearsals(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="ensaios-corte-retorno.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(rehearsalPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

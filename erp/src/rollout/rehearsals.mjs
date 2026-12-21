@@ -90,6 +90,11 @@ export async function listCutoverRehearsals(db, actor, waveId) {
   return { rehearsals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportCutoverRehearsals(db, actor, waveId) {
+  const registry = await listCutoverRehearsals(db, actor, waveId);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...registry };
+}
+
 export async function createCutoverRehearsal(client, actor, waveId, payload) {
   const params = scope(actor, waveId, 'rollout_planner');
   const { reference, backupReference, restorationReference, baselineCount, restoredCount, targetMinutes, elapsedMinutes, reason } = payload ?? {};

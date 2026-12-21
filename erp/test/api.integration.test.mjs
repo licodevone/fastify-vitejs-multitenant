@@ -270,10 +270,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${purchaseQuarantinePath}?purchaseId=${id}`, controller)).holds[0].status, 'RELEASED');
   const supplierSamplingPath = `${purchaseQuarantinePath}/sampling-report?sku=CAIXA`;
   await get(supplierSamplingPath, requester, 403);
-  const samplingRow = (await get(supplierSamplingPath, receivingQualityManager)).rows.find(row => row.sku === 'CAIXA');
+  const supplierSampling = await get(supplierSamplingPath, receivingQualityManager);
+  const samplingRow = supplierSampling.rows.find(row => row.sku === 'CAIXA');
   assert.ok(samplingRow, 'A amostra revisada deve aparecer no relatório do fornecedor');
   assert.deepEqual([samplingRow.reviewedHolds, samplingRow.approvedHolds, samplingRow.sampleSize, samplingRow.defectiveCount], ['1', '1', '1', '0']);
   assert.equal(samplingRow.outsideLimitAttempts, '1');
+  const samplingExportPath = `${purchaseQuarantinePath}/sampling-report/export?sku=CAIXA`;
+  await get(samplingExportPath, requester, 403);
+  const samplingDownload = await app.inject({ url: samplingExportPath, headers: { cookie: receivingQualityManager } });
+  assert.equal(samplingDownload.statusCode, 200, samplingDownload.payload);
+  assert.equal(samplingDownload.headers['content-disposition'], 'attachment; filename="amostragem-quarentena-compras.json"');
+  assert.equal(samplingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(samplingDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA', limit: 100 }, ...supplierSampling });
   const final = await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: 'R-80', reason: 'Devolução integral do recebimento' }));
   assert.equal(final.status, 'APPROVED');
   assert.equal(final.invoices[0].status, 'REVERSED');
@@ -1491,6 +1499,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(earlyClose.statusCode, 409);
   const reviewedRisk = await post(riskReviewer, `${riskPath}/actions/review`, { version: 2, decision: 'approve', note: 'Medida revisada internamente' });
   assert.equal(reviewedRisk.statusCode, 200, reviewedRisk.payload);
+  const reviewedRiskStatus = reviewedRisk.json().risk.status;
+  const riskExportQuery = new URLSearchParams({ status: reviewedRiskStatus });
+  const riskRegistry = await get(`${risks}?${riskExportQuery}`, riskReviewer);
+  assert.ok(riskRegistry.risks.some(row => row.id === registeredRisk.json().risk.id));
+  const riskExportPath = `${risks}/export?${riskExportQuery}`;
+  await get(riskExportPath, requester, 403);
+  const riskRegistryDownload = await app.inject({ url: riskExportPath, headers: { cookie: riskReviewer } });
+  assert.equal(riskRegistryDownload.statusCode, 200, riskRegistryDownload.payload);
+  assert.equal(riskRegistryDownload.headers['content-disposition'], 'attachment; filename="registro-riscos.json"');
+  assert.equal(riskRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(riskRegistryDownload.json(), { schemaVersion: 1, filters: { status: reviewedRiskStatus, cursor: null }, ...riskRegistry });
   const detailedSchedulesPath = `${riskPath}/control-test-schedules`;
   const plannedTest = await post(riskOwner, detailedSchedulesPath, { controlCode: 'COLETA', period: '2026-12',
     evidenceReference: 'PLANO-COLETA-12', reason: 'Programar teste de conferência das coletas' });
@@ -2131,7 +2150,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedRehearsal.statusCode, 200, confirmedRehearsal.payload);
   assert.equal(confirmedRehearsal.json().rehearsal.status, 'CONFIRMED');
-  assert.equal((await get(rehearsalPath, rolloutPlanner)).rehearsals[0].restoredCount, '9007199254740993');
+  const rehearsalRegistry = await get(rehearsalPath, rolloutPlanner);
+  assert.equal(rehearsalRegistry.rehearsals[0].restoredCount, '9007199254740993');
+  const rehearsalExportPath = `${rehearsalPath}/export`;
+  await get(rehearsalExportPath, requester, 403);
+  const rehearsalDownload = await app.inject({ url: rehearsalExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(rehearsalDownload.statusCode, 200, rehearsalDownload.payload);
+  assert.equal(rehearsalDownload.headers['content-disposition'], 'attachment; filename="ensaios-corte-retorno.json"');
+  assert.equal(rehearsalDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(rehearsalDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalRegistry });
   const windowPath = `${wavePath}/cutover-windows`;
   const publishedWindow = await post(rolloutPlanner, windowPath, {
     startsAt: '2026-12-20T20:00:00-03:00', endsAt: '2026-12-20T23:00:00-03:00', communicatedAt: '2025-12-19T09:00:00-03:00',

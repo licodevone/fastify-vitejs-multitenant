@@ -8,6 +8,8 @@ O registro avalia probabilidade e impacto em escalas inteiras de 1 a 5. O produt
 
 Os perfis de governança e controle consultam os riscos da filial. As escritas têm verificação de versão e devem usar a transação do chamador junto com o histórico. O detalhe apresenta os 100 eventos mais recentes em ordem decrescente e informa se existem registros anteriores.
 
+`GET /api/governance/risks/export` baixa a página do registro em JSON versionado. Aceita `status` e `cursor` como na listagem e inclui os filtros efetivos, até 100 riscos e o `nextCursor` da página seguinte. O painel baixa a página exibida com os filtros da última consulta, reaplicados aos dados vigentes com as mesmas permissões.
+
 ## Verificação mensal de controles
 
 O responsável designado registra o código do controle, a competência, o procedimento aplicado, a quantidade de elementos examinados, a quantidade aprovada e a referência da evidência. O resultado da amostra é eficaz quando todos os elementos passam. O revisor designado aprova a documentação do teste ou solicita ajustes mediante parecer, inclusive quando a amostra aponta falhas. O parecer confirma a análise interna da evidência apresentada.

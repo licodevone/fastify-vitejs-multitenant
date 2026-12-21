@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
-import { listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
+import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
@@ -163,11 +163,20 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].status, 'HELD');
   const { samples } = await listPurchaseQuarantineSamples(pool, manager, id, hold.id);
   assert.deepEqual(samples.map(row => [row.revision, row.defectiveCount, row.status]), [[2, '0', 'APPROVED'], [1, '2', 'REJECTED']]);
-  assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'CAIXA', limit: '1' }), {
+  const currentSamplingReport = await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'CAIXA', limit: '1' });
+  assert.deepEqual(currentSamplingReport, {
     rows: [{ supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA',
       reviewedHolds: '1', sampleSize: '4', defectiveCount: '0', withinLimitHolds: '1', outsideLimitHolds: '0',
       approvedHolds: '1', rejectedHolds: '0', reinspectionCount: '1', outsideLimitAttempts: '1' }], truncated: false,
   });
+  assert.deepEqual(await exportPurchaseQuarantineSamplingReport(pool, manager, { sku: ' CAIXA ', limit: '1' }), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', limit: 1 }, ...currentSamplingReport,
+  });
+  assert.deepEqual(await exportPurchaseQuarantineSamplingReport(pool, outsider), {
+    schemaVersion: 1, filters: { sku: null, limit: 100 }, rows: [], truncated: false,
+  });
+  await assert.rejects(exportPurchaseQuarantineSamplingReport(null, actor('requester')), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });
+  await assert.rejects(exportPurchaseQuarantineSamplingReport(null, manager, { limit: '101' }), { code: 'PURCHASE_QUARANTINE_INVALID_SAMPLING_FILTER' });
   assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, outsider), { rows: [], truncated: false });
   assert.deepEqual(await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'OUTRO' }), { rows: [], truncated: false });
   await assert.rejects(listPurchaseQuarantineSamplingReport(null, actor('requester')), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });

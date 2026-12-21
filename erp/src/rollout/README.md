@@ -31,6 +31,8 @@ Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distint
 
 `createCutoverRehearsal` e `reviewCutoverRehearsal` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverRehearsals` apresenta os últimos 100 ensaios da onda. A migração `067-rollout-rehearsals.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.
 
+`GET /api/rollout/waves/:id/rehearsals/export` baixa os ensaios em JSON versionado. O arquivo usa as mesmas permissões e o mesmo escopo por empresa, filial e onda da listagem. O download inclui as referências de backup e restauração, as contagens exatas em texto, os tempos em minutos, a autoria, as decisões e o indicador de truncamento.
+
 ## Janela de corte e registro de comunicação
 
 Após a autorização interna, o planejamento registra início, término, público e referência da comunicação feita à operação. As datas aceitam ISO 8601 com fuso explícito e são armazenadas como instantes. A comunicação deve ocorrer até o início da janela e até o momento do registro. A aplicação documenta a comunicação declarada pelo operador. A equipe realiza a comunicação por seus canais operacionais.

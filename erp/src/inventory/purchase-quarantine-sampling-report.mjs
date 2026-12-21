@@ -2,7 +2,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['quality_inspector', 'quality_manager', 'controller', 'warehouse']);
 
-export async function listPurchaseQuarantineSamplingReport(db, actor, { sku, limit = 100 } = {}) {
+async function querySamplingReport(db, actor, { sku, limit = 100 } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.has(actor.role)) {
     fail(403, 'Perfil sem acesso às evidências de amostragem.', 'PURCHASE_QUARANTINE_ACCESS_DENIED');
   }
@@ -37,5 +37,18 @@ export async function listPurchaseQuarantineSamplingReport(db, actor, { sku, lim
   FROM reviewed WHERE newest = 1 GROUP BY supplier_id, supplier_name, sku
   ORDER BY count(*) FILTER (WHERE outside_limit) DESC, supplier_name, supplier_id, sku LIMIT $4`,
   [actor.companyId, actor.branchId, product || null, size + 1]);
-  return { rows: rows.slice(0, size), truncated: rows.length > size };
+  return {
+    filters: { sku: product || null, limit: size },
+    rows: rows.slice(0, size),
+    truncated: rows.length > size,
+  };
+}
+
+export async function listPurchaseQuarantineSamplingReport(db, actor, filters) {
+  const { rows, truncated } = await querySamplingReport(db, actor, filters);
+  return { rows, truncated };
+}
+
+export async function exportPurchaseQuarantineSamplingReport(db, actor, filters) {
+  return { schemaVersion: 1, ...await querySamplingReport(db, actor, filters) };
 }

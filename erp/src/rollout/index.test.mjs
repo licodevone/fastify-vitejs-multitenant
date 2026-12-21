@@ -6,7 +6,7 @@ import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
-import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
+import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
@@ -204,6 +204,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       actOnRolloutSupportIssue(client, actor, id, issueId, { action, reason: 'Registro da tratativa', ...fields }));
 
     assert.deepEqual(await listCutoverRehearsals(db, planner, id), { rehearsals: [], truncated: false });
+    assert.deepEqual(await exportCutoverRehearsals(db, planner, id), {
+      schemaVersion: 1, waveId: id, rehearsals: [], truncated: false,
+    });
     await assert.rejects(recordRehearsal(), { code: 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED' });
     assert.deepEqual(await listCutoverWindows(db, planner, id), { windows: [], effectiveWindowId: null, truncated: false });
     await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_AUTHORIZATION_REQUIRED' });
@@ -270,6 +273,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const { rehearsals } = await listCutoverRehearsals(db, approver, id);
     assert.deepEqual(rehearsals.map(item => item.status), ['CONFIRMED', 'RETURNED', 'RETURNED']);
     assert.equal(rehearsals[0].reviewedBy, approver.id);
+    const exportedRehearsals = await exportCutoverRehearsals(db, planner, id.toUpperCase());
+    assert.deepEqual(exportedRehearsals, { schemaVersion: 1, waveId: id, rehearsals, truncated: false });
+    assert.equal(exportedRehearsals.rehearsals[0].baselineCount, '9007199254740993');
+    await assert.rejects(exportCutoverRehearsals(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(exportCutoverRehearsals(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(exportCutoverRehearsals(db, { ...planner, role: 'controller' }, id),
+      { code: 'ROLLOUT_REHEARSAL_ACCESS_DENIED' });
     assert.equal((await getRolloutWave(db, planner, id)).status, 'PAUSED');
     assert.equal((await getParallelRun(db, planner, id)).cutover.id, cutover.id);
     await assert.rejects(db.query('UPDATE erp_rollout_cutover_rehearsal SET reason = $2 WHERE id = $1',

@@ -4,7 +4,7 @@ import { createControlTestSchedule, exportOverdueControlTestSchedules, listContr
 import { createControlTestRecurrence, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
-import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
+import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary,
   getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -80,6 +80,12 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   });
 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
+  app.get('/api/governance/risks/export', async (request, reply) => {
+    const { cursor, status } = request.query;
+    const report = await exportRisks(pool, requireActor(request), { cursor, status });
+    return reply.header('Content-Disposition', 'attachment; filename="registro-riscos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/governance/control-check-queue', async request => listControlCheckQueue(pool, requireActor(request), request.query));
   app.get('/api/governance/control-check-queue/export', async (request, reply) => {
     const report = await exportControlCheckQueue(pool, requireActor(request), request.query);

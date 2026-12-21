@@ -15,7 +15,7 @@ import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelP
 import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
-import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
+import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
@@ -111,6 +111,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
   app.get(`${quarantinePath}/suppliers`, async request => listPurchaseQuarantineSuppliers(pool, requireActor(request)));
   app.get(`${quarantinePath}/sampling-report`, async request => listPurchaseQuarantineSamplingReport(pool, requireActor(request), request.query));
+  app.get(`${quarantinePath}/sampling-report/export`, async (request, reply) => {
+    const report = await exportPurchaseQuarantineSamplingReport(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="amostragem-quarentena-compras.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(quarantinePath, async (request, reply) => {
     const actor = requireActor(request);
     const { purchaseId, ...payload } = bodyObject(request);

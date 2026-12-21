@@ -381,6 +381,9 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, button, m
     section.append(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
       'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio registrado nesta onda.'));
     if (truncated) section.append(element('p', 'Exibindo os ensaios mais recentes.'));
+    const download = element('a', 'Baixar ensaios de corte e retorno em JSON', 'secondary');
+    download.href = `${path}/export`;
+    section.append(download);
   } catch (error) { section.append(element('p', error.message)); }
   return section;
 }

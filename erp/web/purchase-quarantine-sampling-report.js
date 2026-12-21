@@ -1,4 +1,5 @@
 export function renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }) {
+  const base = '/api/quality/purchase-quarantine/sampling-report';
   const panel = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar evidências', 'secondary');
@@ -15,7 +16,7 @@ export function renderPurchaseQuarantineSamplingReport({ api, element, field, ma
     try {
       const sku = new FormData(form).get('sku').trim();
       const query = sku ? `?${new URLSearchParams({ sku })}` : '';
-      const { rows, truncated } = await api(`/api/quality/purchase-quarantine/sampling-report${query}`);
+      const { rows, truncated } = await api(`${base}${query}`);
       output.replaceChildren(rows.length ? makeTable([
         'Fornecedor', 'SKU', 'Retenções avaliadas', 'Unidades examinadas', 'Unidades com defeito', 'Dentro do limite',
         'Fora do limite', 'Aprovadas', 'Rejeitadas', 'Reinspeções revisadas', 'Histórico de amostras fora do limite',
@@ -23,6 +24,9 @@ export function renderPurchaseQuarantineSamplingReport({ api, element, field, ma
         row.defectiveCount, row.withinLimitHolds, row.outsideLimitHolds, row.approvedHolds, row.rejectedHolds,
         row.reinspectionCount, row.outsideLimitAttempts])) : element('p', 'Nenhuma amostra revisada para os filtros informados.'));
       if (truncated) output.append(element('p', 'Exibindo até 100 combinações de fornecedor e SKU. Use o filtro de SKU para refinar a consulta.'));
+      const download = element('a', 'Baixar evidências de amostragem em JSON', 'secondary');
+      download.href = `${base}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
