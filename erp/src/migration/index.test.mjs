@@ -156,6 +156,29 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.deepEqual(dossier, { schemaVersion: 1, batch: confirmed.value });
   assert.deepEqual(dossier.batch.rows, detail.rows);
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
+
+  const rejected = await withTransaction(db, client => applyMasterImport(client, actor, { products: [product('MOTOR-02')] }));
+  await withTransaction(db, client => reviewMasterImportBatch(client, reviewer, rejected.batchId, { ...payload, decision: 'reject' }));
+  await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by, created_at)
+    SELECT pending.id, batch.company_id, batch.branch_id, batch.partner_count, batch.product_count, batch.lines, batch.created_by, clock_timestamp()
+      FROM erp_master_import_batch batch CROSS JOIN unnest($2::uuid[]) AS pending(id) WHERE batch.id = $1`,
+  [batchId, Array.from({ length: 101 }, () => randomUUID())]);
+  const all = await listMasterImportBatches(db, reviewer);
+  assert.equal(all.batches.length, 100);
+  assert.equal(all.truncated, true);
+  assert.ok(all.batches.every(batch => batch.status === 'PENDING'));
+  assert.deepEqual((await listMasterImportBatches(db, reviewer, { status: 'PENDING' })).batches, all.batches);
+  for (const [status, id] of [['APPROVED', batchId], ['REJECTED', rejected.batchId]]) {
+    const report = await listMasterImportBatches(db, reviewer, { status });
+    assert.deepEqual(report.batches.map(batch => [batch.id, batch.status]), [[id, status]]);
+    assert.equal(report.truncated, false);
+    for (const outsider of [foreignBranch, { ...reviewer, companyId: 'b' }]) {
+      assert.deepEqual(await listMasterImportBatches(db, outsider, { status }), { batches: [], truncated: false });
+    }
+  }
+  await assert.rejects(listMasterImportBatches(db, reviewer, { status: '' }), { statusCode: 400, code: 'INVALID_MASTER_IMPORT_BATCH_STATUS' });
+  await assert.rejects(listMasterImportBatches(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
+    { statusCode: 403, code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
   await assert.rejects(db.query('UPDATE erp_master_import_batch SET created_at = now() WHERE id = $1', [batchId]), /evidence is immutable/);
   await assert.rejects(db.query('DELETE FROM erp_master_import_review WHERE batch_id = $1', [batchId]), /evidence is immutable/);
 });

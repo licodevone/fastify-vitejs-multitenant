@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['transport_fiscal_preparer', 'transport_fiscal_reviewer']);
 const models = new Set(['CTE', 'MDFE']);
 const reviewDecisions = new Set(['APPROVED', 'RETURNED']);
+const previewStatuses = new Set(['DRAFT', ...reviewDecisions]);
 const jurisdictionPattern = /^BR-[A-Z]{2}$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const latest = `NOT EXISTS (SELECT 1 FROM erp_transport_fiscal_preview successor
@@ -70,13 +71,17 @@ export async function listTransportFiscalSources(db, actor) {
     carrierName: row.carrier_name, status: row.status, originJurisdiction: row.jurisdiction }));
 }
 
-export async function listTransportFiscalPreviews(db, actor, { transportId } = {}) {
+export async function listTransportFiscalPreviews(db, actor, { transportId, status } = {}) {
   authorize(actor);
+  if (status !== undefined && !previewStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a pré-conferência.', 'INVALID_TRANSPORT_FISCAL_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
      WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
+       AND ($4::text IS NULL OR p.status = $4)
      ORDER BY p.created_at DESC, p.id DESC LIMIT 100`,
-    [...scope(actor), transportId === undefined ? null : identifier(transportId, 'um transporte')],
+    [...scope(actor), transportId === undefined ? null : identifier(transportId, 'um transporte'), status ?? null],
   );
   return rows.map(serialize);
 }

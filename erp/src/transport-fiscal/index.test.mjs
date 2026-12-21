@@ -93,6 +93,29 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
   assert.deepEqual(rows.filter(item => item.isLatest).map(item => item.id).sort(), [manifest.id, revised.id].sort());
   assert.equal((await db.query('SELECT status FROM erp_transport_record WHERE id = $1', [actual.id])).rows[0].status, 'DISPATCHED');
 
+  await t.test('filtra a situação antes do limite e preserva a versão mais recente', async () => {
+    await db.query(`INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version,
+        status, origin_jurisdiction, snapshot, created_by, created_at)
+      SELECT gen_random_uuid(), 'co', 'main', $1, 'CTE', version,
+        'DRAFT', 'BR-SP', '{}'::jsonb, 'preparer', clock_timestamp() + interval '1 second'
+      FROM generate_series(4, 104) AS version`, [actual.id]);
+    const unfiltered = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id });
+    assert.equal(unfiltered.length, 100);
+    assert.ok(unfiltered.every(preview => preview.status === 'DRAFT'));
+    const approvedPreviews = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id, status: 'APPROVED' });
+    assert.deepEqual(approvedPreviews.map(preview => [preview.id, preview.isLatest]), [[revised.id, false]]);
+    const returnedPreviews = await listTransportFiscalPreviews(db, reviewer, { status: 'RETURNED' });
+    assert.deepEqual(returnedPreviews.map(preview => preview.id), [current.id]);
+    assert.deepEqual(await listTransportFiscalPreviews(db, preparer, { transportId: foreign.id, status: 'APPROVED' }), []);
+    assert.deepEqual(await listTransportFiscalPreviews(db, other, { status: 'APPROVED' }), []);
+    assert.deepEqual(await listTransportFiscalPreviews(db, external, { status: 'APPROVED' }), []);
+    await assert.rejects(listTransportFiscalPreviews(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
+      { code: 'TRANSPORT_FISCAL_ACCESS_DENIED' });
+    for (const status of ['', 'REJECTED']) {
+      await assert.rejects(listTransportFiscalPreviews(db, reviewer, { status }), { code: 'INVALID_TRANSPORT_FISCAL_STATUS' });
+    }
+  });
+
   await t.test('dossiê usa somente transportes da carga e últimas revisões aprovadas na filial', async () => {
     const included = [await source('main'), await source('main')];
     const dispatcher = { ...preparer, role: 'transport_dispatcher' };

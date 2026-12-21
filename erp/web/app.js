@@ -2458,14 +2458,20 @@ function renderMasterImportBatches() {
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Conferência de lotes de importação cadastral"), output);
   const labels = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
-    details.dataset.loading = "true";
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar lotes", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação do lote", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
+  async function load() {
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";
     try {
-      const { batches, truncated } = await api(path);
+      const { batches, truncated } = await api(path + query);
       const rows = batches.map(batch => {
         const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
         const audit = element("details");
@@ -2499,11 +2505,18 @@ function renderMasterImportBatches() {
           batch.evidenceReference ?? "—", batch.reviewReason ?? "—", audit, controls];
       });
       output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Origem", "Ações"], rows)
-        : element("p", "Nenhum lote com evidência nesta filial."));
+        : element("p", "Nenhum lote neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo os lotes mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load();
   });
   return details;
 }

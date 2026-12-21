@@ -4,9 +4,10 @@ import { fail } from '../platform/errors.mjs';
 const readers = ['master_data', 'controller'];
 const pageSize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END";
 const columns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
   (batch.partner_count + batch.product_count) AS total, batch.created_by AS "createdBy", batch.created_at AS "createdAt",
-  CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END AS status,
+  ${reviewStatus} AS status,
   review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason",
   review.evidence_reference AS "evidenceReference"`;
 const scopeQuery = `FROM erp_master_import_batch batch LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id
@@ -45,9 +46,13 @@ export async function recordMasterImportBatch(client, actor, created) {
   return id;
 }
 
-export async function listMasterImportBatches(db, actor) {
-  const { rows } = await db.query(`SELECT ${columns} ${scopeQuery} ORDER BY batch.created_at DESC, batch.id DESC LIMIT $3`,
-    [...scope(actor), pageSize + 1]);
+export async function listMasterImportBatches(db, actor, { status } = {}) {
+  const keys = scope(actor);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_STATUS');
+  }
+  const { rows } = await db.query(`SELECT ${columns} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
+    ORDER BY batch.created_at DESC, batch.id DESC LIMIT $4`, [...keys, status ?? null, pageSize + 1]);
   return { batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

@@ -402,6 +402,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedImport.statusCode, 200, reviewedImport.payload);
   assert.equal(reviewedImport.json().batch.status, 'APPROVED');
+  const importRegistryPath = `${importUrl}/batches`;
+  const approvedImportBatches = await get(`${importRegistryPath}?status=APPROVED`, controller);
+  assert.ok(approvedImportBatches.batches.some(row => row.id === importedBatch.id));
+  assert.ok(approvedImportBatches.batches.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${importRegistryPath}?status=PENDING`, masterData)).batches.some(row => row.id === importedBatch.id));
+  assert.equal((await get(`${importRegistryPath}?status=INVALID`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_STATUS');
+  await get(`${importRegistryPath}?status=APPROVED`, requester, 403);
   const importExportPath = `${importBatchPath}/export`;
   await get(importExportPath, requester, 403);
   const importDownload = await app.inject({ url: importExportPath, headers: { cookie: masterData } });
@@ -1727,6 +1734,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedDepreciation.statusCode, 200, approvedDepreciation.payload);
   assert.equal(approvedDepreciation.json().posting.amountMinor, '3001');
+  const depreciationRegistry = await get(depreciationPath, assetManager);
+  const depreciationExportPath = `${depreciationPath}/export`;
+  await get(depreciationExportPath, budgetManager, 403);
+  const depreciationDownload = await app.inject({ url: depreciationExportPath, headers: { cookie: assetManager } });
+  assert.equal(depreciationDownload.statusCode, 200, depreciationDownload.payload);
+  assert.equal(depreciationDownload.headers['content-disposition'], 'attachment; filename="dossie-depreciacao-patrimonial.json"');
+  assert.equal(depreciationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(depreciationDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...depreciationRegistry });
   const depreciationLedger = await get(`/api/accounting/ledger?period=${depreciationMonth}`, controller);
   assert.equal(depreciationLedger.entries.find(row => row.module === 'depreciation').lines.find(line => line.account === '1.45').creditMinor, '3001');
   assert.equal((await get(`/api/accounting/reconciliation?period=${depreciationMonth}`, controller)).balanced, true);
@@ -2421,6 +2436,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { preview: approvedTransport } = await get(transportPreview, transportFiscalReviewer);
   assert.equal(approvedTransport.status, 'APPROVED');
   assert.equal(approvedTransport.snapshot.shipmentId, 'EXP-1');
+  const fiscalPreviewsPath = `${transportFiscalUrl}/previews`;
+  const approvedFiscalPreviews = await get(`${fiscalPreviewsPath}?transportId=${transportId}&status=APPROVED`, transportFiscalReviewer);
+  assert.ok(approvedFiscalPreviews.previews.some(row => row.id === approvedTransport.id));
+  assert.ok(approvedFiscalPreviews.previews.every(row => row.status === 'APPROVED' && row.transportId === transportId));
+  assert.deepEqual((await get(`${fiscalPreviewsPath}?transportId=${transportId}&status=DRAFT`, transportFiscalPreparer)).previews, []);
+  assert.equal((await get(`${fiscalPreviewsPath}?status=INVALID`, transportFiscalReviewer, 400)).code, 'INVALID_TRANSPORT_FISCAL_STATUS');
+  await get(`${fiscalPreviewsPath}?status=APPROVED`, requester, 403);
 
   const accountingOpeningUrl = '/api/accounting/opening-balances';
   const accountingOpening = await post(controller, accountingOpeningUrl, {

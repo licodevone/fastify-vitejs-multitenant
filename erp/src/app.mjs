@@ -558,7 +558,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
   }));
   const masterImportBatchPath = '/api/catalog/imports/batches';
-  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request)));
+  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), { status: request.query.status }));
   app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
   app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
     const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id);

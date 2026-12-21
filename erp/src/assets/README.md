@@ -18,6 +18,8 @@ A gestão patrimonial pode encaminhar para revisão a depreciação positiva cal
 
 O razão é conciliado contra a solicitação aprovada. Uma baixa retroativa que exclua depreciação já contabilizada é bloqueada. O processo registra despesa e depreciação acumulada.
 
+O painel de depreciação contábil permite baixar o dossiê de um ativo em `GET /api/assets/:id/depreciation/export`. O JSON versionado inclui as solicitações da consulta com competência, contas, valores exatos em unidades monetárias mínimas, autoria, justificativas, decisões e identificação do lançamento aprovado. O arquivo respeita as permissões da consulta e indica com `truncated` quando há mais de 100 solicitações.
+
 ## Aquisição por aporte em bens
 
 O gestor patrimonial pode solicitar a incorporação de um ativo em uso recebido como aporte de capital em bens. A solicitação guarda a referência do documento de aporte, a data, o custo e a moeda cadastrados e as contas analíticas escolhidas. A referência do documento fica exclusiva na empresa enquanto a solicitação estiver em revisão ou contabilizada. A rejeição permite corrigir e reenviar a solicitação.

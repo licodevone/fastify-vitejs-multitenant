@@ -55,6 +55,11 @@ export async function listAssetDepreciation(db, actor, assetId) {
   return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportAssetDepreciation(db, actor, assetId) {
+  const registry = await listAssetDepreciation(db, actor, assetId);
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...registry };
+}
+
 export async function createAssetDepreciation(client, actor, assetId, { period, debitAccount, creditAccount, reason } = {}) {
   const params = scope(actor, 'asset_manager');
   if (typeof period !== 'string' || !month.test(period) || typeof debitAccount !== 'string' || !account.test(debitAccount)

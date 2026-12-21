@@ -1187,7 +1187,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/fiscal/transport/sources', async request => ({ sources: await listTransportFiscalSources(pool, requireActor(request)) }));
   app.get('/api/fiscal/transport/previews', async request => ({
-    previews: await listTransportFiscalPreviews(pool, requireActor(request), { transportId: request.query.transportId }),
+    previews: await listTransportFiscalPreviews(pool, requireActor(request), {
+      transportId: request.query.transportId, status: request.query.status,
+    }),
   }));
   app.get('/api/fiscal/transport/previews/:id', async request => ({ preview: await getTransportFiscalPreview(pool, requireActor(request), request.params.id) }));
   app.post('/api/fiscal/transport/previews', async (request, reply) => {

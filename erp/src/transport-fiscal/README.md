@@ -8,6 +8,8 @@ Para uma futura integração, consulte os manuais e notas técnicas vigentes do 
 
 `createTransportFiscalPreview` e `reviewTransportFiscalPreview` precisam de um cliente PostgreSQL vinculado a uma transação. `listTransportFiscalSources` lista até 100 transportes brasileiros da filial, `listTransportFiscalPreviews` lista até 100 versões no mesmo escopo e `getTransportFiscalPreview` inclui a trilha. A migração `032-transport-fiscal.sql` depende da migração de Transporte.
 
+`GET /api/fiscal/transport/previews` aceita `status=DRAFT|APPROVED|RETURNED` e `transportId` opcionais. A consulta aplica os filtros antes do limite de 100 registros e calcula a versão mais recente do modelo considerando todo o histórico do transporte. O painel permite consultar as versões por situação.
+
 ## Dossiê interno por carga
 
 O dossiê consulta a carga, as expedições vinculadas e a revisão mais recente de cada modelo por transporte em uma única leitura. O acesso é restrito aos perfis fiscais de transporte da filial. A listagem destaca cargas de filiais brasileiras e preserva associações históricas de cargas canceladas no detalhe.

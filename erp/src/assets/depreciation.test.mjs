@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
+import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -45,7 +45,9 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   await assert.rejects(approve({ ...reviewer, id: manager.id }), { code: 'ASSET_DEPRECIATION_SEGREGATION' });
   await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'close', reason: 'Fechamento' }));
   await assert.rejects(approve(), { code: 'ACCOUNTING_PERIOD_CLOSED' });
-  assert.equal((await listAssetDepreciation(db, reviewer, asset.id)).postings[0].status, 'PENDING');
+  const pending = await listAssetDepreciation(db, reviewer, asset.id);
+  assert.equal(pending.postings[0].status, 'PENDING');
+  assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id), { schemaVersion: 1, assetId: asset.id, ...pending });
   await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'reopen', reason: 'Reaberto para teste' }));
   const reviews = await Promise.allSettled([approve(), approve()]);
   assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
@@ -55,6 +57,18 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
     { account: data.debitAccount, debitMinor: '3001', creditMinor: '0' },
     { account: data.creditAccount, debitMinor: '0', creditMinor: '3001' },
   ]);
+  const posted = await listAssetDepreciation(db, reviewer, asset.id);
+  const dossier = await exportAssetDepreciation(db, forRole('asset_registrar'), asset.id.toUpperCase());
+  assert.deepEqual(dossier, { schemaVersion: 1, assetId: asset.id, ...posted });
+  const [evidence] = dossier.postings;
+  assert.equal(evidence.status, 'APPROVED');
+  assert.equal(evidence.amountMinor, '3001');
+  assert.equal(evidence.createdBy, manager.id);
+  assert.equal(evidence.reviewedBy, reviewer.id);
+  assert.equal(evidence.reviewReason, 'Contas e projeção conferidas');
+  assert.equal(evidence.postedEntryId, String(entries[0].id));
+  await assert.rejects(exportAssetDepreciation(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(exportAssetDepreciation(db, forRole('requester'), asset.id), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
   assert.equal((await reconcileLedger(db, reviewer, { period: data.period })).balanced, true);
   await assert.rejects(db.query('UPDATE erp_asset_depreciation SET reason = $2 WHERE id = $1', [accepted.id, 'alterada']), /immutable/);
   await assert.rejects(transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose',
