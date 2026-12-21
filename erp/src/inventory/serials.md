@@ -1,10 +1,10 @@
 # Cadastro de números de série
 
-O almoxarifado registra o SKU ativo, o número de série e uma referência da conferência física. A combinação de empresa, SKU e série é única. A consulta é restrita à filial do registro e admite filtro pelos códigos exatos. Uma controladoria independente pode encerrar o registro com referência e justificativa próprias, mantendo o registro original e o parecer no histórico.
+O almoxarifado registra o SKU ativo, o número de série e uma referência da conferência física. A combinação de empresa, SKU e série é única. A consulta é restrita à filial do registro e combina os códigos exatos de SKU e série com a situação cadastral `REGISTERED` ou `RETIRED`. Uma controladoria independente pode encerrar o registro com referência e justificativa próprias, mantendo o registro original e o parecer no histórico.
 
 O cadastro registra a identificação física declarada. A quantidade disponível é apurada por filial e SKU. Transferência e venda por número de série exigem fluxos operacionais próprios.
 
-O painel baixa o recorte consultado em JSON versionado por `GET /api/stock/serials/export`. O arquivo inclui `schemaVersion`, os filtros normalizados `sku` e `serial`, os registros e o indicador `truncated` quando houver mais de 100 resultados. O download usa as mesmas permissões e o mesmo escopo da filial que a consulta.
+O painel baixa o recorte consultado em JSON versionado por `GET /api/stock/serials/export`. O arquivo inclui `schemaVersion`, os filtros normalizados `sku` e `serial`, o filtro `status` quando aplicado, os registros e o indicador `truncated` quando houver mais de 100 resultados. O download usa as mesmas permissões e o mesmo escopo da filial que a consulta.
 
 ## Saída física por série
 

@@ -167,12 +167,26 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     assert.equal(registry.serials.length, 100);
     assert.equal(registry.truncated, true);
     assert.deepEqual(await exportStockSerials(db, controller), { schemaVersion: 1, filters: { sku: null, serial: null }, ...registry });
+    const retired = await listStockSerials(db, controller, { status: 'RETIRED' });
+    assert.ok(retired.serials.some(row => row.id === closed.id));
+    assert.ok(retired.serials.every(row => row.status === 'RETIRED'));
+    assert.equal(retired.truncated, false);
+    const registered = await listStockSerials(db, controller, { status: 'REGISTERED' });
+    assert.equal(registered.serials.length, 100);
+    assert.ok(registered.serials.every(row => row.status === 'REGISTERED'));
+    assert.equal(registered.truncated, true);
     const filter = { sku: ' a ', serial: ' sn-001 ' };
     const exported = await exportStockSerials(db, warehouse, filter);
     assert.deepEqual(exported, { schemaVersion: 1, filters: { sku: 'A', serial: 'SN-001' }, serials: [closed], truncated: false });
     assert.deepEqual((await exportStockSerials(db, target, filter)).serials, []);
     assert.notEqual((await exportStockSerials(db, outside, filter)).serials[0].id, record.id);
+    assert.deepEqual(await exportStockSerials(db, warehouse, { ...filter, status: 'RETIRED' }), {
+      ...exported, filters: { ...exported.filters, status: 'RETIRED' },
+    });
+    assert.deepEqual(await listStockSerials(db, warehouse, { ...filter, status: 'REGISTERED' }), { serials: [], truncated: false });
+    assert.deepEqual(await listStockSerials(db, target, { ...filter, status: 'RETIRED' }), { serials: [], truncated: false });
     await assert.rejects(exportStockSerials(db, { ...controller, role: 'requester' }), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
     await assert.rejects(exportStockSerials(db, controller, { serial: ' ' }), { code: 'INVALID_STOCK_SERIAL_INPUT' });
+    await assert.rejects(exportStockSerials(db, controller, { status: 'PENDING' }), { code: 'INVALID_STOCK_SERIAL_STATUS' });
   });
 });

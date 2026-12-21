@@ -1633,9 +1633,12 @@ function renderCrm(container) {
   status.setAttribute("role", "status");
   const results = element("div");
   const showOpportunities = (opportunities, stage) => {
+    const query = stage ? `?${new URLSearchParams({ status: stage })}` : "";
+    const download = element("a", "Baixar este recorte de oportunidades em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     results.replaceChildren(opportunities.length
       ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
-      : element("p", stage ? "Nenhuma oportunidade nesta etapa." : "Nenhuma oportunidade nesta filial.", "empty"));
+      : element("p", stage ? "Nenhuma oportunidade nesta etapa." : "Nenhuma oportunidade nesta filial.", "empty"), download);
   };
   filter.addEventListener("submit", async event => {
     event.preventDefault();

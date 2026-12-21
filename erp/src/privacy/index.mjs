@@ -54,15 +54,18 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-export async function listPrivacyRequests(db, actor, { status } = {}) {
+export async function listPrivacyRequests(db, actor, { status, requestType } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
   }
+  if (requestType !== undefined && !requestTypes.has(requestType)) {
+    fail(400, 'Informe um tipo de pedido de privacidade válido.', 'INVALID_PRIVACY_TYPE');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
-     AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
+     AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR request_type = $4)
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null, requestType ?? null],
   );
   return rows.map(serialize);
 }

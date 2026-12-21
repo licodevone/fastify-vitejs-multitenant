@@ -230,7 +230,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar solicitações", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da solicitação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filters.append(field("status", "Situação da solicitação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("requestType", "Tipo de solicitação", { optional: true, choices: [["", "Todos"], ...Object.entries(types)] }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
@@ -243,8 +244,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando solicitações…";
     try {

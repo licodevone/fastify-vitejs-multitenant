@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const readRoles = new Set(['crm_agent', 'crm_manager']);
 const opportunityStatuses = new Set(['OPEN', 'QUALIFIED', 'PROPOSAL', 'WON', 'LOST']);
+const opportunityLimit = 100;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
   ['qualify', { role: 'crm_agent', from: ['OPEN'], to: 'QUALIFIED' }],
@@ -69,7 +70,7 @@ async function insertEvent(client, opportunityId, action, actor, previous, next,
   );
 }
 
-export async function listOpportunities(db, actor, { status } = {}) {
+async function readOpportunityRegistry(db, actor, status) {
   authorize(actor);
   if (status !== undefined && !opportunityStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as oportunidades.', 'INVALID_CRM_OPPORTUNITY_STATUS');
@@ -77,9 +78,19 @@ export async function listOpportunities(db, actor, { status } = {}) {
   const { rows } = await db.query(
     `SELECT * FROM erp_crm_opportunity WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [...scope(actor), status ?? null],
+     ORDER BY updated_at DESC, id DESC LIMIT $4`, [...scope(actor), status ?? null, opportunityLimit + 1],
   );
-  return rows.map(opportunity);
+  return { opportunities: rows.slice(0, opportunityLimit).map(opportunity), truncated: rows.length > opportunityLimit };
+}
+
+export async function listOpportunities(db, actor, { status } = {}) {
+  const { opportunities } = await readOpportunityRegistry(db, actor, status);
+  return opportunities;
+}
+
+export async function exportOpportunityRegistry(db, actor, { status } = {}) {
+  const registry = await readOpportunityRegistry(db, actor, status);
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
 }
 
 export async function getOpportunity(db, actor, id) {

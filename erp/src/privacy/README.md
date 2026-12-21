@@ -10,4 +10,4 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 `createPrivacyRequest` e `actOnPrivacyRequest` devem receber um cliente PostgreSQL vinculado a uma transação. `getPrivacyRequest` inclui a trilha e `listPrivacyRequests` apresenta os últimos 100 registros da filial. A migração `027-privacy-requests.sql` depende de empresas e filiais.
 
-`GET /api/privacy/requests` aceita o filtro opcional `status` com `RECEIVED`, `VERIFIED`, `VERIFICATION_FAILED`, `DECIDED` ou `CLOSED`. O filtro é aplicado antes do limite de 100 registros da filial. Quando omitido, a consulta inclui todas as situações.
+`GET /api/privacy/requests` aceita o filtro opcional `status` com `RECEIVED`, `VERIFIED`, `VERIFICATION_FAILED`, `DECIDED` ou `CLOSED`. O filtro opcional `requestType` aceita os tipos do cadastro, como `ACCESS` e `ERASURE`. Os filtros podem ser combinados e incidem antes do limite de 100 registros da filial.

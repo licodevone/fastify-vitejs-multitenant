@@ -9,7 +9,7 @@ import { createResultClosingProposal, exportResultClosingProposals, listResultCl
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
-import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
+import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
@@ -526,6 +526,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/crm/opportunities', async request => ({
     opportunities: await listOpportunities(pool, requireActor(request), { status: request.query.status }),
   }));
+  app.get('/api/crm/opportunities/export', async (request, reply) => {
+    const report = await exportOpportunityRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="oportunidades-crm.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/crm/opportunities/:id', async request => ({ opportunity: await getOpportunity(pool, requireActor(request), request.params.id) }));
   app.get('/api/crm/opportunities/:id/eligible-sales', async request => ({
     orders: await listEligibleSalesOrders(pool, requireActor(request), request.params.id),

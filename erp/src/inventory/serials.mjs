@@ -6,9 +6,10 @@ const readers = ['warehouse', 'controller'];
 const pageSize = 100;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]*$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const serialStatus = "CASE WHEN decision.serial_id IS NULL THEN 'REGISTERED' ELSE 'RETIRED' END";
 const serialsQuery = `SELECT item.id, item.sku, item.serial, item.evidence_reference AS "evidenceReference", item.reason,
     item.created_by AS "createdBy", item.created_at AS "createdAt",
-    CASE WHEN decision.serial_id IS NULL THEN 'REGISTERED' ELSE 'RETIRED' END AS status,
+    ${serialStatus} AS status,
     decision.retired_by AS "retiredBy", decision.retired_at AS "retiredAt",
     decision.evidence_reference AS "retirementReference", decision.reason AS "retirementReason"
   FROM erp_stock_serial item LEFT JOIN erp_stock_serial_retirement decision
@@ -76,14 +77,20 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-async function readStockSerials(db, actor, { sku, serial } = {}) {
+async function readStockSerials(db, actor, { sku, serial, status } = {}) {
   const params = scope(actor);
+  if (status !== undefined && !['REGISTERED', 'RETIRED'].includes(status)) {
+    fail(400, 'Informe uma situação cadastral válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_STATUS');
+  }
   const skuFilter = sku === undefined ? null : code(sku, 'o SKU', 80);
   const serialFilter = serial === undefined ? null : code(serial, 'o número de série', 120);
   const { rows } = await db.query(`${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
-    AND ($4::text IS NULL OR item.serial = $4) ORDER BY item.created_at DESC, item.id DESC LIMIT $5`,
-  [...params, skuFilter, serialFilter, pageSize + 1]);
-  return { filters: { sku: skuFilter, serial: serialFilter }, serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    AND ($4::text IS NULL OR item.serial = $4) AND ($5::text IS NULL OR ${serialStatus} = $5)
+    ORDER BY item.created_at DESC, item.id DESC LIMIT $6`,
+  [...params, skuFilter, serialFilter, status ?? null, pageSize + 1]);
+  const filters = { sku: skuFilter, serial: serialFilter };
+  if (status !== undefined) filters.status = status;
+  return { filters, serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
 export async function listStockSerials(db, actor, query) {

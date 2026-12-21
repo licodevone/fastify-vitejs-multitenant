@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './index.mjs';
+import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -12,9 +12,11 @@ test('filtro de situação rejeita valores inválidos antes de consultar oportun
   const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
   for (const status of ['UNKNOWN', '', 'open', ['OPEN', 'WON']]) {
     await assert.rejects(listOpportunities(null, agent, { status }), { code: 'INVALID_CRM_OPPORTUNITY_STATUS' });
+    await assert.rejects(exportOpportunityRegistry(null, agent, { status }), { code: 'INVALID_CRM_OPPORTUNITY_STATUS' });
   }
   await assert.rejects(listOpportunities(null, { ...agent, role: 'employee' }, { status: 'OPEN' }),
     { code: 'CRM_ACCESS_DENIED' });
+  await assert.rejects(exportOpportunityRegistry(null, { ...agent, role: 'employee' }), { code: 'CRM_ACCESS_DENIED' });
 });
 
 test('oportunidades preservam identidade, escopo, segregação e histórico de vínculo', { skip: !url }, async t => {
@@ -127,5 +129,18 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
     assert.deepEqual((await listOpportunities(db, manager, { status: 'LOST' })).map(row => row.id), [lost.id]);
     assert.deepEqual(await listOpportunities(db, other, { status: 'LOST' }), []);
     assert.deepEqual(await listOpportunities(db, externalAgent, { status: 'LOST' }), []);
+
+    const openReport = await exportOpportunityRegistry(db, agent, { status: 'OPEN' });
+    assert.deepEqual(openReport, { schemaVersion: 1, filters: { status: 'OPEN' }, opportunities: open, truncated: true });
+    const unfilteredReport = await exportOpportunityRegistry(db, agent);
+    assert.deepEqual(unfilteredReport, { ...openReport, filters: { status: null } });
+    const lostReport = await exportOpportunityRegistry(db, manager, { status: 'LOST' });
+    assert.equal(lostReport.truncated, false);
+    assert.equal(lostReport.opportunities[0].estimatedAmountMinor, 2300);
+    assert.deepEqual(lostReport.opportunities, await listOpportunities(db, manager, { status: 'LOST' }));
+    for (const actor of [other, externalAgent]) {
+      const report = await exportOpportunityRegistry(db, actor, { status: 'LOST' });
+      assert.deepEqual(report, { ...lostReport, opportunities: [] });
+    }
   });
 });

@@ -175,7 +175,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/privacy/requests', async request => ({
-    requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true }), { status: request.query.status }),
+    requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true }), {
+      status: request.query.status, requestType: request.query.requestType,
+    }),
   }));
   app.get('/api/privacy/requests/:id', async request => ({ request: await getPrivacyRequest(pool, requireActor(request, { privacy: true }), request.params.id) }));
   app.post('/api/privacy/requests', async (request, reply) => {

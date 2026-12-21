@@ -1501,6 +1501,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(openOpportunities.opportunities.every(row => row.status === 'OPEN'));
   assert.equal((await get(`${crmBase}?status=APPROVED`, crmAgent, 400)).code, 'INVALID_CRM_OPPORTUNITY_STATUS');
   await get(`${crmBase}?status=WON`, controller, 403);
+  const crmExportPath = `${crmBase}/export?status=WON`;
+  await get(crmExportPath, controller, 403);
+  const crmDownload = await app.inject({ url: crmExportPath, headers: { cookie: crmAgent } });
+  assert.equal(crmDownload.statusCode, 200, crmDownload.payload);
+  assert.equal(crmDownload.headers['content-disposition'], 'attachment; filename="oportunidades-crm.json"');
+  assert.equal(crmDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(crmDownload.json(), { schemaVersion: 1, filters: { status: 'WON' }, ...wonOpportunities, truncated: false });
 
   const analyticsUrl = '/api/analytics/operations';
   const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
@@ -2267,6 +2274,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
   assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);
+  assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=ACCESS`, privacyCloser), closedPrivacyRequests);
+  const correctionRequest = await post(privacyIntake, privacyUrl, {
+    ...requestBody, externalReference: randomUUID(), requestType: 'RECTIFICATION',
+  });
+  assert.equal(correctionRequest.statusCode, 201, correctionRequest.payload);
+  const correctionQueue = await get(`${privacyUrl}?status=RECEIVED&requestType=RECTIFICATION`, privacyIntake);
+  assert.deepEqual(correctionQueue.requests.map(row => row.id), [correctionRequest.json().request.id]);
+  assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=RECTIFICATION`, privacyCloser), { requests: [] });
+  assert.equal((await get(`${privacyUrl}?requestType=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_TYPE');
+  await get(`${privacyUrl}?requestType=ACCESS`, controller, 403);
   assert.equal((await app.inject({ url: requestPath, headers: { cookie: controller } })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: privacyCloser } })).statusCode, 403);
 
@@ -3597,6 +3614,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(serialDownload.headers['content-disposition'], 'attachment; filename="numeros-serie-estoque.json"');
   assert.equal(serialDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(serialDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001' }, ...serialRegistry });
+  const serialStatusQuery = '?sku=CAIXA&serial=SN-001&status=RETIRED';
+  assert.deepEqual(await get(`${serialPath}${serialStatusQuery}`, warehouse), serialRegistry);
+  assert.deepEqual(await get(`${serialPath}/export${serialStatusQuery}`, warehouse),
+    { schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001', status: 'RETIRED' }, ...serialRegistry });
+  assert.deepEqual((await get(`${serialPath}?sku=CAIXA&serial=SN-001&status=REGISTERED`, warehouse)).serials, []);
+  assert.equal((await get(`${serialPath}?status=INVALID`, warehouse, 400)).code, 'INVALID_STOCK_SERIAL_STATUS');
   assert.equal((await stock()).onHand, originBefore - 2);
   const physicalSerial = await post(warehouse, serialPath, { ...serialPayload, serial: 'SN-002' });
   assert.equal(physicalSerial.statusCode, 201, physicalSerial.payload);

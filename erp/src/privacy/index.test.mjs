@@ -83,6 +83,12 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.ok(unfiltered.every(row => row.status === 'RECEIVED'));
   const closedRequests = await listPrivacyRequests(db, closer, { status: 'CLOSED' });
   assert.deepEqual(closedRequests.map(row => row.id).sort(), [closed.id, finished.id].sort());
+  const { id: branchRequestId } = await create(other, { ...input, externalReference: randomUUID() });
+  assert.deepEqual((await listPrivacyRequests(db, other, { requestType: 'ERASURE' })).map(row => row.id), [branchRequestId]);
+  assert.deepEqual((await listPrivacyRequests(db, closer, { requestType: 'ERASURE' })).map(row => row.id), [closed.id]);
+  assert.deepEqual((await listPrivacyRequests(db, closer, { status: 'CLOSED', requestType: 'ACCESS' })).map(row => row.id), [finished.id]);
+  assert.deepEqual(await listPrivacyRequests(db, closer, { status: 'RECEIVED', requestType: 'ERASURE' }), []);
+  await assert.rejects(listPrivacyRequests(db, closer, { requestType: 'INVALID' }), { code: 'INVALID_PRIVACY_TYPE' });
   assert.deepEqual(await listPrivacyRequests(db, other, { status: 'CLOSED' }), []);
   assert.deepEqual(await listPrivacyRequests(db, external, { status: 'CLOSED' }), []);
   await assert.rejects(listPrivacyRequests(db, closer, { status: 'INVALID' }), { code: 'INVALID_PRIVACY_STATUS' });

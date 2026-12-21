@@ -1029,7 +1029,9 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
   if (actor.role === "warehouse") controls.append(button("Registrar número de série", () => openOperationalForm("Registrar número de série", path, [
     { name: "sku", label: "SKU", options: { maxLength: 80 } }, { name: "serial", label: "Número de série", options: { maxLength: 120 } }, proof, reason,
   ], "O registro documenta a identificação física e sua evidência.")));
-  form.append(field("sku", "SKU", { optional: true, maxLength: 80 }), field("serial", "Número de série", { optional: true, maxLength: 120 }), submit);
+  form.append(field("sku", "SKU", { optional: true, maxLength: 80 }), field("serial", "Número de série", { optional: true, maxLength: 120 }),
+    field("status", "Situação cadastral", { optional: true, choices: [["", "Todas"], ["REGISTERED", "Registrado"], ["RETIRED", "Encerrado"]] }),
+    submit);
   details.append(element("summary", "Números de série conferidos"), controls, form, output);
   async function load() {
     if (submit.disabled) return;
