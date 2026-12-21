@@ -4,6 +4,7 @@ import { lockActiveQualitySpecification } from './specifications.mjs';
 
 const readRoles = new Set(['quality_inspector', 'quality_manager', 'quality_operator']);
 const treatmentRoles = new Set(['quality_manager', 'quality_operator']);
+const inspectionLimit = 100;
 const uuidPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_id, i.sku,
   i.produced_quantity, i.inspected_quantity, i.defective_quantity, i.result, i.observations, i.inspector_id, i.inspected_at,
@@ -76,20 +77,34 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-export async function listInspections(db, actor, { productionOrderId, result } = {}) {
+async function readInspectionList(db, actor, { productionOrderId, result } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
     fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
   }
+  const filters = {
+    productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
+    result: result ?? null,
+  };
   const { rows } = await db.query(
     `SELECT ${inspectionColumns}
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
-     ORDER BY i.inspected_at DESC, i.id DESC LIMIT 100`,
-    [actor.companyId, actor.branchId, productionOrderId === undefined ? null : identifier(productionOrderId), result ?? null],
+     ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
+    [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1],
   );
-  return rows.map(inspection);
+  return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
+}
+
+export async function listInspections(db, actor, selection) {
+  const { inspections } = await readInspectionList(db, actor, selection);
+  return inspections;
+}
+
+export async function exportQualityInspections(db, actor, selection) {
+  const registry = await readInspectionList(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function listInspectableOrders(db, actor) {

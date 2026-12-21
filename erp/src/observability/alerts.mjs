@@ -41,16 +41,24 @@ async function getAlert(db, params, id) {
   return alert;
 }
 
-export async function listOperationalAlerts(db, actor, { status } = {}) {
+export async function listOperationalAlerts(db, actor, { status, category, severity } = {}) {
   const params = scope(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
+  }
+  if (category !== undefined && !categories.includes(category)) {
+    fail(400, 'Informe uma categoria válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_CATEGORY');
+  }
+  if (severity !== undefined && !severities.includes(severity)) {
+    fail(400, 'Informe uma gravidade válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_SEVERITY');
   }
   const { rows: [report] } = await db.query(`WITH scoped AS (
       SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status
       FROM erp_operational_alert alert WHERE alert.company_id = $1 AND alert.branch_id = $2
     ), filtered AS (
-      SELECT * FROM scoped WHERE $3::text IS NULL OR status = $3
+      SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
+        AND ($4::text IS NULL OR category = $4)
+        AND ($5::text IS NULL OR severity = $5)
     ), buckets AS (
       SELECT category, severity, CASE
         WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
@@ -59,7 +67,7 @@ export async function listOperationalAlerts(db, actor, { status } = {}) {
         count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
     ), page AS (
-      SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $4
+      SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $6
     ), details AS (
       SELECT ${alertColumns}, page.status, ${alertHistory}
       FROM page JOIN erp_operational_alert alert ON alert.id = page.id
@@ -67,14 +75,18 @@ export async function listOperationalAlerts(db, actor, { status } = {}) {
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
-          ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`, [...params, status ?? null, pageSize + 1]);
+          ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
+  [...params, status ?? null, category ?? null, severity ?? null, pageSize + 1]);
   const alerts = report.alerts.slice(0, pageSize).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
   return { alerts, truncated: report.alerts.length > pageSize, summary: report.summary };
 }
 
-export async function exportOperationalAlerts(db, actor, { status } = {}) {
-  const report = await listOperationalAlerts(db, actor, { status });
-  return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: pageSize } };
+export async function exportOperationalAlerts(db, actor, { status, category, severity } = {}) {
+  const report = await listOperationalAlerts(db, actor, { status, category, severity });
+  const filters = { status: status ?? null, limit: pageSize };
+  if (category !== undefined) filters.category = category;
+  if (severity !== undefined) filters.severity = severity;
+  return { schemaVersion: 1, ...report, filters };
 }
 
 export async function createOperationalAlert(client, actor, { reference, category, severity, summary, evidenceReference } = {}) {

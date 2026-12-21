@@ -7,7 +7,8 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
-import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
+  recordInspection, resolveCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -118,6 +119,22 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     await assert.rejects(listInspections(db, planner, { result: 'FAIL' }), { code: 'QUALITY_ACCESS_DENIED' });
   });
 
+  await t.test('exporta as inspeções do recorte com os filtros e permissões da lista', async () => {
+    const selection = { productionOrderId: first.id, result: 'FAIL' };
+    const list = await listInspections(db, owner, selection);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].treatment.status, 'RESOLVED');
+    assert.deepEqual(await exportQualityInspections(db, owner, selection), {
+      schemaVersion: 1, filters: selection, inspections: list, truncated: false,
+    });
+    const emptyExport = { schemaVersion: 1, filters: { productionOrderId: null, result: null }, inspections: [], truncated: false };
+    assert.deepEqual(await exportQualityInspections(db, other), emptyExport);
+    assert.deepEqual(await exportQualityInspections(db, external), emptyExport);
+    await assert.rejects(exportQualityInspections(db, planner, selection), { code: 'QUALITY_ACCESS_DENIED' });
+    await assert.rejects(exportQualityInspections(db, owner, { result: 'invalid' }), { code: 'INVALID_QUALITY_INSPECTION_RESULT' });
+    await assert.rejects(exportQualityInspections(db, owner, { productionOrderId: 'invalid' }), { code: 'INVALID_QUALITY_IDENTIFIER' });
+  });
+
   await t.test('preserva critérios da inspeção após revisão e usa um único critério vigente por SKU e filial', async () => {
     const create = (actor, data = {}) => transaction(db, client => createQualitySpecification(client, actor,
       { sku: 'AA', minSampleQuantity: 3, maxDefectiveQuantity: 1, reason, ...data }));
@@ -203,6 +220,11 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const latest = await listInspections(db, inspector);
     assert.equal(latest.length, 100);
     assert.ok(latest.every(row => row.result === 'PASS'));
-    assert.ok((await listInspections(db, inspector, { result: 'FAIL' })).some(row => row.id === tested.id));
+    const approved = await exportQualityInspections(db, inspector, { result: 'PASS' });
+    assert.equal(approved.truncated, true);
+    assert.deepEqual(approved.inspections, latest);
+    const rejected = await exportQualityInspections(db, inspector, { result: 'FAIL' });
+    assert.equal(rejected.truncated, false);
+    assert.ok(rejected.inspections.some(row => row.id === tested.id));
   });
 });

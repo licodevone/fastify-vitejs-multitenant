@@ -1033,6 +1033,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${inspectionQuery}&result=PASS`, inspector)).inspections, []);
   assert.equal((await get(`${qualityUrl}?result=OTHER`, inspector, 400)).code, 'INVALID_QUALITY_INSPECTION_RESULT');
   await get(`${qualityUrl}?result=FAIL`, requester, 403);
+  const inspectionExport = `${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL`;
+  await get(inspectionExport, requester, 403);
+  const inspectionDownload = await app.inject({ url: inspectionExport, headers: { cookie: inspector } });
+  assert.equal(inspectionDownload.statusCode, 200, inspectionDownload.payload);
+  assert.equal(inspectionDownload.headers['content-disposition'], 'attachment; filename="inspecoes-producao.json"');
+  assert.equal(inspectionDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(inspectionDownload.json(), { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL' },
+    ...failedInspections, truncated: false });
   const correctiveUrl = `${qualityUrl}/${inspected.id}/actions`;
   const wrongOwner = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-mg-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(wrongOwner.statusCode, 400);
@@ -1880,6 +1888,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get('/api/assets?status=ACTIVE', registrar)).assets.some(row => row.id === fixedAssetId));
   assert.equal((await get('/api/assets?status=INVALID', assetManager, 400)).code, 'INVALID_ASSET_STATUS');
   await get('/api/assets?status=DISPOSED', requester, 403);
+  const fixedAssetsExport = '/api/assets/export?status=DISPOSED';
+  await get(fixedAssetsExport, requester, 403);
+  const fixedAssetsDownload = await app.inject({ url: fixedAssetsExport, headers: { cookie: assetManager } });
+  assert.equal(fixedAssetsDownload.statusCode, 200, fixedAssetsDownload.payload);
+  assert.equal(fixedAssetsDownload.headers['content-disposition'], 'attachment; filename="cadastro-patrimonial.json"');
+  assert.equal(fixedAssetsDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fixedAssetsDownload.json(), { schemaVersion: 1, filters: { status: 'DISPOSED' },
+    ...disposedAssets, truncated: false });
   const disposalPath = `${assetUrl}/disposal`;
   const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
   assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
@@ -3699,6 +3715,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const pendingAlertSummary = (await get(`${operationalAlertsPath}?status=OPEN`, technicalActor)).summary;
   assert.ok(pendingAlertSummary.groups.some(row => row.category === 'INTEGRATION' && row.severity === 'HIGH'
     && row.ageBand === 'UNDER_24H' && BigInt(row.count) >= 1n));
+  const alertsQuery = '?status=OPEN&category=INTEGRATION&severity=HIGH';
+  const filteredAlerts = await get(`${operationalAlertsPath}${alertsQuery}`, technicalActor);
+  assert.ok(filteredAlerts.alerts.some(row => row.id === observedAlert.json().alert.id));
+  assert.ok(filteredAlerts.alerts.every(row => row.category === 'INTEGRATION' && row.severity === 'HIGH'));
+  assert.ok(filteredAlerts.summary.groups.every(row => row.category === 'INTEGRATION' && row.severity === 'HIGH'));
+  assert.deepEqual(await get(`${operationalAlertsPath}/export${alertsQuery}`, technicalActor),
+    { schemaVersion: 1, ...filteredAlerts, filters: { status: 'OPEN', category: 'INTEGRATION', severity: 'HIGH', limit: 100 } });
+  assert.equal((await get(`${operationalAlertsPath}?category=OTHER`, technicalActor, 400)).code, 'INVALID_OPERATIONAL_ALERT_CATEGORY');
+  assert.equal((await get(`${operationalAlertsPath}/export?severity=OTHER`, technicalActor, 400)).code, 'INVALID_OPERATIONAL_ALERT_SEVERITY');
   const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;
   const acknowledgedAlert = await post(controller, `${operationalAlertPath}/acknowledge`, { reason: 'Sintoma conferido na filial' });
   assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);

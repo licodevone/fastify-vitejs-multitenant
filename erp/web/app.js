@@ -1093,6 +1093,8 @@ function renderQuality(container) {
   const results = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
+  const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
+  download.href = `${base}/export`;
   const renderInspections = records => results.replaceChildren(records.length
     ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Registros", "Ações"],
       records.map(inspectionRow))
@@ -1112,6 +1114,7 @@ function renderQuality(container) {
     try {
       const records = (await api(`${base}?${params}`)).inspections;
       renderInspections(records);
+      download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -1120,7 +1123,7 @@ function renderQuality(container) {
     }
   });
   renderInspections(inspections);
-  container.replaceChildren(heading, form, status, results, renderQualitySpecifications(specifications, {
+  container.replaceChildren(heading, form, status, results, download, renderQualitySpecifications(specifications, {
       actor: state.actor, element, button, makeTable, openOperationalForm,
     }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
@@ -1859,7 +1862,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, truncated, summary }, status) {
+  function display({ alerts, truncated, summary }, query = "") {
     const rows = alerts.map(alert => {
       const history = element("details");
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
@@ -1884,20 +1887,23 @@ function renderOperationalAlerts(container) {
     result.prepend(pending);
     if (truncated) result.append(element("p", "Exibindo os alertas mais recentes do recorte."));
     const download = element("a", "Baixar alertas em JSON", "secondary");
-    download.href = `${path}/export${status ? `?${new URLSearchParams({ status })}` : ""}`;
+    download.href = `${path}/export${query}`;
     download.download = "alertas-operacionais.json";
     result.append(download);
   }
   const submit = element("button", "Consultar", "secondary");
   submit.type = "submit";
-  filter.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filter.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("category", "Categoria", { optional: true, choices: [["", "Todas"], ...Object.entries(categories)] }),
+    field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }), submit);
   filter.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
-    const status = new FormData(filter).get("status");
+    const params = new URLSearchParams([...new FormData(filter)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     result.textContent = "Consultando alertas…";
-    try { display(await api(status ? `${path}?${new URLSearchParams({ status })}` : path), status); }
+    try { display(await api(`${path}${query}`), query); }
     catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

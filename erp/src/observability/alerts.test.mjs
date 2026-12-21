@@ -115,6 +115,22 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(JSON.parse(JSON.stringify(exportedOpen)), {
     schemaVersion: 1, ...JSON.parse(JSON.stringify(open)), filters: { status: 'OPEN', limit: 100 },
   });
+  const criticalScope = { status: 'OPEN', category: 'PROCESS', severity: 'CRITICAL' };
+  const critical = await listOperationalAlerts(db, controller, criticalScope);
+  assert.equal(critical.alerts.length, 100);
+  assert.ok(critical.alerts.every(row => row.category === 'PROCESS' && row.severity === 'CRITICAL'));
+  assert.equal(critical.truncated, true);
+  assert.deepEqual(critical.summary, { pendingCount: '101', groups: [
+    { category: 'PROCESS', severity: 'CRITICAL', ageBand: 'AT_LEAST_72H', count: '101' },
+  ] });
+  assert.deepEqual(await exportOperationalAlerts(db, operations, criticalScope), {
+    schemaVersion: 1, ...critical, filters: { ...criticalScope, limit: 100 },
+  });
+  const databaseHigh = await listOperationalAlerts(db, controller, { category: 'DATABASE', severity: 'HIGH' });
+  assert.deepEqual(databaseHigh.alerts.map(row => row.reference), [alert.reference, 'FAIXA-25']);
+  assert.equal(databaseHigh.summary.pendingCount, '1');
+  await assert.rejects(listOperationalAlerts(db, controller, { category: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_CATEGORY' });
+  await assert.rejects(exportOperationalAlerts(db, controller, { severity: '' }), { code: 'INVALID_OPERATIONAL_ALERT_SEVERITY' });
   const exportedOther = await exportOperationalAlerts(db, otherController);
   assert.deepEqual(exportedOther.filters, { status: null, limit: 100 });
   assert.deepEqual(exportedOther.alerts.map(row => row.reference), ['FAIXA-25']);

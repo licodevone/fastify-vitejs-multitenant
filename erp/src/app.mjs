@@ -25,7 +25,8 @@ import { calculateMaterialPlan, exportMaterialPlan } from './planning/materials.
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
-import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
+import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
+  recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
@@ -233,9 +234,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
-  app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), { status: request.query.status }));
+  const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity });
+  app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
   app.get(`${alertPath}/export`, async (request, reply) => {
-    const report = await exportOperationalAlerts(pool, alertActor(request), { status: request.query.status });
+    const report = await exportOperationalAlerts(pool, alertActor(request), alertFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="alertas-operacionais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -860,6 +862,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       productionOrderId: request.query.productionOrderId, result: request.query.result,
     }),
   }));
+  app.get('/api/quality/inspections/export', async (request, reply) => {
+    const report = await exportQualityInspections(pool, requireActor(request), {
+      productionOrderId: request.query.productionOrderId, result: request.query.result,
+    });
+    return reply.header('Content-Disposition', 'attachment; filename="inspecoes-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
   app.post('/api/quality/inspections', async (request, reply) => {
     const actor = requireActor(request);

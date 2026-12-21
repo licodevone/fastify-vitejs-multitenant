@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnAsset, createAsset, exportAssetSchedule, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
+import { actOnAsset, createAsset, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
 
 const pureAsset = {
   id: 'fixture', currency: 'BRL', acquisitionAmountMinor: 130, residualAmountMinor: 30,
@@ -127,4 +127,19 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.deepEqual(await listAssets(db, external, { status: 'DISPOSED' }), []);
   await assert.rejects(listAssets(db, stateManager, { status: '' }), { code: 'INVALID_ASSET_STATUS' });
   await assert.rejects(listAssets(db, { ...stateManager, role: 'requester' }, { status: 'DISPOSED' }), { code: 'ASSET_ACCESS_DENIED' });
+  assert.deepEqual(await exportAssetRegistry(db, stateManager), {
+    schemaVersion: 1, filters: { status: null }, assets: unfiltered, truncated: true,
+  });
+  const active = await listAssets(db, stateManager, { status: 'ACTIVE' });
+  assert.equal(active[0].acquisitionAmountMinor, Number.MAX_SAFE_INTEGER);
+  assert.deepEqual(await exportAssetRegistry(db, stateManager, { status: 'ACTIVE' }), {
+    schemaVersion: 1, filters: { status: 'ACTIVE' }, assets: active, truncated: false,
+  });
+  for (const outsider of [outside, external]) {
+    assert.deepEqual(await exportAssetRegistry(db, outsider, { status: 'ACTIVE' }), {
+      schemaVersion: 1, filters: { status: 'ACTIVE' }, assets: [], truncated: false,
+    });
+  }
+  await assert.rejects(exportAssetRegistry(db, stateManager, { status: '' }), { code: 'INVALID_ASSET_STATUS' });
+  await assert.rejects(exportAssetRegistry(db, { ...stateManager, role: 'requester' }), { code: 'ASSET_ACCESS_DENIED' });
 });

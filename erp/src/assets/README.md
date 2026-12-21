@@ -10,6 +10,8 @@ O calendário mostra a projeção interna. A contabilização da depreciação s
 
 O painel de ativos permite filtrar a situação. `GET /api/assets` aceita o parâmetro opcional `status` com os valores `DRAFT`, `ACTIVE` ou `DISPOSED`. A consulta aplica o filtro antes do limite, dentro da empresa e da filial do perfil autenticado.
 
+`GET /api/assets/export` baixa a mesma consulta em JSON com `schemaVersion: 1`, `filters.status` e `assets`. O arquivo traz até 100 ativos, preserva os valores em unidades monetárias mínimas e sinaliza com `truncated` quando há mais registros no recorte. O download refaz a consulta vigente com as mesmas permissões.
+
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.
 
 ## Contabilização mensal

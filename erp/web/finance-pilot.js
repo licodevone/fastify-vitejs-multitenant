@@ -172,10 +172,12 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
     }
     return [asset.assetTag, asset.name, asset.acquisitionDate, accountingMoney(asset.acquisitionAmountMinor, asset.currency), states[asset.status], controls];
   };
-  function renderAssets(assets) {
+  function renderAssets(assets, params = "") {
+    const download = element("a", "Baixar cadastro patrimonial em JSON", "secondary");
+    download.href = `${base}/export${params}`;
     result.replaceChildren(assets.length
       ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(assetRow))
-      : element("p", "Nenhum ativo nesta consulta.", "empty"));
+      : element("p", "Nenhum ativo nesta consulta.", "empty"), download);
   }
   const form = element("form", undefined, "filter");
   const search = element("button", "Consultar ativos", "secondary");
@@ -195,7 +197,7 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
       const { assets } = await api(`${base}${params}`);
       selection += 1;
       detail.replaceChildren();
-      renderAssets(assets);
+      renderAssets(assets, params);
       notice.textContent = assets.length === 100 ? "Até 100 ativos exibidos." : "";
     } catch (error) {
       notice.textContent = error.message;
