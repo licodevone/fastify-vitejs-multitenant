@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const readers = ['transport_dispatcher', 'transport_receiver'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const statusByAction = new Map([['confirm', 'CONFIRMED'], ['reject', 'REJECTED'], ['cancel', 'CANCELLED']]);
+const statuses = new Set(['PENDING', ...statusByAction.values()]);
 const rowsLimit = 100;
 const selectContracts = `SELECT contract.id, contract.load_id AS "loadId", contract.estimate_id AS "estimateId",
   contract.reference, contract.currency, contract.total_minor::text AS "totalMinor", contract.estimate_snapshot AS "estimateSnapshot",
@@ -78,20 +79,24 @@ async function recordEvent(client, actor, id, action, status, reason) {
   );
 }
 
-export async function listFreightContracts(db, actor, loadId) {
+export async function listFreightContracts(db, actor, loadId, { status } = {}) {
   const scoped = scope(actor);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar as contratações de frete.', 'INVALID_FREIGHT_CONTRACT_STATUS');
+  }
   await loadRow(db, scoped, loadId);
   const { rows } = await db.query(
     `${selectContracts} WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.load_id = $3
-      ORDER BY (status IN ('PENDING','CONFIRMED')) DESC, created_at DESC, id DESC LIMIT $4`,
-    [...scoped, loadId, rowsLimit + 1],
+      AND ($4::text IS NULL OR contract.status = $4)
+      ORDER BY (status IN ('PENDING','CONFIRMED')) DESC, created_at DESC, id DESC LIMIT $5`,
+    [...scoped, loadId, status ?? null, rowsLimit + 1],
   );
   return { contracts: rows.slice(0, rowsLimit), truncated: rows.length > rowsLimit };
 }
 
-export async function exportFreightContracts(db, actor, loadId) {
-  const registry = await listFreightContracts(db, actor, loadId);
-  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...registry };
+export async function exportFreightContracts(db, actor, loadId, { status } = {}) {
+  const registry = await listFreightContracts(db, actor, loadId, { status });
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...registry };
 }
 
 export async function createFreightContract(client, actor, loadId, payload = {}) {

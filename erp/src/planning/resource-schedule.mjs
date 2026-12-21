@@ -58,16 +58,28 @@ export async function resolvePlanningTimeZone(db, scope) {
   return branch.zone;
 }
 
-export async function listProductionResources(db, actor) {
+async function readProductionResources(db, actor, { q = '' } = {}) {
   const scope = authorize(actor);
+  if (typeof q !== 'string' || q.includes('\0') || q.trim().length > 160) {
+    fail(400, 'Informe até 160 caracteres para buscar recursos de produção.', 'INVALID_PRODUCTION_RESOURCE_SEARCH');
+  }
+  const term = q.trim();
   const { rows } = await db.query(
-    `SELECT ${resourceColumns} FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT 101`, scope,
+    `SELECT ${resourceColumns} FROM erp_production_resource WHERE company_id = $1 AND branch_id = $2
+       AND ($3 = '' OR strpos(lower(code), lower($3)) > 0 OR strpos(lower(name), lower($3)) > 0)
+     ORDER BY code LIMIT 101`, [...scope, term],
   );
-  return { resources: rows.slice(0, 100), truncated: rows.length > 100 };
+  return { term, registry: { resources: rows.slice(0, 100), truncated: rows.length > 100 } };
 }
 
-export async function exportProductionResources(db, actor) {
-  return { schemaVersion: 1, ...await listProductionResources(db, actor) };
+export async function listProductionResources(db, actor, filters) {
+  const { registry } = await readProductionResources(db, actor, filters);
+  return registry;
+}
+
+export async function exportProductionResources(db, actor, filters) {
+  const { term, registry } = await readProductionResources(db, actor, filters);
+  return { schemaVersion: 1, ...(term ? { filters: { q: term } } : {}), ...registry };
 }
 
 export async function createProductionResource(client, actor, input = {}) {

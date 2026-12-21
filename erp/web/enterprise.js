@@ -190,7 +190,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
       labels[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
     ]))));
     controls.append(renderFreightEstimates(load, path, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney }));
-    controls.append(renderFreightContracts(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }));
+    controls.append(renderFreightContracts(load, path, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney, activityDate }));
     if (dispatcher && load.status !== "CANCELLED") {
       const actions = load.status === "DRAFT" ? [["release", "Liberar carga"], ["cancel", "Cancelar carga"]] : [["cancel", "Cancelar carga"]];
       for (const [action, label] of actions) controls.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`,
@@ -298,20 +298,33 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
   return details;
 }
 
-function renderFreightContracts(load, loadPath, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }) {
+function renderFreightContracts(load, loadPath, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney, activityDate }) {
   const details = element("details");
   const result = element("div");
   const path = `${loadPath}/freight-contracts`;
   const dispatcher = actor.role === "transport_dispatcher";
+  const canRequest = dispatcher && load.status === "RELEASED";
   const reason = { name: "reason", label: "Justificativa" };
-  details.append(element("summary", "Contratação de frete"), result);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  const labels = { PENDING: "Em análise", CONFIRMED: "Confirmada", REJECTED: "Rejeitada", CANCELLED: "Cancelada" };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar contratações", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da contratação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  result.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Contratação de frete"), form, result);
+
+  async function refresh(status = "") {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     result.textContent = "Carregando contratações…";
     try {
-      const { contracts, truncated } = await api(path);
-      const labels = { PENDING: "Em análise", CONFIRMED: "Confirmada", REJECTED: "Rejeitada", CANCELLED: "Cancelada" };
+      const [registry, unfiltered] = await Promise.all([
+        api(`${path}${query}`),
+        canRequest && status ? api(path) : null,
+      ]);
+      const { contracts, truncated } = registry;
+      const activeContract = (unfiltered ?? registry).contracts.some(item => ["PENDING", "CONFIRMED"].includes(item.status));
       const actions = { create: "Solicitação", confirm: "Confirmar", reject: "Rejeitar", cancel: "Cancelar" };
       const rows = contracts.map(contract => {
         const controls = element("div", undefined, "filter");
@@ -327,12 +340,12 @@ function renderFreightContracts(load, loadPath, { actor, api, element, button, m
         return [contract.reference, labels[contract.status], accountingMoney(contract.totalMinor, contract.currency), controls];
       });
       result.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Valor", "Ações"], rows)
-        : element("p", "Nenhuma contratação registrada nesta carga."));
+        : element("p", "Nenhuma contratação neste recorte."));
       if (truncated) result.append(element("p", "Exibindo as contratações mais recentes."));
       const download = element("a", "Baixar contratações de frete em JSON", "secondary");
-      download.href = `${path}/export`;
+      download.href = `${path}/export${query}`;
       result.append(download);
-      if (dispatcher && load.status === "RELEASED" && !contracts.some(item => ["PENDING", "CONFIRMED"].includes(item.status))) {
+      if (canRequest && !activeContract) {
         const { estimates } = await api(`${loadPath}/freight-estimates`);
         const latest = estimates[0];
         if (latest?.status === "APPROVED") result.prepend(button("Solicitar contratação", () => openOperationalForm("Solicitar contratação de frete", path, [
@@ -341,7 +354,14 @@ function renderFreightContracts(load, loadPath, { actor, api, element, button, m
       }
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void refresh(new FormData(form).get("status"));
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void refresh(new FormData(form).get("status"));
   });
   return details;
 }
@@ -382,7 +402,7 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
     actions.append(historyControl(element, api, path, "risk", value => makeTable(["Evento", "Quando", "Responsável"],
       value.history.map(event => [labels[event.action] ?? event.action, activityDate(event.occurredAt),
         personas.find(person => person.id === event.actorId)?.name ?? event.actorId]))));
-    actions.append(renderControlChecks(risk, `${path}/control-checks`, { actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+    actions.append(renderControlChecks(risk, `${path}/control-checks`, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     const keys = [];
     if (actor.role === "risk_owner" && actor.id === risk.ownerId && risk.status !== "CLOSED") keys.push("mitigate");
     if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId) {
@@ -445,19 +465,26 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   container.replaceChildren(heading, filters, feedback, output, download, next);
 }
 
-function renderControlChecks(risk, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderControlChecks(risk, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const details = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Testes de eficácia"), output);
   const statuses = { PENDING: "Em revisão", APPROVED: "Aprovado", CHANGES_REQUESTED: "Ajustes solicitados" };
   const outcomes = { EFFECTIVE: "Eficaz", INEFFECTIVE: "Ineficaz" };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar testes", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência", { type: "month", optional: true }),
+    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  details.append(element("summary", "Testes de eficácia"), form, output);
+  async function load() {
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
+    submit.disabled = true;
     output.textContent = "Consultando os testes do controle…";
     try {
-      const { checks, truncated } = await api(path);
+      const { checks, truncated } = await api(`${path}${query}`);
       output.replaceChildren();
       if (actor.role === "risk_owner" && actor.id === risk.ownerId) output.append(button("Registrar teste de eficácia", () => openOperationalForm(
         "Registrar teste de eficácia", path, [
@@ -479,11 +506,16 @@ function renderControlChecks(risk, path, { actor, api, element, button, makeTabl
           check.method, check.evidenceReference, activityDate(check.createdAt), statuses[check.status], check.reviewNote ?? "—", actions];
       });
       output.append(rows.length ? makeTable(["Controle", "Competência", "Revisão", "Conformes / avaliados", "Resultado", "Método", "Evidência",
-        "Data", "Situação", "Parecer", "Ações"], rows) : element("p", "Nenhum teste de eficácia registrado."));
+        "Data", "Situação", "Parecer", "Ações"], rows) : element("p", "Nenhum teste de eficácia neste recorte."));
       if (truncated) output.append(element("p", "Exibindo os testes mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
   return details;
 }

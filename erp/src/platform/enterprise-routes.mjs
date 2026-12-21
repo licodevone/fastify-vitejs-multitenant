@@ -132,7 +132,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   });
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
   const controlPath = '/api/governance/risks/:id/control-checks';
-  app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, { period: request.query.period }));
+  app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, {
+    period: request.query.period, status: request.query.status,
+  }));
   app.post(controlPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

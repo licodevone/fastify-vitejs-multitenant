@@ -6,12 +6,14 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
-const queueStatuses = new Set(['OPEN', 'PENDING', 'CHANGES_REQUESTED', 'APPROVED', 'ALL']);
+const checkStatuses = new Set(['PENDING', 'CHANGES_REQUESTED', 'APPROVED']);
+const queueStatuses = new Set(['OPEN', ...checkStatuses, 'ALL']);
+const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END";
 const projection = `SELECT item.id, item.risk_id AS "riskId", item.control_code AS "controlCode",
     to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
     CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
     item.method, item.evidence_reference AS "evidenceReference", item.created_by AS "createdBy", item.created_at AS "createdAt",
-    CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END AS status,
+    ${reviewStatus} AS status,
     review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.note AS "reviewNote"
   FROM erp_control_check item LEFT JOIN erp_control_check_review review ON review.check_id = item.id
   WHERE item.company_id = $1 AND item.branch_id = $2 AND item.risk_id = $3`;
@@ -54,12 +56,16 @@ async function findCheck(db, keys, id) {
   return check;
 }
 
-export async function listControlChecks(db, actor, riskId, { period } = {}) {
+export async function listControlChecks(db, actor, riskId, { period, status } = {}) {
   const keys = scoped(actor, riskId);
   const date = period === undefined ? null : periodDate(period);
+  if (status !== undefined && !checkStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para os testes do controle.', 'CONTROL_CHECK_INVALID_STATUS');
+  }
   await findRisk(db, keys);
   const { rows } = await db.query(`${projection} AND ($4::date IS NULL OR item.period = $4)
-    ORDER BY item.period DESC, item.created_at DESC, item.id DESC LIMIT $5`, [...keys, date, pageSize + 1]);
+    AND ($5::text IS NULL OR ${reviewStatus} = $5)
+    ORDER BY item.period DESC, item.created_at DESC, item.id DESC LIMIT $6`, [...keys, date, status ?? null, pageSize + 1]);
   return { checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
@@ -78,7 +84,7 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
         to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
         CASE WHEN item.sample_count = item.passed_count THEN 'EFFECTIVE' ELSE 'INEFFECTIVE' END AS outcome,
         item.method, item.evidence_reference AS "evidenceReference", item.created_by AS "createdBy", item.created_at AS "createdAt",
-        CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END AS status,
+        ${reviewStatus} AS status,
         review.note AS "reviewNote"
       FROM latest item
       JOIN erp_risk_register risk ON risk.company_id = item.company_id AND risk.branch_id = item.branch_id AND risk.id = item.risk_id

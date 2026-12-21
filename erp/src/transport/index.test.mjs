@@ -221,6 +221,21 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       const exported = await exportFreightContracts(db, receiver, load.id.toUpperCase());
       assert.deepEqual(exported, { schemaVersion: 1, loadId: load.id, ...registry });
       assert.equal(exported.contracts[0].totalMinor, '9007199254750471');
+      await db.query(`INSERT INTO erp_transport_freight_contract
+        (id, company_id, branch_id, carrier_id, load_id, estimate_id, reference, currency, total_minor, estimate_snapshot, status, created_by, reason)
+        SELECT gen_random_uuid(), company_id, branch_id, carrier_id, load_id, estimate_id, 'REJEITADA-' || seq,
+          currency, total_minor, estimate_snapshot, 'REJECTED', created_by, reason
+        FROM erp_transport_freight_contract CROSS JOIN generate_series(1, 101) AS seq WHERE id = $1`, [contract.id]);
+      const rejected = await listFreightContracts(db, receiver, load.id, { status: 'REJECTED' });
+      assert.equal(rejected.contracts.length, 100);
+      assert.equal(rejected.truncated, true);
+      assert.ok(rejected.contracts.every(row => row.status === 'REJECTED'));
+      assert.ok(!(await listFreightContracts(db, receiver, load.id)).contracts.some(row => row.id === contract.id));
+      assert.deepEqual(await listFreightContracts(db, receiver, load.id, { status: 'CANCELLED' }), registry);
+      assert.deepEqual(await exportFreightContracts(db, receiver, load.id, { status: 'CANCELLED' }),
+        { schemaVersion: 1, loadId: load.id, filters: { status: 'CANCELLED' }, ...registry });
+      await assert.rejects(listFreightContracts(db, receiver, load.id, { status: 'INVALID' }), { code: 'INVALID_FREIGHT_CONTRACT_STATUS' });
+      await assert.rejects(exportFreightContracts(db, other, load.id, { status: 'CANCELLED' }), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
       await assert.rejects(exportFreightContracts(db, other, load.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
       await assert.rejects(exportFreightContracts(db, { ...receiver, role: 'controller' }, load.id), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
     });

@@ -1273,9 +1273,6 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   const reason = { name: "reason", label: "Justificativa" };
   if (actor.role === "manufacturing_manager") header.append(button("Cadastrar recurso", () => openOperationalForm("Cadastrar recurso de produção",
     "/api/planning/resources", [{ name: "code", label: "Código" }, { name: "name", label: "Nome" }])));
-  const resourceDownload = element("a", "Baixar recursos de produção em JSON", "secondary");
-  resourceDownload.href = "/api/planning/resources/export";
-  header.append(resourceDownload);
   if (planner && active.length && resources.length) header.append(button("Agendar etapa", () => openOperationalForm("Agendar etapa de produção", scheduleUrl, [
     { name: "step", label: "Ordem e etapa", unpack: true, options: { choices: active.flatMap(order => order.routing.steps.map(step => [
       JSON.stringify({ orderId: order.id, stepSequence: step.sequence }), `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${step.description}`,
@@ -1316,7 +1313,7 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
-  section.append(header, form, output);
+  section.append(header, form, output, renderProductionResourceRegistry(registry, { api, element, field, makeTable }));
   if (resourceChoices.length) section.append(renderResourceCalendar(resourceChoices, today, {
     actor, api, element, button, field, makeTable, openOperationalForm,
   }));
@@ -1327,6 +1324,42 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   }));
   if (registry.truncated) section.append(element("p", "A lista de recursos apresenta um recorte do cadastro."));
   return section;
+}
+
+function renderProductionResourceRegistry(registry, { api, element, field, makeTable }) {
+  const path = "/api/planning/resources";
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar recursos", "secondary");
+  submit.type = "submit";
+  form.append(field("q", "Nome ou código do recurso", { optional: true, maxLength: 160 }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  function show({ resources, truncated }, query = "") {
+    const download = element("a", "Baixar recursos de produção em JSON", "secondary");
+    download.href = `${path}/export${query}`;
+    output.replaceChildren(resources.length ? makeTable(["Código", "Recurso"], resources.map(resource => [resource.code, resource.name]))
+      : element("p", "Nenhum recurso neste recorte."), download);
+    status.textContent = truncated ? "Exibindo os primeiros 100 recursos deste recorte." : `Recursos exibidos: ${resources.length}.`;
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const term = new FormData(form).get("q").trim();
+    const query = term ? `?${new URLSearchParams({ q: term })}` : "";
+    submit.disabled = true;
+    try {
+      show(await api(`${path}${query}`), query);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  show(registry);
+  details.append(element("summary", "Cadastro de recursos de produção"), form, status, output);
+  return details;
 }
 
 function renderResourceCalendar(resourceChoices, today, { actor, api, element, button, field, makeTable, openOperationalForm }) {

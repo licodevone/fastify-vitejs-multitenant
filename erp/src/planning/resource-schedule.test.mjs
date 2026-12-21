@@ -19,6 +19,8 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(exportProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
+  await assert.rejects(listProductionResources(db, planner, { q: ['LINHA'] }), { code: 'INVALID_PRODUCTION_RESOURCE_SEARCH' });
+  await assert.rejects(exportProductionResources(db, planner, { q: 'A'.repeat(161) }), { code: 'INVALID_PRODUCTION_RESOURCE_SEARCH' });
   await assert.rejects(suggestProductionSlot(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(simulateProductionSchedule(db, planner, { requests: [] }), { statusCode: 400 });
   await assert.rejects(setProductionCalendarDay(db, planner), { statusCode: 403 });
@@ -71,6 +73,22 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.deepEqual(resourceRegistry.resources.map(row => row.id), [machine.id, otherMachine.id]);
   assert.deepEqual(await exportProductionResources(db, planner), { schemaVersion: 1, ...resourceRegistry });
   assert.deepEqual((await exportProductionResources(db, { ...planner, branchId: 'lisbon' })).resources.map(row => row.id), [lisbonMachine.id]);
+  await db.query(`INSERT INTO erp_production_resource (id, company_id, branch_id, code, name, created_by)
+    SELECT item.id, 'co', 'main', 'A-' || lpad(item.position::text, 3, '0'), 'Bancada % ' || item.position, 'manager'
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS item(id, position)`, [Array.from({ length: 101 }, () => randomUUID())]);
+  const unfilteredResources = await listProductionResources(db, planner);
+  assert.equal(unfilteredResources.truncated, true);
+  assert.ok(!unfilteredResources.resources.some(row => row.id === machine.id));
+  const resourcesByCode = await listProductionResources(db, planner, { q: ' linha-01 ' });
+  assert.deepEqual(resourcesByCode.resources.map(row => row.id), [machine.id]);
+  assert.equal(resourcesByCode.truncated, false);
+  const resourcesByName = await listProductionResources(db, planner, { q: 'bancada %' });
+  assert.equal(resourcesByName.resources.length, 100);
+  assert.equal(resourcesByName.truncated, true);
+  assert.deepEqual(await exportProductionResources(db, planner, { q: ' bancada % ' }),
+    { schemaVersion: 1, filters: { q: 'bancada %' }, ...resourcesByName });
+  assert.deepEqual(await listProductionResources(db, planner, { q: '_' }), { resources: [], truncated: false });
+  assert.deepEqual((await listProductionResources(db, { ...planner, branchId: 'lisbon' }, { q: 'linha-01' })).resources.map(row => row.id), [lisbonMachine.id]);
   await assert.rejects(resource(manager, 'linha-01'), { code: 'PRODUCTION_RESOURCE_CODE_CONFLICT' });
   const defaults = { stepSequence: 1, resourceId: machine.id, startsOn: '2026-12-20', startsAt: '09:00', minutes: 30, reason: 'Sequência da ordem' };
   const book = (input, actor = planner) => transaction(db, client => scheduleProductionStep(client, actor, { ...defaults, ...input }));

@@ -813,6 +813,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(resourceRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.ok(productionResourceRegistry.resources.some(row => row.id === resourceCreated.json().resource.id));
   assert.deepEqual(resourceRegistryDownload.json(), { schemaVersion: 1, ...productionResourceRegistry });
+  const selectedResources = await get('/api/planning/resources?q=bancada', planner);
+  assert.deepEqual(selectedResources.resources.map(resource => resource.id), [resourceCreated.json().resource.id]);
+  assert.deepEqual(await get(`${resourceExportPath}?q=bancada`, planner),
+    { schemaVersion: 1, filters: { q: 'bancada' }, ...selectedResources });
+  await get(`${resourceExportPath}?q=bancada`, requester, 403);
   const agenda = '/api/planning/schedule';
   const slotPayload = { orderId: production.id, resourceId: resourceCreated.json().resource.id, stepSequence: 1,
     startsOn: '2026-12-21', startsAt: '09:00', minutes: 30, reason: 'Reservar bancada para montagem' };
@@ -1839,6 +1844,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(checkReview.json().check.outcome, 'INEFFECTIVE');
   assert.equal((await currentSchedule()).fulfillment, 'TEST_REVIEWED');
   assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
+  const approvedRiskChecks = await get(`${controlChecksPath}?period=2026-12&status=APPROVED`, controller);
+  assert.deepEqual(approvedRiskChecks.checks.map(row => row.id), [checkDraft.json().check.id]);
+  assert.deepEqual((await get(`${controlChecksPath}?period=2026-12&status=PENDING`, controller)).checks, []);
+  assert.equal((await get(`${controlChecksPath}?status=INVALID`, controller, 400)).code, 'CONTROL_CHECK_INVALID_STATUS');
   assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
   const approvedChecks = await get(`${controlQueuePath}&status=APPROVED`, controller);
   assert.ok(approvedChecks.checks.some(row => row.id === checkDraft.json().check.id));
@@ -3388,6 +3397,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(freightContractDownload.headers['content-disposition'], 'attachment; filename="contratacoes-frete.json"');
   assert.equal(freightContractDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(freightContractDownload.json(), { schemaVersion: 1, loadId: stagedLoad.json().load.id, ...freightContractRegistry });
+  const confirmedContracts = await get(`${contractsPath}?status=CONFIRMED`, deliveryReceiver);
+  assert.deepEqual(confirmedContracts.contracts.map(row => row.id), [contractId]);
+  assert.deepEqual((await get(`${contractsPath}?status=PENDING`, dispatcher)).contracts, []);
+  assert.equal((await get(`${contractsPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_FREIGHT_CONTRACT_STATUS');
+  assert.deepEqual(await get(`${freightContractExportPath}?status=CONFIRMED`, deliveryReceiver),
+    { schemaVersion: 1, filters: { status: 'CONFIRMED' }, loadId: stagedLoad.json().load.id, ...confirmedContracts });
   const blockedLoadCancellation = await post(dispatcher, loadUrl + '/actions/cancel', { reason: 'Teste de dependência da contratação' });
   assert.equal(blockedLoadCancellation.statusCode, 409, blockedLoadCancellation.payload);
 

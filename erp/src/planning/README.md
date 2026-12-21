@@ -61,6 +61,8 @@ A gerência de manufatura cadastra recursos identificados por código único da 
 
 `GET /api/planning/resources/export` baixa em JSON versionado o cadastro de recursos da filial, com código, nome, autoria e data de cadastro. A exportação usa as mesmas permissões, a ordenação por código e o limite de 100 registros da consulta, com indicação de truncamento.
 
+A consulta e a exportação aceitam `q` com até 160 caracteres, para localizar um trecho literal do nome ou código sem distinguir maiúsculas de minúsculas. O filtro é aplicado antes do limite, e o JSON inclui `filters.q` quando há um termo preenchido.
+
 A data e a hora informadas são locais. A aplicação usa o fuso contábil da empresa para filiais brasileiras e o fuso de Lisboa para filiais portuguesas. A resposta inclui o fuso e os instantes em UTC. O PostgreSQL resolve horas locais repetidas e a aplicação rejeita horas locais que não existem. A duração é expressa em minutos decorridos. A consulta de período inclui alocações que atravessam os limites das datas informadas.
 
 O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.

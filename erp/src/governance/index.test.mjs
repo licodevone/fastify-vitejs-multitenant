@@ -156,6 +156,11 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(checks.map(row => [row.revision, row.outcome, row.status, row.evidenceReference]), [
       [2, 'EFFECTIVE', 'APPROVED', 'EVID-002'], [1, 'INEFFECTIVE', 'CHANGES_REQUESTED', 'EVID-001'],
     ]);
+    assert.deepEqual((await listControlChecks(db, reviewer, risk.id, filters)).checks.map(row => row.id), [revised.id]);
+    assert.deepEqual((await listControlChecks(db, reviewer, risk.id, { ...filters, status: 'CHANGES_REQUESTED' })).checks.map(row => row.id), [check.id]);
+    assert.deepEqual(await listControlChecks(db, reviewer, risk.id, { ...filters, status: 'PENDING' }), { checks: [], truncated: false });
+    await assert.rejects(listControlChecks(db, reviewer, risk.id, { ...filters, status: 'ALL' }), { code: 'CONTROL_CHECK_INVALID_STATUS' });
+    await assert.rejects(listControlChecks(db, outsider, risk.id, filters), { code: 'RISK_NOT_FOUND' });
     await assert.rejects(db.query('DELETE FROM erp_control_check_review'), /append-only/);
     await assert.rejects(db.query("UPDATE erp_control_check SET method = 'Substituição'"), /append-only/);
     assert.equal((await getRisk(db, owner, risk.id)).version, audited.version);

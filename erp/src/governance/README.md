@@ -19,6 +19,8 @@ Cada controle e competência pode ter uma revisão pendente por risco. Novas rev
 
 `GET /api/governance/control-check-queue` reúne a última revisão registrada para cada risco, controle e competência da filial. Aceita `period` no formato `AAAA-MM` e `status` com `OPEN`, `PENDING`, `CHANGES_REQUESTED`, `APPROVED` ou `ALL`. `OPEN` é o padrão e mostra testes aguardando revisão ou com ajustes solicitados. O revisor designado pode decidir uma pendência pelo fluxo existente de revisão. Competências sem teste registrado ficam fora da fila, pois o cadastro atual não define periodicidade obrigatória de testes.
 
+O histórico de testes por risco em `GET /api/governance/risks/:id/control-checks` permite combinar `period` com `status` (`PENDING`, `CHANGES_REQUESTED` ou `APPROVED`). A consulta filtra pela situação de cada revisão histórica antes do limite de 100 registros e preserva o acesso da filial.
+
 `GET /api/governance/control-check-queue/export` baixa a fila em JSON com `schemaVersion: 1`, a competência, a situação, as verificações e a indicação de truncamento. A exportação consulta os dados vigentes no momento do download e reaplica os filtros, a ordenação, o limite de 100 verificações e as permissões da fila. O painel usa os filtros da última consulta bem-sucedida.
 ## Programação de testes
 

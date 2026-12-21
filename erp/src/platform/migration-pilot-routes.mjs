@@ -485,9 +485,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const simulation = await simulateManufacturingCapacity(pool, actor, payload);
     return { simulation };
   });
-  app.get('/api/planning/resources', async request => listProductionResources(pool, requireActor(request)));
+  app.get('/api/planning/resources', async request => listProductionResources(pool, requireActor(request), { q: request.query.q }));
   app.get('/api/planning/resources/export', async (request, reply) => {
-    const report = await exportProductionResources(pool, requireActor(request));
+    const report = await exportProductionResources(pool, requireActor(request), { q: request.query.q });
     return reply.header('Content-Disposition', 'attachment; filename="recursos-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -681,11 +681,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
-    pool, requireActor(request), request.params.id,
+    pool, requireActor(request), request.params.id, { status: request.query.status },
   ));
   app.get('/api/transport/loads/:id/freight-contracts/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id, { status: request.query.status }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="contratacoes-frete.json"')
       .header('Cache-Control', 'private, no-store').send(report);
