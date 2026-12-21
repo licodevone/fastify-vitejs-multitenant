@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
-import { createOpeningStockReconciliation, listOpeningStockReconciliations, reviewOpeningStockReconciliation } from './reconciliation.mjs';
+import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+  reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('saldo inicial usa aprovação segregada e bloqueia posição com histórico mesmo que retornasse a zero', { skip: !url }, async t => {
@@ -86,6 +87,14 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     await assert.rejects(request(skipped.id), { code: 'OPENING_STOCK_RECONCILIATION_NOT_APPLIED' });
     await assert.rejects(request(applied.id, { ...warehouse, branchId: 'other' }), { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
     await assert.rejects(listOpeningStockReconciliations(db, warehouse), { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await assert.rejects(exportOpeningStockReconciliations(db, checker), { code: 'INVALID_OPENING_STOCK_RECONCILIATION_ID' });
+    await assert.rejects(exportOpeningStockReconciliations(db, { ...checker, role: 'requester' }, applied.id),
+      { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await assert.rejects(exportOpeningStockReconciliations(db, { ...checker, branchId: 'other' }, applied.id),
+      { code: 'OPENING_STOCK_BATCH_NOT_FOUND' });
+    await assert.rejects(exportOpeningStockReconciliations(db, checker, skipped.id), { code: 'OPENING_STOCK_RECONCILIATION_NOT_APPLIED' });
+    assert.deepEqual(await exportOpeningStockReconciliations(db, warehouse, applied.id),
+      { schemaVersion: 1, batchId: applied.id, reconciliations: [], truncated: false });
     await transaction(db, client => moveStock(client, warehouse, 'fixture', randomUUID(), new Map([['A', { onHand: -1, reserved: 0 }]])));
     const proposed = await Promise.allSettled([request(applied.id), request(applied.id)]);
     const captured = proposed.find(result => result.status === 'fulfilled').value;
@@ -101,6 +110,14 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
     assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'OPENING_STOCK_RECONCILIATION_ALREADY_REVIEWED');
     assert.deepEqual((await listOpeningStockReconciliations(db, checker)).reconciliations[0].rows, captured.rows);
+    const historyForBatch = await listOpeningStockReconciliations(db, checker, applied.id);
+    const exported = await exportOpeningStockReconciliations(db, checker, applied.id.toUpperCase());
+    assert.deepEqual(exported, { schemaVersion: 1, batchId: applied.id, ...historyForBatch });
+    const archived = JSON.parse(JSON.stringify(exported)).reconciliations[0];
+    assert.equal(archived.status, 'APPROVED');
+    assert.equal(archived.reviewedBy, checker.id);
+    assert.equal(archived.rowsTruncated, false);
+    assert.deepEqual(archived.rows, captured.rows);
     assert.deepEqual((await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' })).reconciliations, []);
     await assert.rejects(db.query('UPDATE erp_opening_stock_reconciliation SET reason = $2 WHERE id = $1', [captured.id, 'Tentativa']),
       /immutable/);

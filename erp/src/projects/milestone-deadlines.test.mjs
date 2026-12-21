@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
-import { listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './milestone-deadlines.mjs';
+import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './milestone-deadlines.mjs';
 import { requestMilestoneAcceptance, reviewMilestoneAcceptance } from './milestone-acceptance.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -18,6 +18,10 @@ test('protege a fila e valida o recorte antes de consultar o banco', async () =>
   await assert.rejects(listProjectMilestoneDeadlines(null, manager, { days: '181' }),
     { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
   await assert.rejects(listProjectMilestoneDeadlines(null, manager, { status: 'APPROVED' }),
+    { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  await assert.rejects(exportProjectMilestoneDeadlines(null, { ...manager, role: 'project_member' }),
+    { code: 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED' });
+  await assert.rejects(exportProjectMilestoneDeadlines(null, manager, { acceptance: 'UNKNOWN' }),
     { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
   for (const projectId of ['', 'invalid-id', [randomUUID()]]) {
     await assert.rejects(listProjectMilestoneDeadlines(null, manager, { projectId }),
@@ -132,6 +136,18 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   const otherBranch = await listProjectMilestoneDeadlines(db, reviewer, { projectId: outside.id });
   assert.deepEqual(otherBranch.milestones, []);
   assert.deepEqual(otherBranch.projectSummary, []);
+  const exported = await exportProjectMilestoneDeadlines(db, manager, {
+    projectId: crowded.id.toUpperCase(), days: '1', status: 'OVERDUE', acceptance: 'OPEN',
+  });
+  assert.deepEqual(exported, {
+    schemaVersion: 1, ...truncated,
+    filters: { projectId: crowded.id, days: 1, status: 'OVERDUE', acceptance: 'OPEN' },
+  });
+  const exportedOutside = await exportProjectMilestoneDeadlines(db, reviewer, { projectId: outside.id });
+  assert.deepEqual(exportedOutside, {
+    schemaVersion: 1, ...otherBranch,
+    filters: { projectId: outside.id, days: 30, status: 'ALL', acceptance: 'ALL' },
+  });
 
   await db.query(`INSERT INTO erp_project (id, company_id, branch_id, name, budget_minor, currency, due_date, created_by)
     SELECT gen_random_uuid(), $1, $2, 'Apoio ' || n, 1000, 'BRL', $3, $4 FROM generate_series(1, 101) AS n`,

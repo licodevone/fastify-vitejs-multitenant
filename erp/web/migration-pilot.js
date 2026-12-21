@@ -71,6 +71,13 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
   const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  function downloadReport({ id, reference }) {
+    const download = element('a', 'Baixar conferências do lote em JSON', 'secondary');
+    download.href = `${base}/${encodeURIComponent(id)}/reconciliations/export`;
+    download.download = 'conferencia-estoque-inicial.json';
+    download.setAttribute('aria-label', `Baixar conferências do lote ${reference} em JSON`);
+    return download;
+  }
   details.addEventListener('toggle', async () => {
     if (!details.open || details.dataset.loading || details.dataset.loaded) return;
     details.dataset.loading = 'true';
@@ -78,13 +85,19 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     try {
       const { reconciliations, truncated } = await api(path);
       output.replaceChildren();
+      if (batch) output.append(downloadReport(batch));
       if (batch && actor.role === 'warehouse' && !reconciliations.some(row => row.status !== 'REJECTED')) output.append(button(
         'Registrar conferência do lote', () => openOperationalForm('Registrar conferência de estoque inicial', path, [
           { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } }, reason,
         ], 'A conferência compara o lote aplicado com os movimentos registrados na abertura.'),
       ));
+      const linkedBatches = new Set();
       const rows = reconciliations.map(record => {
         const controls = element('div', undefined, 'filter');
+        if (!batch && !linkedBatches.has(record.batchId)) {
+          controls.append(downloadReport({ id: record.batchId, reference: record.reference }));
+          linkedBatches.add(record.batchId);
+        }
         if (actor.role === 'accounting_manager' && record.status === 'PENDING' && actor.id !== record.createdBy) {
           const decisions = record.differenceCount === 0 ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']] : [['reject', 'Rejeitar']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(`${label} conferência`,

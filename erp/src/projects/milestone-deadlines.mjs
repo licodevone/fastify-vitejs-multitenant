@@ -101,3 +101,13 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
   const { milestones, ...window } = result;
   return { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };
 }
+
+export async function exportProjectMilestoneDeadlines(db, actor, { projectId, ...filters } = {}) {
+  const report = await listProjectMilestoneDeadlines(db, actor, { ...filters, projectId });
+  const { days, status, acceptance } = report;
+  return {
+    schemaVersion: 1,
+    ...report,
+    filters: { days, status, acceptance, projectId: projectId?.toLowerCase() ?? null },
+  };
+}

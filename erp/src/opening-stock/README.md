@@ -13,3 +13,5 @@ A equipe de estoque pode registrar a conferência de um lote aplicado com refer�
 A gerência contábil revisa a conferência de forma independente de quem criou, aplicou ou conferiu o lote. A aprovação exige evidência idêntica à registrada e ausência de diferenças. A rejeição preserva a evidência original e permite registrar uma nova conferência. Os valores por linha são retornados como strings de inteiros exatos e cada conferência preserva até 250 linhas, com a contagem total de diferenças.
 
 `listOpeningStockReconciliations` apresenta até 100 conferências e prioriza pendências na fila da gerência contábil. A decisão registra evidência administrativa e preserva o saldo operacional.
+
+O painel permite baixar a conferência de um lote aplicado em `GET /api/stock/opening-batches/:id/reconciliations/export`. O JSON com `schemaVersion: 1` e `batchId` usa as permissões, a ordenação e os limites da consulta por lote. Preserva as quantidades e os identificadores de movimento como texto, a contagem de diferenças e os sinais de truncamento das conferências e das linhas.

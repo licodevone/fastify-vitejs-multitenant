@@ -211,7 +211,18 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   deadlineSubmit.type = "submit";
   const deadlineOutput = element("div");
   deadlineOutput.setAttribute("aria-live", "polite");
-  deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), deadlineSubmit);
+  const jurisdictionField = field("jurisdiction", "Código da jurisdição", { optional: true, maxLength: 40, placeholder: "BR ou BR-SP" });
+  const jurisdictionInput = jurisdictionField.querySelector("input");
+  const suggestions = element("datalist");
+  suggestions.id = `${jurisdictionInput.id}-options`;
+  jurisdictionInput.setAttribute("list", suggestions.id);
+  for (const code of [...new Set(data.changes.map(change => change.jurisdiction))].sort()) {
+    const option = element("option");
+    option.value = code;
+    suggestions.append(option);
+  }
+  jurisdictionField.append(suggestions);
+  deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField, deadlineSubmit);
   deadlines.append(element("summary", "Prazos de mudanças em aberto"), deadlineForm, deadlineOutput);
   const deadlineLabels = { OVERDUE: "Em atraso", DUE_TODAY: "Vigência hoje", UPCOMING: "Próxima" };
   async function loadDeadlines() {
@@ -219,7 +230,11 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     deadlineSubmit.disabled = true;
     deadlineOutput.textContent = "Consultando prazos…";
     try {
-      const { asOf, through, timeZone, changes, truncated } = await api(`${base}/deadlines?${new URLSearchParams(new FormData(deadlineForm))}`);
+      const params = new URLSearchParams(new FormData(deadlineForm));
+      const jurisdiction = params.get("jurisdiction").trim();
+      if (jurisdiction) params.set("jurisdiction", jurisdiction);
+      else params.delete("jurisdiction");
+      const { asOf, through, timeZone, changes, truncated } = await api(`${base}/deadlines?${params}`);
       const rows = changes.map(change => [deadlineLabels[change.deadlineStatus], change.daysUntilEffective, change.evidence.preparation ?? "—",
         change.evidence.simulation ?? "—", ...changeRow(change)]);
       deadlineOutput.replaceChildren(element("p", `Consulta em ${asOf} até ${through}, no fuso ${timeZone}. O recorte também inclui mudanças vencidas.`),

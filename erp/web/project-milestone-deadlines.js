@@ -1,3 +1,5 @@
+const deadlinesPath = '/api/projects/milestone-deadlines';
+
 export function renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects }) {
   const section = element('details', undefined, 'accounting-section');
   const filters = element('form', undefined, 'filter');
@@ -28,7 +30,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     searchMessage.textContent = 'Buscando projetos…';
     try {
       const query = new URLSearchParams(new FormData(searchForm));
-      const { projects: matches, truncated } = await api(`/api/projects/milestone-deadlines/projects?${query}`);
+      const { projects: matches, truncated } = await api(`${deadlinesPath}/projects?${query}`);
       const selected = projectSelect.selectedOptions[0];
       const options = [element('option', 'Todos')];
       options[0].value = '';
@@ -65,7 +67,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     try {
       const params = new URLSearchParams(new FormData(filters));
       if (!params.get('projectId')) params.delete('projectId');
-      const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`/api/projects/milestone-deadlines?${params}`);
+      const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`${deadlinesPath}?${params}`);
       const rows = milestones.map(row => {
         const { pending, approved, rejected } = row.measurementCounts;
         const evidence = element('div');
@@ -89,6 +91,10 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
       result.append(rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
         : element('p', 'Nenhum marco no recorte.'));
       if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use os filtros para refinar a consulta.`));
+      const download = element('a', 'Baixar fila de marcos em JSON', 'secondary');
+      download.href = `${deadlinesPath}/export?${params}`;
+      download.download = 'fila-marcos-projetos.json';
+      result.append(download);
       loaded = true;
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }

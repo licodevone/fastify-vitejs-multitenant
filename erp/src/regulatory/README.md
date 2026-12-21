@@ -11,3 +11,5 @@ O estado **Ativação registrada** indica que a operação foi documentada. O m�
 ## Acompanhamento de vigências
 
 `listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista traz primeiro as vigências mais antigas, inclui todos os registros vencidos e indica quando houver mais de 100 resultados. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.
+
+`GET /api/regulatory/changes/deadlines` aceita `jurisdiction` para filtrar um código de país ou subdivisão, como `BR` ou `BR-SP`. A consulta normaliza espaços externos e maiúsculas, compara o código completo e aplica o filtro antes do limite de 100 mudanças. O painel sugere os códigos do registro da filial e aceita outros códigos válidos.

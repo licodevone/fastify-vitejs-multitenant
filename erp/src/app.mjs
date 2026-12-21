@@ -40,7 +40,7 @@ import { createOperationalMetricsHistory } from './observability/metrics-history
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
-import { listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
+import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
@@ -334,6 +334,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { revision };
   });
   app.get('/api/projects/milestone-deadlines', async request => listProjectMilestoneDeadlines(pool, requireActor(request), request.query));
+  app.get('/api/projects/milestone-deadlines/export', async (request, reply) => {
+    const report = await exportProjectMilestoneDeadlines(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-marcos-projetos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/projects/milestone-deadlines/projects', async request =>
     searchMilestoneDeadlineProjects(pool, requireActor(request), { q: request.query.q }));
   const contractPath = '/api/projects/:id/contract';

@@ -1,6 +1,7 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { fail } from './errors.mjs';
-import { createOpeningStockReconciliation, listOpeningStockReconciliations, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
+import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+  reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
@@ -980,6 +981,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
   app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(pool, requireActor(request)));
   app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));
+  app.get(`${openingReconciliationPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportOpeningStockReconciliations(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="conferencia-estoque-inicial.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(openingReconciliationPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

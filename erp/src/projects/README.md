@@ -39,6 +39,8 @@ O seletor do painel permite buscar projetos antigos em `GET /api/projects/milest
 
 Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. O filtro `acceptance` permite selecionar `ALL`, `OPEN`, `PENDING` ou `APPROVED`. A classificação do prazo se baseia na data pactuada. O estado do aceite formal vem da solicitação ativa.
 
+O painel oferece `GET /api/projects/milestone-deadlines/export` para baixar a fila em JSON. O arquivo registra `schemaVersion: 1` e os filtros efetivos da última consulta. A exportação consulta o estado vigente da filial e preserva escopo, permissões, ordenação, limite de detalhes e totais do recorte completo.
+
 ## Aceite formal de marcos
 
 `GET /api/projects/:id/milestones/:milestoneId/acceptances` apresenta o estado atual, o histórico das solicitações e as medições aprovadas do marco. O gerente solicita o aceite pelo `POST` na mesma rota, com evidência e justificativa. Se informar uma medição, ela precisa estar aprovada e pertencer ao marco. A controladoria revisa em `POST .../:acceptanceId/review` com aprovação ou rejeição justificada por outra identidade. Uma rejeição permite nova solicitação e preserva a anterior. Um marco legado sem solicitação aparece como aberto. Medições e preparações de cobrança continuam com suas próprias decisões.

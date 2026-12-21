@@ -77,6 +77,11 @@ export async function listOpeningStockReconciliations(db, actor, batchId) {
   return { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportOpeningStockReconciliations(db, actor, batchId = '') {
+  const report = await listOpeningStockReconciliations(db, actor, batchId);
+  return { schemaVersion: 1, batchId: batchId.toLowerCase(), ...report };
+}
+
 export async function createOpeningStockReconciliation(client, actor, batchId, { evidenceReference, reason } = {}) {
   const params = scope(actor, ['warehouse']);
   const key = [...params, identifier(batchId)];

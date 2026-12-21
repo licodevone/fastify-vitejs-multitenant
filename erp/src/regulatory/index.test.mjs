@@ -104,5 +104,23 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     await transition(analyst, 'prepare', 'PREP-B');
     const revisedWorklist = await listRegulatoryDeadlines(db, analyst, { days: 2 });
     assert.deepEqual(revisedWorklist.changes[1].evidence, { preparation: 'PREP-B', simulation: null });
+    const federal = await create(analyst, { ...entry, jurisdiction: 'BR', effectiveDate: date(0) });
+    await create(other, { ...entry, jurisdiction: 'BR', effectiveDate: date(-5) });
+    await create(external, { ...entry, jurisdiction: 'BR', effectiveDate: date(-6) });
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { jurisdiction: 'BR_*' }), { code: 'INVALID_REGULATORY_JURISDICTION' });
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { jurisdiction: ['BR', 'BR-SP'] }), { code: 'INVALID_REGULATORY_INPUT' });
+    const filtered = await listRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: ' br ' });
+    assert.equal(filtered.through, date(2));
+    assert.deepEqual(filtered.changes.map(row => row.id), [federal.id]);
+    assert.deepEqual((await listRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'PT' })).changes, []);
+
+    await db.query(`INSERT INTO erp_regulatory_change (id, company_id, branch_id, title, jurisdiction, effective_date,
+      source_url, impact, status, created_by)
+      SELECT gen_random_uuid(), 'co', 'main', 'Registro de teste', 'BR-SP', $1,
+        'https://example.invalid/norma', 'Impacto de teste', 'DRAFT', 'analyst' FROM generate_series(1, 101)`, [date(-8)]);
+    assert.equal((await listRegulatoryDeadlines(db, analyst, { days: 2 })).truncated, true);
+    const filteredAfterLimit = await listRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'BR' });
+    assert.equal(filteredAfterLimit.truncated, false);
+    assert.deepEqual(filteredAfterLimit.changes.map(row => row.id), [federal.id]);
   });
 });

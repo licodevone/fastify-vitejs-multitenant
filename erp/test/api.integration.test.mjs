@@ -1047,6 +1047,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedDeadlines = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}`, controller);
   assert.deepEqual(scopedDeadlines.milestones.map(row => row.id), [milestone.json().milestone.id]);
   assert.deepEqual(scopedDeadlines.projectSummary.map(row => row.projectId), [projectRes.json().project.id]);
+  const projectDeadlinesExportPath = `/api/projects/milestone-deadlines/export?days=90&acceptance=APPROVED&projectId=${projectRes.json().project.id}`;
+  await get(projectDeadlinesExportPath, projectMember, 403);
+  const projectDeadlinesDownload = await app.inject({ url: projectDeadlinesExportPath, headers: { cookie: controller } });
+  assert.equal(projectDeadlinesDownload.statusCode, 200, projectDeadlinesDownload.payload);
+  assert.equal(projectDeadlinesDownload.headers['content-disposition'], 'attachment; filename="fila-marcos-projetos.json"');
+  assert.equal(projectDeadlinesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(projectDeadlinesDownload.json(), { schemaVersion: 1, ...scopedDeadlines, filters: {
+    days: 90, status: 'ALL', acceptance: 'APPROVED', projectId: projectRes.json().project.id,
+  } });
   const projectSearchPath = '/api/projects/milestone-deadlines/projects';
   await get(`${projectSearchPath}?q=piloto`, projectMember, 403);
   const matchingProjects = await get(`${projectSearchPath}?q=PILOTO`, controller);
@@ -1589,6 +1598,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       const inQueue = deadlines.changes.find(change => change.id === submittedChange.json().change.id);
       assert.ok(['DUE_TODAY', 'OVERDUE'].includes(inQueue.deadlineStatus));
       assert.deepEqual(inQueue.evidence, { preparation: 'PREP-01', simulation: 'SIM-01' });
+      const nationalDeadlines = await get(`${regulatoryUrl}/deadlines?days=30&jurisdiction=br`, regulatoryAnalyst);
+      assert.ok(nationalDeadlines.changes.some(row => row.id === inQueue.id));
+      assert.ok(nationalDeadlines.changes.every(row => row.jurisdiction === 'BR'));
+      const stateDeadlines = await get(`${regulatoryUrl}/deadlines?days=30&jurisdiction=BR-SP`, regulatoryAnalyst);
+      assert.ok(!stateDeadlines.changes.some(row => row.id === inQueue.id));
+      await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
     }
   }
   const historyChange = await app.inject({ url: changePath, headers: { cookie: regulatoryRelease } });
@@ -1873,6 +1888,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const confirmedOpeningEvidence = stockReconciliations.reconciliations.find(row => row.id === openingEvidenceId);
   assert.equal(confirmedOpeningEvidence.status, 'APPROVED');
   assert.equal(confirmedOpeningEvidence.rows[0].actualQuantity, '8');
+  const openingExportPath = `${stockReconciliationPath}/export`;
+  await get(openingExportPath, requester, 403);
+  const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);
+  const openingDownload = await app.inject({ url: openingExportPath, headers: { cookie: localAccountingManager } });
+  assert.equal(openingDownload.statusCode, 200, openingDownload.payload);
+  assert.equal(openingDownload.headers['content-disposition'], 'attachment; filename="conferencia-estoque-inicial.json"');
+  assert.equal(openingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(openingDownload.json(), { schemaVersion: 1, batchId: openingBatch.json().batch.id, ...openingReconciliations });
 
   const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
     ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),

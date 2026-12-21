@@ -51,11 +51,16 @@ function normalizeSourceUrl(value) {
   return parsed.href;
 }
 
-function fields(payload) {
-  const jurisdiction = text(payload.jurisdiction, 'a jurisdição', 40).toUpperCase();
+function normalizeJurisdiction(value) {
+  const jurisdiction = text(value, 'a jurisdição', 40).toUpperCase();
   if (!/^[A-Z]{2}(?:-[A-Z0-9]{1,12})*$/.test(jurisdiction)) {
     fail(400, 'Informe a jurisdição como país ou subdivisão, por exemplo BR ou BR-SP.', 'INVALID_REGULATORY_JURISDICTION');
   }
+  return jurisdiction;
+}
+
+function fields(payload) {
+  const jurisdiction = normalizeJurisdiction(payload.jurisdiction);
   if (!isBusinessDate(payload.effectiveDate)) fail(400, 'Informe a vigência no formato AAAA-MM-DD.', 'INVALID_REGULATORY_DATE');
   return {
     title: text(payload.title, 'o título', 160), jurisdiction, effectiveDate: payload.effectiveDate,
@@ -91,12 +96,13 @@ export async function listRegulatoryChanges(db, actor) {
   return rows.map(serialize);
 }
 
-export async function listRegulatoryDeadlines(db, actor, { days = 30 } = {}) {
+export async function listRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
     fail(400, 'Informe um horizonte de 1 a 180 dias.', 'INVALID_REGULATORY_DEADLINE_HORIZON');
   }
+  const jurisdictionCode = jurisdiction === undefined ? null : normalizeJurisdiction(jurisdiction);
   const { rows } = await db.query(`WITH zone AS (
     SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
       ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -112,6 +118,7 @@ export async function listRegulatoryDeadlines(db, actor, { days = 30 } = {}) {
       SELECT * FROM erp_regulatory_change
       WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
         AND effective_date <= clock.as_of + $3::integer
+        AND ($4::text IS NULL OR jurisdiction = $4)
       ORDER BY effective_date, id LIMIT 101
     ) c ON true LEFT JOIN LATERAL (
       SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
@@ -119,7 +126,7 @@ export async function listRegulatoryDeadlines(db, actor, { days = 30 } = {}) {
       FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
         AND event.id > (SELECT coalesce(max(reset.id), 0) FROM erp_regulatory_change_event reset
           WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
-    ) evidence ON true ORDER BY c.effective_date, c.id`, [actor.companyId, actor.branchId, horizon]);
+    ) evidence ON true ORDER BY c.effective_date, c.id`, [actor.companyId, actor.branchId, horizon, jurisdictionCode]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
   const { asOf, through, timeZone } = rows[0];
   const changes = rows[0].id ? rows.slice(0, 100).map(row => ({
