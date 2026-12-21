@@ -26,6 +26,8 @@ As funções de gravação devem ser executadas dentro de uma transação. O mó
 
 `GET /api/crm/quotations` aceita `status=DRAFT|SUBMITTED|APPROVED|REJECTED`. O filtro pode ser combinado com `opportunityId` e é aplicado antes do limite de 100 registros, no escopo da filial. Sem `status`, a consulta inclui todas as situações.
 
+`GET /api/crm/quotations/export` baixa o cadastro em JSON com os mesmos filtros e permissões da consulta. O arquivo inclui a versão do esquema, os filtros aplicados e o indicador de truncamento. O painel usa o filtro da última consulta concluída para gerar o link.
+
 Uma oportunidade em andamento pode receber uma cotação na moeda registrada. O agente comercial cria um rascunho com produtos ativos, quantidades e preços expressos em unidades monetárias mínimas. O cálculo usa aritmética inteira e devolve valores como texto para preservar a precisão. Cada revisão grava uma cópia do cliente, das linhas e dos totais.
 
 O agente submete a versão atual e a gerência aprova ou rejeita com justificativa. Um rascunho, uma aprovação ou uma rejeição pode originar outra revisão. A decisão fica vinculada à revisão original. As gravações ocorrem em uma transação, com versão esperada para impedir mudanças concorrentes.

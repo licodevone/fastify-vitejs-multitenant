@@ -1482,6 +1482,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${quotationRegistryPath}?status=DRAFT`, crmAgent)).quotations.some(row => row.id === approvedQuote.json().quotation.id));
   assert.equal((await get(`${quotationRegistryPath}?status=INVALID`, crmAgent, 400)).code, 'CRM_QUOTATION_INVALID_STATUS');
   await get(`${quotationRegistryPath}?status=APPROVED`, requester, 403);
+  const quotationOpportunity = createdOpportunity.json().opportunity.id;
+  const quotationExportPath = `${quotationRegistryPath}/export?status=APPROVED&opportunityId=${quotationOpportunity}`;
+  await get(quotationExportPath, requester, 403);
+  const quotationDownload = await app.inject({ url: quotationExportPath, headers: { cookie: crmManager } });
+  assert.equal(quotationDownload.statusCode, 200, quotationDownload.payload);
+  assert.equal(quotationDownload.headers['content-disposition'], 'attachment; filename="cotacoes-comerciais.json"');
+  assert.equal(quotationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(quotationDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED', opportunityId: quotationOpportunity },
+    ...approvedQuotes });
   for (const action of ['qualify', 'propose']) {
     const advanced = await post(crmAgent, `${opportunity}/actions/${action}`, { reason: 'Registro comercial' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
@@ -1530,6 +1539,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supervisor.statusCode, 201, supervisor.payload);
   const supervised = await post(hrManager, `${hr}/positions`, { teamId, title: 'Operação', supervisorPositionId: supervisor.json().position.id });
   assert.equal(supervised.statusCode, 201, supervised.payload);
+  const teamPositions = await get(`${hr}/positions?teamId=${teamId}`, hrReader);
+  assert.deepEqual(teamPositions.positions.map(({ id, teamId, supervisorPositionId }) => [id, teamId, supervisorPositionId]), [
+    [supervisor.json().position.id, teamId, null],
+    [supervised.json().position.id, teamId, supervisor.json().position.id],
+  ]);
+  assert.deepEqual(await get(`${hr}/positions?teamId=${randomUUID()}`, hrReader), { positions: [] });
+  assert.equal((await get(`${hr}/positions?teamId=INVALID`, hrReader, 400)).code, 'INVALID_HR_POSITION_TEAM');
+  await get(`${hr}/positions?teamId=${teamId}`, controller, 403);
   const hire = await post(hrManager, `${hr}/collaborators`, {
     code: 'PILOTO-01', name: 'Pessoa de Teste', positionId: supervised.json().position.id, startsOn: '2026-12-01',
   });
@@ -3476,6 +3493,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const trackedTransferPath = `${transferPath}/${trackedTransferId}/actions`;
   assert.ok((await get(`${transferPath}?status=DRAFT`, warehouse)).transfers.some(row => row.id === trackedTransferId));
   assert.ok(!(await get(`${transferPath}?status=DRAFT`, receivingWarehouse)).transfers.some(row => row.id === trackedTransferId));
+  const hiddenDrafts = await get(`${transferPath}/export?status=DRAFT`, receivingWarehouse);
+  assert.ok(!hiddenDrafts.transfers.some(row => row.id === trackedTransferId));
   const trackedDispatch = await post(warehouse, `${trackedTransferPath}/dispatch`, { reason: 'Unidade despachada com identificação' });
   assert.equal(trackedDispatch.statusCode, 200, trackedDispatch.payload);
   assert.equal((await get(lotQuery, warehouse)).lot.quantity, '0');
@@ -3488,6 +3507,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(receivedTransfers.transfers.every(row => row.status === 'RECEIVED'));
   assert.equal((await get(`${transferPath}?status=INVALID`, warehouse, 400)).code, 'INVALID_STOCK_TRANSFER_STATUS');
   await get(`${transferPath}?status=RECEIVED`, requester, 403);
+  const transferExportPath = `${transferPath}/export?status=RECEIVED`;
+  await get(transferExportPath, requester, 403);
+  const transferDownload = await app.inject({ url: transferExportPath, headers: { cookie: receivingWarehouse } });
+  assert.equal(transferDownload.statusCode, 200, transferDownload.payload);
+  assert.equal(transferDownload.headers['content-disposition'], 'attachment; filename="transferencias-estoque.json"');
+  assert.equal(transferDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(transferDownload.json(), { schemaVersion: 1, filters: { status: 'RECEIVED' }, ...receivedTransfers });
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
   const custodyLot = custody.lots.find(row => row.lotCode === lotSelection.lotCode);
   assert.equal(custodyLot.quantity, '1');

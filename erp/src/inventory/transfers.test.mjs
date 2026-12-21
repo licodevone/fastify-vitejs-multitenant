@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { transaction } from '../platform/store.mjs';
-import { actOnStockTransfer, createStockTransfer, listStockTransfers } from './transfers.mjs';
+import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers } from './transfers.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -158,7 +158,15 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     const received = await listStockTransfers(db, target, { status: 'RECEIVED' });
     assert.ok(received.transfers.some(row => row.id === order.id));
     assert.ok(received.transfers.every(row => row.status === 'RECEIVED'));
+    assert.deepEqual(await exportStockTransfers(db, controller), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
+    assert.deepEqual(await exportStockTransfers(db, target, { status: 'RECEIVED' }), {
+      schemaVersion: 1, filters: { status: 'RECEIVED' }, ...received,
+    });
+    assert.deepEqual((await exportStockTransfers(db, target, { status: 'DRAFT' })).transfers, []);
+    assert.deepEqual((await exportStockTransfers(db, outside, { status: 'RECEIVED' })).transfers, []);
     await assert.rejects(listStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
     await assert.rejects(listStockTransfers(db, { ...main, role: 'requester' }, { status: 'DRAFT' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
+    await assert.rejects(exportStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
+    await assert.rejects(exportStockTransfers(db, { ...main, role: 'requester' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
   });
 });

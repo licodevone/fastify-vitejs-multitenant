@@ -24,6 +24,8 @@ Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência 
 
 A consulta de transferências aceita o filtro opcional `status` com `DRAFT`, `IN_TRANSIT`, `RECEIVED` ou `CANCELLED`. O filtro é aplicado antes do limite e mantém a visibilidade por filial, incluindo a restrição de rascunhos à origem.
 
+`GET /api/stock/transfers/export` baixa em JSON versionado o recorte consultado com as mesmas permissões. O arquivo registra a situação selecionada em `filters.status` e indica em `truncated` quando o recorte supera 100 transferências.
+
 O estoque em trânsito permanece identificado pelo saldo a receber. Quando o saldo chega a zero, a transferência fica recebida. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. Documentos fiscais e devoluções de trânsito seguem processos próprios.
 
 O recebimento aceita `items` com SKU e quantidade e exige uma `receiptReference` única na transferência quando os itens são informados. Sem `items`, o comando recebe todo o saldo pendente e aceita a referência como campo opcional. O histórico preserva as quantidades de cada etapa e a referência informada.

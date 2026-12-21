@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createOpportunity } from './index.mjs';
-import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from './quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations,
+  listQuotationsForSale } from './quotations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -149,5 +150,14 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
     assert.deepEqual(await listQuotations(db, manager, { status: 'REJECTED', opportunityId: opportunity.id }), filtered);
     assert.deepEqual((await listQuotations(db, manager, { status: 'DRAFT', opportunityId: opportunity.id })).quotations, []);
     assert.deepEqual((await listQuotations(db, { ...manager, branchId: 'other' }, { status: 'REJECTED' })).quotations, []);
+    const selection = { status: 'REJECTED', opportunityId: opportunity.id };
+    assert.deepEqual(await exportQuotationRegistry(db, manager, selection), { schemaVersion: 1, filters: selection, ...filtered });
+    assert.deepEqual(await exportQuotationRegistry(db, manager),
+      { schemaVersion: 1, filters: { opportunityId: null, status: null }, ...all });
+    assert.deepEqual(await exportQuotationRegistry(db, { ...manager, branchId: 'other' }, selection),
+      { schemaVersion: 1, filters: selection, quotations: [], truncated: false });
+    await assert.rejects(exportQuotationRegistry(db, { ...manager, role: 'sales' }, selection), { code: 'QUOTATION_ACCESS_DENIED' });
+    await assert.rejects(exportQuotationRegistry(db, manager, { status: 'INVALID' }), { code: 'CRM_QUOTATION_INVALID_STATUS' });
+    await assert.rejects(exportQuotationRegistry(db, manager, { opportunityId: 'INVALID' }), { code: 'QUOTATION_INVALID_ID' });
   });
 });

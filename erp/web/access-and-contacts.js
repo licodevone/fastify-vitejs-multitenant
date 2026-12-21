@@ -224,11 +224,14 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
   const output = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
-  function show({ quotations, truncated }) {
+  function show({ quotations, truncated }, query = "") {
     output.replaceChildren(quotations.length
       ? makeTable(["Oportunidade", "Cliente", "Revisão", "Situação", "Total", "Detalhes", "Ações"], quotations.map(renderRow))
       : element("p", "Nenhuma cotação neste recorte da filial."));
     if (truncated) output.append(element("p", "Exibindo as cotações mais recentes."));
+    const download = element("a", "Baixar este recorte de cotações em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    output.append(download);
   }
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar cotações", "secondary");
@@ -242,7 +245,7 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
     submit.disabled = true;
     notice.textContent = "Consultando cotações…";
     try {
-      show(await api(base + query));
+      show(await api(base + query), query);
       notice.textContent = "";
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }

@@ -1,4 +1,4 @@
-export function renderHr(container, { data, actor, element, button, makeTable, openOperationalForm }) {
+export function renderHr(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/hr";
   const { teams, positions, collaborators } = data;
   const manager = actor.role === "hr_manager";
@@ -21,8 +21,39 @@ export function renderHr(container, { data, actor, element, button, makeTable, o
   }
   heading.append(controls);
   container.replaceChildren(heading);
-  if (teams.length) container.append(makeTable(["Equipe", "Posições"], teams.map(team => [team.name, positions.filter(position => position.teamId === team.id)
-    .map(position => position.title).join(" · ") || "—"])));
+  if (teams.length) {
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Consultar posições", "secondary");
+    submit.type = "submit";
+    form.append(field("teamId", "Equipe", { choices: [["", "Todas"], ...teamChoices], optional: true }), submit);
+    const status = element("p");
+    status.setAttribute("role", "status");
+    const output = element("div");
+    function show(selectedTeams, records) {
+      output.replaceChildren(makeTable(["Equipe", "Posições"], selectedTeams.map(team => [
+        team.name, records.filter(position => position.teamId === team.id).map(position => position.title).join(" · ") || "—",
+      ])));
+    }
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const teamId = new FormData(form).get("teamId");
+      const query = teamId ? `?${new URLSearchParams({ teamId })}` : "";
+      submit.disabled = true;
+      status.textContent = "Consultando posições…";
+      try {
+        const { positions: records } = await api(`${base}/positions${query}`);
+        show(teamId ? teams.filter(team => team.id === teamId) : teams, records);
+        status.textContent = `Posições exibidas: ${records.length}.`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        submit.disabled = false;
+      }
+    });
+    show(teams, positions);
+    container.append(form, status, output);
+  }
   else container.append(element("p", "Nenhuma equipe cadastrada nesta filial.", "empty"));
   const section = element("section", undefined, "accounting-section");
   section.append(element("h2", "Colaboradores e atribuições"));

@@ -713,6 +713,9 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
         : element("p", "Nenhuma transferência neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo as transferências mais recentes neste recorte."));
+      const download = element("a", "Baixar este recorte de transferências em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
       if (custody.lots.length) output.append(element("h4", "Lotes em custódia nesta filial"),
         element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
         makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], custody.lots.map(lot => [

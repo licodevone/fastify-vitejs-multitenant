@@ -106,16 +106,27 @@ async function addEvent(client, actor, id, { revision, version, status }, action
     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, revision, version, action, status, actor.id, reason]);
 }
 
-export async function listQuotations(db, actor, { opportunityId, status } = {}) {
+async function readQuotationRegistry(db, actor, { opportunityId, status } = {}) {
   authorize(actor);
   if (status !== undefined && !quotationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a cotação.', 'CRM_QUOTATION_INVALID_STATUS');
   }
+  const filters = { opportunityId: opportunityId === undefined ? null : recordId(opportunityId), status: status ?? null };
   const { rows } = await db.query(`SELECT ${fields} ${fromRecords}
     WHERE q.company_id = $1 AND q.branch_id = $2 AND ($3::uuid IS NULL OR q.opportunity_id = $3)
       AND ($4::text IS NULL OR q.status = $4)
-    ORDER BY q.updated_at DESC, q.id LIMIT 101`, [...scope(actor), opportunityId === undefined ? null : recordId(opportunityId), status ?? null]);
-  return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
+    ORDER BY q.updated_at DESC, q.id LIMIT 101`, [...scope(actor), filters.opportunityId, filters.status]);
+  return { filters, quotations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function listQuotations(db, actor, selection) {
+  const { quotations, truncated } = await readQuotationRegistry(db, actor, selection);
+  return { quotations, truncated };
+}
+
+export async function exportQuotationRegistry(db, actor, selection) {
+  const registry = await readQuotationRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function listQuotationsForSale(db, actor) {

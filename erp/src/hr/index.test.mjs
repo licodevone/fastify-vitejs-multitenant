@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary, getHrStaffingSummary,
-  listHrRegistry } from './index.mjs';
+  listHrPositions, listHrRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
@@ -117,5 +117,21 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     });
     await assert.rejects(exportHrStaffingSummary(null, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
     await assert.rejects(exportHrStaffingSummary(null, reader, { teamId: 'equipe-invalida' }), { code: 'INVALID_HR_STAFFING_TEAM' });
+  });
+
+  await t.test('consulta posições por equipe com somente os campos da estrutura', async () => {
+    const administration = await team(manager, 'Compras');
+    const buyer = await position(manager, administration.id, 'Comprador', lead.id);
+    const projectPosition = ({ id, teamId, title, supervisorPositionId }) => ({ id, teamId, title, supervisorPositionId });
+
+    const branch = await listHrPositions(db, reader);
+    assert.deepEqual(branch.positions, (await listHrRegistry(db, reader)).positions.map(projectPosition));
+    assert.deepEqual(await listHrPositions(db, reader, { teamId: administration.id.toUpperCase() }),
+      { positions: [projectPosition(buyer)] });
+    assert.equal((await listHrPositions(db, remote, { teamId: remoteTeam.id })).positions.length, 1);
+    assert.deepEqual(await listHrPositions(db, reader, { teamId: remoteTeam.id }), { positions: [] });
+    assert.deepEqual(await listHrPositions(db, external, { teamId: operations.id }), { positions: [] });
+    await assert.rejects(listHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });
+    await assert.rejects(listHrPositions(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
   });
 });

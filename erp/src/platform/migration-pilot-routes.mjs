@@ -5,7 +5,7 @@ import { createOpeningStockReconciliation, exportOpeningStockReconciliations, li
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
-import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
@@ -27,7 +27,7 @@ import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } fro
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
-import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
+import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
@@ -238,6 +238,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const stockTransferPath = '/api/stock/transfers';
   app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${stockTransferPath}/export`, async (request, reply) => {
+    const report = await exportStockTransfers(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="transferencias-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
   app.get('/api/stock/transferred-lots/trace/export', async (request, reply) => {
@@ -610,6 +615,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/quotations', async request => listQuotations(pool, requireActor(request), {
     opportunityId: request.query.opportunityId, status: request.query.status,
   }));
+  app.get('/api/crm/quotations/export', async (request, reply) => {
+    const report = await exportQuotationRegistry(pool, requireActor(request), {
+      opportunityId: request.query.opportunityId, status: request.query.status,
+    });
+    return reply.header('Content-Disposition', 'attachment; filename="cotacoes-comerciais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/crm/quotations/eligible-for-sale', async request => listQuotationsForSale(pool, requireActor(request)));
   app.post('/api/crm/quotations/:id/sales-orders', async (request, reply) => {
     const actor = requireActor(request);

@@ -89,6 +89,11 @@ export async function listStockTransfers(db, actor, { status } = {}) {
   return { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize };
 }
 
+export async function exportStockTransfers(db, actor, { status } = {}) {
+  const registry = await listStockTransfers(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+}
+
 function itemKey({ sku, lotCode }) { return JSON.stringify([sku, lotCode ?? null]); }
 
 function transferItems(input) {
