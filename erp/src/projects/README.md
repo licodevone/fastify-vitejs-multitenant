@@ -33,6 +33,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 `GET /api/projects/milestone-deadlines` consulta os marcos da filial para planejamento e controladoria. O horizonte vai de 1 a 180 dias, com padrão de 30, e o filtro `status` seleciona `ALL`, `OVERDUE`, `DUE_TODAY` ou `UPCOMING`. A referência é a data local da filial. A consulta prioriza os prazos mais antigos e sinaliza o limite de 100 marcos.
 
+O campo `projectSummary` reúne contagens exatas por projeto para todo o recorte dos filtros de prazo e aceite. Ele distingue marcos sem solicitação de aceite, aguardando decisão e aceitos. As contagens de prazos vencidos, de hoje e futuros abrangem os marcos cujo aceite ainda está pendente ou ainda precisa ser solicitado.
+
 Cada marco mostra as contagens de medições por decisão, a última medição registrada e a aprovação mais recente. O filtro `acceptance` permite selecionar `ALL`, `OPEN`, `PENDING` ou `APPROVED`. A classificação do prazo se baseia na data pactuada. O estado do aceite formal vem da solicitação ativa.
 
 ## Aceite formal de marcos

@@ -385,8 +385,13 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
     details.dataset.loading = "true";
     try {
       const data = await api(append ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
-      if (!append) totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos"],
-        data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount])));
+      if (!append) {
+        totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos"],
+          data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount])));
+        const gate = data.completionGate;
+        if (gate.required) totals.append(element("p", gate.ready ? "Todas as etapas do roteiro foram encerradas."
+          : `Encerre as etapas ${gate.pendingStepSequences.join(", ")} antes de concluir a ordem.`));
+      }
       const entries = data.entries.length ? makeTable(["Etapa", "Referência", "Minutos", "Data", "Justificativa"],
         data.entries.map(entry => [entry.stepSequence, entry.reference, entry.actualMinutes, activityDate(entry.recordedAt), entry.reason]))
         : element("p", "Nenhum tempo registrado.");

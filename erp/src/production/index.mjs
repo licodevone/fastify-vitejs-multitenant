@@ -4,6 +4,7 @@ import { getActiveManufacturingRouting } from '../manufacturing/routings.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock, stockPosition } from '../platform/stock.mjs';
 import { canReadProductionLotStock, getProductionLotStock } from './lot-stock.mjs';
+import { requireFinishedRouteSteps } from './route-execution.mjs';
 
 const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const validLot = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i;
@@ -198,6 +199,8 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
   const remaining = Number(order.quantity) - processedQuantity(order);
   const processed = action === 'complete' ? remaining : quantity;
   if (processed > remaining) fail(409, 'A quantidade supera o saldo da ordem.', 'PRODUCTION_QUANTITY_EXCEEDS_REMAINING');
+  const finished = processed === remaining;
+  if (finished && order.routing_snapshot?.steps?.length) await requireFinishedRouteSteps(client, order);
   const lost = action === 'loss' ? processed : 0;
   const output = processed - lost;
   let id = randomUUID();
@@ -227,7 +230,6 @@ async function postProduction(client, actor, order, { action, reason, quantity, 
   if (inputLots.length) await consumeInputLots(client, actor, order, report.id, inputLots, changes);
   const movementType = { complete: 'production_order', report: 'production_report', loss: 'production_loss' };
   await moveStock(client, actor, movementType[action], report.id, changes);
-  const finished = processed === remaining;
   const { rows: [updated] } = await client.query(
     `UPDATE erp_production_order SET produced_quantity = produced_quantity + $4, lost_quantity = lost_quantity + $5,
        status = $6, completed_by = $7, completed_at = $8, completion_reason = $9

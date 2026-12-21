@@ -318,6 +318,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
     assert.equal((await stepAction(operator, 2, 'start')).lifecycleStatus, 'IN_PROGRESS');
     const audited = await getRouteExecution(db, planner, order.id);
+    assert.deepEqual(audited.completionGate, { required: true, ready: false, pendingStepSequences: [2] });
+    const lastUnit = { reason, quantity: 1, reference: 'ULTIMA-UNIDADE' };
+    for (const action of ['complete', 'report', 'loss']) {
+      await assert.rejects(transaction(db, client => actOnProductionOrder(client, operator, order.id, action, lastUnit)),
+        { code: 'PRODUCTION_ROUTE_STEPS_PENDING' });
+    }
     assert.equal(audited.steps[0].finishedBy, operator.id);
     assert.equal(audited.steps[0].finishedAt, finished.finishedAt);
     assert.equal(audited.steps[0].finishReason, reason);
@@ -340,7 +346,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual(older.steps, recent.steps);
     assert.equal(older.entries[0].id, first.id);
     assert.equal(older.nextCursor, null);
-    assert.deepEqual(await getRouteExecution(db, planner, legacyId), { routingRevision: null, steps: [], entries: [], nextCursor: null });
+    const noGate = { required: false, ready: true, pendingStepSequences: [] };
+    assert.deepEqual(await getRouteExecution(db, planner, legacyId), { routingRevision: null, steps: [], entries: [], nextCursor: null, completionGate: noGate });
+    await stepAction(operator, 2, 'finish');
+    assert.deepEqual((await getRouteExecution(db, planner, order.id)).completionGate, { ...noGate, required: true });
+    for (const part of order.components) await move(part.sku, part.quantity);
+    assert.equal((await act(operator, order.id, 'complete')).status, 'COMPLETED');
   });
 
   await t.test('lotes individuais identificam a produção efetiva e os insumos consumidos', async () => {

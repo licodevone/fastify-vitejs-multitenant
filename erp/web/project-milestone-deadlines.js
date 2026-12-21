@@ -28,7 +28,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     result.textContent = 'Consultando prazos…';
     try {
       const params = new URLSearchParams(new FormData(filters));
-      const { asOf, through, timeZone, milestones, truncated } = await api(`/api/projects/milestone-deadlines?${params}`);
+      const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`/api/projects/milestone-deadlines?${params}`);
       const rows = milestones.map(row => {
         const { pending, approved, rejected } = row.measurementCounts;
         const evidence = element('div');
@@ -40,9 +40,17 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
         return [row.projectName, row.name, row.dueOn, statuses[row.deadlineStatus], acceptance, pending, approved, rejected,
           evidence.childElementCount ? evidence : 'Sem medições'];
       });
-      result.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`),
-        rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
-          : element('p', 'Nenhum marco no recorte.'));
+      result.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`));
+      if (projectSummary.length) {
+        result.append(element('h3', 'Resumo de marcos por projeto'),
+          makeTable(['Projeto', 'Sem solicitação de aceite', 'Aguardando aceite', 'Aceitos', 'Pendentes vencidos',
+            'Pendentes com prazo hoje', 'Pendentes com prazo futuro'], projectSummary.map(project => [
+            project.projectName, project.open, project.awaitingAcceptance, project.accepted, project.overdue,
+            project.dueToday, project.upcoming,
+          ])));
+      }
+      result.append(rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
+        : element('p', 'Nenhum marco no recorte.'));
       if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use o filtro de prazo para refinar a consulta.`));
       loaded = true;
     } catch (error) { result.textContent = error.message; }

@@ -35,6 +35,22 @@ function lifecycle(events, stepSequence) {
 
 const lifecycleColumns = `step_sequence AS "stepSequence", action, actor_id AS "actorId", reason, occurred_at AS "occurredAt"`;
 
+function completionGate(routing, events) {
+  const required = events.length > 0;
+  const finished = new Set(events.filter(event => event.action === 'finish').map(event => event.stepSequence));
+  const pendingStepSequences = required ? (routing?.steps ?? []).map(step => step.sequence)
+    .filter(sequence => !finished.has(sequence)).sort((left, right) => left - right) : [];
+  return { required, ready: pendingStepSequences.length === 0, pendingStepSequences };
+}
+
+export async function requireFinishedRouteSteps(client, order) {
+  // Production actions and route-step transitions serialize on the same order row.
+  const { rows: events } = await client.query(`SELECT step_sequence AS "stepSequence", action
+    FROM erp_production_route_step_event WHERE order_id = $1`, [order.id]);
+  const gate = completionGate(order.routing_snapshot, events);
+  if (!gate.ready) fail(409, 'Encerre todas as etapas do roteiro antes de concluir a ordem.', 'PRODUCTION_ROUTE_STEPS_PENDING');
+}
+
 export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
   const parameters = scope(actor, orderId, readers);
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
@@ -65,7 +81,7 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
     ...step, actualMinutes: '0', entryCount: '0', ...totals.get(step.sequence), ...lifecycle(record.lifecycle_events, step.sequence),
   }));
   const entries = record.entries.slice(0, pageSize);
-  return { routingRevision: record.routing?.revision ?? null, steps, entries,
+  return { routingRevision: record.routing?.revision ?? null, steps, entries, completionGate: completionGate(record.routing, record.lifecycle_events),
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
 }
 

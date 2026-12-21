@@ -69,6 +69,18 @@ INSERT INTO erp_accounting_period (company_id, period) VALUES ('pitr', DATE '202
 INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
 VALUES ('a65cad3b-9031-4844-8bf7-321b5101b7ed', 'pitr', 'pitr-sp', '{"status":"APPROVED"}');
 INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES ('pitr', 'pitr-sp', 'PITR-001');
+INSERT INTO erp_product (company_id, sku, name, unit)
+VALUES ('pitr', 'PITR-STEP', 'Produto sintético de fabricação', 'UN');
+INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by,
+    activated_by, activated_at, activation_reason)
+VALUES ('3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a2', 'pitr', 'PITR-STEP', 1, 'ACTIVE', 'pitr-planner',
+    'pitr-release', TIMESTAMPTZ '2026-12-15 09:00:00-03', 'Estrutura sintética conferida');
+INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status,
+    created_by, released_by, released_at, release_reason, routing_snapshot)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 'pitr', 'pitr-sp', 'PITR-STEP',
+    '3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a2', 1, 1, 'RELEASED', 'pitr-planner', 'pitr-release',
+    TIMESTAMPTZ '2026-12-15 09:15:00-03', 'Ordem sintética conferida',
+    '{"revision":1,"steps":[{"sequence":1,"description":"Montagem","durationMinutes":30}]}');
 COMMIT;
 BEFORE_BACKUP
 
@@ -94,6 +106,9 @@ UNION ALL SELECT id, 2, 'RECEIPT_CLEARING', 0, 5000 FROM posted;
 UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'pitr' AND period = DATE '2026-12-01';
 INSERT INTO erp_accounting_period_action (company_id, period, action, actor_id, reason)
 VALUES ('pitr', DATE '2026-12-01', 'close', 'pitr-accountant', 'Fechamento sintético');
+INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 1, 'start', 'pitr-production',
+    'Início sintético', TIMESTAMPTZ '2026-12-15 10:00:00-03');
 COMMIT;
 BEFORE_TARGET
 target_lsn=$(query 5443 -c "SELECT pg_create_restore_point('erp_pitr_target');")
@@ -123,6 +138,9 @@ SELECT posted.id, line.line_number, line.account, line.credit_minor, line.debit_
 FROM posted
 JOIN erp_ledger_entry original ON original.source_entry_id = posted.reversal_of
 JOIN erp_ledger_line line ON line.entry_id = original.id;
+INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 1, 'finish', 'pitr-production',
+    'Encerramento sintético', TIMESTAMPTZ '2026-12-15 10:30:00-03');
 COMMIT;
 AFTER_TARGET
 archived_wal=$(query 5443 -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn());')
@@ -187,10 +205,24 @@ ACCOUNTING
 source_accounting=$(accounting_state 5443)
 restored_accounting=$(accounting_state 5444)
 
+production_state() {
+    query "$1" <<'PRODUCTION'
+SELECT production.sku || '|' || production.status || '|' || event.step_sequence || '|' || event.action || '|' || event.actor_id || '|' ||
+    event.reason || '|' || to_char(event.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+FROM erp_production_route_step_event event JOIN erp_production_order production ON production.id = event.order_id
+WHERE production.company_id = 'pitr' AND production.branch_id = 'pitr-sp'
+ORDER BY event.occurred_at, event.action;
+PRODUCTION
+}
+source_production=$(production_state 5443)
+restored_production=$(production_state 5444)
+
 printf 'Origem (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$source_state"
 printf 'Recuperado (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$restored_state"
 printf 'Contabilidade na origem (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$source_accounting"
 printf 'Contabilidade recuperada (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$restored_accounting"
+printf 'Etapa de produção na origem\n%s\n' "$source_production"
+printf 'Etapa de produção recuperada\n%s\n' "$restored_production"
 
 if [ "$source_state" != 'REVERSED|0|2|0|before-target,after-target|after-target,before-target' ] ||
    [ "$restored_state" != 'RECEIVED|5|1|5|before-target|before-target' ] ||
@@ -204,7 +236,10 @@ RECEIPT_CLEARING|0' ] ||
 close
 J-1|receipt|R-1|-|BRL|2|5000|5000
 INVENTORY|5000
-RECEIPT_CLEARING|-5000' ]; then
+RECEIPT_CLEARING|-5000' ] ||
+   [ "$source_production" != 'PITR-STEP|RELEASED|1|start|pitr-production|Início sintético|2026-12-15T13:00:00Z
+PITR-STEP|RELEASED|1|finish|pitr-production|Encerramento sintético|2026-12-15T13:30:00Z' ] ||
+   [ "$restored_production" != 'PITR-STEP|RELEASED|1|start|pitr-production|Início sintético|2026-12-15T13:00:00Z' ]; then
     printf 'O estado do ERP diverge do resultado esperado da recuperação.\n' >&2
     exit 1
 fi
@@ -223,6 +258,13 @@ SELECT json_build_object(
   'accountingPeriod', (SELECT period FROM erp_accounting_period),
   'accountingPeriodStatus', (SELECT status FROM erp_accounting_period),
   'ledgerEntryCount', (SELECT count(*) FROM erp_ledger_entry),
+  'productionStepEvents', (
+    SELECT json_agg(json_build_object('orderId', event.order_id, 'sku', production.sku, 'orderStatus', production.status,
+      'stepSequence', event.step_sequence, 'action', event.action, 'actorId', event.actor_id, 'reason', event.reason,
+      'occurredAt', event.occurred_at) ORDER BY event.occurred_at, event.action)
+    FROM erp_production_route_step_event event JOIN erp_production_order production ON production.id = event.order_id
+    WHERE production.company_id = 'pitr' AND production.branch_id = 'pitr-sp'
+  ),
   'accountBalancesMinor', (
     SELECT json_agg(json_build_object('account', account, 'currency', currency, 'amountMinor', balance::text)
       ORDER BY account, currency)

@@ -73,6 +73,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/production/orders/:id/route-execution` registra minutos reais nas etapas do roteiro congelado durante a execução da ordem. A consulta apresenta totais por etapa e histórico paginado.
 - `/api/production/route-execution/worklist` lista etapas de ordens liberadas e permite filtrar as que já têm apontamento de tempo.
 - `/api/production/orders/:id/route-execution/steps/:sequence/actions/:action` registra o início ou encerramento da etapa, com autoria e justificativa. O início exige o encerramento da etapa anterior do roteiro congelado.
+- Após o primeiro evento de uma etapa, a ordem exige o encerramento de todo o roteiro antes de concluir a produção ou registrar um apontamento que esgote o saldo da ordem.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/quality/specifications` registra revisões de critérios por SKU e filial. O inspetor propõe amostra mínima e limite de unidades defeituosas, a gerência ativa a revisão e a inspeção preserva os critérios aplicados.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
@@ -90,6 +91,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/asset-links` registra solicitações de vínculo ou desvínculo entre ativos de manutenção e bens patrimoniais da filial. A gerência patrimonial decide em etapa separada. O vínculo preserva a referência mesmo após a baixa do bem, e a depreciação segue no módulo patrimonial.
 - `/api/projects` para orçamento, prazo, marcos e apontamentos de tempo com revisão por outro perfil. Horas e orçamento têm unidades próprias e não geram faturamento.
 - `/api/projects/milestone-deadlines` apresenta os prazos pela data local da filial, a situação do aceite formal e a evidência das medições.
+- O resumo por projeto distingue marcos sem solicitação de aceite, aguardando revisão e aceitos. Os totais de prazo abrangem os marcos ainda pendentes no recorte filtrado.
 - `/api/projects/:id/milestones/:milestoneId/acceptances` registra evidência de aceite, com vínculo opcional a uma medição aprovada no mesmo marco. A decisão cabe à controladoria em revisão independente.
 - `/api/crm/opportunities` para registrar e evoluir oportunidades até perda ou ganho e vincular pedidos da mesma filial. Para o vínculo ficar disponível, crie a venda selecionando o cliente cadastrado, que grava `customerPartner.id` no pedido.
 - `/api/crm/contacts` registra contatos profissionais vinculados ao cliente, com revisão concorrente protegida por versão e ações de desativar ou reativar pela gerência comercial.

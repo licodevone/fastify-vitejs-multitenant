@@ -699,6 +699,24 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(lotResponse.json().lot.components, [{ sku: 'CAIXA', quantity: 1 }]);
   const partialInspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.ok(!partialInspectable.json().orders.some(order => order.id === production.id));
+  const beforeClosingStages = await get(executionUrl, productionManager);
+  assert.deepEqual(beforeClosingStages.completionGate, { required: true, ready: false, pendingStepSequences: [2] });
+  const balanceBeforeRejectedCompletion = await stock();
+  for (const [action, payload] of [
+    ['complete', { reason: 'Etapa final ainda em aberto' }],
+    ['report', { quantity: 2, reference: 'APONTAMENTO-PREMATURO', reason: 'Tentativa de encerrar com etapa pendente' }],
+    ['loss', { quantity: 2, reference: 'PERDA-PREMATURA', reason: 'Tentativa de encerrar saldo por perda' }],
+  ]) {
+    const blockedCompletion = await post(operator, `${productionAction}/${action}`, payload);
+    assert.equal(blockedCompletion.statusCode, 409, blockedCompletion.payload);
+    assert.equal(blockedCompletion.json().code, 'PRODUCTION_ROUTE_STEPS_PENDING');
+  }
+  assert.deepEqual(await stock(), balanceBeforeRejectedCompletion);
+  for (const action of ['start', 'finish']) {
+    const transition = await post(operator, `${executionUrl}/steps/2/actions/${action}`, stepReason);
+    assert.equal(transition.statusCode, 200, transition.payload);
+  }
+  assert.deepEqual((await get(executionUrl, productionManager)).completionGate, { required: true, ready: true, pendingStepSequences: [] });
   const completionKey = randomUUID();
   const completion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
   assert.equal(completion.statusCode, 200, completion.payload);
@@ -900,10 +918,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const billingMeasurementId = requestedMeasurement.json().measurement.id;
   const projectDeadlinesPath = '/api/projects/milestone-deadlines?days=90';
   await get(projectDeadlinesPath, projectMember, 403);
-  const portfolioDeadline = (await get(projectDeadlinesPath, controller)).milestones.find(row => row.id === milestone.json().milestone.id);
+  const portfolioDeadlines = await get(projectDeadlinesPath, controller);
+  const portfolioDeadline = portfolioDeadlines.milestones.find(row => row.id === milestone.json().milestone.id);
   assert.equal(portfolioDeadline.dueOn, '2026-12-29');
   assert.equal(String(portfolioDeadline.measurementCounts.approved), '1');
   assert.equal(portfolioDeadline.acceptanceStatus, 'OPEN');
+  const projectDeadlineSummary = report => report.projectSummary.find(row => row.projectId === projectRes.json().project.id);
+  assert.equal(projectDeadlineSummary(portfolioDeadlines).open, '1');
   const milestoneAcceptancePath = `${projectUrl}/milestones/${milestone.json().milestone.id}/acceptances`;
   await get(milestoneAcceptancePath, projectMember, 403);
   const availableAcceptance = await get(milestoneAcceptancePath, projectManager);
@@ -911,6 +932,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const requestedAcceptance = await post(projectManager, milestoneAcceptancePath, { measurementId: billingMeasurementId,
     evidenceReference: 'ACEITE-FORMAL-01', reason: 'Solicitar aceite formal da entrega documentada' });
   assert.equal(requestedAcceptance.statusCode, 201, requestedAcceptance.payload);
+  const awaitingPortfolio = await get(`${projectDeadlinesPath}&acceptance=PENDING`, controller);
+  assert.equal(projectDeadlineSummary(awaitingPortfolio).awaitingAcceptance, '1');
+  assert.equal(projectDeadlineSummary(awaitingPortfolio).accepted, '0');
   const acceptanceId = requestedAcceptance.json().acceptance.id;
   const approvalPath = `${milestoneAcceptancePath}/${acceptanceId}/review`;
   const approveMilestone = { decision: 'approve', reason: 'Entrega e evidência verificadas pelo revisor' };
@@ -920,6 +944,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(milestoneAcceptancePath, projectManager)).status, 'APPROVED');
   const acceptedPortfolio = await get(`${projectDeadlinesPath}&acceptance=APPROVED`, controller);
   assert.ok(acceptedPortfolio.milestones.some(row => row.id === milestone.json().milestone.id && row.acceptanceStatus === 'APPROVED'));
+  assert.equal(projectDeadlineSummary(acceptedPortfolio).accepted, '1');
   assert.ok((await get(projectBillingPath, projectManager)).eligibleMeasurements.some(row => row.id === billingMeasurementId));
   const preparedBilling = await post(projectManager, projectBillingPath, {
     measurementId: billingMeasurementId, reference: 'COBRANCA-PILOTO-01', reason: 'Preparação a partir da medição aprovada',

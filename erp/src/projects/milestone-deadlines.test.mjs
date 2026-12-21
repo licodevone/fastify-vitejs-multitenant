@@ -70,6 +70,8 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.deepEqual(queue.milestones.map(row => [row.id, row.deadlineStatus, row.daysUntilDue]), [
     [past.id, 'OVERDUE', -1], [current.id, 'DUE_TODAY', 0], [next.id, 'UPCOMING', 1],
   ]);
+  assert.deepEqual(queue.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '3',
+    awaitingAcceptance: '0', accepted: '0', overdue: '1', dueToday: '1', upcoming: '1' }]);
   const first = queue.milestones[0];
   assert.equal(first.projectName, 'Execução');
   assert.deepEqual(first.measurementCounts, { pending: '1', approved: '1', rejected: '0' });
@@ -84,13 +86,29 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   const external = await listProjectMilestoneDeadlines(db, other);
   assert.equal(external.timeZone, 'Europe/Lisbon');
   assert.deepEqual(external.milestones.map(row => row.id), [foreignMark.id]);
+  assert.deepEqual(external.projectSummary.map(row => row.projectId), [outside.id]);
   const acceptance = await transaction(db, client => requestMilestoneAcceptance(client, manager, project.id, past.id,
     { measurementId: approved.id, evidenceReference: 'TERMO-01', reason: 'Solicitar aceite formal' }));
-  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'PENDING' })).milestones.map(row => row.id), [past.id]);
+  const pendingAcceptance = await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'PENDING' });
+  assert.deepEqual(pendingAcceptance.milestones.map(row => row.id), [past.id]);
+  assert.deepEqual(pendingAcceptance.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
+    awaitingAcceptance: '1', accepted: '0', overdue: '1', dueToday: '0', upcoming: '0' }]);
   await transaction(db, client => reviewMilestoneAcceptance(client, reviewer, project.id, past.id, acceptance.id,
     { decision: 'approve', reason: 'Termo conferido' }));
-  const accepted = (await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'APPROVED' })).milestones;
-  assert.deepEqual(accepted.map(row => [row.id, row.deadlineStatus, row.acceptanceStatus, row.acceptanceId]),
+  const accepted = await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'APPROVED' });
+  assert.deepEqual(accepted.milestones.map(row => [row.id, row.deadlineStatus, row.acceptanceStatus, row.acceptanceId]),
     [[past.id, 'OVERDUE', 'APPROVED', acceptance.id]]);
-  assert.ok(accepted[0].acceptedAt);
+  assert.ok(accepted.milestones[0].acceptedAt);
+  assert.deepEqual(accepted.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
+    awaitingAcceptance: '0', accepted: '1', overdue: '0', dueToday: '0', upcoming: '0' }]);
+
+  const crowded = await buildProject(manager, 'Outro projeto');
+  await db.query(`INSERT INTO erp_project_milestone (id, company_id, branch_id, project_id, name, due_date, created_by)
+    SELECT gen_random_uuid(), $1, $2, $3, 'Marco ' || n, $4, $5 FROM generate_series(1, 105) AS n`,
+  [manager.companyId, manager.branchId, crowded.id, dates.yesterday, manager.id]);
+  const truncated = await listProjectMilestoneDeadlines(db, manager, { days: 1, status: 'OVERDUE', acceptance: 'OPEN' });
+  assert.equal(truncated.milestones.length, 100);
+  assert.equal(truncated.truncated, true);
+  assert.deepEqual(truncated.projectSummary, [{ projectId: crowded.id, projectName: 'Outro projeto', open: '105',
+    awaitingAcceptance: '0', accepted: '0', overdue: '105', dueToday: '0', upcoming: '0' }]);
 });

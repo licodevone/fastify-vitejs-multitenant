@@ -33,9 +33,19 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       LEFT JOIN erp_project_milestone_acceptance request ON request.milestone_id = mark.id AND request.status <> 'REJECTED'
       CROSS JOIN local_clock clock
       WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
-    ), page AS (
+    ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
-      ORDER BY due_date, id LIMIT $5
+    ), project_summary AS (
+      SELECT "projectId", "projectName",
+             count(*) FILTER (WHERE "acceptanceStatus" = 'OPEN')::text AS open,
+             count(*) FILTER (WHERE "acceptanceStatus" = 'PENDING')::text AS "awaitingAcceptance",
+             count(*) FILTER (WHERE "acceptanceStatus" = 'APPROVED')::text AS accepted,
+             count(*) FILTER (WHERE "deadlineStatus" = 'OVERDUE' AND "acceptanceStatus" <> 'APPROVED')::text AS overdue,
+             count(*) FILTER (WHERE "deadlineStatus" = 'DUE_TODAY' AND "acceptanceStatus" <> 'APPROVED')::text AS "dueToday",
+             count(*) FILTER (WHERE "deadlineStatus" = 'UPCOMING' AND "acceptanceStatus" <> 'APPROVED')::text AS upcoming
+      FROM filtered GROUP BY "projectId", "projectName"
+    ), page AS (
+      SELECT * FROM filtered ORDER BY due_date, id LIMIT $5
     ), details AS (
       SELECT page.id, page.name, page."projectId", page."projectName", to_char(page.due_date, 'YYYY-MM-DD') AS "dueOn",
              page."daysUntilDue", page."deadlineStatus", page."acceptanceStatus", page."acceptanceId", page."acceptedAt",
@@ -62,6 +72,8 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
     )
     SELECT time_zone AS "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
       to_char(as_of + $3::integer, 'YYYY-MM-DD') AS through,
+      coalesce((SELECT jsonb_agg(to_jsonb(project_summary) ORDER BY "projectName" COLLATE "C", "projectId")
+        FROM project_summary), '[]') AS "projectSummary",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
     FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
