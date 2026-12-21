@@ -7,6 +7,8 @@ function meanTransit(total, delivered) {
   return `${hours} h ${minutes} min ${seconds % 60n} s`;
 }
 
+const path = '/api/transport/carrier-performance';
+
 export function renderCarrierPerformance({ api, element, field, makeTable }) {
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
@@ -24,7 +26,7 @@ export function renderCarrierPerformance({ api, element, field, makeTable }) {
     const params = new URLSearchParams();
     for (const [name, value] of new FormData(form)) if (value) params.set(name, value);
     try {
-      const { from, to, timeZone, carriers, truncated } = await api(`/api/transport/carrier-performance?${params}`);
+      const { from, to, timeZone, carriers, truncated } = await api(`${path}?${params}`);
       output.replaceChildren(element('p', `Despachos de ${from} a ${to} · ${timeZone}`), carriers.length
         ? makeTable(['Transportadora', 'Despachos', 'Entregas até o corte', 'Em trânsito', 'Sem prazo', 'Entregues no prazo',
           'Entregues em atraso', 'Em trânsito no prazo', 'Em trânsito em atraso', 'Tempo médio de entrega'],
@@ -33,6 +35,10 @@ export function renderCarrierPerformance({ api, element, field, makeTable }) {
             meanTransit(row.totalTransitMicroseconds, row.delivered)]))
         : element('p', 'Nenhum despacho registrado no período.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 100 transportadoras por nome.'));
+      const download = element('a', 'Baixar desempenho em JSON', 'secondary');
+      download.href = `${path}/export?${new URLSearchParams({ from, to })}`;
+      download.download = 'desempenho-transportadoras.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

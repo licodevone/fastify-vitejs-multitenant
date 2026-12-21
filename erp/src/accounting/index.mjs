@@ -261,6 +261,11 @@ export async function summarizePeriodBalancesByType(db, actor, { period } = {}) 
   return { period, groups, unclassifiedAccounts };
 }
 
+export async function exportPeriodBalancesByType(db, actor, filters) {
+  const summary = await summarizePeriodBalancesByType(db, actor, filters);
+  return { schemaVersion: 1, ...summary };
+}
+
 function closingAmounts(netDebit) {
   return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
 }

@@ -9,7 +9,7 @@ import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEl
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
-import { getCarrierPerformance } from './carrier-performance.mjs';
+import { exportCarrierPerformance, getCarrierPerformance } from './carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -321,6 +321,14 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
         inProgress: '2', withPromise: '4', withoutPromise: '1', onTimeDelivered: '1', lateDelivered: '1',
         pendingLate: '1', pendingWithinPromise: '1', totalTransitMicroseconds: '25200000000' }],
     });
+    const exported = await exportCarrierPerformance(db, receiver, range);
+    assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...report });
+    const withoutDates = await exportCarrierPerformance(db, receiver, {});
+    assert.deepEqual(withoutDates, await exportCarrierPerformance(db, receiver, { from: withoutDates.from, to: withoutDates.to }));
+    assert.deepEqual((await exportCarrierPerformance(db, external, range)).carriers, []);
+    assert.equal((await exportCarrierPerformance(db, other, range)).carriers[0].dispatched, '1');
+    await assert.rejects(exportCarrierPerformance(db, actor('warehouse'), range), { code: 'TRANSPORT_ACCESS_DENIED' });
+    await assert.rejects(exportCarrierPerformance(db, dispatcher, { from: '2026-02-30' }), { code: 'INVALID_TRANSPORT_PERFORMANCE_PERIOD' });
     assert.deepEqual((await getCarrierPerformance(db, external, range)).carriers, []);
     assert.equal((await getCarrierPerformance(db, other, range)).carriers[0].dispatched, '1');
     assert.deepEqual((await getCarrierPerformance(db, dispatcher, { from: '2026-01-06', to: '2026-01-06' })).carriers, []);

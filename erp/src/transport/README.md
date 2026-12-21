@@ -39,6 +39,8 @@ O despacho pode registrar a data local prometida de entrega no momento da criaç
 
 O relatório retorna contagens e duração total em microssegundos como strings inteiras. O painel apresenta o tempo médio do despacho à entrega com arredondamento de segundos. A filial portuguesa segue o fuso de Lisboa. As demais filiais seguem o fuso contábil da empresa, com o horário de São Paulo para o caso brasileiro sem configuração e UTC para os demais.
 
+`GET /api/transport/carrier-performance/export` baixa o desempenho em JSON com `schemaVersion: 1`. O arquivo mantém as datas efetivas, os valores exatos, a ordenação das transportadoras por nome, as permissões da filial e o indicador de truncamento. O painel envia as datas da última consulta concluída, e os dados são consultados novamente no momento do download.
+
 ## Prazos das cargas
 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.

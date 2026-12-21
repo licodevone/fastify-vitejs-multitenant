@@ -1036,6 +1036,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pendingIndirectCosts.costs, []);
   assert.deepEqual(pendingIndirectCosts.approvedTotals, [{ currency: 'BRL', amountMinor: '9007199254740993' }]);
   await get(`${indirectCostPath}?status=INVALID`, controller, 400);
+  const indirectCostExportPath = `${indirectCostPath}/export?period=2026-12&status=PENDING`;
+  await get(indirectCostExportPath, requester, 403);
+  const indirectCostDownload = await app.inject({ url: indirectCostExportPath, headers: { cookie: controller } });
+  assert.equal(indirectCostDownload.statusCode, 200, indirectCostDownload.payload);
+  assert.equal(indirectCostDownload.headers['content-disposition'], 'attachment; filename="custos-indiretos-projeto.json"');
+  assert.equal(indirectCostDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(indirectCostDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...pendingIndirectCosts,
+    filters: { period: '2026-12', status: 'PENDING', limit: 100 } });
   const projectContractPath = `${projectUrl}/contract`;
   const createdProjectContract = await post(projectManager, projectContractPath, {
     reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
@@ -1284,11 +1292,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(delivered.json().record.status, 'DELIVERED');
   const carrierPerformancePath = `${transport}/carrier-performance`;
   await get(carrierPerformancePath, warehouse, 403);
-  const carrierPerformance = (await get(carrierPerformancePath, deliveryReceiver)).carriers.find(row => row.carrierId === partner.id);
+  const carrierReport = await get(carrierPerformancePath, deliveryReceiver);
+  const carrierPerformance = carrierReport.carriers.find(row => row.carrierId === partner.id);
   assert.ok(carrierPerformance, 'O despacho deve aparecer no desempenho da transportadora');
   assert.equal(carrierPerformance.delivered, '1');
   assert.equal(carrierPerformance.onTimeDelivered, '1');
   assert.equal(carrierPerformance.lateDelivered, '0');
+  const carrierExportPath = `${carrierPerformancePath}/export?${new URLSearchParams({ from: carrierReport.from, to: carrierReport.to })}`;
+  await get(carrierExportPath, warehouse, 403);
+  const carrierDownload = await app.inject({ url: carrierExportPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(carrierDownload.statusCode, 200, carrierDownload.payload);
+  assert.equal(carrierDownload.headers['content-disposition'], 'attachment; filename="desempenho-transportadoras.json"');
+  assert.equal(carrierDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(carrierDownload.json(), { schemaVersion: 1, ...carrierReport });
 
   const risks = '/api/governance/risks';
   const registeredRisk = await post(riskOwner, risks, { title: 'Atraso de entrega', description: 'Risco operacional de teste',
@@ -2061,6 +2077,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const classifiedBalances = await get(balanceClassificationPath, controller);
   assert.equal(classifiedBalances.period, '2027-01');
   assert.ok(classifiedBalances.groups.some(row => row.currency === 'BRL' && row.type === 'ASSET'));
+  const classifiedExportPath = '/api/accounting/trial-balance/by-type/export?period=2027-01';
+  await get(classifiedExportPath, warehouse, 403);
+  const classifiedDownload = await app.inject({ url: classifiedExportPath, headers: { cookie: controller } });
+  assert.equal(classifiedDownload.statusCode, 200, classifiedDownload.payload);
+  assert.equal(classifiedDownload.headers['content-disposition'], 'attachment; filename="balancete-por-tipo.json"');
+  assert.equal(classifiedDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(classifiedDownload.json(), { schemaVersion: 1, ...classifiedBalances });
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));

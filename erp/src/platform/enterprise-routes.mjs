@@ -7,7 +7,7 @@ import { createControlTestRecurrence, generateBranchRecurringControlTests, gener
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
-import { getCarrierPerformance } from '../transport/carrier-performance.mjs';
+import { exportCarrierPerformance, getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -43,6 +43,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   }));
   app.get('/api/transport/records', async request => ({ records: await listTransportRecords(pool, requireActor(request)) }));
   app.get('/api/transport/carrier-performance', async request => getCarrierPerformance(pool, requireActor(request), request.query));
+  app.get('/api/transport/carrier-performance/export', async (request, reply) => {
+    const report = await exportCarrierPerformance(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="desempenho-transportadoras.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/load-deadlines', async request => listTransportLoadDeadlines(pool, requireActor(request), request.query));
   app.get('/api/transport/load-deadlines/export', async (request, reply) => {
     const report = await exportTransportLoadDeadlines(pool, requireActor(request), request.query);

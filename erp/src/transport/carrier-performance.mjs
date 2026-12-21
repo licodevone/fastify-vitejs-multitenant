@@ -59,3 +59,8 @@ export async function getCarrierPerformance(db, actor, { from, to } = {}) {
   const { from: firstDay, to: lastDay, timeZone, carriers } = report;
   return { from: firstDay, to: lastDay, timeZone, carriers: carriers.slice(0, pageSize), truncated: carriers.length > pageSize };
 }
+
+export async function exportCarrierPerformance(db, actor, filters) {
+  const report = await getCarrierPerformance(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}

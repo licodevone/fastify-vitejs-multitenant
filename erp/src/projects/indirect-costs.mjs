@@ -60,6 +60,12 @@ export async function listProjectIndirectCosts(db, actor, projectId, { period, s
   return { costs: result.costs.slice(0, pageSize), approvedTotals: result.approvedTotals, truncated: result.costs.length > pageSize };
 }
 
+export async function exportProjectIndirectCosts(db, actor, projectId, { period, status } = {}) {
+  const report = await listProjectIndirectCosts(db, actor, projectId, { period, status });
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report,
+    filters: { period: period ?? null, status: status ?? null, limit: pageSize } };
+}
+
 export async function createProjectIndirectCost(client, actor, projectId, { period, currency, amountMinor, evidenceReference, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const date = periodStart(period);

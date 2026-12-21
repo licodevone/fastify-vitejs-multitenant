@@ -29,6 +29,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 `GET /api/projects/:id/indirect-costs` aceita os filtros opcionais `period` no formato `AAAA-MM` e `status` com `PENDING`, `APPROVED` ou `REJECTED`. A lista retorna até 100 registros do recorte. Os totais por moeda incluem todos os custos aprovados no período consultado, inclusive quando a lista filtra outra situação. A API retorna os valores como texto decimal e mantém cada moeda separada. O fluxo registra custos documentados para acompanhamento interno. Rateios automatizados, conversão cambial e lançamentos no razão seguem pendentes.
 
+`GET /api/projects/:id/indirect-costs/export` baixa o relatório JSON versionado para os filtros da última consulta. O arquivo inclui o identificador do projeto, a competência e a situação selecionadas, o limite e a indicação de truncamento. A exportação consulta os dados vigentes e preserva os totais aprovados por moeda no período, inclusive quando a lista filtra outra situação.
+
 ## Prazos dos marcos do portfólio
 
 `GET /api/projects/milestone-deadlines` consulta os marcos da filial para planejamento e controladoria. O horizonte vai de 1 a 180 dias, com padrão de 30, e o filtro `status` seleciona `ALL`, `OVERDUE`, `DUE_TODAY` ou `UPCOMING`. A referência é a data local da filial. A consulta prioriza os prazos mais antigos e sinaliza o limite de 100 marcos.

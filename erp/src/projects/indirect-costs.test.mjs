@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProject } from './index.mjs';
-import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './indirect-costs.mjs';
+import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './indirect-costs.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -81,6 +81,17 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   assert.equal(approvedPage.truncated, false);
   assert.equal(approvedPage.costs.length, 3);
   assert.deepEqual(approvedPage.approvedTotals, filtered.approvedTotals);
+  const exported = await exportProjectIndirectCosts(db, reviewer, project.id.toUpperCase(), { period, status: 'PENDING' });
+  assert.deepEqual(JSON.parse(JSON.stringify(exported)), {
+    schemaVersion: 1, projectId: project.id, ...pendingPage, filters: { period, status: 'PENDING', limit: 100 },
+  });
+  const allExported = await exportProjectIndirectCosts(db, manager, project.id);
+  assert.deepEqual(allExported.filters, { period: null, status: null, limit: 100 });
+  await assert.rejects(exportProjectIndirectCosts(db, { ...reviewer, role: 'warehouse' }, project.id),
+    { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
+  await assert.rejects(exportProjectIndirectCosts(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportProjectIndirectCosts(db, reviewer, project.id, { status: 'OPEN' }),
+    { code: 'PROJECT_INDIRECT_COST_INVALID_STATUS' });
 
   await assert.rejects(db.query('UPDATE erp_project_indirect_cost SET amount_minor = 1 WHERE id = $1', [pending.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost WHERE id = $1', [initial.id]), { code: '55000' });

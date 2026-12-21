@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, listLedger, listPeriodBalances, listPeriods, postJournalDelta,
-  previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
+import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+  listPeriods, postJournalDelta, previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -30,6 +30,9 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   await assert.rejects(summarizePeriodBalancesByType(db, { ...actor, role: 'treasury' }, { period: '2026-04' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(summarizePeriodBalancesByType(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(exportPeriodBalancesByType(db, { ...actor, role: 'treasury' }, { period: '2026-04' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportPeriodBalancesByType(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(previewResultClosing(db, { ...actor, role: 'treasury' }, { period: '2026-06' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(previewResultClosing(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(previewResultClosing(db, actor, { period: '2026-06', equityAccount: '' }), { code: 'INVALID_RESULT_CLOSING_ACCOUNT' });
@@ -222,9 +225,13 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       openingMinor: '9007199254741000', debitMinor: '19', creditMinor: '0', movementMinor: '19', closingMinor: '9007199254741019',
     });
     assert.deepEqual(summary.unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', currency: 'BRL' }]);
+    const report = await exportPeriodBalancesByType(pool, manager, { period: '2026-05' });
+    assert.deepEqual(JSON.parse(JSON.stringify(report)), { schemaVersion: 1, ...summary });
     const branch = await summarizePeriodBalancesByType(pool, { ...actor, branchId: 'mg' }, { period: '2026-05' });
     assert.deepEqual(branch.groups.map(row => [row.currency, row.closingMinor]), [['USD', '20'], ['USD', '-20']]);
     assert.deepEqual(branch.unclassifiedAccounts, []);
+    assert.deepEqual(await exportPeriodBalancesByType(pool, { ...actor, branchId: 'mg' }, { period: '2026-05' }),
+      { schemaVersion: 1, ...branch });
     assert.deepEqual(await summarizePeriodBalancesByType(pool, actor, { period: '2026-03' }),
       { period: '2026-03', groups: [], unclassifiedAccounts: [] });
   });

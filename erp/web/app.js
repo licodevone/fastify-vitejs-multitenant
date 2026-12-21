@@ -1918,6 +1918,8 @@ function renderResultClosingProposals(month) {
 
 function renderTrialBalanceByType(month) {
   const section = element("details", undefined, "accounting-section");
+  const path = "/api/accounting/trial-balance/by-type";
+  const query = new URLSearchParams({ period: month });
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa",
@@ -1928,13 +1930,17 @@ function renderTrialBalanceByType(month) {
     loading = true;
     output.textContent = "Consultando balancete por tipo…";
     try {
-      const { groups, unclassifiedAccounts } = await api(`/api/accounting/trial-balance/by-type?${new URLSearchParams({ period: month })}`);
+      const { groups, unclassifiedAccounts } = await api(`${path}?${query}`);
       output.replaceChildren(groups.length ? makeTable(["Tipo atual", "Moeda", "Contas", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
         groups.map(row => [labels[row.type], row.currency, row.accountCount,
           ...[row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor].map(amount => accountingMoney(amount, row.currency))]))
         : element("p", "Nenhum saldo nesta competência."));
       if (unclassifiedAccounts.length) output.append(element("h4", "Contas ausentes do plano atual"),
         makeTable(["Conta", "Moeda"], unclassifiedAccounts.map(row => [row.account, row.currency])));
+      const download = element("a", "Baixar balancete em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
+      download.download = "balancete-por-tipo.json";
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -38,7 +38,7 @@ import { createIntegrationAlertMonitor } from './observability/integration-alert
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
-import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
+import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
@@ -369,6 +369,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const indirectCostPath = '/api/projects/:id/indirect-costs';
   app.get(indirectCostPath, async request => listProjectIndirectCosts(pool, requireActor(request), request.params.id, request.query));
+  app.get(`${indirectCostPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { period, status } = request.query;
+    const report = await transaction(pool, client => exportProjectIndirectCosts(client, actor, request.params.id, { period, status }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="custos-indiretos-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(indirectCostPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -662,6 +670,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/trial-balance/by-type', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => summarizePeriodBalancesByType(client, actor, request.query), { consistentSnapshot: true });
+  });
+  app.get('/api/accounting/trial-balance/by-type/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportPeriodBalancesByType(client, actor, { period: request.query.period }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="balancete-por-tipo.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/trial-balance/comparison', async request => {
     const actor = requireActor(request);

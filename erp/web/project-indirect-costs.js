@@ -35,6 +35,10 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
       if (approvedTotals.length) output.append(element('h4', 'Totais aprovados no período consultado'), makeTable(['Moeda', 'Total em unidades mínimas'],
         approvedTotals.map(total => [total.currency, quantity(total.amountMinor)])));
       if (truncated) output.append(element('p', 'A tabela exibe até 100 registros recentes para os filtros selecionados.'));
+      const download = element('a', 'Baixar custos indiretos em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      download.download = 'custos-indiretos-projeto.json';
+      output.append(download);
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
