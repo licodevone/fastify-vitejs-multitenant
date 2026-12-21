@@ -88,13 +88,13 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
   container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), filters, status, download, output);
 }
 
-export function renderOpeningStockReconciliations({ batch, actor, api, element, button, makeTable, openOperationalForm }) {
+export function renderOpeningStockReconciliations({ batch, actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = '/api/stock/opening-batches';
   const path = batch ? `${base}/${encodeURIComponent(batch.id)}/reconciliations` : '/api/stock/opening-reconciliations';
   const details = element('details', undefined, 'accounting-section');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  details.append(element('summary', batch ? `Conferência do lote ${batch.reference}` : 'Conferência de saldos iniciais de estoque'), output);
+  details.append(element('summary', batch ? `Conferência do lote ${batch.reference}` : 'Conferência de saldos iniciais de estoque'));
   const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
   const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
@@ -105,12 +105,12 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     download.setAttribute('aria-label', `Baixar conferências do lote ${reference} em JSON`);
     return download;
   }
-  details.addEventListener('toggle', async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
+  async function load(query = '') {
+    if (details.dataset.loading) return;
     details.dataset.loading = 'true';
     output.textContent = 'Consultando conferências do estoque…';
     try {
-      const { reconciliations, truncated } = await api(path);
+      const { reconciliations, truncated } = await api(path + query);
       output.replaceChildren();
       if (batch) output.append(downloadReport(batch));
       if (batch && actor.role === 'warehouse' && !reconciliations.some(row => row.status !== 'REJECTED')) output.append(button(
@@ -143,6 +143,25 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
+  }
+  if (!batch) {
+    const form = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar conferências', 'secondary');
+    submit.type = 'submit';
+    form.append(field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (details.dataset.loading) return;
+      const status = new FormData(form).get('status');
+      submit.disabled = true;
+      try { await load(status ? `?${new URLSearchParams({ status })}` : ''); }
+      finally { submit.disabled = false; }
+    });
+    details.append(form);
+  }
+  details.append(output);
+  details.addEventListener('toggle', () => {
+    if (details.open && !details.dataset.loaded) void load();
   });
   return details;
 }

@@ -2254,7 +2254,7 @@ function renderAccounting(container) {
     actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,
   }));
   if (state.actor.role === "accounting_manager") container.append(renderOpeningStockReconciliations({
-    actor: state.actor, api, element, button, makeTable, openOperationalForm,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }));
 }
 

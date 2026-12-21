@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'controller', 'accounting_manager'];
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const fields = `SELECT record.id, record.batch_id AS "batchId", record.reference,
   to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.rows, record.difference_count AS "differenceCount",
   record.rows_truncated AS "rowsTruncated", record.evidence_reference AS "evidenceReference", record.reason,
@@ -69,11 +70,16 @@ async function getRecord(db, params, batchId, id) {
   return record;
 }
 
-export async function listOpeningStockReconciliations(db, actor, batchId) {
+export async function listOpeningStockReconciliations(db, actor, batchId, { status } = {}) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
+  if (batchId === undefined && status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a conferência de estoque inicial.', 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS');
+  }
   const { rows } = await db.query(`${fields} AND ($3::uuid IS NULL OR record.batch_id = $3)
-    ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`, [...params, batchId ?? null]);
+    AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
+    ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`,
+  [...params, batchId ?? null, batchId === undefined ? status ?? null : null]);
   return { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 

@@ -2225,6 +2225,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pendingMunicipalDrafts.profiles, readyMunicipalDrafts.profiles);
   assert.equal((await get(`${serviceUrl}?status=INVALID`, billing, 400)).code, 'INVALID_SERVICE_FISCAL_STATUS');
   await get(`${serviceUrl}?status=READY`, requester, 403);
+  const serviceProfilesExportPath = `${serviceUrl}/profiles/export`;
+  await get(serviceProfilesExportPath, requester, 403);
+  const serviceProfilesDownload = await app.inject({ url: serviceProfilesExportPath, headers: { cookie: billing } });
+  assert.equal(serviceProfilesDownload.statusCode, 200, serviceProfilesDownload.payload);
+  assert.equal(serviceProfilesDownload.headers['content-disposition'], 'attachment; filename="perfis-municipais-servicos-teste.json"');
+  assert.equal(serviceProfilesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(serviceProfilesDownload.json(), { schemaVersion: 1, profiles: readyMunicipalDrafts.profiles.map(({
+    id, municipalityCode, municipalityName, authorityLabel, integrationModel, version, current,
+  }) => ({ id, municipalityCode, municipalityName, authorityLabel, integrationModel, version, current })) });
 
   const [rolloutPlanner, rolloutApprover] = await Promise.all(['rollout_planner', 'rollout_approver'].map(role => login(`horizonte-sp-${role}`)));
   const rolloutUrl = '/api/rollout/waves';
@@ -2452,6 +2461,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const confirmedOpeningEvidence = stockReconciliations.reconciliations.find(row => row.id === openingEvidenceId);
   assert.equal(confirmedOpeningEvidence.status, 'APPROVED');
   assert.equal(confirmedOpeningEvidence.rows[0].actualQuantity, '8');
+  const openingReviewQueue = '/api/stock/opening-reconciliations';
+  const approvedOpeningReviews = await get(`${openingReviewQueue}?status=APPROVED`, localAccountingManager);
+  assert.ok(approvedOpeningReviews.reconciliations.some(row => row.id === openingEvidenceId));
+  assert.ok(approvedOpeningReviews.reconciliations.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${openingReviewQueue}?status=PENDING`, localAccountingManager)).reconciliations.some(row => row.id === openingEvidenceId));
+  assert.equal((await get(`${openingReviewQueue}?status=INVALID`, localAccountingManager, 400)).code, 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS');
+  await get(`${openingReviewQueue}?status=APPROVED`, warehouse, 403);
   const openingExportPath = `${stockReconciliationPath}/export`;
   await get(openingExportPath, requester, 403);
   const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);
@@ -3521,7 +3537,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Recebimento comprovado e aprovado',
   });
   assert.equal(serialReturnApproved.statusCode, 200, serialReturnApproved.payload);
-  assert.equal((await get(serialReturnsPath, warehouse)).returns[0].status, 'APPROVED');
+  const stockSerialReturnRegistry = await get(serialReturnsPath, warehouse);
+  assert.equal(stockSerialReturnRegistry.returns[0].status, 'APPROVED');
+  const serialReturnExportPath = `${serialReturnsPath}/export`;
+  await get(serialReturnExportPath, requester, 403);
+  const serialReturnDownload = await app.inject({ url: serialReturnExportPath, headers: { cookie: warehouse } });
+  assert.equal(serialReturnDownload.statusCode, 200, serialReturnDownload.payload);
+  assert.equal(serialReturnDownload.headers['content-disposition'], 'attachment; filename="retornos-numero-serie.json"');
+  assert.equal(serialReturnDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(serialReturnDownload.json(), { schemaVersion: 1, serialId: physicalSerial.json().serial.id, ...stockSerialReturnRegistry });
   assert.equal((await stock()).onHand, originBefore - 2);
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
   const reversalPath = `${workOrder}/part-reversals`;

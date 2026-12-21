@@ -1103,6 +1103,9 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
           body.append(returns.length ? makeTable(["Data", "Evidência física", "Situação", "Justificativa", "Ações"], returns)
             : element("p", "Nenhum retorno solicitado para esta saída."));
           if (returnRegistry.truncated) body.append(element("p", "Exibindo os retornos mais recentes."));
+          const download = element("a", "Baixar histórico de retornos em JSON", "secondary");
+          download.href = `${returnPath}/export`;
+          body.append(download);
         }
         panel.dataset.loaded = "true";
       } catch (error) { body.textContent = error.message; }

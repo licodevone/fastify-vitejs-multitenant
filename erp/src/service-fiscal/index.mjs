@@ -81,21 +81,34 @@ async function readCustomer(client, actor, customerId) {
   return { id: customer.id, name: customer.name, taxId: normalizeBrazilianCnpj(customer.tax_id), version: customer.version };
 }
 
+async function listServiceFiscalProfiles(db, scope) {
+  const { rows } = await db.query(
+    `${profiles} WHERE profile.company_id = $1 AND profile.branch_id = $2
+     ORDER BY profile.municipality_code, profile.version DESC LIMIT 100`, scope,
+  );
+  return rows.map(profileRow);
+}
+
 export async function listServiceFiscalRegistry(db, actor, { status } = {}) {
   authorize(actor, ['billing', 'fiscal_reviewer']);
   if (status !== undefined && !['DRAFT', 'READY', 'CANCELLED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de serviços.', 'INVALID_SERVICE_FISCAL_STATUS');
   }
   const args = [actor.companyId, actor.branchId];
-  const available = await db.query(
-    `${profiles} WHERE profile.company_id = $1 AND profile.branch_id = $2
-     ORDER BY profile.municipality_code, profile.version DESC LIMIT 100`, args,
-  );
+  const available = await listServiceFiscalProfiles(db, args);
   const registry = await db.query(
     `${drafts} WHERE draft.company_id = $1 AND draft.branch_id = $2
      AND ($3::text IS NULL OR draft.status = $3) ORDER BY draft.created_at DESC, draft.id DESC LIMIT 100`, [...args, status ?? null],
   );
-  return { profiles: available.rows.map(profileRow), drafts: registry.rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+  return { profiles: available, drafts: registry.rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+}
+
+export async function exportServiceFiscalProfiles(db, actor) {
+  authorize(actor, ['billing', 'fiscal_reviewer']);
+  const available = await listServiceFiscalProfiles(db, [actor.companyId, actor.branchId]);
+  return { schemaVersion: 1, profiles: available.map(({ id, municipalityCode, municipalityName, authorityLabel, integrationModel, version, current }) => ({
+    id, municipalityCode, municipalityName, authorityLabel, integrationModel, version, current,
+  })) };
 }
 
 export async function createServiceFiscalProfile(client, actor, payload) {

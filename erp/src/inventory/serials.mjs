@@ -189,6 +189,11 @@ export async function listStockSerialReturns(db, actor, serialId) {
   return { returns: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportStockSerialReturns(db, actor, serialId) {
+  const report = await listStockSerialReturns(db, actor, serialId);
+  return { schemaVersion: 1, serialId: serialId.toLowerCase(), ...report };
+}
+
 async function getReturn(db, params, serialId, id) {
   const { rows: [record] } = await db.query(`${returnsQuery} AND request.id = $4`, [...params, serialId, id]);
   if (!record) fail(404, 'Solicitação de retorno não encontrada para esta série.', 'STOCK_SERIAL_RETURN_NOT_FOUND');

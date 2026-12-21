@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from './serials.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -129,7 +129,17 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
       assert.equal((await db.query('SELECT on_hand::text AS quantity FROM erp_stock_position')).rows[0].quantity, '7');
       assert.deepEqual((await db.query(`SELECT source_id AS id, on_hand_delta::text AS delta
         FROM erp_stock_movement WHERE source_type = 'stock_serial_return'`)).rows, [{ id: physicalReturn.id, delta: '1' }]);
-      assert.equal((await listStockSerialReturns(db, controller, active.id)).returns.length, 2);
+      const returnRegistry = await listStockSerialReturns(db, controller, active.id);
+      assert.equal(returnRegistry.returns.length, 2);
+      const exportedReturns = await exportStockSerialReturns(db, warehouse, active.id.toUpperCase());
+      assert.deepEqual(exportedReturns, { schemaVersion: 1, serialId: active.id, ...returnRegistry });
+      const approvedReturn = exportedReturns.returns.find(row => row.id === physicalReturn.id);
+      assert.equal(approvedReturn.status, 'APPROVED');
+      assert.equal(approvedReturn.issueId, issue.id);
+      assert.equal(approvedReturn.reviewedBy, controller.id);
+      await assert.rejects(exportStockSerialReturns(db, target, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
+      await assert.rejects(exportStockSerialReturns(db, outside, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
+      await assert.rejects(exportStockSerialReturns(db, { ...warehouse, role: 'requester' }, active.id), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
       assert.equal((await listStockSerials(db, controller, { serial: 'SN-002' })).serials[0].status, 'RETIRED');
       await assert.rejects(returnRequest(warehouse), { code: 'STOCK_SERIAL_RETURN_EXISTS' });
       await assert.rejects(db.query('DELETE FROM erp_stock_serial_return_review'), { code: 'P8701' });

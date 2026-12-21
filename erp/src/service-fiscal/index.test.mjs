@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from './index.mjs';
+import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalProfiles, listServiceFiscalRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('simulação de serviços fixa versão municipal, cliente de cadastro e trilha de revisão', { skip: !url }, async t => {
@@ -89,6 +89,13 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   const cancelled = await listServiceFiscalRegistry(db, reviewer, { status: 'CANCELLED' });
   assert.deepEqual(cancelled.drafts.map(row => row.id).sort(), [draft.id, staleProfile.id].sort());
   assert.deepEqual(cancelled.profiles, unfiltered.profiles);
+  const exported = await exportServiceFiscalProfiles(db, biller);
+  assert.deepEqual(exported, { schemaVersion: 1, profiles: unfiltered.profiles.map(({ createdBy, createdAt, ...profile }) => profile) });
+  assert.deepEqual(exported.profiles.map(({ version, current }) => [version, current]), [[3, true], [2, false], [1, false]]);
+  assert.deepEqual(await exportServiceFiscalProfiles(db, reviewer), exported);
+  assert.deepEqual(await exportServiceFiscalProfiles(db, remote), { schemaVersion: 1, profiles: [] });
+  assert.deepEqual(await exportServiceFiscalProfiles(db, external), { schemaVersion: 1, profiles: [] });
+  await assert.rejects(exportServiceFiscalProfiles(db, { ...biller, role: 'requester' }), { code: 'SERVICE_FISCAL_ACCESS_DENIED' });
   assert.deepEqual(await listServiceFiscalRegistry(db, remote, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
   assert.deepEqual(await listServiceFiscalRegistry(db, external, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
   await assert.rejects(listServiceFiscalRegistry(db, biller, { status: '' }), { code: 'INVALID_SERVICE_FISCAL_STATUS' });

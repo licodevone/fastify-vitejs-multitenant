@@ -126,6 +126,9 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   if (data.profiles.length) container.append(element('h3', 'Perfis municipais cadastrados'),
     makeTable(['Município', 'Código', 'Emissor declarado', 'Modelo', 'Versão'], data.profiles.map(profile => [profile.municipalityName,
       profile.municipalityCode, profile.authorityLabel, models[profile.integrationModel], profile.version])));
+  const download = element('a', 'Baixar perfis municipais de teste em JSON', 'secondary');
+  download.href = `${base}/profiles/export`;
+  container.append(download);
 }
 
 export function renderRollout(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

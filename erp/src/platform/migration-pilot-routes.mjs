@@ -21,7 +21,7 @@ import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, lis
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
@@ -344,6 +344,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const serialReturnPath = `${stockSerialPath}/:id/returns`;
   app.get(serialReturnPath, async request => listStockSerialReturns(pool, requireActor(request), request.params.id));
+  app.get(`${serialReturnPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportStockSerialReturns(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="retornos-numero-serie.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(serialReturnPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -1142,7 +1149,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const openingReconciliationPath = '/api/stock/opening-batches/:id/reconciliations';
-  app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(pool, requireActor(request)));
+  app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(
+    pool, requireActor(request), undefined, { status: request.query.status },
+  ));
   app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));
   app.get(`${openingReconciliationPath}/export`, async (request, reply) => {
     const actor = requireActor(request);

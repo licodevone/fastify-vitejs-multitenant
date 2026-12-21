@@ -174,5 +174,29 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.equal(difference.rows[0].actualQuantity, '7');
     await assert.rejects(review(divergent.id, difference.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_HAS_DIFFERENCES' });
     assert.equal((await review(divergent.id, difference.id, 'reject')).status, 'REJECTED');
+
+    const recentIds = Array.from({ length: 101 }, () => randomUUID());
+    await db.query(`INSERT INTO erp_opening_stock_reconciliation
+      (id, company_id, branch_id, batch_id, reference, cutoff_date, rows, difference_count,
+       rows_truncated, evidence_reference, reason, created_by)
+      SELECT id, 'co', 'main', $2, 'CONFERENCIA-TESTE', '2026-12-20', $3, 0,
+        false, 'CONTAGEM-TESTE', 'Verificar limite do recorte', 'warehouse'
+      FROM unnest($1::uuid[]) AS recent(id)`, [recentIds, applied.id, JSON.stringify(captured.rows)]);
+    const queue = await listOpeningStockReconciliations(db, checker);
+    assert.equal(queue.truncated, true);
+    assert.equal(queue.reconciliations.length, 100);
+    assert.ok(queue.reconciliations.every(row => row.status === 'PENDING'));
+    assert.deepEqual(await listOpeningStockReconciliations(db, checker, undefined, { status: 'PENDING' }), queue);
+    const approved = await listOpeningStockReconciliations(db, checker, undefined, { status: 'APPROVED' });
+    assert.deepEqual(approved.reconciliations.map(row => row.id), [captured.id]);
+    assert.equal(approved.truncated, false);
+    const rejected = await listOpeningStockReconciliations(db, checker, undefined, { status: 'REJECTED' });
+    assert.deepEqual(rejected.reconciliations.map(row => row.id).sort(), [beforeTamper.id, difference.id].sort());
+    assert.deepEqual(await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' }, undefined, { status: 'APPROVED' }),
+      { reconciliations: [], truncated: false });
+    await assert.rejects(listOpeningStockReconciliations(db, checker, undefined, { status: '' }),
+      { code: 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS' });
+    await assert.rejects(listOpeningStockReconciliations(db, warehouse, undefined, { status: 'APPROVED' }),
+      { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
   });
 });

@@ -13,3 +13,5 @@ O almoxarifado registra uma solicitação por série ativa e informa a evidênci
 ## Retorno físico ao estoque
 
 O almoxarifado vincula a conferência da unidade recebida à saída física aprovada da mesma série e filial. A controladoria independente decide a solicitação. A aprovação repõe uma unidade no estoque genérico, registra o movimento vinculado ao retorno e conserva a série encerrada como evidência do ciclo físico. Uma saída admite apenas um retorno aprovado, e solicitações rejeitadas permitem nova conferência. O retorno de uma unidade envolve o estoque operacional da filial.
+
+`GET /api/stock/serials/:id/returns/export` baixa os retornos da série em JSON versionado. O arquivo inclui `schemaVersion`, `serialId`, solicitações com evidência física e vínculo à saída, autoria, pareceres e `truncated`. A exportação usa as mesmas permissões e o limite de 100 retornos da consulta por filial.

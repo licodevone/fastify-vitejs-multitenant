@@ -14,7 +14,7 @@ import { createRolloutException, exportRolloutExceptions, listRolloutExceptions,
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
-import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
+import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalProfiles, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
@@ -199,6 +199,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/fiscal/services/profiles/export', async (request, reply) => {
+    const report = await exportServiceFiscalProfiles(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="perfis-municipais-servicos-teste.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [segment, label, create] of [['profiles', 'profile', createServiceFiscalProfile], ['drafts', 'draft', createServiceFiscalDraft]]) {
     app.post(`/api/fiscal/services/${segment}`, async (request, reply) => {
       const actor = requireActor(request);

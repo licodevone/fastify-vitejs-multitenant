@@ -18,4 +18,6 @@ A gerência contábil revisa a conferência de forma independente de quem criou,
 
 `listOpeningStockReconciliations` apresenta até 100 conferências e prioriza pendências na fila da gerência contábil. A decisão registra evidência administrativa e preserva o saldo operacional.
 
+`GET /api/stock/opening-reconciliations` aceita o filtro opcional `status` (`PENDING`, `APPROVED` ou `REJECTED`). A fila filtra antes do limite de 100 registros e informa truncamento no recorte. A consulta e o download por lote continuam apresentando o histórico do lote.
+
 O painel permite baixar a conferência de um lote aplicado em `GET /api/stock/opening-batches/:id/reconciliations/export`. O JSON com `schemaVersion: 1` e `batchId` usa as permissões, a ordenação e os limites da consulta por lote. Preserva as quantidades e os identificadores de movimento como texto, a contagem de diferenças e os sinais de truncamento das conferências e das linhas.
