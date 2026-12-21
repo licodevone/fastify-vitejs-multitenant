@@ -8,17 +8,17 @@ const statuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
 const transitions = new Map([['acknowledge', 'OPEN'], ['close', 'ACKNOWLEDGED']]);
 const pageSize = 100;
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
-const statusColumn = `CASE WHEN events.closed THEN 'CLOSED' WHEN events.acknowledged THEN 'ACKNOWLEDGED' ELSE 'OPEN' END`;
-const query = `SELECT alert.id, alert.reference, alert.category, alert.severity, alert.summary,
-    alert.evidence_reference AS "evidenceReference", alert.created_by AS "createdBy", alert.created_at AS "createdAt",
-    ${statusColumn} AS status, COALESCE(events.history, '[]'::jsonb) AS history
+const statusColumn = `CASE
+    WHEN EXISTS (SELECT 1 FROM erp_operational_alert_event WHERE alert_id = alert.id AND action = 'close') THEN 'CLOSED'
+    WHEN EXISTS (SELECT 1 FROM erp_operational_alert_event WHERE alert_id = alert.id AND action = 'acknowledge') THEN 'ACKNOWLEDGED'
+    ELSE 'OPEN' END`;
+const alertColumns = `alert.id, alert.reference, alert.category, alert.severity, alert.summary,
+    alert.evidence_reference AS "evidenceReference", alert.created_by AS "createdBy", alert.created_at AS "createdAt"`;
+const alertHistory = `COALESCE((SELECT jsonb_agg(jsonb_build_object('action', event.action, 'reason', event.reason, 'evidenceReference', event.evidence_reference,
+        'actorId', event.actor_id, 'occurredAt', event.occurred_at) ORDER BY event.action)
+    FROM erp_operational_alert_event event WHERE event.alert_id = alert.id), '[]'::jsonb) AS history`;
+const query = `SELECT ${alertColumns}, ${statusColumn} AS status, ${alertHistory}
   FROM erp_operational_alert alert
-  LEFT JOIN LATERAL (
-    SELECT bool_or(event.action = 'close') AS closed, bool_or(event.action = 'acknowledge') AS acknowledged,
-      jsonb_agg(jsonb_build_object('action', event.action, 'reason', event.reason, 'evidenceReference', event.evidence_reference,
-        'actorId', event.actor_id, 'occurredAt', event.occurred_at) ORDER BY event.action) AS history
-    FROM erp_operational_alert_event event WHERE event.alert_id = alert.id
-  ) events ON true
   WHERE alert.company_id = $1 AND alert.branch_id = $2`;
 
 function scope(actor, roles = readers) {
@@ -46,9 +46,30 @@ export async function listOperationalAlerts(db, actor, { status } = {}) {
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
   }
-  const { rows } = await db.query(`${query} AND ($3::text IS NULL OR (${statusColumn}) = $3)
-    ORDER BY alert.created_at DESC, alert.id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1]);
-  return { alerts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  const { rows: [report] } = await db.query(`WITH scoped AS (
+      SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status
+      FROM erp_operational_alert alert WHERE alert.company_id = $1 AND alert.branch_id = $2
+    ), filtered AS (
+      SELECT * FROM scoped WHERE $3::text IS NULL OR status = $3
+    ), buckets AS (
+      SELECT category, severity, CASE
+        WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
+        WHEN created_at > statement_timestamp() - interval '72 hours' THEN 'FROM_24H_TO_72H'
+        ELSE 'AT_LEAST_72H' END AS "ageBand",
+        count(*) AS count
+      FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
+    ), page AS (
+      SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $4
+    ), details AS (
+      SELECT ${alertColumns}, page.status, ${alertHistory}
+      FROM page JOIN erp_operational_alert alert ON alert.id = page.id
+    )
+    SELECT coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "createdAt" DESC, id DESC) FROM details), '[]'::jsonb) AS alerts,
+      (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
+        coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
+          ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`, [...params, status ?? null, pageSize + 1]);
+  const alerts = report.alerts.slice(0, pageSize).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
+  return { alerts, truncated: report.alerts.length > pageSize, summary: report.summary };
 }
 
 export async function createOperationalAlert(client, actor, { reference, category, severity, summary, evidenceReference } = {}) {

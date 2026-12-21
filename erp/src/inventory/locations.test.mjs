@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { assignStockLocation, createStockLocation, listStockLocationHistory, listStockLocations } from './locations.mjs';
+import { assignStockLocation, createStockLocation, listStockLocationCoverage, listStockLocationHistory, listStockLocations } from './locations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -18,7 +18,7 @@ test('endereços preservam o histórico por filial e registram atribuições con
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', '../master-data/005-master-data.sql', './078-stock-locations.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql', './078-stock-locations.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Outra empresa');
@@ -60,6 +60,31 @@ test('endereços preservam o histórico por filial e registram atribuições con
     [[second.id, 2], [first.id, 1]]);
   assert.deepEqual((await listStockLocationHistory(db, target, { sku: 'A' })).assignments.map(row => row.locationId), [targetLocation.id]);
   assert.deepEqual(await listStockLocations(db, outside), { locations: [], assignments: [], truncated: false });
+  await db.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand, reserved) VALUES
+    ('co','main','A',9007199254740991,9007199254740990),
+    ('co','main','B',0,0), ('co','target','A',7,2), ('outside','main','A',5,1)`);
+  const coverage = await listStockLocationCoverage(db, warehouse, { limit: '1' });
+  assert.deepEqual(coverage, {
+    positions: [{ sku: 'A', onHand: '9007199254740991', reserved: '9007199254740990', addressStatus: 'ASSIGNED',
+      locationCode: 'A-02', locationName: 'Gaveta', zone: 'A', revision: 2 }],
+    summary: { assigned: '1', unassigned: '1', total: '2' }, truncated: true,
+  });
+  const missing = await listStockLocationCoverage(db, controller, { status: 'UNASSIGNED', limit: 1 });
+  assert.deepEqual(missing, {
+    positions: [{ sku: 'B', onHand: '0', reserved: '0', addressStatus: 'UNASSIGNED',
+      locationCode: null, locationName: null, zone: null, revision: null }],
+    summary: coverage.summary, truncated: false,
+  });
+  const branchCoverage = await listStockLocationCoverage(db, target, { sku: 'a', status: 'ASSIGNED' });
+  assert.equal(branchCoverage.positions[0].locationCode, 'A-01');
+  assert.equal(branchCoverage.positions[0].onHand, '7');
+  assert.deepEqual(branchCoverage.summary, { assigned: '1', unassigned: '0', total: '1' });
+  const companyCoverage = await listStockLocationCoverage(db, outside);
+  assert.equal(companyCoverage.positions[0].onHand, '5');
+  assert.equal(companyCoverage.positions[0].addressStatus, 'UNASSIGNED');
+  await assert.rejects(listStockLocationCoverage(db, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
+  await assert.rejects(listStockLocationCoverage(db, warehouse, { status: 'INVALID' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
+  await assert.rejects(listStockLocationCoverage(db, warehouse, { limit: '101' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
   await assert.rejects(db.query('UPDATE erp_stock_location SET name = $1 WHERE id = $2', ['Alterado', first.id]), { code: 'P7801' });
   await assert.rejects(db.query('DELETE FROM erp_stock_location_assignment WHERE company_id = $1', ['co']), { code: 'P7801' });
 });

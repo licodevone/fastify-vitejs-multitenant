@@ -31,6 +31,7 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   const otherController = { ...controller, branchId: 'other' };
   const input = { reference: 'ALERTA-001', category: 'DATABASE', severity: 'HIGH',
     summary: 'Indisponibilidade observada na verificação interna', evidenceReference: 'EVID-001' };
+  const empty = { alerts: [], truncated: false, summary: { pendingCount: '0', groups: [] } };
   const create = (actor, payload = input) => transaction(db, client => createOperationalAlert(client, actor, payload));
   const act = (actor, id, payload) => transaction(db, client => actOnOperationalAlert(client, actor, id, payload));
   await assert.rejects(create(controller), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
@@ -43,8 +44,10 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.equal(detected.find(result => result.status === 'rejected').reason.code, 'OPERATIONAL_ALERT_DUPLICATE');
   assert.equal(alert.status, 'OPEN');
   assert.deepEqual(alert.history, []);
-  assert.deepEqual(await listOperationalAlerts(db, otherController), { alerts: [], truncated: false });
-  assert.deepEqual(await listOperationalAlerts(db, { ...controller, companyId: 'external' }), { alerts: [], truncated: false });
+  assert.deepEqual(await listOperationalAlerts(db, otherController), empty);
+  assert.deepEqual(await listOperationalAlerts(db, { ...controller, companyId: 'external' }), empty);
+  await assert.rejects(listOperationalAlerts(db, { ...controller, role: 'requester' }), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
+  await assert.rejects(listOperationalAlerts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_STATUS' });
   assert.equal((await listOperationalAlerts(db, operations, { status: 'OPEN' })).alerts[0].id, alert.id);
 
   const close = { action: 'close', reason: 'Restabelecimento verificado', evidenceReference: 'EVID-RESTAURO' };
@@ -62,8 +65,10 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.deepEqual(closed.history.map(row => [row.action, row.evidenceReference, row.actorId]), [
     ['acknowledge', null, controller.id], ['close', close.evidenceReference, controller.id],
   ]);
-  assert.equal((await listOperationalAlerts(db, controller, { status: 'CLOSED' })).alerts[0].id, alert.id);
-  assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'OPEN' }), { alerts: [], truncated: false });
+  const closedOnly = await listOperationalAlerts(db, controller, { status: 'CLOSED' });
+  assert.equal(closedOnly.alerts[0].id, alert.id);
+  assert.deepEqual(closedOnly.summary, empty.summary);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'OPEN' }), empty);
   await assert.rejects(db.query('UPDATE erp_operational_alert SET summary = $1 WHERE id = $2', ['Editado', alert.id]));
   await assert.rejects(db.query('DELETE FROM erp_operational_alert_event WHERE alert_id = $1', [alert.id]));
 
@@ -84,6 +89,29 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   assert.doesNotMatch(automatic.summary, /purchase|:id/);
   assert.equal((await listOperationalAlerts(db, otherController)).alerts.length, 0);
   assert.equal((await act(controller, automatic.id, acknowledge)).status, 'ACKNOWLEDGED');
+
+  await db.query(`INSERT INTO erp_operational_alert
+    (id, company_id, branch_id, reference, category, severity, summary, evidence_reference, created_by, created_at)
+    SELECT gen_random_uuid(), 'co', 'main', 'ALERTA-PAGINA-' || n, 'PROCESS', 'CRITICAL', 'Sintoma', 'EVID', 'ops',
+      now() - interval '80 hours' FROM generate_series(1, 101) n
+    UNION ALL
+    SELECT gen_random_uuid(), company, branch, 'FAIXA-' || hours, category, severity, 'Sintoma', 'EVID', 'ops',
+      now() - hours * interval '1 hour'
+    FROM (VALUES ('co', 'main', 'DATABASE', 'LOW', 1), ('co', 'main', 'DATABASE', 'HIGH', 25),
+      ('co', 'other', 'DATABASE', 'HIGH', 25), ('external', 'main', 'DATABASE', 'HIGH', 25))
+      AS examples(company, branch, category, severity, hours)`);
+  const open = await listOperationalAlerts(db, controller, { status: 'OPEN' });
+  assert.equal(open.alerts.length, 100);
+  assert.equal(open.truncated, true);
+  assert.deepEqual(open.summary, { pendingCount: '103', groups: [
+    { category: 'DATABASE', severity: 'HIGH', ageBand: 'FROM_24H_TO_72H', count: '1' },
+    { category: 'DATABASE', severity: 'LOW', ageBand: 'UNDER_24H', count: '1' },
+    { category: 'PROCESS', severity: 'CRITICAL', ageBand: 'AT_LEAST_72H', count: '101' },
+  ] });
+  assert.equal((await listOperationalAlerts(db, controller)).summary.pendingCount, '104');
+  assert.equal((await listOperationalAlerts(db, controller, { status: 'ACKNOWLEDGED' })).summary.pendingCount, '1');
+  assert.equal((await listOperationalAlerts(db, otherController)).summary.pendingCount, '1');
+  assert.equal((await listOperationalAlerts(db, { ...controller, companyId: 'external' })).summary.pendingCount, '1');
 });
 
 test('detector usa somente respostas elegíveis, separa janelas e aguarda após falha de gravação', async () => {

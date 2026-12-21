@@ -43,6 +43,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/stock/serials/:id/issues` solicita saída de uma unidade fisicamente identificada. A revisão independente baixa apenas saldo genérico disponível e encerra a série na mesma transação.
 - `/api/stock/serials/:id/returns` vincula o retorno físico à saída previamente aprovada. A revisão independente credita uma única unidade de estoque genérico e preserva o histórico da série encerrada.
 - `/api/stock/locations` cadastra endereços por filial e preserva as revisões da atribuição de endereço padrão do SKU. Os saldos operacionais são calculados por filial e SKU.
+- `/api/stock/locations/coverage` identifica posições com e sem endereço padrão vigente, com quantidades da posição por SKU e filial.
 - `/api/sales/:saleId/shipments/:shipmentId/packages` registra volumes já expedidos, com limite pelo saldo da expedição por SKU e lote. A referência, os itens e a autoria do registro ficam no histórico.
 - `/api/sales/:saleId/dispatch-packing` registra a conferência opcional dos itens reservados antes do despacho. Uma expedição com conferência exige correspondência integral entre a seleção conferida e a despachada.
 - `/api/quality/production-lots` registra bloqueios de saída de lotes contados e suas liberações independentes. A liberação de lote vinculado a uma inspeção reprovada exige tratamento resolvido.
@@ -65,6 +66,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/trial-balance/comparison` compara saldos finais acumulados por conta e moeda entre as competências `from` e `to` da filial.
 - `/api/accounting/trial-balance/by-type` agrupa os saldos por moeda e tipo atual no plano de contas e identifica contas históricas sem cadastro.
 - `/api/accounting/result-closing-preview` apresenta os saldos acumulados de receitas e despesas e as partidas propostas por moeda. `equityAccount` é opcional e aponta uma conta ativa e lançável do patrimônio líquido para a contrapartida simulada.
+- `/api/accounting/result-closing-proposals` preserva as partidas propostas e a decisão de revisão. A controladoria propõe, a gestão contábil revisa e o ERP reconfirma os saldos e a competência aberta ao aprovar.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
@@ -190,6 +192,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/purchases/:id/receipt-review` confere por SKU as quantidades pedidas, recebidas, estornadas e pendentes, com as evidências do pedido.
 - A conferência do pedido também compara o faturamento interno com o pedido e os recebimentos vigentes e mostra notas bloqueadas e estornadas separadamente.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
+- O resumo de alertas pendentes agrupa por categoria, gravidade e tempo desde o registro, incluindo os registros fora da página de detalhes.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
 - `/api/ops/metrics/history` consulta contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx. `ERP_METRICS_RETENTION_DAYS` define a retenção do processo e o limite de consulta entre 1 e 30 dias, com padrão de 7 dias. Use o mesmo valor nos processos que compartilham o banco.
 - O campo `coverage` do histórico informa quantos intervalos completos têm amostras persistidas, quantos estão sem amostras e se há amostras do intervalo ainda em curso.

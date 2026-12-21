@@ -4,6 +4,8 @@ A operação técnica registra sintomas observados na filial com categoria, grav
 
 A controladoria da mesma filial registra ciência e encerra o alerta com evidência de resolução. O responsável pelas decisões deve ser diferente de quem abriu o alerta. A abertura, a ciência e o encerramento permanecem no histórico. O registro documenta a ocorrência e sua tratativa interna. Notificações automáticas e acionamento externo dependem de integração própria.
 
+O resumo de `GET /api/ops/alerts` conta os alertas abertos ou reconhecidos por categoria, gravidade e idade desde a criação. As faixas são menos de 24 horas, de 24 a menos de 72 horas e a partir de 72 horas. Os totais abrangem todo o recorte da filial e da situação consultada, incluindo alertas além da página de detalhes. Na consulta de alertas encerrados, o total de pendências é zero.
+
 O detector HTTP observa respostas de operações autenticadas por filial em janelas fixas de cinco minutos por instância. A amostra inclui respostas 2xx, 3xx e 5xx e exclui as rotas de sessão e de operação técnica. Um alerta interno de gravidade alta exige ao menos dez respostas, cinco falhas 5xx e uma proporção de falhas de pelo menos 20%. A referência da janela é única por filial e impede registros duplicados ao reiniciar o processo ou operar mais de uma instância. A evidência guarda a janela e as contagens agregadas. Se a gravação falhar, a próxima tentativa só ocorre após 30 segundos em uma nova resposta elegível da mesma janela. A análise não acumula tráfego entre instâncias ou após reinício.
 
 ## Alertas de integração

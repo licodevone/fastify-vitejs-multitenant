@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { postJournalDelta } from './index.mjs';
+import { createResultClosingProposal, listResultClosingProposals, reviewResultClosingProposal } from './result-closing-proposals.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
+const manager = { ...controller, id: 'manager', role: 'accounting_manager' };
+
+test('congela proposta de resultado por filial e exige período aberto e revisão independente', { skip: !testUrl }, async t => {
+  const schema = `erp_close_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin.end();
+  });
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query("INSERT INTO erp_company VALUES ('demo','Demo')");
+  await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG')");
+  for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+    VALUES ('demo','RESULT','Resultado acumulado','EQUITY',true)`);
+  const period = '2026-12';
+  const date = `${period}-01`;
+  const input = { period, equityAccount: 'RESULT', reason: 'Preparação interna conferida' };
+  const create = (actor = controller) => transaction(db, client => createResultClosingProposal(client, actor, input));
+  const review = (id, decision = 'approve', actor = manager) => transaction(db,
+    client => reviewResultClosingProposal(client, actor, id, { decision, reason: 'Revisão do encerramento' }));
+  const post = (id, amountMinor) => transaction(db, client => postJournalDelta(client, controller, {
+    module: 'sales', documentId: randomUUID(), entries: [{ id, currency: 'BRL', kind: 'invoice', reference: 'FAT-001',
+      occurredAt: '2026-12-20T12:00:00.000Z',
+      lines: [{ account: 'BANK', debitMinor: amountMinor, creditMinor: 0 },
+        { account: 'SALES', debitMinor: 0, creditMinor: amountMinor }] }],
+  }));
+  await assert.rejects(create(manager), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  await assert.rejects(create(), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
+  await post('J-1', Number.MAX_SAFE_INTEGER);
+  await post('J-2', 9);
+  const race = await Promise.allSettled([create(), create()]);
+  const first = race.find(item => item.status === 'fulfilled').value;
+  assert.equal(race.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_PROPOSAL_CONFLICT');
+  assert.equal(first.snapshot.currencies[0].resultMinor, '9007199254741000');
+  assert.equal(first.snapshot.currencies[0].counterpart.creditMinor, '9007199254741000');
+  assert.deepEqual((await listResultClosingProposals(db, { ...controller, branchId: 'mg' }, { period })).proposals, []);
+  await assert.rejects(review(first.id, 'approve', { ...manager, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await assert.rejects(review(first.id, 'approve', { ...manager, id: controller.id }), { code: 'RESULT_CLOSING_PROPOSAL_SEGREGATION' });
+  await assert.rejects(db.query(`UPDATE erp_result_closing_proposal SET reason = 'Mutação' WHERE id = $1`, [first.id]), { code: '55000' });
+  await post('J-3', 25);
+  await assert.rejects(review(first.id), { code: 'RESULT_CLOSING_PROPOSAL_STALE' });
+  await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'demo' AND period = $1", [date]);
+  await assert.rejects(review(first.id), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
+  assert.equal((await review(first.id, 'reject')).status, 'REJECTED');
+  await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'demo' AND period = $1", [date]);
+  const current = await create();
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'demo' AND code = 'RESULT'");
+  await assert.rejects(review(current.id), { code: 'RESULT_CLOSING_PROPOSAL_STALE' });
+  await db.query("UPDATE erp_chart_account SET active = true WHERE company_id = 'demo' AND code = 'RESULT'");
+  const decisions = await Promise.allSettled([review(current.id), review(current.id)]);
+  const approved = decisions.find(item => item.status === 'fulfilled').value;
+  assert.equal(decisions.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_PROPOSAL_REVIEWED');
+  assert.equal(approved.status, 'APPROVED');
+  assert.deepEqual(approved.snapshot, current.snapshot);
+  assert.equal(approved.reviewedBy, manager.id);
+  await assert.rejects(db.query('DELETE FROM erp_result_closing_proposal WHERE id = $1', [approved.id]), { code: '55000' });
+  assert.equal((await db.query('SELECT count(*)::text AS count FROM erp_ledger_entry')).rows[0].count, '3');
+});

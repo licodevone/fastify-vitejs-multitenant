@@ -40,7 +40,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
-    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js', 'purchase-receipt-review.js',
+    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js', 'purchase-receipt-review.js', 'stock-location-coverage.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -1848,6 +1848,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closingProposal = closingWithAccount.currencies.find(row => row.currency === 'BRL');
   const closingLines = [closingProposal.counterpart, ...closingProposal.lines].filter(Boolean);
   assert.equal(closingLines.reduce((sum, row) => sum + BigInt(row.debitMinor) - BigInt(row.creditMinor), 0n), 0n);
+  const closingProposalsPath = '/api/accounting/result-closing-proposals';
+  const closingRequest = { period: '2027-01', equityAccount: '3.46', reason: 'Submeter partidas para revisão independente' };
+  await get(`${closingProposalsPath}?period=2027-01`, warehouse, 403);
+  assert.equal((await post(localAccountingManager, closingProposalsPath, closingRequest)).statusCode, 403);
+  const closingDraft = await post(controller, closingProposalsPath, closingRequest);
+  assert.equal(closingDraft.statusCode, 201, closingDraft.payload);
+  assert.equal(closingDraft.json().proposal.status, 'PENDING');
+  assert.deepEqual(closingDraft.json().proposal.snapshot.currencies, closingWithAccount.currencies);
+  const closingDraftId = closingDraft.json().proposal.id;
+  const reviewedClosing = await post(localAccountingManager, `${closingProposalsPath}/${closingDraftId}/review`, {
+    decision: 'approve', reason: 'Partidas e competência conferidas independentemente',
+  });
+  assert.equal(reviewedClosing.statusCode, 200, reviewedClosing.payload);
+  assert.equal(reviewedClosing.json().proposal.status, 'APPROVED');
+  assert.ok((await get(`${closingProposalsPath}?period=2027-01`, controller)).proposals.some(row => row.id === closingDraftId));
   assert.deepEqual(await get('/api/accounting/trial-balance?period=2027-01', controller), january);
   const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
@@ -2425,6 +2440,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
   const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
   assert.equal(addresses.assignments[0].revision, 1);
+  const locationCoveragePath = `${locationsPath}/coverage?sku=CAIXA&status=ASSIGNED`;
+  await get(locationCoveragePath, requester, 403);
+  const stockLocationCoverage = await get(locationCoveragePath, warehouse);
+  assert.equal(stockLocationCoverage.summary.assigned, '1');
+  assert.equal(stockLocationCoverage.positions[0].locationCode, 'A-01');
+  assert.equal(stockLocationCoverage.positions[0].onHand, String(originBefore - 2));
   assert.equal((await stock()).onHand, originBefore - 2);
   const serialPath = '/api/stock/serials';
   const serialPayload = { sku: 'CAIXA', serial: 'SN-001', evidenceReference: 'CONTAGEM-SN-01', reason: 'Identificação conferida no armazém' };
@@ -2522,6 +2543,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     evidenceReference: 'OBS-OP-01',
   });
   assert.equal(observedAlert.statusCode, 201, observedAlert.payload);
+  const pendingAlertSummary = (await get(`${operationalAlertsPath}?status=OPEN`, technicalActor)).summary;
+  assert.ok(pendingAlertSummary.groups.some(row => row.category === 'INTEGRATION' && row.severity === 'HIGH'
+    && row.ageBand === 'UNDER_24H' && BigInt(row.count) >= 1n));
   const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;
   const acknowledgedAlert = await post(controller, `${operationalAlertPath}/acknowledge`, { reason: 'Sintoma conferido na filial' });
   assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);

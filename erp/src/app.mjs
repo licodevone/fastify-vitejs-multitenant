@@ -5,6 +5,7 @@ import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, li
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
+import { createResultClosingProposal, listResultClosingProposals, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -85,6 +86,7 @@ const assets = {
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
   '/production-lot-stock-queue.js': ['production-lot-stock-queue.js', 'text/javascript; charset=utf-8'],
   '/production-route-worklist.js': ['production-route-worklist.js', 'text/javascript; charset=utf-8'],
+  '/stock-location-coverage.js': ['stock-location-coverage.js', 'text/javascript; charset=utf-8'],
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],
@@ -604,6 +606,23 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/result-closing-preview', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => previewResultClosing(client, actor, request.query), { consistentSnapshot: true });
+  });
+  const closingProposalsPath = '/api/accounting/result-closing-proposals';
+  app.get(closingProposalsPath, async request => listResultClosingProposals(pool, requireActor(request), request.query));
+  app.post(closingProposalsPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'result-closing-proposal', action: 'create', payload },
+      client => createResultClosingProposal(client, actor, payload), { consistentSnapshot: true });
+    return reply.code(201).send({ proposal });
+  });
+  app.post(`${closingProposalsPath}/:id/review`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'result-closing-proposal', action: 'review', id, payload },
+      client => reviewResultClosingProposal(client, actor, id, payload), { consistentSnapshot: true });
+    return { proposal };
   });
   app.get('/api/accounting/trial-balance/by-type', async request => {
     const actor = requireActor(request);

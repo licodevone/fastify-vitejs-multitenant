@@ -21,6 +21,7 @@ import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sa
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
 import { renderProductionLotStockQueue } from './production-lot-stock-queue.js';
 import { renderProductionRouteWorklist } from './production-route-worklist.js';
+import { renderStockLocationCoverage } from './stock-location-coverage.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderTransferredLotTrace } from './transferred-lot-trace.js';
@@ -552,7 +553,7 @@ function renderAlternate() {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }), renderCustodyReconciliation({ api, element, field, makeTable }), renderCustodyIssueReversals({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-    }), renderStockLocations({
+    }), renderStockLocationCoverage({ api, element, field, makeTable }), renderStockLocations({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockSerials({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -1566,7 +1567,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, truncated }) {
+  function display({ alerts, truncated, summary }) {
     const rows = alerts.map(alert => {
       const history = element("details");
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
@@ -1583,6 +1584,12 @@ function renderOperationalAlerts(container) {
     });
     result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Histórico", "Ação"], rows)
       : element("p", "Nenhum alerta no recorte selecionado."));
+    const ages = { UNDER_24H: "Menos de 24 h", FROM_24H_TO_72H: "De 24 h a menos de 72 h", AT_LEAST_72H: "72 h ou mais" };
+    const pending = element("section");
+    pending.append(element("h3", "Pendências no recorte"), element("p", `${summary.pendingCount} alertas pendentes.`));
+    if (summary.groups.length) pending.append(makeTable(["Categoria", "Gravidade", "Tempo desde o registro", "Alertas"],
+      summary.groups.map(row => [categories[row.category], severities[row.severity], ages[row.ageBand], row.count])));
+    result.prepend(pending);
     if (truncated) result.append(element("p", "Exibindo os alertas mais recentes do recorte."));
   }
   const submit = element("button", "Consultar", "secondary");
@@ -1666,6 +1673,8 @@ function renderAnalyticsHistory() {
   return section;
 }
 
+const resultClosingProposalsPath = "/api/accounting/result-closing-proposals";
+
 function renderResultClosingPreview(month) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -1696,10 +1705,55 @@ function renderResultClosingPreview(month) {
       if (!currencies.length) output.append(element("p", "Nenhuma conta de resultado com saldo neste recorte."));
       if (unclassifiedAccounts.length) output.append(element("h4", "Contas sem classificação no plano atual"),
         makeTable(["Conta", "Moeda", "Saldo"], unclassifiedAccounts.map(row => [row.account, row.currency, accountingMoney(row.closingMinor, row.currency)])));
+      if (state.actor.role === "controller" && account && currencies.length && unclassifiedAccounts.every(row => BigInt(row.closingMinor) === 0n)) {
+        output.append(button("Solicitar revisão das partidas", () => openOperationalForm("Propor encerramento das contas de resultado",
+          resultClosingProposalsPath, [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+          "A proposta exige competência aberta e revisão independente.", { period: month, equityAccount: account })));
+      }
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
   return section;
+}
+
+function renderResultClosingProposals(month) {
+  const panel = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando propostas de encerramento…";
+    try {
+      const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${new URLSearchParams({ period: month })}`);
+      output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Situação", "Evidência", "Revisão"], proposals.map(proposal => {
+        const evidence = element("details");
+        const actions = element("div", undefined, "filter");
+        evidence.append(element("summary", "Ver partidas e histórico"),
+          element("p", `${proposal.createdBy} · ${activityDate(proposal.createdAt)} · ${proposal.reason}`));
+        for (const { currency, lines, counterpart } of proposal.snapshot.currencies) {
+          evidence.append(makeTable(["Conta", "Moeda", "Débito proposto", "Crédito proposto"],
+            [...lines, counterpart].filter(Boolean).map(row => [row.account, currency,
+              accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)])));
+        }
+        if (proposal.reviewedAt) evidence.append(element("p", `${proposal.reviewedBy} · ${activityDate(proposal.reviewedAt)} · ${proposal.reviewReason}`));
+        if (state.actor.role === "accounting_manager" && proposal.status === "PENDING" && proposal.createdBy !== state.actor.id) {
+          for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+            actions.append(button(label, () => openOperationalForm(`${label} proposta de encerramento`,
+              `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/review`,
+              [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
+          }
+        }
+        return [proposal.equityAccount, statuses[proposal.status], evidence, actions];
+      })) : element("p", "Nenhuma proposta nesta competência."));
+      if (truncated) output.append(element("p", "Há mais propostas nesta competência."));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  panel.append(element("summary", "Propostas de encerramento do resultado"), output);
+  return panel;
 }
 
 function renderTrialBalanceByType(month) {
@@ -1826,7 +1880,7 @@ function renderAccounting(container) {
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
   container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
-    renderResultClosingPreview(month), entrySection,
+    renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));

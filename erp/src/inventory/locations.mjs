@@ -5,6 +5,7 @@ const pageSize = 100;
 const readers = ['controller', 'warehouse'];
 const pattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const coverageStatuses = new Set(['ASSIGNED', 'UNASSIGNED']);
 const locationColumns = `id, code, name, zone, reason, created_by AS "createdBy", created_at AS "createdAt"`;
 const assignmentQuery = `SELECT assignment.sku, assignment.location_id AS "locationId", location.code AS "locationCode",
     location.name AS "locationName", location.zone, assignment.reason, assignment.assigned_by AS "assignedBy",
@@ -50,6 +51,33 @@ export async function listStockLocations(db, actor, { sku } = {}) {
     locations: result.locations.slice(0, pageSize), assignments: result.assignments.slice(0, pageSize),
     truncated: result.locations.length > pageSize || result.assignments.length > pageSize,
   };
+}
+
+export async function listStockLocationCoverage(db, actor, { sku, status, limit = pageSize } = {}) {
+  const params = scope(actor);
+  const product = sku === undefined ? null : normalizedCode(sku, 'o SKU');
+  const size = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((status !== undefined && !coverageStatuses.has(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe uma situação de endereçamento e um limite de 1 a 100 válidos.', 'INVALID_STOCK_LOCATION_COVERAGE_FILTER');
+  }
+
+  const { rows: [result] } = await db.query(`WITH coverage AS (
+    SELECT position.sku, position.on_hand::text AS "onHand", position.reserved::text AS reserved,
+      CASE WHEN current_location.revision IS NULL THEN 'UNASSIGNED' ELSE 'ASSIGNED' END AS "addressStatus",
+      current_location."locationCode", current_location."locationName", current_location.zone, current_location.revision
+    FROM erp_stock_position position
+    LEFT JOIN LATERAL (
+      ${assignmentQuery} AND assignment.sku = position.sku ORDER BY assignment.revision DESC LIMIT 1
+    ) current_location ON true
+    WHERE position.company_id = $1 AND position.branch_id = $2 AND ($3::text IS NULL OR position.sku = $3)
+  ), page AS (
+    SELECT * FROM coverage WHERE $4::text IS NULL OR "addressStatus" = $4 ORDER BY sku COLLATE "C" LIMIT $5
+  )
+  SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY sku COLLATE "C") FROM page), '[]') AS positions,
+    (SELECT jsonb_build_object('assigned', count(*) FILTER (WHERE "addressStatus" = 'ASSIGNED')::text,
+      'unassigned', count(*) FILTER (WHERE "addressStatus" = 'UNASSIGNED')::text, 'total', count(*)::text) FROM coverage) AS summary`,
+  [...params, product, status ?? null, size + 1]);
+  return { positions: result.positions.slice(0, size), summary: result.summary, truncated: result.positions.length > size };
 }
 
 export async function createStockLocation(client, actor, { code, name, zone, reason } = {}) {

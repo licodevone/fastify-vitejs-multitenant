@@ -76,3 +76,4 @@ jobs:
           node --check web/supplier-delivery-worklist.js
           node --check web/production-route-worklist.js
           node --check web/purchase-receipt-review.js
+          node --check web/stock-location-coverage.js
