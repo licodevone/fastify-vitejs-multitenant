@@ -114,7 +114,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), {
-    groupId: request.params.id, period: request.query.period,
+    groupId: request.params.id, period: request.query.period, status: request.query.status,
   }));
   app.get(`${reconciliationPath}/:recordId/export`, async (request, reply) => {
     const actor = requireActor(request, { group: true });
@@ -139,10 +139,10 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { record };
   });
 
-  app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
+  app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/budget/registry/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportBudgetRegistry(client, actor), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportBudgetRegistry(client, actor, { status: request.query.status }), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-orcamentario.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -57,8 +57,11 @@ function budgetRow(row) {
 
 const limitPeriod = `to_char(period, 'YYYY-MM') AS period_text`;
 
-export async function listBudgetRegistry(db, actor) {
+export async function listBudgetRegistry(db, actor, { status } = {}) {
   authorize(actor, readRoles);
+  if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
+  }
   const scope = [actor.companyId, actor.branchId];
   const centers = await db.query(
     'SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT 100', scope,
@@ -71,14 +74,15 @@ export async function listBudgetRegistry(db, actor) {
               COALESCE(SUM(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed_minor
        FROM erp_purchase_budget_allocation WHERE budget_id = lim.id AND status IN ('RESERVED', 'COMMITTED')
      ) totals
-     WHERE lim.company_id = $1 AND lim.branch_id = $2
-     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, scope,
+     WHERE lim.company_id = $1 AND lim.branch_id = $2 AND ($3::text IS NULL OR lim.status = $3)
+     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, [...scope, status ?? null],
   );
   return { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) };
 }
 
-export async function exportBudgetRegistry(db, actor) {
-  return { schemaVersion: 1, ...await listBudgetRegistry(db, actor) };
+export async function exportBudgetRegistry(db, actor, { status } = {}) {
+  const registry = await listBudgetRegistry(db, actor, { status });
+  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...registry };
 }
 
 export async function getBudgetUsage(db, actor, budgetId) {

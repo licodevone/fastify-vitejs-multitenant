@@ -306,9 +306,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(evidence);
   });
   const projectBudgetPath = '/api/projects/:id/budget-revisions';
-  app.get(projectBudgetPath, async request => listProjectBudgetRevisions(pool, requireActor(request), request.params.id));
+  app.get(projectBudgetPath, async request => listProjectBudgetRevisions(pool, requireActor(request), request.params.id, { status: request.query.status }));
   app.get(`${projectBudgetPath}/export`, async (request, reply) => {
-    const report = await exportProjectBudgetRevisions(pool, requireActor(request), request.params.id);
+    const report = await exportProjectBudgetRevisions(pool, requireActor(request), request.params.id, { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="revisoes-orcamento-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

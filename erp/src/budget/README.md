@@ -6,6 +6,8 @@ O vínculo opcional de um pedido identifica centro de custo e competência. O en
 
 O painel permite baixar o cadastro em `GET /api/budget/registry/export`. O JSON versionado contém até 100 centros de custo e 100 limites da filial, com situação, autoria e valores em unidades monetárias mínimas. O download consulta os dados vigentes em um mesmo retrato do banco e mantém as permissões da consulta do cadastro.
 
+O parâmetro opcional `status` de `GET /api/budget/registry` e da exportação aceita `DRAFT` ou `APPROVED`. O filtro é aplicado antes do limite de 100 dotações e preserva a lista de centros de custo da filial. Quando aplicado, o arquivo registra o recorte em `filters.status`.
+
 ## Conferência do uso de orçamento aprovado
 
 O serviço `getBudgetUsage(db, actor, budgetId)` consulta um limite aprovado na filial do gerente, do aprovador orçamentário ou da controladoria. A competência e a moeda são as do limite. A consulta informa reservas, compromissos, liberações e disponibilidade em unidades monetárias mínimas, com totais exatos para todo o histórico e até 100 revisões no detalhamento.

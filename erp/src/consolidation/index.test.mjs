@@ -204,6 +204,12 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         { code: 'P0001' });
       const history = await listIntercompanyReconciliations(db, controller, april);
       assert.deepEqual(history, { records: [approved, rejected], truncated: false });
+      for (const [status, records] of [['APPROVED', [approved]], ['REJECTED', [rejected]], ['DRAFT', []]]) {
+        assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...april, status }),
+          { records, truncated: false });
+      }
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...april, status: 'PENDING' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS' });
       const exportedApproval = await dossier(approved.id.toUpperCase());
       const document = JSON.parse(JSON.stringify(exportedApproval));
       assert.deepEqual(document, JSON.parse(JSON.stringify({ schemaVersion: 1, record: approved })));
@@ -216,7 +222,7 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       await assert.rejects(dossier(approved.id, { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...april, period: '2026-05' }),
         { records: [], truncated: false });
-      await assert.rejects(listIntercompanyReconciliations(db, { ...reviewer, branchId: 'horizonte-mg' }, april),
+      await assert.rejects(listIntercompanyReconciliations(db, { ...reviewer, branchId: 'horizonte-mg' }, { ...april, status: 'APPROVED' }),
         { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       await db.query('UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = $1', [reviewer.id]);
       await assert.rejects(dossier(approved.id), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });

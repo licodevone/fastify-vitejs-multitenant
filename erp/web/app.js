@@ -1350,7 +1350,7 @@ function renderProjects(container) {
     if (rows.length) section.append(makeTable(["Data", "Marco", "Atividade", "Minutos", "Situação", "Parecer", "Ações"], rows));
     if (["project_manager", "controller"].includes(state.actor.role)) section.append(
       renderProjectFinancialOverview(project, { api, element, field, makeTable, accountingMoney }),
-      renderProjectBudgetRevisions(project, { actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }),
+      renderProjectBudgetRevisions(project, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney, activityDate }),
       renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectIndirectCosts(project, {
         actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
       }), renderProjectContract(project),

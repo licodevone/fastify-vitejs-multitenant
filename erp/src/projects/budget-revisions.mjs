@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
 
 const roles = ['project_manager', 'controller'];
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const maxAmount = BigInt(Number.MAX_SAFE_INTEGER);
 const pageSize = 100;
@@ -35,24 +36,28 @@ async function lockProject(client, keys) {
   return project;
 }
 
-export async function listProjectBudgetRevisions(db, actor, projectId) {
+export async function listProjectBudgetRevisions(db, actor, projectId, { status } = {}) {
   const keys = scope(actor, projectId);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar as revisões orçamentárias.', 'PROJECT_BUDGET_REVISION_INVALID_STATUS');
+  }
   const { rows: [result] } = await db.query(`WITH page AS (
       SELECT ${columns}, sequence FROM erp_project_budget_revision WHERE ${revisionScope}
-      ORDER BY sequence DESC LIMIT $4
+        AND ($4::text IS NULL OR status = $4)
+      ORDER BY sequence DESC LIMIT $5
     )
     SELECT jsonb_build_object('currency', currency, 'amountMinor', budget_minor::text,
       'originalAmountMinor', coalesce((SELECT previous_amount_minor::text FROM erp_project_budget_revision WHERE ${revisionScope}
         ORDER BY sequence LIMIT 1), budget_minor::text)) AS budget,
       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS revisions
-    FROM erp_project WHERE ${projectScope}`, [...keys, pageSize + 1]);
+    FROM erp_project WHERE ${projectScope}`, [...keys, status ?? null, pageSize + 1]);
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   return { budget: result.budget, revisions: result.revisions.slice(0, pageSize), truncated: result.revisions.length > pageSize };
 }
 
-export async function exportProjectBudgetRevisions(db, actor, projectId) {
-  const registry = await listProjectBudgetRevisions(db, actor, projectId);
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...registry };
+export async function exportProjectBudgetRevisions(db, actor, projectId, { status } = {}) {
+  const registry = await listProjectBudgetRevisions(db, actor, projectId, { status });
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...registry };
 }
 
 export async function createProjectBudgetRevision(client, actor, projectId, { amountMinor, evidenceReference, reason } = {}) {

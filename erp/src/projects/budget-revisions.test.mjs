@@ -32,8 +32,8 @@ test('revisão orçamentária preserva o orçamento original, segrega decisões 
   const propose = amount => write(createProjectBudgetRevision, manager, project.id, proposal(amount));
   const decide = (actor, revision, decision = 'approve') => write(reviewProjectBudgetRevision, actor, project.id, revision.id,
     { decision, reason: 'Conferência do orçamento' });
-  const list = (actor = manager) => listProjectBudgetRevisions(db, actor, project.id);
-  const exportRegistry = (actor = manager) => exportProjectBudgetRevisions(db, actor, project.id.toUpperCase());
+  const list = (actor = manager, status) => listProjectBudgetRevisions(db, actor, project.id, { status });
+  const exportRegistry = (actor = manager, status) => exportProjectBudgetRevisions(db, actor, project.id.toUpperCase(), { status });
 
   assert.deepEqual((await list()).budget, { currency: 'EUR', originalAmountMinor: '125', amountMinor: '125' });
   assert.deepEqual(await exportRegistry(), { schemaVersion: 1, projectId: project.id, ...await list() });
@@ -72,4 +72,23 @@ test('revisão orçamentária preserva o orçamento original, segrega decisões 
   await decide(controller, third, 'reject');
   assert.equal((await list()).budget.amountMinor, '100');
   await assert.rejects(db.query('DELETE FROM erp_project_budget_revision WHERE id = $1', [second.id]), { code: '55000' });
+
+  const review = { decision: 'reject', reason: 'Cenário de paginação' };
+  await transaction(db, async client => {
+    for (let index = 0; index < 100; index += 1) {
+      const revision = await createProjectBudgetRevision(client, manager, project.id, proposal('135'));
+      await reviewProjectBudgetRevision(client, controller, project.id, revision.id, review);
+    }
+  });
+  assert.ok(!(await list()).revisions.some(row => row.id === second.id));
+  const approved = await list(controller, 'APPROVED');
+  assert.deepEqual(approved.budget, { currency: 'EUR', originalAmountMinor: '125', amountMinor: '100' });
+  assert.deepEqual(approved.revisions, [exported.revisions[0]]);
+  assert.equal(approved.truncated, false);
+  assert.deepEqual(await exportRegistry(controller, 'APPROVED'),
+    { schemaVersion: 1, projectId: project.id, filters: { status: 'APPROVED' }, ...approved });
+  assert.equal((await list(manager, 'REJECTED')).truncated, true);
+  assert.deepEqual((await list(manager, 'PENDING')).revisions, []);
+  await assert.rejects(list(manager, 'DRAFT'), { code: 'PROJECT_BUDGET_REVISION_INVALID_STATUS' });
+  await assert.rejects(exportRegistry({ ...controller, branchId: 'other' }, 'APPROVED'), { code: 'PROJECT_NOT_FOUND' });
 });

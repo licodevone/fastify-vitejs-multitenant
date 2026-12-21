@@ -45,6 +45,10 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual(await exportBudgetRegistry(db, remote), { schemaVersion: 1, centers: [], budgets: [] });
   assert.deepEqual(await exportBudgetRegistry(db, external), { schemaVersion: 1, centers: [], budgets: [] });
   await assert.rejects(exportBudgetRegistry(db, { ...manager, role: 'warehouse' }), { code: 'BUDGET_ACCESS_DENIED' });
+  assert.deepEqual(await listBudgetRegistry(db, requester, { status: 'DRAFT' }), { centers: [center], budgets: [draft] });
+  assert.deepEqual(await exportBudgetRegistry(db, requester, { status: 'APPROVED' }),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, centers: [center], budgets: [] });
+  await assert.rejects(listBudgetRegistry(db, requester, { status: 'PENDING' }), { code: 'INVALID_BUDGET_STATUS' });
   await assert.rejects(getBudgetUsage(db, manager, draft.id), { code: 'BUDGET_NOT_APPROVED' });
   await assert.rejects(getBudgetUsage(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(getBudgetUsage(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });
@@ -151,4 +155,15 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await assert.rejects(exportBudgetUsage(db, requester, largeBudget.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(exportBudgetUsage(db, remote, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });
   await assert.rejects(exportBudgetUsage(db, external, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });
+
+  await db.query(`INSERT INTO erp_budget_limit (id, company_id, branch_id, cost_center_id, period, currency, amount_minor, status, created_by)
+    SELECT gen_random_uuid(), 'co', 'main', $1, month, 'BRL', 100, 'DRAFT', 'manager'
+    FROM generate_series(date '2028-01-01', date '2036-05-01', interval '1 month') month`, [center.id]);
+  const approvedRegistry = await listBudgetRegistry(db, approver, { status: 'APPROVED' });
+  assert.ok(approvedRegistry.budgets.some(row => row.id === largeBudget.id));
+  assert.ok(approvedRegistry.budgets.every(row => row.status === 'APPROVED'));
+  assert.ok((await listBudgetRegistry(db, approver)).budgets.every(row => row.status === 'DRAFT'));
+  assert.deepEqual(await exportBudgetRegistry(db, approver, { status: 'APPROVED' }),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRegistry });
+  assert.deepEqual(await listBudgetRegistry(db, remote, { status: 'APPROVED' }), { centers: [], budgets: [] });
 });

@@ -1480,6 +1480,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetRevisionDownload.headers['content-disposition'], 'attachment; filename="revisoes-orcamento-projeto.json"');
   assert.equal(budgetRevisionDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(budgetRevisionDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...projectBudgetRegistry });
+  const approvedRevisions = await get(`${projectBudgetRevisionsPath}?status=APPROVED`, controller);
+  assert.deepEqual(approvedRevisions.revisions.map(row => row.id), [budgetRevision.id]);
+  const pendingRevisions = await get(`${projectBudgetRevisionsPath}?status=PENDING`, controller);
+  assert.deepEqual(pendingRevisions.revisions, []);
+  assert.deepEqual(pendingRevisions.budget, projectBudgetRegistry.budget);
+  assert.deepEqual(await get(`${budgetRevisionExportPath}?status=APPROVED`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED' }, ...approvedRevisions });
+  assert.equal((await get(`${projectBudgetRevisionsPath}?status=INVALID`, controller, 400)).code, 'PROJECT_BUDGET_REVISION_INVALID_STATUS');
 
   const customerResponse = await post(masterData, '/api/catalog/partners', {
     name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
@@ -1855,6 +1863,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetRegistryDownload.headers['content-disposition'], 'attachment; filename="cadastro-orcamentario.json"');
   assert.equal(budgetRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(budgetRegistryDownload.json(), { schemaVersion: 1, ...budgets.json() });
+  const approvedAllocations = await get('/api/budget/registry?status=APPROVED', requester);
+  assert.ok(approvedAllocations.budgets.some(row => row.id === limit.json().budget.id));
+  assert.ok(approvedAllocations.budgets.every(row => row.status === 'APPROVED'));
+  assert.equal((await get('/api/budget/registry?status=INVALID', requester, 400)).code, 'INVALID_BUDGET_STATUS');
+  assert.deepEqual(await get(`${budgetRegistryExportPath}?status=APPROVED`, requester),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedAllocations });
   const budgetUsagePath = `/api/budget/allocations/${limit.json().budget.id}/usage`;
   assert.equal((await app.inject({ url: budgetUsagePath, headers: { cookie: requester } })).statusCode, 403);
   const budgetUsage = await get(budgetUsagePath, budgetApprover);
@@ -2059,6 +2073,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     'Registro sintético para testar o dossiê', 'horizonte-sp-group_controller',
   ]);
   const { records: [bilateralRecord] } = await get(`${bilateralPath}?period=${date}`, groupReviewer);
+  assert.deepEqual(await get(`${bilateralPath}?period=${date}&status=DRAFT`, groupReviewer), { records: [bilateralRecord], truncated: false });
+  assert.deepEqual(await get(`${bilateralPath}?period=${date}&status=APPROVED`, groupReviewer), { records: [], truncated: false });
+  assert.equal((await get(`${bilateralPath}?period=${date}&status=INVALID`, groupReviewer, 400)).code, 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
+  await get(`${bilateralPath}?period=${date}&status=DRAFT`, controller, 403);
   const bilateralExportPath = `${bilateralPath}/${bilateralRecordId}/export`;
   await get(bilateralExportPath, controller, 403);
   await get(`${bilateralPath}/${randomUUID()}/export`, groupReviewer, 404);

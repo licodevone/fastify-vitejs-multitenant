@@ -4,10 +4,12 @@ import { fail } from '../platform/errors.mjs';
 import { authorizedGroups, previewElimination, validateGroup, validateGroupPeriod } from './index.mjs';
 
 const listLimit = 100;
+const reconciliationStatuses = new Set(['DRAFT', 'APPROVED', 'REJECTED']);
+const effectiveStatus = "coalesce(decision.status, 'DRAFT')";
 const idFormat = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const recordFields = `
   record.id, record.group_id AS "groupId", to_char(record.period, 'YYYY-MM') AS period,
-  coalesce(decision.status, 'DRAFT') AS status, record.snapshot, record.evidence, record.reason,
+  ${effectiveStatus} AS status, record.snapshot, record.evidence, record.reason,
   record.created_by AS "createdBy", record.created_at AS "createdAt",
   CASE WHEN decision.reconciliation_id IS NOT NULL
        THEN jsonb_build_object('reason', decision.reason, 'actorId', decision.actor_id, 'at', decision.decided_at)
@@ -66,8 +68,11 @@ async function getRecord(client, groupId, id) {
   return record;
 }
 
-export async function listIntercompanyReconciliations(db, actor, { groupId, period } = {}) {
+export async function listIntercompanyReconciliations(db, actor, { groupId, period, status } = {}) {
   validateGroupPeriod(actor, groupId, period);
+  if (status !== undefined && !reconciliationStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
+  }
   const { rows } = await db.query(`
     WITH allowed AS (${authorizedGroups} AND groups.id = $4)
     SELECT records.*
@@ -76,11 +81,12 @@ export async function listIntercompanyReconciliations(db, actor, { groupId, peri
       SELECT ${recordFields}
       ${fromRecords}
       WHERE record.group_id = allowed.id AND record.period = $5
+        AND ($6::text IS NULL OR ${effectiveStatus} = $6)
       ORDER BY record.created_at DESC, record.id DESC
-      LIMIT $6
+      LIMIT $7
     ) records ON true
     ORDER BY records."createdAt" DESC, records.id DESC
-  `, [...groupScope(actor, groupId), `${period}-01`, listLimit + 1]);
+  `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, listLimit + 1]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const records = rows[0].id ? rows : [];
   return { records: records.slice(0, listLimit), truncated: records.length > listLimit };

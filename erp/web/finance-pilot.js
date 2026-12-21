@@ -1,4 +1,4 @@
-export function renderBudgets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderBudgets(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const base = "/api/budget";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Orçamentos da filial"));
@@ -16,10 +16,7 @@ export function renderBudgets(container, { data, actor, api, element, button, ma
       { name: "amountMinor", label: "Limite (R$)", minor: true, options: { inputMode: "decimal" } },
     ])));
   }
-  const download = element("a", "Baixar cadastro orçamentário em JSON", "secondary");
-  download.href = `${base}/registry/export`;
-  heading.append(download);
-  const rows = budgets.map(budget => {
+  const budgetRow = budget => {
     const center = centers.find(row => row.id === budget.costCenterId);
     let action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?
       button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
@@ -36,9 +33,44 @@ export function renderBudgets(container, { data, actor, api, element, button, ma
     });
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
       ...[budget.amountMinor, budget.reservedMinor, budget.committedMinor, budget.availableMinor].map(value => accountingMoney(value, budget.currency)), action];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar dotações", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da dotação", { optional: true, choices: [
+    ["", "Todas"], ["DRAFT", "Em aprovação"], ["APPROVED", "Aprovada"],
+  ] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const results = element("div");
+  function show(records, query = "") {
+    const download = element("a", "Baixar este recorte orçamentário em JSON", "secondary");
+    download.href = `${base}/registry/export${query}`;
+    results.replaceChildren(records.length
+      ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"], records.map(budgetRow))
+      : element("p", "Nenhuma dotação neste recorte.", "empty"), download);
+    notice.textContent = records.length === 100 ? "Exibindo até 100 dotações." : "";
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(form).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando dotações…";
+    try {
+      const result = await api(`${base}/registry${query}`);
+      usageVersion += 1;
+      usageOutput.replaceChildren();
+      show(result.budgets, query);
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"], rows)
-    : element("p", "Nenhum orçamento nesta filial.", "empty"), usageOutput);
+  show(budgets);
+  container.replaceChildren(heading, form, notice, results, usageOutput);
   if (centers.length) {
     const section = element("section", undefined, "accounting-section");
     section.append(element("h3", "Centros de custo"), makeTable(["Código", "Nome"], centers.map(center => [center.code, center.name])));
@@ -342,20 +374,28 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
   return details;
 }
 
-function renderReconciliations(base, period, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderReconciliations(base, period, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${base}/reconciliations`;
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Conciliações entre empresas"), output);
   const labels = { DRAFT: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar conciliações", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  details.append(element("summary", "Conciliações entre empresas"), form, output);
+  let status = "";
   async function refresh() {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     details.open = true;
+    submit.disabled = true;
+    const query = new URLSearchParams({ period });
+    if (status) query.set("status", status);
     output.textContent = "Consultando conciliações…";
     try {
-      const { records, truncated } = await api(`${path}?period=${encodeURIComponent(period)}`);
+      const { records, truncated } = await api(`${path}?${query}`);
       const rows = records.map(record => {
         const controls = element("div", undefined, "filter");
         const download = element("a", "Baixar conciliação em JSON", "secondary");
@@ -375,12 +415,21 @@ function renderReconciliations(base, period, { actor, api, element, button, make
         return [activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];
       });
       output.replaceChildren(rows.length ? makeTable(["Registro", "Situação", "Documentos", "Justificativa", "Parecer", "Ações"], rows)
-        : element("p", "Nenhuma conciliação neste período."));
+        : element("p", "Nenhuma conciliação neste recorte."));
       if (truncated) output.append(element("p", "Exibindo as conciliações mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally {
+      delete details.dataset.loading;
+      submit.disabled = false;
+    }
   }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    status = new FormData(form).get("status");
+    void refresh();
+  });
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
   return { details, refresh };
 }
