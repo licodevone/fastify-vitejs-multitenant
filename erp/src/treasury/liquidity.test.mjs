@@ -19,6 +19,8 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, through: '2027-12-21' }), { code: 'INVALID_LIQUIDITY_PLAN_RANGE' });
   await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, openingMinor: Number.MAX_SAFE_INTEGER + 1 }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
   await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, minimumMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
+  await assert.rejects(listLiquidityPlans(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
+  await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
 });
 
 const connectionString = process.env.ERP_TEST_DATABASE_URL;
@@ -113,6 +115,23 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(rejected.openingMinor, '-50');
     await assert.rejects(projectLiquidityPlan(pool, treasury, rejected.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, companyId: 'comp2' }), { plans: [], truncated: false });
+    await pool.query(`INSERT INTO erp_liquidity_plan
+      (id, company_id, branch_id, reference, currency, as_of, through_date, opening_minor, minimum_minor, reason, created_by, created_at)
+      SELECT id, 'comp1', 'sp', 'PENDENTE-' || position, 'BRL', '2026-12-20', '2026-12-22', 0, 0, 'Premissa em revisão',
+        $2, '2100-01-01'::timestamptz
+      FROM unnest($1::uuid[]) WITH ORDINALITY AS pending(id, position)`,
+    [Array.from({ length: 101 }, () => randomUUID()), treasury.id]);
+    const recent = await listLiquidityPlans(pool, treasury);
+    assert.equal(recent.truncated, true);
+    assert.equal(recent.plans.length, 100);
+    assert.ok(recent.plans.every(candidate => candidate.status === 'PENDING'));
+    assert.deepEqual(await listLiquidityPlans(pool, treasury, { status: 'PENDING' }), recent);
+    const approved = await listLiquidityPlans(pool, controller, { status: 'APPROVED' });
+    assert.equal(approved.truncated, false);
+    assert.deepEqual(approved.plans.map(candidate => candidate.id), [plan.id]);
+    assert.deepEqual(await listLiquidityPlans(pool, treasury, { status: 'REJECTED' }), { plans: [rejected], truncated: false });
+    assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, { status: 'PENDING' }),
+      { plans: [], truncated: false });
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan WHERE id = $1', [plan.id]), /append-only/);
     await assert.rejects(pool.query('DELETE FROM erp_liquidity_plan_review WHERE plan_id = $1', [plan.id]), /append-only/);
   } finally {

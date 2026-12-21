@@ -136,4 +136,29 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(await count(target, 'A'), 7);
     assert.equal(await count(target, 'B'), 3);
   });
+
+  await t.test('filtra a situação antes de limitar o recorte e preserva a visibilidade por filial', async () => {
+    const newerDrafts = Array.from({ length: 101 }, () => randomUUID());
+    await db.query(`INSERT INTO erp_stock_transfer (id, company_id, origin_branch_id, destination_branch_id,
+      reference, reason, items, created_by, created_at)
+      SELECT id, 'co', 'main', 'target', 'DRAFT-' || id::text, $2, '[{"sku":"A","quantity":1}]', $3,
+        clock_timestamp() + interval '1 day' FROM unnest($1::uuid[]) AS drafts(id)`, [newerDrafts, reason, main.id]);
+
+    const unfiltered = await listStockTransfers(db, controller);
+    assert.equal(unfiltered.truncated, true);
+    assert.equal(unfiltered.transfers.length, 100);
+    assert.ok(unfiltered.transfers.every(transfer => transfer.status === 'DRAFT'));
+    const cancelled = await listStockTransfers(db, controller, { status: 'CANCELLED' });
+    assert.equal(cancelled.truncated, false);
+    assert.deepEqual(cancelled.transfers.map(row => row.id), [rollback.id]);
+    assert.deepEqual(cancelled.branches, unfiltered.branches);
+    assert.deepEqual((await listStockTransfers(db, target, { status: 'CANCELLED' })).transfers, []);
+    assert.deepEqual((await listStockTransfers(db, target, { status: 'DRAFT' })).transfers, []);
+    assert.deepEqual((await listStockTransfers(db, outside, { status: 'RECEIVED' })).transfers, []);
+    const received = await listStockTransfers(db, target, { status: 'RECEIVED' });
+    assert.ok(received.transfers.some(row => row.id === order.id));
+    assert.ok(received.transfers.every(row => row.status === 'RECEIVED'));
+    await assert.rejects(listStockTransfers(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_STOCK_TRANSFER_STATUS' });
+    await assert.rejects(listStockTransfers(db, { ...main, role: 'requester' }, { status: 'DRAFT' }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
+  });
 });

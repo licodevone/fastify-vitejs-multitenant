@@ -57,7 +57,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionSchedul
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
-import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from '../quality/specifications.mjs';
+import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, listFreightContracts } from '../transport/freight-contracts.mjs';
@@ -232,7 +232,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { lot };
   });
   const stockTransferPath = '/api/stock/transfers';
-  app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request)));
+  app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
   app.get('/api/stock/transferred-lots/trace/export', async (request, reply) => {
@@ -977,6 +977,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/quality/specifications', async request => listQualitySpecifications(
     pool, requireActor(request), { sku: request.query.sku },
   ));
+  app.get('/api/quality/specifications/export', async (request, reply) => {
+    const report = await exportQualitySpecifications(pool, requireActor(request), { sku: request.query.sku });
+    return reply.header('Content-Disposition', 'attachment; filename="especificacoes-qualidade.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/quality/specifications', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

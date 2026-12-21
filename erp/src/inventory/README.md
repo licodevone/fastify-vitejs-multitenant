@@ -22,6 +22,8 @@ O objeto `summary` soma os movimentos da filial e do SKU em todas as datas consu
 
 Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência única na filial de origem. A expedição baixa o saldo disponível para movimentos genéricos na origem e torna a transferência visível ao destino. Outra pessoa na filial de destino registra o recebimento por SKU, em etapas ou de uma vez. Cada etapa credita apenas as unidades recebidas e grava um movimento vinculado à transferência na filial responsável.
 
+A consulta de transferências aceita o filtro opcional `status` com `DRAFT`, `IN_TRANSIT`, `RECEIVED` ou `CANCELLED`. O filtro é aplicado antes do limite e mantém a visibilidade por filial, incluindo a restrição de rascunhos à origem.
+
 O estoque em trânsito permanece identificado pelo saldo a receber. Quando o saldo chega a zero, a transferência fica recebida. O cancelamento se aplica ao rascunho, antes de qualquer baixa. Reservas e lotes protegidos seguem os controles já usados no estoque. Documentos fiscais e devoluções de trânsito seguem processos próprios.
 
 O recebimento aceita `items` com SKU e quantidade e exige uma `receiptReference` única na transferência quando os itens são informados. Sem `items`, o comando recebe todo o saldo pendente e aceita a referência como campo opcional. O histórico preserva as quantidades de cada etapa e a referência informada.

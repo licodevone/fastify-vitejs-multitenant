@@ -8,7 +8,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
-import { actOnQualitySpecification, createQualitySpecification, listQualitySpecifications } from './specifications.mjs';
+import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('inspeção de ordem concluída, tratamento auditável e isolamento por filial', { skip: !url }, async t => {
@@ -135,6 +135,15 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal((await decide(manager, strict.id)).revision, 2);
     const specs = (await listQualitySpecifications(db, manager)).specifications;
     assert.equal(specs.find(row => row.id === specification.id).status, 'RETIRED');
+    const exportedSpecs = await exportQualitySpecifications(db, owner, { sku: 'AA' });
+    assert.deepEqual(exportedSpecs, { schemaVersion: 1, filters: { sku: 'AA' },
+      ...await listQualitySpecifications(db, owner, { sku: 'AA' }) });
+    assert.deepEqual(exportedSpecs.specifications.map(({ revision, status }) => [revision, status]), [[2, 'ACTIVE'], [1, 'RETIRED']]);
+    assert.deepEqual(await exportQualitySpecifications(db, other), {
+      schemaVersion: 1, filters: { sku: null }, specifications: [], truncated: false,
+    });
+    await assert.rejects(exportQualitySpecifications(db, planner), { code: 'QUALITY_SPECIFICATION_ACCESS_DENIED' });
+    await assert.rejects(exportQualitySpecifications(db, owner, { sku: 'aa' }), { code: 'INVALID_QUALITY_SPECIFICATION_SKU' });
     const fourth = await open(5);
     await complete(fourth);
     await assert.rejects(record(inspector, fourth.id, { specificationId: specification.id }), { code: 'QUALITY_SPECIFICATION_NOT_ACTIVE' });

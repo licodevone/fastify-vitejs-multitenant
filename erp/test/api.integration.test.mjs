@@ -504,6 +504,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(scenarioPath, requester, 403);
   const liquidityApproval = await post(controller, `${liquidityRecordPath}/review`, { decision: 'approve', reason: 'Premissas verificadas' });
   assert.equal(liquidityApproval.statusCode, 200, liquidityApproval.payload);
+  const approvedLiquidityPlans = await get(`${liquidityPath}?status=APPROVED`, treasury);
+  assert.ok(approvedLiquidityPlans.plans.some(row => row.id === liquidityDraft.json().plan.id));
+  assert.ok(approvedLiquidityPlans.plans.every(row => row.status === 'APPROVED'));
+  assert.ok((await get(`${liquidityPath}?status=PENDING`, controller)).plans.every(row => row.status === 'PENDING'));
+  assert.equal((await get(`${liquidityPath}?status=INVALID`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_STATUS');
+  await get(`${liquidityPath}?status=APPROVED`, requester, 403);
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
@@ -919,6 +925,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     reason: 'Critério revisado',
   });
   assert.equal(activatedSpecification.statusCode, 200, activatedSpecification.payload);
+  const skuSpecifications = await get(`${specificationUrl}?sku=KIT`, inspector);
+  assert.ok(skuSpecifications.specifications.some(row => row.id === specificationId));
+  const specificationExportPath = `${specificationUrl}/export?sku=KIT`;
+  await get(specificationExportPath, requester, 403);
+  const specificationDownload = await app.inject({ url: specificationExportPath, headers: { cookie: inspector } });
+  assert.equal(specificationDownload.statusCode, 200, specificationDownload.payload);
+  assert.equal(specificationDownload.headers['content-disposition'], 'attachment; filename="especificacoes-qualidade.json"');
+  assert.equal(specificationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(specificationDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...skuSpecifications });
   const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
   assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
@@ -2959,7 +2974,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     destinationBranchId: 'horizonte-mg', reference: 'MT-LOTE-01', reason: 'Transferência de unidade identificada', items: [trackedTransferItem],
   });
   assert.equal(trackedTransfer.statusCode, 201, trackedTransfer.payload);
-  const trackedTransferPath = `${transferPath}/${trackedTransfer.json().transfer.id}/actions`;
+  const trackedTransferId = trackedTransfer.json().transfer.id;
+  const trackedTransferPath = `${transferPath}/${trackedTransferId}/actions`;
+  assert.ok((await get(`${transferPath}?status=DRAFT`, warehouse)).transfers.some(row => row.id === trackedTransferId));
+  assert.ok(!(await get(`${transferPath}?status=DRAFT`, receivingWarehouse)).transfers.some(row => row.id === trackedTransferId));
   const trackedDispatch = await post(warehouse, `${trackedTransferPath}/dispatch`, { reason: 'Unidade despachada com identificação' });
   assert.equal(trackedDispatch.statusCode, 200, trackedDispatch.payload);
   assert.equal((await get(lotQuery, warehouse)).lot.quantity, '0');
@@ -2967,6 +2985,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     receiptReference: 'CONF-LOTE-01', reason: 'Recebimento de unidade identificada', items: [trackedTransferItem],
   });
   assert.equal(trackedReceipt.statusCode, 200, trackedReceipt.payload);
+  const receivedTransfers = await get(`${transferPath}?status=RECEIVED`, receivingWarehouse);
+  assert.ok(receivedTransfers.transfers.some(row => row.id === trackedTransferId));
+  assert.ok(receivedTransfers.transfers.every(row => row.status === 'RECEIVED'));
+  assert.equal((await get(`${transferPath}?status=INVALID`, warehouse, 400)).code, 'INVALID_STOCK_TRANSFER_STATUS');
+  await get(`${transferPath}?status=RECEIVED`, requester, 403);
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
   const custodyLot = custody.lots.find(row => row.lotCode === lotSelection.lotCode);
   assert.equal(custodyLot.quantity, '1');

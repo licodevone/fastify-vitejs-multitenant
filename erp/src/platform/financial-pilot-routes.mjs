@@ -17,7 +17,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
   const liquidityPath = '/api/treasury/liquidity-plans';
-  app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request)));
+  app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request), { status: request.query.status }));
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });

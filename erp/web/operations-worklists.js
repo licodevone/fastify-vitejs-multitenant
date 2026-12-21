@@ -339,6 +339,9 @@ export function renderQualitySpecifications(registry, { actor, element, button, 
   section.append(header, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", "Ações"], rows)
     : element("p", "Nenhuma especificação registrada nesta filial."));
   if (registry.truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
+  const download = element("a", "Baixar especificações de qualidade em JSON", "secondary");
+  download.href = `${base}/export`;
+  section.append(download);
   return section;
 }
 
@@ -577,18 +580,31 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Transferências entre filiais"), output);
   const statuses = { DRAFT: "Rascunho", IN_TRANSIT: "Em trânsito", RECEIVED: "Recebida", CANCELLED: "Cancelada" };
+  const filters = element("form", undefined, "filter");
+  const search = element("button", "Consultar transferências", "secondary");
+  search.type = "submit";
+  filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), search);
+  details.append(element("summary", "Transferências entre filiais"), filters, output);
   const labels = { create: "Criação", dispatch: "Despachar", receive: "Recebimento", cancel: "Cancelar" };
   const warehouse = actor.role === "warehouse";
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
+  let selectedStatus = "";
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    if (search.disabled) return;
+    selectedStatus = new FormData(filters).get("status");
+    void refresh();
+  });
   async function refresh() {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
+    search.disabled = true;
     output.textContent = "Consultando transferências…";
     try {
+      const query = selectedStatus ? `?${new URLSearchParams({ status: selectedStatus })}` : "";
       const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
-        api(path), api("/api/stock/transferred-lots"), api(releasePath),
+        api(`${path}${query}`), api("/api/stock/transferred-lots"), api(releasePath),
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
@@ -609,8 +625,8 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       output.replaceChildren();
       if (warehouse && branches.length) output.append(renderTransferForm(branches));
       output.append(rows.length ? makeTable(["Referência", "Origem", "Destino", "Situação", "Itens", "Recebido", "Em trânsito", "Histórico", "Ações"], rows)
-        : element("p", "Nenhuma transferência nesta filial."));
-      if (truncated) output.append(element("p", "Exibindo as transferências mais recentes."));
+        : element("p", "Nenhuma transferência neste recorte da filial."));
+      if (truncated) output.append(element("p", "Exibindo as transferências mais recentes neste recorte."));
       if (custody.lots.length) output.append(element("h4", "Lotes em custódia nesta filial"),
         element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
         makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], custody.lots.map(lot => [
@@ -638,7 +654,10 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       if (releaseRegistry.truncated) output.append(element("p", "Exibindo as solicitações de liberação mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally {
+      search.disabled = false;
+      delete details.dataset.loading;
+    }
   }
   function itemName(item) { return [item.sku, item.lotCode].filter(Boolean).join(" · "); }
   function formatItems(items) { return items?.map(item => `${itemName(item)} × ${item.quantity}`).join(" / ") || "—"; }

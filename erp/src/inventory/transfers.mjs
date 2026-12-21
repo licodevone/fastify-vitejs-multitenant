@@ -5,6 +5,7 @@ import { moveStock, stockPosition } from '../platform/stock.mjs';
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
+const transferStatuses = new Set(['DRAFT', 'IN_TRANSIT', 'RECEIVED', 'CANCELLED']);
 const transitions = new Map([
   ['dispatch', { status: 'DRAFT', branch: 'originBranchId', delta: -1 }],
   ['receive', { status: 'IN_TRANSIT', branch: 'destinationBranchId' }],
@@ -13,11 +14,12 @@ const transitions = new Map([
 
 const visible = `(transfer.origin_branch_id = $2 OR (transfer.destination_branch_id = $2 AND
   EXISTS (SELECT 1 FROM erp_stock_transfer_event sent WHERE sent.transfer_id = transfer.id AND sent.action = 'dispatch')))`;
+const transferStatus = `CASE WHEN events.dispatched THEN CASE WHEN jsonb_array_length(balance.remaining) = 0 THEN 'RECEIVED' ELSE 'IN_TRANSIT' END
+  WHEN events.cancelled THEN 'CANCELLED' ELSE 'DRAFT' END`;
 const projection = `SELECT transfer.id, transfer.origin_branch_id AS "originBranchId", origin.name AS "originBranchName",
     transfer.destination_branch_id AS "destinationBranchId", destination.name AS "destinationBranchName",
     transfer.reference, transfer.reason, transfer.items, transfer.created_by AS "createdBy", transfer.created_at AS "createdAt",
-    CASE WHEN events.dispatched THEN CASE WHEN jsonb_array_length(balance.remaining) = 0 THEN 'RECEIVED' ELSE 'IN_TRANSIT' END
-      WHEN events.cancelled THEN 'CANCELLED' ELSE 'DRAFT' END AS status,
+    ${transferStatus} AS status,
     CASE WHEN events.dispatched THEN balance.remaining ELSE '[]'::jsonb END AS "remainingItems",
     balance.received AS "receivedItems", COALESCE(events.history, '[]'::jsonb) AS history
   FROM erp_stock_transfer transfer
@@ -73,12 +75,16 @@ async function getTransfer(db, params, id) {
   return transfer;
 }
 
-export async function listStockTransfers(db, actor) {
+export async function listStockTransfers(db, actor, { status } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
+  if (status !== undefined && !transferStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a transferência.', 'INVALID_STOCK_TRANSFER_STATUS');
+  }
   const [destinations, records] = await Promise.all([
     db.query('SELECT id, name FROM erp_branch WHERE company_id = $1 AND id <> $2 ORDER BY name, id', params),
     db.query(`${projection} WHERE transfer.company_id = $1 AND ${visible}
-      ORDER BY transfer.created_at DESC, transfer.id DESC LIMIT $3`, [...params, pageSize + 1]),
+      AND ($3::text IS NULL OR ${transferStatus} = $3)
+      ORDER BY transfer.created_at DESC, transfer.id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1]),
   ]);
   return { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize };
 }

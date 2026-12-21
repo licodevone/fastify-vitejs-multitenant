@@ -14,6 +14,8 @@ A tesouraria cadastra o saldo inicial de um cenário, sua moeda e o saldo mínim
 
 A projeção usa os documentos em aberto da filial na moeda do cenário no instante da consulta. Valores vencidos entram no primeiro dia. Pagamentos bloqueados, documentos sem vencimento e vencimentos após o fim do horizonte aparecem em totais separados. Cada dia mostra entradas, saídas, saldo de fechamento e insuficiência frente ao mínimo. O primeiro dia abaixo do mínimo refere-se ao saldo de fechamento. O registro serve ao planejamento interno, sem registrar saldo bancário ou movimentação no razão.
 
+O painel permite filtrar planos por situação. A consulta `GET /api/treasury/liquidity-plans` aceita o filtro opcional `status` com os valores `PENDING`, `APPROVED` e `REJECTED`. O filtro é aplicado antes do limite de 100 planos e o campo `truncated` sinaliza quando há mais registros no recorte da filial.
+
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.
 
 A consulta `GET /api/treasury/liquidity-plans/:id/scenario` compara um plano aprovado com o saldo inicial e o mínimo alternativos informados em `openingMinor` e `minimumMinor`. As projeções usam a mesma carteira, moeda e datas. Na tela do plano, a comparação destaca a primeira insuficiência e mostra os saldos de fechamento e as insuficiências lado a lado. A consulta é somente leitura.

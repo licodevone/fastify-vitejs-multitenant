@@ -50,6 +50,11 @@ export async function listQualitySpecifications(db, actor, { sku } = {}) {
   return { specifications: rows.slice(0, 100).map(expose), truncated: rows.length > 100 };
 }
 
+export async function exportQualitySpecifications(db, actor, { sku } = {}) {
+  const registry = await listQualitySpecifications(db, actor, { sku });
+  return { schemaVersion: 1, filters: { sku: sku ?? null }, ...registry };
+}
+
 export async function createQualitySpecification(client, actor, payload) {
   authorize(actor, ['quality_inspector']);
   const { minSampleQuantity, maxDefectiveQuantity } = payload;

@@ -405,9 +405,13 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   const projectionOutput = element("section");
   output.setAttribute("aria-live", "polite");
   projectionOutput.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Planos de liquidez da filial"), output, projectionOutput);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const statuses = { PENDING: "Em revisão", APPROVED: "Aprovado", REJECTED: "Rejeitado" };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar planos", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
   let version = 0;
 
   function scenarioForm(plan, current) {
@@ -471,12 +475,14 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       ]), download, scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
-    details.dataset.loading = "true";
+  async function loadPlans() {
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
     output.textContent = "Consultando planos…";
     try {
-      const { plans, truncated } = await api(path);
+      const { plans, truncated } = await api(path + query);
       output.replaceChildren();
       if (actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
         { name: "reference", label: "Referência do plano" }, { name: "currency", label: "Moeda (código de três letras)", options: { maxLength: 3, value: "BRL" } },
@@ -496,11 +502,18 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
           accountingMoney(plan.minimumMinor, plan.currency), statuses[plan.status], plan.reason, plan.reviewReason ?? "—", controls];
       });
       output.append(rows.length ? makeTable(["Referência", "Moeda", "Início", "Fim", "Saldo inicial", "Saldo mínimo", "Situação", "Justificativa", "Parecer", "Ações"], rows)
-        : element("p", "Nenhum plano de liquidez nesta filial."));
+        : element("p", "Nenhum plano de liquidez neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo os planos mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void loadPlans();
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void loadPlans();
   });
   return details;
 }

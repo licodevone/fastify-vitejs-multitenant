@@ -49,8 +49,14 @@ async function getPlan(db, parameters, id, lock = false) {
   return plan;
 }
 
-export async function listLiquidityPlans(db, actor) {
-  const { rows } = await db.query(`${selectPlan} ORDER BY plan.created_at DESC, plan.id DESC LIMIT $3`, [...scope(actor), listLimit + 1]);
+export async function listLiquidityPlans(db, actor, { status } = {}) {
+  const parameters = scope(actor);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para os planos de liquidez.', 'INVALID_LIQUIDITY_PLAN_STATUS');
+  }
+  const { rows } = await db.query(`${selectPlan}
+    AND ($3::text IS NULL OR COALESCE(review.status, 'PENDING') = $3)
+    ORDER BY plan.created_at DESC, plan.id DESC LIMIT $4`, [...parameters, status ?? null, listLimit + 1]);
   return { plans: rows.slice(0, listLimit), truncated: rows.length > listLimit };
 }
 
