@@ -32,7 +32,7 @@ import { buildCrossBorderPreflight, listCrossBorderSources } from '../localizati
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
+import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
   listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
@@ -214,6 +214,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/stock/production-lots/reversal-evidence', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => getProductionLotReversalEvidence(client, actor, request.query), { consistentSnapshot: true });
+  });
+  app.get('/api/stock/production-lots/reversal-evidence/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportProductionLotReversalEvidence(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="evidencia-estorno-lote.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/stock/production-lots/expiry', async request => {
     const actor = requireActor(request);

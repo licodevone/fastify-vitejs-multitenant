@@ -8,8 +8,8 @@ O controle pode desfazer a conciliação de recebimentos e reembolsos de vendas 
 
 A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos e reembolsos de clientes sem conciliação e pagamentos de fornecedores ainda registrados e pendentes. A data de referência inclui registros com data efetiva até aquele dia e define a idade em dias corridos. Recebimentos, reembolsos e pagamentos usam o fuso contábil cadastrado para a empresa. O extrato mantém a data bancária informada na importação. A situação de conciliação corresponde à consulta atual, inclusive quando a data de referência é anterior.
 
-O controle e a tesouraria podem filtrar por moeda e direção. Os totais de valor e quantidade são calculados para todo o recorte, separados por moeda, direção e origem. O detalhe mostra primeiro os pendentes mais antigos, com até 100 linhas e indicação de que há mais resultados. Valores e totais usam texto decimal em unidades monetárias mínimas para preservar a precisão.
+O controle e a tesouraria podem filtrar por moeda, direção e faixa de idade. O parâmetro opcional `ageBucket` aceita `DAYS_0_7`, `DAYS_8_30`, `DAYS_31_60` e `DAYS_61_PLUS`. Os totais de valor e quantidade são calculados para todo o recorte, separados por moeda, direção e origem. O detalhe mostra primeiro os pendentes mais antigos, com até 100 linhas e indicação de que há mais resultados. Valores e totais usam texto decimal em unidades monetárias mínimas para preservar a precisão.
 
-O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. A consulta inclui somente faixas com pendências no recorte e calcula as contagens e os valores sobre todos os registros elegíveis.
+O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. Ele considera data, moeda e direção e preserva o total de cada faixa com pendências quando a seleção de idade restringe a lista e os totais do recorte.
 
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

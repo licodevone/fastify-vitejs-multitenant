@@ -13,7 +13,7 @@ import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesO
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
-import { listInventoryAdjustmentReview } from './inventory/adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
@@ -554,6 +554,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/inventory/counts', async request => ({ counts: await listInventoryCounts(pool, requireActor(request)) }));
   app.get('/api/stock/inventory-adjustments', async request => listInventoryAdjustmentReview(pool, requireActor(request), request.query));
+  app.get('/api/stock/inventory-adjustments/export', async (request, reply) => {
+    const report = await exportInventoryAdjustmentReview(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="ajustes-inventario.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/inventory/counts', async (request, reply) => {
     const actor = requireActor(request);
     const { sku } = bodyObject(request);

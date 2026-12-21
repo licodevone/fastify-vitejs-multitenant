@@ -116,6 +116,11 @@ export async function getProductionLotReversalEvidence(db, actor, filter = {}) {
     status: blockers.length ? 'BLOCKING_EVIDENCE' : 'REQUIRES_REVIEW' };
 }
 
+export async function exportProductionLotReversalEvidence(db, actor, filter = {}) {
+  const evidence = await getProductionLotReversalEvidence(db, actor, filter);
+  return { schemaVersion: 1, ...evidence };
+}
+
 export async function listProductionLotStockQueue(db, actor, { sku, status, reversalStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';

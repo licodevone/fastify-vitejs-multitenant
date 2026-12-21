@@ -80,3 +80,8 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   const { adjustments, ...period } = report;
   return { ...period, adjustments: adjustments.slice(0, pageSize), truncated: adjustments.length > pageSize };
 }
+
+export async function exportInventoryAdjustmentReview(db, actor, filters) {
+  const report = await listInventoryAdjustmentReview(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}

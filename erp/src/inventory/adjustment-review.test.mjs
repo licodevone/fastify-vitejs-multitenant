@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { listInventoryAdjustmentReview } from './adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from './adjustment-review.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -11,8 +11,10 @@ const url = process.env.ERP_TEST_DATABASE_URL;
 test('conferência de ajustes valida acesso e recorte antes da consulta', async () => {
   const db = { query: () => assert.fail('consulta inesperada') };
   await assert.rejects(listInventoryAdjustmentReview(db, { ...actor, role: 'warehouse' }), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  await assert.rejects(exportInventoryAdjustmentReview(db, { ...actor, role: 'warehouse' }), { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
+    await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
   }
 });
 
@@ -69,15 +71,18 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(page.truncated, true);
   assert.deepEqual(page.adjustments.map(row => row.countId), [diverging]);
   assert.deepEqual(page.summary, { total: '4', zeroDifference: '1', missingMovement: '1', traceConfirmed: '1', divergent: '1' });
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, { ...filters, sku: 'ABC-01', limit: '1' }), { schemaVersion: 1, ...page });
   for (const [status, id, key] of [['MISSING_MOVEMENT', missing, 'missingMovement'], ['DIVERGENT', diverging, 'divergent'],
     ['TRACE_CONFIRMED', trace, 'traceConfirmed'], ['ZERO_DIFFERENCE', noDifference, 'zeroDifference']]) {
     const selected = await listInventoryAdjustmentReview(db, actor, { ...filters, status, limit: '1' });
     assert.equal(selected.truncated, false);
     assert.deepEqual(selected.adjustments.map(row => row.countId), [id]);
     assert.deepEqual(selected.summary, { total: '1', zeroDifference: '0', missingMovement: '0', traceConfirmed: '0', divergent: '0', [key]: '1' });
+    assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, { ...filters, status, limit: '1' }), { schemaVersion: 1, ...selected });
   }
   const other = await listInventoryAdjustmentReview(db, { ...actor, branchId: 'other' }, filters);
   assert.equal(other.timeZone, 'Europe/Lisbon');
   assert.deepEqual(other.adjustments, []);
   assert.equal(other.summary.total, '0');
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, { ...actor, branchId: 'other' }, filters), { schemaVersion: 1, ...other });
 });

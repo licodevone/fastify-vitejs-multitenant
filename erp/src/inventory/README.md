@@ -50,3 +50,5 @@ As quantidades são inteiros textuais. A baixa reportada é líquida de estornos
 ### Conferência de ajustes de inventário
 
 `GET /api/stock/inventory-adjustments` aceita o filtro de rastreio `status` com `TRACE_CONFIRMED`, `ZERO_DIFFERENCE`, `MISSING_MOVEMENT` ou `DIVERGENT`. O campo `summary` conta as contagens aprovadas no mesmo recorte da filial, depois dos filtros de data, SKU e rastreio e antes do limite da lista. Os totais são inteiros textuais.
+
+`GET /api/stock/inventory-adjustments/export` baixa o relatório em JSON com `schemaVersion: 1`, usando a mesma permissão, o mesmo resumo e o mesmo limite da consulta. O painel monta o download com o período resolvido e os filtros da última consulta exibida. O arquivo reflete os ajustes vigentes nesse recorte no momento do download.

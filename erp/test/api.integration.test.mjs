@@ -479,6 +479,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(filteredTrace.adjustments.some(row => row.countId === count.id));
   assert.equal(filteredTrace.summary.total, filteredTrace.summary.traceConfirmed);
   assert.equal(filteredTrace.summary.divergent, '0');
+  const adjustmentExportPath = '/api/stock/inventory-adjustments/export?sku=CAIXA&status=TRACE_CONFIRMED&limit=1';
+  await get(adjustmentExportPath, warehouse, 403);
+  const adjustmentDownload = await app.inject({ url: adjustmentExportPath, headers: { cookie: controller } });
+  assert.equal(adjustmentDownload.statusCode, 200, adjustmentDownload.payload);
+  assert.equal(adjustmentDownload.headers['content-disposition'], 'attachment; filename="ajustes-inventario.json"');
+  assert.equal(adjustmentDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(adjustmentDownload.json(), { schemaVersion: 1, ...filteredTrace });
   assert.equal((await get(`${adjustmentReviewPath}&status=MISSING_MOVEMENT`, controller)).summary.total, '0');
   await get(`${adjustmentReviewPath}&status=UNKNOWN`, controller, 400);
   const reconciliation = await app.inject({ url: `/api/accounting/reconciliation?period=${date}`, headers: { cookie: controller } });
@@ -2073,6 +2080,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(worklist.agingBuckets.some(row => row.source === 'STATEMENT' && row.direction === 'DEBIT' && row.currency === 'BRL'
     && row.bucket === 'DAYS_0_7' && row.amountMinor === '2001' && row.count === '1'));
   await get(worklistUrl, planner, 403);
+  const youngWorklist = await get(`${worklistUrl}&ageBucket=DAYS_0_7`, controller);
+  assert.ok(youngWorklist.lines.some(line => line.statementEntryId === wrongEntry.id));
+  assert.ok(youngWorklist.lines.every(line => line.ageDays <= 7));
+  const oldWorklist = await get(`${worklistUrl}&ageBucket=DAYS_61_PLUS`, controller);
+  assert.ok(!oldWorklist.lines.some(line => line.statementEntryId === wrongEntry.id));
+  assert.deepEqual(oldWorklist.agingBuckets, worklist.agingBuckets);
+  await get(`${worklistUrl}&ageBucket=UNKNOWN`, controller, 400);
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -2685,6 +2699,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(lotReversalEvidence.status, 'BLOCKING_EVIDENCE');
   assert.equal(lotReversalEvidence.quantity, '0');
   assert.equal(lotReversalEvidence.productionConsumption.quantity, '1');
+  const lotEvidenceExportPath = `${lotStockBase}/reversal-evidence/export?sku=KIT&lotCode=LOTE-INSUMO`;
+  await get(lotEvidenceExportPath, planner, 403);
+  const lotEvidenceDownload = await app.inject({ url: lotEvidenceExportPath, headers: { cookie: warehouse } });
+  assert.equal(lotEvidenceDownload.statusCode, 200, lotEvidenceDownload.payload);
+  assert.equal(lotEvidenceDownload.headers['content-disposition'], 'attachment; filename="evidencia-estorno-lote.json"');
+  assert.equal(lotEvidenceDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(lotEvidenceDownload.json(), { schemaVersion: 1, ...lotReversalEvidence });
   const lotDossierPath = '/api/production/lots/export?sku=KIT&lotCode=LOTE-INSUMO';
   await get(lotDossierPath, requester, 403);
   assert.deepEqual(await get(lotDossierPath, planner), { schemaVersion: 1, lot: usedInput, stock: null });

@@ -141,7 +141,8 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
   const actor = { role: 'controller' };
   await assert.rejects(listBankReconciliationWorklist(db, { role: 'requester' }, { asOf: '2026-12-20' }),
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
-  for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' }]) {
+  for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
+    { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
@@ -217,6 +218,19 @@ test('as faixas da conciliação cobrem seus dias limite sem depender da página
   assert.deepEqual(agingBuckets.map(({ bucket, count, amountMinor }) => [bucket, count, amountMinor]), [
     ['DAYS_0_7', '2', '3'], ['DAYS_8_30', '2', '7'], ['DAYS_31_60', '2', '11'], ['DAYS_61_PLUS', '1', '7'],
   ]);
+  const recent = await listBankReconciliationWorklist(db, treasury, { asOf, limit: 1, ageBucket: 'DAYS_0_7' });
+  assert.equal(recent.truncated, true);
+  assert.deepEqual(recent.lines.map(({ reference }) => reference), ['A-1']);
+  assert.deepEqual(recent.summary, [{ currency: 'BRL', direction: 'CREDIT', source: 'STATEMENT', count: '2', amountMinor: '3' }]);
+  assert.deepEqual(recent.agingBuckets, agingBuckets);
+  const oldest = await listBankReconciliationWorklist(db, treasury, { asOf, limit: 1, ageBucket: 'DAYS_61_PLUS' });
+  assert.equal(oldest.truncated, false);
+  assert.deepEqual(oldest.lines.map(({ ageDays }) => ageDays), [61]);
+  const empty = await listBankReconciliationWorklist(db, treasury, { asOf: '2026-10-19', ageBucket: 'DAYS_31_60' });
+  assert.equal(empty.truncated, false);
+  assert.deepEqual(empty.lines, []);
+  assert.deepEqual(empty.summary, []);
+  assert.deepEqual(empty.agingBuckets.map(({ bucket }) => bucket), ['DAYS_0_7']);
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {

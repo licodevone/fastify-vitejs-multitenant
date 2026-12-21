@@ -17,7 +17,7 @@ import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matc
 import { previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
 import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
+import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -533,9 +533,12 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(unknownEvidence.blockers, ['UNVERIFIED_STOCK']);
     assert.deepEqual(unknownEvidence.productionConsumption, { quantity: '0', reportCount: '0' });
     assert.deepEqual(unknownEvidence.movements, []);
+    assert.deepEqual(await exportProductionLotReversalEvidence(db, warehouse, lot), { schemaVersion: 1, ...unknownEvidence });
     await assert.rejects(getProductionLotReversalEvidence(db, planner, lot), { statusCode: 403 });
+    await assert.rejects(exportProductionLotReversalEvidence(db, planner, lot), { statusCode: 403 });
     await assert.rejects(getProductionLotReversalEvidence(db, { ...warehouse, companyId: 'other' }, lot), { statusCode: 404 });
     await assert.rejects(getProductionLotReversalEvidence(db, { ...warehouse, branchId: 'other' }, lot), { statusCode: 404 });
+    await assert.rejects(exportProductionLotReversalEvidence(db, { ...warehouse, branchId: 'other' }, lot), { statusCode: 404 });
     assert.deepEqual((await exportProductionLotDossier(db, warehouse, lot)).stock, unknown);
     const queue = (filters, actor = warehouse) => listProductionLotStockQueue(db, actor, filters);
     const firstPage = await queue({ sku: lot.sku, status: 'UNVERIFIED', limit: '1' });
@@ -575,6 +578,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(issuedEvidence.status, 'BLOCKING_EVIDENCE');
     assert.ok(issuedEvidence.blockers.includes('INSUFFICIENT_LOCAL_UNRESERVED'));
     assert.deepEqual(issuedEvidence.movements.find(row => row.action === 'issue'), { action: 'issue', quantity: '1', count: '1' });
+    assert.deepEqual(await exportProductionLotReversalEvidence(db, controller, lot), { schemaVersion: 1, ...issuedEvidence });
     assert.equal(BigInt(afterIssue.onHand), BigInt(unknown.onHand) - 1n);
     assert.equal(afterIssue.reserved, unknown.reserved);
     assert.equal(afterIssue.events[0].action, 'issue');

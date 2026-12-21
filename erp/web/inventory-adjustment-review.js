@@ -1,4 +1,5 @@
 export function renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }) {
+  const path = '/api/stock/inventory-adjustments';
   const section = element('section', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Conferir ajustes', 'secondary');
@@ -13,12 +14,13 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
   const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', NOT_REQUIRED: 'Sem quantidade a valorar' };
 
   async function load() {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando ajustes…';
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
     try {
-      const { from, to, timeZone, summary, adjustments, truncated } = await api(`/api/stock/inventory-adjustments?${params}`);
+      const { from, to, timeZone, summary, adjustments, truncated } = await api(`${path}?${params}`);
       const period = element('p', `${from} a ${to} · ${timeZone}`);
       const rows = adjustments.map(row => {
         const details = element('details');
@@ -35,6 +37,12 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
       output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Evidências'], rows)
         : element('p', 'Nenhuma contagem aprovada no recorte.'));
       if (truncated) output.append(element('p', `Exibindo as ${rows.length} contagens mais recentes. Refine o período, o SKU ou o rastreio para consultar as demais.`));
+      params.set('from', from);
+      params.set('to', to);
+      const download = element('a', 'Baixar ajustes em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      download.download = 'ajustes-inventario.json';
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }

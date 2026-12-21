@@ -62,15 +62,16 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const ageLabels = { DAYS_0_7: "0 a 7 dias", DAYS_8_30: "8 a 30 dias", DAYS_31_60: "31 a 60 dias", DAYS_61_PLUS: "61 dias ou mais" };
   const submit = element("button", "Consultar pendências", "secondary");
   submit.type = "submit";
   form.append(field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
-    field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }), submit);
+    field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
+    field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
     SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
-  const ageLabels = { DAYS_0_7: "0 a 7 dias", DAYS_8_30: "8 a 30 dias", DAYS_31_60: "31 a 60 dias", DAYS_61_PLUS: "61 dias ou mais" };
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -81,18 +82,23 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const currency = fields.get("currency").trim().toUpperCase();
     if (currency) params.set("currency", currency);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
+    if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
     try {
       const data = await api(`/api/bank/reconciliation-worklist?${params}`);
+      output.replaceChildren();
+      if (data.agingBuckets.length) {
+        output.append(element("h4", "Pendências em todas as faixas de idade"),
+          makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
+            data.agingBuckets.map(row => [labels[row.source], direction(row.direction), row.currency, ageLabels[row.bucket], row.count,
+              accountingMoney(row.amountMinor, row.currency)])));
+      }
       if (!data.lines.length) {
-        output.textContent = "Nenhuma pendência no recorte escolhido.";
+        output.append(element("p", "Nenhuma pendência no recorte escolhido."));
         return;
       }
-      output.replaceChildren(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
+      output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
         data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
-      element("h4", "Pendências por faixa de idade"), makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
-        data.agingBuckets.map(row => [labels[row.source], direction(row.direction), row.currency, ageLabels[row.bucket], row.count,
-          accountingMoney(row.amountMinor, row.currency)])),
-      element("h4", "Pendências mais antigas"), makeTable(["Origem", "Referência", "Data", "Dias", "Direção", "Valor"],
+        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Referência", "Data", "Dias", "Direção", "Valor"],
         data.lines.map(row => [labels[row.source], row.reference, row.recordedOn, row.ageDays, direction(row.direction), accountingMoney(row.amountMinor, row.currency)])));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
     } catch (error) { output.textContent = error.message; }

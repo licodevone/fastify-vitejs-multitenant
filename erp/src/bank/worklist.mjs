@@ -1,6 +1,8 @@
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
+const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
+
 const worklist = `
 WITH source_rows AS (
   SELECT 'STATEMENT' AS source, line.direction, line.currency, line.amount_minor::numeric AS amount,
@@ -37,44 +39,49 @@ WITH source_rows AS (
   JOIN erp_accounting_policy policy ON policy.company_id = purchase.company_id
   CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
   WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
-), pending AS MATERIALIZED (
+), dated AS (
   SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
+), pending AS MATERIALIZED (
+  SELECT *, CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
+                 WHEN age_days <= 30 THEN 'DAYS_8_30'
+                 WHEN age_days <= 60 THEN 'DAYS_31_60'
+                 ELSE 'DAYS_61_PLUS' END AS bucket
+  FROM dated
+), filtered AS (
+  SELECT * FROM pending WHERE $6::text IS NULL OR bucket = $6
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
-  FROM pending GROUP BY currency, direction, source
+  FROM filtered GROUP BY currency, direction, source
 ), aging AS (
-  SELECT currency, direction, source,
-         CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
-              WHEN age_days <= 30 THEN 'DAYS_8_30'
-              WHEN age_days <= 60 THEN 'DAYS_31_60'
-              ELSE 'DAYS_61_PLUS' END AS bucket,
+  SELECT currency, direction, source, bucket,
          count(*)::text AS count, sum(amount)::text AS "amountMinor", min(age_days) AS youngest
   FROM pending GROUP BY currency, direction, source, bucket
 ), lines AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId"
-  FROM pending
+  FROM filtered
   ORDER BY recorded_on, source, reference, statement_entry_id, document_id
-  LIMIT $6::integer
+  LIMIT $7::integer
 )
 SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
-export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, limit = 50 } = {}) {
+export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, ageBucket, limit = 50 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
   const limitText = typeof limit === 'number' || typeof limit === 'string' ? String(limit) : '';
   if (!isBusinessDate(asOf) || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
-    || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
+    || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction))
+    || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe data de referência, filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
   const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
-    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, pageSize + 1]);
+    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, ageBucket ?? null, pageSize + 1]);
   return { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
 }

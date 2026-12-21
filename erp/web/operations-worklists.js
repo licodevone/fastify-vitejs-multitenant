@@ -500,6 +500,9 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
         try {
           const query = new URLSearchParams({ sku: lot.sku, lotCode: lot.lotCode });
           const evidence = await api(`${path}/reversal-evidence?${query}`);
+          const download = element("a", "Baixar evidências de estorno em JSON", "secondary");
+          download.href = `${path}/reversal-evidence/export?${query}`;
+          download.download = "evidencia-estorno-lote.json";
           const blockers = {
             OUTPUT_ALREADY_REVERSED: "Produção do lote já estornada",
             UNVERIFIED_STOCK: "Saldo ainda sem contagem física",
@@ -513,7 +516,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
             makeTable(["Produzido", "Saldo identificado", "Reservado", "Saldo sem reserva", "Consumo em fabricação", "Apontamentos de destino"], [[
               evidence.producedQuantity, evidence.quantity ?? "Sem contagem", evidence.lotReserved ?? "—", evidence.unreservedQuantity ?? "—",
               evidence.productionConsumption.quantity, evidence.productionConsumption.reportCount,
-            ]]));
+            ]]), download);
           if (evidence.blockers.length) {
             const list = element("ul");
             list.append(...evidence.blockers.map(code => element("li", blockers[code])));
