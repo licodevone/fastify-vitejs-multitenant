@@ -4,6 +4,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 
 const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const recordStatuses = new Set(['READY', 'DISPATCHED', 'DELIVERED']);
+const recordLimit = 100;
 const occurrences = new Set(['DELAY', 'DAMAGE', 'DELIVERY_ATTEMPT', 'OTHER']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
@@ -90,7 +91,7 @@ export async function listEligibleShipments(db, actor) {
   return rows.map(row => ({ saleId: row.sale_id, shipmentId: row.shipment_id, itemCount: row.item_count, shippedAt: row.shipped_at }));
 }
 
-export async function listTransportRecords(db, actor, { status } = {}) {
+async function readTransportRecordRegistry(db, actor, { status } = {}) {
   authorize(actor);
   if (status !== undefined && !recordStatuses.has(status)) {
     fail(400, 'Informe uma situação de transporte válida.', 'INVALID_TRANSPORT_RECORD_STATUS');
@@ -99,9 +100,19 @@ export async function listTransportRecords(db, actor, { status } = {}) {
     `SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day
      FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [...scoped(actor), status ?? null],
+     ORDER BY updated_at DESC, id DESC LIMIT $4`, [...scoped(actor), status ?? null, recordLimit + 1],
   );
-  return rows.map(record);
+  return { records: rows.slice(0, recordLimit).map(record), truncated: rows.length > recordLimit };
+}
+
+export async function listTransportRecords(db, actor, filters) {
+  const { records } = await readTransportRecordRegistry(db, actor, filters);
+  return records;
+}
+
+export async function exportTransportRecordRegistry(db, actor, { status } = {}) {
+  const registry = await readTransportRecordRegistry(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
 }
 
 export async function getTransportRecord(db, actor, id) {

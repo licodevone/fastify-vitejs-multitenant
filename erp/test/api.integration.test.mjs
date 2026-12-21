@@ -2913,6 +2913,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(correctionDownload.headers['cache-control'], 'private, no-store');
   assert.ok(correctionRegistry.corrections.some(row => row.id === correctionReview.json().correction.id));
   assert.deepEqual(correctionDownload.json(), { schemaVersion: 1, ...correctionRegistry });
+  const approvedCorrections = await get(`${correctionPath}?status=APPROVED`, controller);
+  assert.ok(approvedCorrections.corrections.some(row => row.id === correctionReview.json().correction.id));
+  assert.ok(approvedCorrections.corrections.every(row => row.status === 'APPROVED'));
+  assert.deepEqual(await get(`${correctionPath}/export?status=APPROVED`, controller),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCorrections });
+  assert.equal((await get(`${correctionPath}?status=INVALID`, controller, 400)).code, 'INVALID_ACCOUNTING_CORRECTION_STATUS');
+  await get(`${correctionPath}/export?status=APPROVED`, warehouse, 403);
   const correctionLedger = await get('/api/accounting/ledger?period=2027-03', controller);
   assert.equal(correctionLedger.entries.find(entry => entry.module === 'correction').lines.find(line => line.account === 'INVENTORY').creditMinor, '2000');
   assert.equal((await get('/api/accounting/reconciliation?period=2027-03', controller)).balanced, true);
@@ -3246,6 +3253,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const releasedLoad = await post(dispatcher, loadUrl + '/actions/release', { reason: 'Carga conferida' });
   assert.equal(releasedLoad.statusCode, 200, releasedLoad.payload);
   assert.equal(releasedLoad.json().load.status, 'RELEASED');
+  const releasedLoads = await get(`${loadsUrl}?status=RELEASED`, deliveryReceiver);
+  assert.ok(releasedLoads.loads.some(row => row.id === stagedLoad.json().load.id));
+  assert.ok(releasedLoads.loads.every(row => row.status === 'RELEASED'));
+  assert.ok(!(await get(`${loadsUrl}?status=DRAFT`, dispatcher)).loads.some(row => row.id === stagedLoad.json().load.id));
+  assert.equal((await get(`${loadsUrl}?status=INVALID`, dispatcher, 400)).code, 'INVALID_TRANSPORT_LOAD_STATUS');
+  await get(`${loadsUrl}?status=RELEASED`, requester, 403);
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
   const transportListPath = '/api/transport/records';
@@ -3257,6 +3270,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(deliveredTransports.records.every(row => row.status === 'DELIVERED'));
   assert.equal((await get(`${transportListPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_TRANSPORT_RECORD_STATUS');
   await get(`${transportListPath}?status=READY`, requester, 403);
+  const transportExportPath = `${transportListPath}/export?status=READY`;
+  await get(transportExportPath, requester, 403);
+  const transportDownload = await app.inject({ url: transportExportPath, headers: { cookie: dispatcher } });
+  assert.equal(transportDownload.statusCode, 200, transportDownload.payload);
+  assert.equal(transportDownload.headers['content-disposition'], 'attachment; filename="registros-transporte.json"');
+  assert.equal(transportDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(transportDownload.json(), { schemaVersion: 1, filters: { status: 'READY' }, ...readyTransports, truncated: false });
   const loadDeadlinesPath = '/api/transport/load-deadlines';
   await get(loadDeadlinesPath, requester, 403);
   await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);

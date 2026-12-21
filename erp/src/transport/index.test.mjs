@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applySalesAction } from '../sales/index.mjs';
-import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
+import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord,
+  listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
@@ -369,9 +370,40 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const deliveries = await listTransportRecords(db, receiver, { status: 'DELIVERED' });
     assert.ok(deliveries.some(row => row.id === delivered.id));
     assert.ok(deliveries.every(row => row.status === 'DELIVERED' && row.branchId === 'main'));
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver, { status: 'DELIVERED' }),
+      { schemaVersion: 1, filters: { status: 'DELIVERED' }, records: deliveries, truncated: false });
+    assert.deepEqual(await exportTransportRecordRegistry(db, receiver),
+      { schemaVersion: 1, filters: { status: null }, records: all, truncated: true });
+    for (const outside of [other, external]) {
+      assert.deepEqual(await exportTransportRecordRegistry(db, outside, { status: 'DELIVERED' }),
+        { schemaVersion: 1, filters: { status: 'DELIVERED' }, records: [], truncated: false });
+    }
+    await assert.rejects(exportTransportRecordRegistry(db, receiver, { status: 'PENDING' }), { code: 'INVALID_TRANSPORT_RECORD_STATUS' });
+    await assert.rejects(exportTransportRecordRegistry(db, actor('warehouse')), { code: 'TRANSPORT_ACCESS_DENIED' });
     assert.deepEqual(await listTransportRecords(db, other, { status: 'DELIVERED' }), []);
     assert.deepEqual(await listTransportRecords(db, external, { status: 'DELIVERED' }), []);
     await assert.rejects(listTransportRecords(db, receiver, { status: 'PENDING' }), { code: 'INVALID_TRANSPORT_RECORD_STATUS' });
     await assert.rejects(listTransportRecords(db, actor('warehouse'), { status: 'READY' }), { code: 'TRANSPORT_ACCESS_DENIED' });
+  });
+
+  await t.test('filtra a situação das cargas antes do limite da filial', async () => {
+    const cancelled = await listTransportLoads(db, receiver, { status: 'CANCELLED' });
+    assert.ok(cancelled.loads.length > 0);
+    assert.ok(cancelled.loads.every(load => load.status === 'CANCELLED'));
+    await db.query(`INSERT INTO erp_transport_load (id, company_id, branch_id, carrier_id, carrier_name, reference, status,
+        created_by, created_at)
+      SELECT gen_random_uuid(), 'co', 'main', $1, 'Cargas 100% Piloto', 'RECORTE-' || number, 'DRAFT',
+        $2, clock_timestamp() + interval '1 hour'
+      FROM generate_series(1, 101) AS number`, [carrier, dispatcher.id]);
+
+    const all = await listTransportLoads(db, receiver);
+    assert.equal(all.loads.length, 100);
+    assert.equal(all.truncated, true);
+    assert.ok(all.loads.every(load => load.status === 'DRAFT'));
+    assert.deepEqual(await listTransportLoads(db, receiver, { status: 'CANCELLED' }), cancelled);
+    assert.deepEqual(await listTransportLoads(db, other, { status: 'CANCELLED' }), { loads: [], truncated: false });
+    assert.deepEqual(await listTransportLoads(db, external, { status: 'CANCELLED' }), { loads: [], truncated: false });
+    await assert.rejects(listTransportLoads(db, receiver, { status: 'READY' }), { code: 'INVALID_TRANSPORT_LOAD_STATUS' });
+    await assert.rejects(listTransportLoads(db, actor('warehouse'), { status: 'DRAFT' }), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
   });
 });

@@ -8,11 +8,15 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 `GET /api/transport/records` aceita `status=READY`, `DISPATCHED` ou `DELIVERED`. O filtro é aplicado na filial antes do limite de 100 registros, em ordem da atualização mais recente. O parâmetro é opcional e a consulta sem filtro inclui todas as situações.
 
+`GET /api/transport/records/export` usa as mesmas permissões, o mesmo filtro e os mesmos campos da listagem. O download JSON versionado contém a situação selecionada em `filters.status`, os registros e o indicador `truncated` quando o recorte ultrapassa 100 resultados.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte
 
 Uma carga reúne de dois a trinta transportes prontos da mesma filial e transportadora ativa. O despachante registra referência e justificativa, e cada transporte pode pertencer a uma única carga ativa. A liberação confere novamente a situação de todos os transportes e a atividade da transportadora.
+
+O painel e `GET /api/transport/loads` consultam as cargas no escopo da filial. O parâmetro opcional `status` aceita `DRAFT`, `RELEASED` e `CANCELLED`. O filtro é aplicado antes do limite de 100 cargas, e `truncated` indica se há mais registros no recorte.
 
 O cancelamento de um rascunho libera os vínculos para nova montagem. A carga já liberada pode ser cancelada enquanto todos os seus transportes permanecem prontos. O histórico conserva transportes, responsáveis, datas e motivos.
 

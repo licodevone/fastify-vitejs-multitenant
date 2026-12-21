@@ -123,21 +123,23 @@ export function renderTransport(container, { data, actor, api, element, field, b
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
-  function show(records) {
+  function show(records, query = "") {
+    const download = element("a", "Baixar registros de transporte em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     output.replaceChildren(records.length
       ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], records.map(toRow))
-      : element("p", "Nenhum transporte neste recorte da filial.", "empty"));
+      : element("p", "Nenhum transporte neste recorte da filial.", "empty"), download);
   }
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
     const filter = new FormData(form).get("status");
-    const path = filter ? `${base}?${new URLSearchParams({ status: filter })}` : base;
+    const query = filter ? `?${new URLSearchParams({ status: filter })}` : "";
     submit.disabled = true;
     status.textContent = "Consultando transportes…";
     try {
-      const { records } = await api(path);
-      show(records);
+      const { records } = await api(`${base}${query}`);
+      show(records, query);
       status.textContent = records.length === 100 ? "Exibindo até 100 transportes." : "";
     } catch (error) {
       status.textContent = error.message;
@@ -181,7 +183,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
   }
   const states = { DRAFT: "Rascunho", RELEASED: "Liberada", CANCELLED: "Cancelada" };
   const labels = { create: "Montagem", release: "Liberação", cancel: "Cancelamento" };
-  const rows = registry.loads.map(load => {
+  const loadRow = load => {
     const path = `${base}/${encodeURIComponent(load.id)}`;
     const controls = element("div", undefined, "filter");
     controls.append(historyControl(element, api, path, "load", value => makeTable(["Evento", "Data", "Justificativa"], value.history.map(event => [
@@ -195,10 +197,38 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
         [{ name: "reason", label: "Justificativa" }], "A decisão se aplica à carga. Cada expedição mantém seu processo de despacho.")));
     }
     return [load.reference, load.carrierName, load.shipments.map(row => row.shipmentId).join(" · "), states[load.status], controls];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cargas", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da carga", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  function show({ loads, truncated }) {
+    results.replaceChildren(loads.length ? makeTable(["Carga", "Transportadora", "Expedições", "Situação", "Ações"], loads.map(loadRow))
+      : element("p", "Nenhuma carga neste recorte da filial."));
+    if (truncated) results.append(element("p", "Exibindo as cargas mais recentes neste recorte."));
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(form).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
+    status.textContent = "Consultando cargas…";
+    try {
+      show(await api(`${base}${query}`));
+      status.textContent = "";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  section.append(header, rows.length ? makeTable(["Carga", "Transportadora", "Expedições", "Situação", "Ações"], rows)
-    : element("p", "Nenhuma carga registrada nesta filial."));
-  if (registry.truncated || eligibility.truncated) section.append(element("p", "A consulta apresenta um recorte das cargas e expedições recentes."));
+  show(registry);
+  section.append(header, form, status, results);
+  if (eligibility.truncated) section.append(element("p", "Exibindo as expedições elegíveis mais recentes."));
   return section;
 }
 

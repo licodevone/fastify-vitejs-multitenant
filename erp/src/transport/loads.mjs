@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
 
 const pageSize = 100;
+const loadStatuses = new Set(['DRAFT', 'RELEASED', 'CANCELLED']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const withShipments = `SELECT load.id, load.reference, load.status, load.carrier_id AS "carrierId",
   load.carrier_name AS "carrierName", load.created_by AS "createdBy", load.created_at AS "createdAt",
@@ -62,10 +63,15 @@ async function writeEvent(client, actor, id, action, reason) {
   );
 }
 
-export async function listTransportLoads(db, actor) {
+export async function listTransportLoads(db, actor, { status } = {}) {
+  const scoped = scope(actor);
+  if (status !== undefined && !loadStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar as cargas.', 'INVALID_TRANSPORT_LOAD_STATUS');
+  }
   const { rows } = await db.query(
     `${withShipments} FROM erp_transport_load load WHERE load.company_id = $1 AND load.branch_id = $2
-      ORDER BY load.created_at DESC, load.id DESC LIMIT $3`, [...scope(actor), pageSize + 1],
+      AND ($3::text IS NULL OR load.status = $3)
+      ORDER BY load.created_at DESC, load.id DESC LIMIT $4`, [...scoped, status ?? null, pageSize + 1],
   );
   return { loads: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }

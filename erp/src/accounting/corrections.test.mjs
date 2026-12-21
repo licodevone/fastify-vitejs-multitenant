@@ -92,6 +92,13 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   assert.equal(approvedCorrection.postedEntryId, postedEntry.id);
   assert.equal(approvedCorrection.lines[0].creditMinor, '9007199254740991');
   assert.equal(report.corrections.find(row => row.id === dismissed.id).status, 'REJECTED');
+  assert.deepEqual(await listAccountingCorrections(db, manager, { status: 'APPROVED' }),
+    { corrections: [approvedCorrection], truncated: false });
+  assert.deepEqual(await exportAccountingCorrections(db, manager, { status: 'REJECTED' }), {
+    schemaVersion: 1, filters: { status: 'REJECTED' }, corrections: [report.corrections.find(row => row.id === dismissed.id)], truncated: false,
+  });
+  assert.deepEqual(await listAccountingCorrections(db, foreign, { status: 'APPROVED' }), { corrections: [], truncated: false });
+  await assert.rejects(listAccountingCorrections(db, manager, { status: 'INVALID' }), { code: 'INVALID_ACCOUNTING_CORRECTION_STATUS' });
   assert.deepEqual(await exportAccountingCorrections(db, foreign), { schemaVersion: 1, corrections: [], truncated: false });
   await assert.rejects(exportAccountingCorrections(db, { ...controller, role: 'requester' }), { code: 'ACCOUNTING_CORRECTION_ACCESS_DENIED' });
   await assert.rejects(db.query('UPDATE erp_accounting_correction SET reason = $2 WHERE id = $1', [draft.id, 'alteração']), /immutable/);

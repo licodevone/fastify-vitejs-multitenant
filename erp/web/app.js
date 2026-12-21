@@ -2426,7 +2426,7 @@ function renderAccounting(container) {
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
-    actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,
+    actor: state.actor, month, api, element, field, button, makeTable, accountingMoney, openOperationalForm,
   }));
   if (state.actor.role === "accounting_manager") container.append(renderOpeningStockReconciliations({
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm,

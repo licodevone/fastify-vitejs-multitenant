@@ -384,23 +384,34 @@ function renderReconciliations(base, period, { actor, api, element, button, make
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
   return { details, refresh };
 }
-export function renderAccountingCorrections({ actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderAccountingCorrections({ actor, month, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const path = "/api/accounting/corrections";
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Retificações de saldos de abertura"), output);
   const statuses = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar retificações", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  details.append(element("summary", "Retificações de saldos de abertura"), form, output);
+  const maker = actor.role === "controller";
+  const openingPath = "/api/accounting/opening-balances";
+  let sourceData;
+  let corrected;
+  async function load(status = "") {
+    if (details.dataset.loading) return;
     details.dataset.loading = "true";
+    submit.disabled = true;
     output.textContent = "Consultando retificações…";
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     try {
-      const maker = actor.role === "controller";
-      const openingPath = "/api/accounting/opening-balances";
-      const [{ corrections, truncated }, sourceData, corrected] = await Promise.all([
-        api(path), maker ? api(`${path}/sources`) : null, maker ? api(`${openingPath}/corrected-sources`) : null,
+      const [{ corrections, truncated }, stagedSources, stagedCorrected] = await Promise.all([
+        api(`${path}${query}`), maker ? sourceData ?? api(`${path}/sources`) : null,
+        maker ? corrected ?? api(`${openingPath}/corrected-sources`) : null,
       ]);
+      sourceData = stagedSources;
+      corrected = stagedCorrected;
       const rows = corrections.map(record => {
         const lines = element("details");
         lines.append(element("summary", "Ver contrapartidas"), makeTable(["Conta", "Débito", "Crédito"], record.lines.map(line => [
@@ -431,14 +442,24 @@ export function renderAccountingCorrections({ actor, month, api, element, button
             `${row.sourceReference} · ${row.period} · ${row.currency}`]) } },
         ], "Use reference, period, currency e lines no arquivo. Cada linha usa account, debitMinor e creditMinor. A competência deve ser igual ou posterior à do estorno.")));
       output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
-        "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação registrada."));
+        "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação neste recorte."));
       if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
       const download = element("a", "Baixar retificações em JSON", "secondary");
-      download.href = `${path}/export`;
+      download.href = `${path}/export${query}`;
       output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally {
+      delete details.dataset.loading;
+      submit.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(form).get("status"));
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load(new FormData(form).get("status"));
   });
   return details;
 }

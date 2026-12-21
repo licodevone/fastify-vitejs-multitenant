@@ -39,6 +39,8 @@ Só existe uma proposta pendente ou aprovada por lançamento. A rejeição prese
 
 `GET /api/accounting/corrections/export` baixa as retificações da filial em JSON com `schemaVersion: 1`. O arquivo preserva autoria, revisão, justificativas, valores em unidades monetárias mínimas como texto e referências aos lançamentos original e de estorno. A exportação usa as permissões da consulta e informa se há registros além dos 100 mais recentes.
 
+A consulta `GET /api/accounting/corrections` e a exportação aceitam `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O filtro é aplicado antes da seleção dos 100 registros e aparece em `filters.status` no arquivo quando informado.
+
 ## Estorno de encerramento
 
 A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas.

@@ -649,7 +649,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { quotation };
   });
 
-  app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request)));
+  app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/transport/loads/eligible-records', async request => listEligibleTransportLoadRecords(pool, requireActor(request)));
   app.get('/api/transport/loads/:id', async request => ({ load: await getTransportLoad(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/loads', async (request, reply) => {

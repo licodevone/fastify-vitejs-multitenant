@@ -56,16 +56,20 @@ export async function listCorrectionSources(db, actor) {
   return { sources: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
-export async function listAccountingCorrections(db, actor) {
+export async function listAccountingCorrections(db, actor, { status } = {}) {
+  const params = scope(actor);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as retificações contábeis.', 'INVALID_ACCOUNTING_CORRECTION_STATUS');
+  }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_accounting_correction
-    WHERE company_id = $1 AND branch_id = $2 ORDER BY created_at DESC, id DESC LIMIT $3`,
-  [...scope(actor), pageSize + 1]);
+    WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR status = $3)
+    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1]);
   return { corrections: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
-export async function exportAccountingCorrections(db, actor) {
-  const report = await listAccountingCorrections(db, actor);
-  return { schemaVersion: 1, ...report };
+export async function exportAccountingCorrections(db, actor, { status } = {}) {
+  const report = await listAccountingCorrections(db, actor, { status });
+  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...report };
 }
 
 export async function createAccountingCorrection(client, actor, { entryId, period, reason } = {}) {

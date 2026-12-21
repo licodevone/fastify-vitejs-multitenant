@@ -62,9 +62,9 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { plan };
   });
   const correctionPath = '/api/accounting/corrections';
-  app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request)));
+  app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request), { status: request.query.status }));
   app.get(`${correctionPath}/export`, async (request, reply) => {
-    const report = await exportAccountingCorrections(pool, requireActor(request));
+    const report = await exportAccountingCorrections(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="retificacoes-contabeis.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

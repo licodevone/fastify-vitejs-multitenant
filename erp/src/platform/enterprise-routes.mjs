@@ -7,7 +7,8 @@ import { createControlTestRecurrence, exportControlTestRecurrences, generateBran
 import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary,
   getHrStaffingSummary, listHrPositions, listHrRegistry } from '../hr/index.mjs';
-import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
+import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
+  listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { exportCarrierPerformance, getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -51,6 +52,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/transport/records', async request => ({
     records: await listTransportRecords(pool, requireActor(request), { status: request.query.status }),
   }));
+  app.get('/api/transport/records/export', async (request, reply) => {
+    const report = await exportTransportRecordRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="registros-transporte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/carrier-performance', async request => getCarrierPerformance(pool, requireActor(request), request.query));
   app.get('/api/transport/carrier-performance/export', async (request, reply) => {
     const report = await exportCarrierPerformance(pool, requireActor(request), request.query);
