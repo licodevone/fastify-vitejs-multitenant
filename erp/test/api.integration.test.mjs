@@ -91,6 +91,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
+  const blockedInvoiceReview = (await get(receiptReviewPath, accounts)).invoiceReview;
+  assert.deepEqual(blockedInvoiceReview.summary, { active: '0', blocked: '1', reversed: '0' });
+  const blockedInvoiceItem = blockedInvoiceReview.items.find(row => row.sku === 'CAIXA');
+  assert.equal(blockedInvoiceItem.receivedQuantity, '80');
+  assert.equal(blockedInvoiceItem.invoicedQuantity, '0');
+  assert.equal(blockedInvoiceItem.blockedInvoiceQuantity, '100');
   const premature = await command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' });
   assert.equal(premature.statusCode, 409, premature.payload);
   const receiptAttempts = await Promise.all(['R-20', 'R-DUP'].map(receiptId =>
@@ -121,6 +127,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '20', pendingQuantity: '20',
   });
   assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).status, 'REVERSED');
+  assert.equal(reversedReceiptReview.invoiceReview.summary.reversed, '1');
+  assert.equal(reversedReceiptReview.invoiceReview.items.find(row => row.sku === 'CAIXA').reversedInvoiceQuantity, '100');
   const [receivingInspector, receivingQualityManager] = await Promise.all(['horizonte-sp-quality_inspector', 'horizonte-sp-quality_manager'].map(login));
   const purchaseQuarantinePath = '/api/quality/purchase-quarantine';
   const quarantineCandidates = await get(`${purchaseQuarantinePath}/candidates`, receivingInspector);
@@ -1174,16 +1182,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(repeatedControlTest.json(), { ...nextControlTest.json(), created: false });
   const generatedSchedule = (await get('/api/governance/control-test-schedules?period=2027-01', controller)).schedules.find(row => row.id === nextControlTest.json().scheduleId);
   assert.equal(generatedSchedule.status, 'PENDING');
+  const branchGenerationPath = '/api/governance/control-test-recurrences/branch-batch';
+  const branchGenerationPeriod = { period: '2027-02' };
+  await get(`${branchGenerationPath}?period=2027-02`, riskReviewer, 403);
+  const branchPreview = await get(`${branchGenerationPath}?period=2027-02`, riskOwner);
+  assert.equal(branchPreview.occurrences.find(row => row.recurrenceId === recurrence.json().recurrence.id).status, 'READY');
+  const branchGeneration = await post(riskOwner, branchGenerationPath, branchGenerationPeriod);
+  assert.equal(branchGeneration.statusCode, 200, branchGeneration.payload);
+  const createdBranchOccurrence = branchGeneration.json().occurrences.find(row => row.recurrenceId === recurrence.json().recurrence.id);
+  assert.equal(createdBranchOccurrence.status, 'CREATED');
+  const repeatedBranchGeneration = await post(riskOwner, branchGenerationPath, branchGenerationPeriod);
+  assert.equal(repeatedBranchGeneration.statusCode, 200, repeatedBranchGeneration.payload);
+  assert.ok(repeatedBranchGeneration.json().occurrences.some(row => row.scheduleId === createdBranchOccurrence.scheduleId && row.status === 'EXISTING'));
   const recurrenceBatchPath = `${recurrencePath}/batch`;
   const recurrenceWindow = { from: '2027-01', to: '2027-03' };
   const recurrencePreviewUrl = `${recurrenceBatchPath}?${new URLSearchParams(recurrenceWindow)}`;
   await get(recurrencePreviewUrl, warehouse, 403);
   const batchPreview = await get(recurrencePreviewUrl, riskOwner);
   assert.deepEqual(batchPreview.occurrences.map(row => [row.period, row.status]),
-    [['2027-01', 'EXISTING'], ['2027-02', 'READY'], ['2027-03', 'READY']]);
+    [['2027-01', 'EXISTING'], ['2027-02', 'EXISTING'], ['2027-03', 'READY']]);
   const recurrenceBatch = await post(riskOwner, recurrenceBatchPath, recurrenceWindow);
   assert.equal(recurrenceBatch.statusCode, 200, recurrenceBatch.payload);
-  assert.deepEqual(recurrenceBatch.json().occurrences.map(row => row.status), ['EXISTING', 'CREATED', 'CREATED']);
+  assert.deepEqual(recurrenceBatch.json().occurrences.map(row => row.status), ['EXISTING', 'EXISTING', 'CREATED']);
   assert.ok((await get(recurrencePreviewUrl, riskOwner)).occurrences.every(row => row.status === 'EXISTING'));
   const closedRisk = await post(riskReviewer, `${riskPath}/actions/close`, { version: 3, note: 'Tratamento encerrado' });
   const controlChecksPath = `${riskPath}/control-checks`;
@@ -1818,6 +1838,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
   assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
     sumBalance(january.balances.filter(row => row.currency === 'BRL')));
+  const resultClosingPath = '/api/accounting/result-closing-preview?period=2027-01';
+  await get(resultClosingPath, warehouse, 403);
+  const closingWithoutAccount = await get(resultClosingPath, controller);
+  const closingInBRL = closingWithoutAccount.currencies.find(row => row.currency === 'BRL');
+  assert.ok(closingInBRL.lines.some(row => row.type === 'REVENUE'));
+  assert.equal(closingInBRL.counterpart, null);
+  const closingWithAccount = await get(`${resultClosingPath}&equityAccount=3.46`, controller);
+  const closingProposal = closingWithAccount.currencies.find(row => row.currency === 'BRL');
+  const closingLines = [closingProposal.counterpart, ...closingProposal.lines].filter(Boolean);
+  assert.equal(closingLines.reduce((sum, row) => sum + BigInt(row.debitMinor) - BigInt(row.creditMinor), 0n), 0n);
+  assert.deepEqual(await get('/api/accounting/trial-balance?period=2027-01', controller), january);
   const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');

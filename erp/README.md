@@ -64,6 +64,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/trial-balance?period=AAAA-MM` apresenta saldo anterior, ajuste de abertura da competência, movimento e saldo final, em valores exatos por conta e moeda da filial. O encerramento das contas de resultado depende de lançamentos registrados no razão.
 - `/api/accounting/trial-balance/comparison` compara saldos finais acumulados por conta e moeda entre as competências `from` e `to` da filial.
 - `/api/accounting/trial-balance/by-type` agrupa os saldos por moeda e tipo atual no plano de contas e identifica contas históricas sem cadastro.
+- `/api/accounting/result-closing-preview` apresenta os saldos acumulados de receitas e despesas e as partidas propostas por moeda. `equityAccount` é opcional e aponta uma conta ativa e lançável do patrimônio líquido para a contrapartida simulada.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
@@ -129,6 +130,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/governance/control-test-schedules/overdue` mostra programações aprovadas de competências encerradas com teste ausente, em revisão ou em retrabalho. O prazo é o último dia da competência no fuso da filial.
 - `/api/governance/control-test-recurrences` registra regras de recorrência a partir de programações aprovadas. A geração explícita de uma competência elegível é idempotente e cria uma programação para revisão.
 - `/api/governance/risks/:id/control-test-recurrences/:recurrenceId/batch` mostra a prévia das competências elegíveis e gera em lote as programações disponíveis para revisão.
+- `/api/governance/control-test-recurrences/branch-batch` permite ao responsável pelos riscos consultar e gerar uma página de recorrências aprovadas para uma competência explícita da filial.
 - `/api/consolidation/groups` e `/api/consolidation/groups/:id/trial-balance?period=AAAA-MM` para o balancete de movimentos do grupo sob concessão explícita, com detalhe por empresa, contas mapeadas e moedas separadas. Conversão e eliminações estão pendentes.
 - `/api/consolidation/groups/:id/elimination-preview` lista linhas mapeadas de compras e vendas. O POST calcula contrapartidas a partir de duas linhas em empresas distintas, com valores opostos e moeda idêntica. A seleção do operador identifica o par para conferência interna.
 - `/api/consolidation/groups/:id/reconciliations` guarda o par de lançamentos e uma referência de evidência por empresa. O revisor independente aprova ou rejeita o registro. A aprovação revalida a prévia e mantém as linhas reservadas. A rejeição permite reutilizá-las. O processo serve ao controle interno e mantém os livros contábeis intactos.
@@ -186,6 +188,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/procurement/supplier-delivery/worklist` lista os itens ainda pendentes após os recebimentos e classifica os pedidos pelo prazo de entrega local.
 - `/api/purchases/:id/receipt-review` confere por SKU as quantidades pedidas, recebidas, estornadas e pendentes, com as evidências do pedido.
+- A conferência do pedido também compara o faturamento interno com o pedido e os recebimentos vigentes e mostra notas bloqueadas e estornadas separadamente.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
 - `/api/ops/metrics/history` consulta contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx. `ERP_METRICS_RETENTION_DAYS` define a retenção do processo e o limite de consulta entre 1 e 30 dias, com padrão de 7 dias. Use o mesmo valor nos processos que compartilham o banco.

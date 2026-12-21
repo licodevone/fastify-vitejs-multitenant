@@ -1,14 +1,15 @@
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
-import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
-  previewRecurringControlTestBatch, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
+import { createControlTestRecurrence, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
+  listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
+  reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
-import { idempotentMutation } from './store.mjs';
+import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
   function mutate(request, actor, intent, execute) {
@@ -65,6 +66,17 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules/overdue', async request => listOverdueControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request)));
+  const branchBatchPath = '/api/governance/control-test-recurrences/branch-batch';
+  app.get(branchBatchPath, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => previewBranchRecurringControlTests(client, actor, request.query), { consistentSnapshot: true });
+  });
+  app.post(branchBatchPath, async request => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    return mutate(request, actor, { module: 'control-test-recurrences', action: 'generate-branch-batch', payload },
+      client => generateBranchRecurringControlTests(client, actor, payload));
+  });
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
   const controlPath = '/api/governance/risks/:id/control-checks';
   app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, { period: request.query.period }));

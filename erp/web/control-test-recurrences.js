@@ -60,8 +60,55 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });
-  section.append(element('summary', 'Recorrência de testes de controle'), output);
+  section.append(element('summary', 'Recorrência de testes de controle'));
+  if (actor.role === 'risk_owner') section.append(renderBranchControlTestBatch({ api, element, button, field, makeTable }));
+  section.append(output);
   return section;
+}
+
+function renderBranchControlTestBatch({ api, element, button, field, makeTable }) {
+  const path = '/api/governance/control-test-recurrences/branch-batch';
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar competência', 'secondary');
+  submit.type = 'submit';
+  form.append(field('period', 'Competência', { type: 'month' }), submit);
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  const messages = { READY: 'A gerar', CREATED: 'Gerada para revisão', EXISTING: 'Já gerada', CONFLICT: 'Programação existente fora da regra' };
+  let loading = false;
+
+  async function run(values, generate = false) {
+    if (loading) return;
+    loading = true;
+    submit.disabled = true;
+    form.elements.period.disabled = true;
+    result.textContent = generate ? 'Gerando programações…' : 'Consultando programações…';
+    try {
+      const { occurrences, nextCursor } = generate ? await api(path, values, crypto.randomUUID())
+        : await api(`${path}?${new URLSearchParams(values)}`);
+      result.replaceChildren(occurrences.length ? makeTable(['Risco', 'Controle', 'Situação'],
+        occurrences.map(row => [row.riskTitle, row.controlCode, messages[row.status]]))
+        : element('p', 'Nenhuma ocorrência entre os riscos atribuídos nesta competência.'));
+      if (occurrences.some(row => row.status === 'READY')) {
+        result.append(button('Gerar programações desta página', () => run(values, true)));
+      }
+      if (nextCursor) result.append(button('Ver próximas recorrências', () => run({ period: values.period, cursor: nextCursor })));
+    } catch (error) { result.textContent = error.message; }
+    finally {
+      loading = false;
+      submit.disabled = false;
+      form.elements.period.disabled = false;
+    }
+  }
+
+  form.addEventListener('input', () => result.replaceChildren());
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void run(Object.fromEntries(new FormData(form)));
+  });
+  details.append(element('summary', 'Programações por competência dos riscos atribuídos'), form, result);
+  return details;
 }
 
 function renderControlTestBatch(path, rule, { api, element, button, field, makeTable }) {

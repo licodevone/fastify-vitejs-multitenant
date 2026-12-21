@@ -1,3 +1,37 @@
+import { isPostedInvoice } from './index.mjs';
+
+function summarizePurchaseInvoices(purchase, items) {
+  const summary = { active: 0n, blocked: 0n, reversed: 0n };
+  const quantities = new Map();
+  const invoices = (purchase.invoices ?? []).map(invoice => {
+    const group = isPostedInvoice(invoice) ? 'active'
+      : invoice.status === 'BLOCKED' ? 'blocked' : invoice.status === 'REVERSED' ? 'reversed' : null;
+    if (group) summary[group] += 1n;
+    const lines = invoice.items.map(({ sku, quantity }) => {
+      const amount = BigInt(quantity);
+      if (group) {
+        const total = quantities.get(sku) ?? { active: 0n, blocked: 0n, reversed: 0n };
+        total[group] += amount;
+        quantities.set(sku, total);
+      }
+      return { sku, quantity: amount.toString() };
+    });
+    return { id: invoice.id, status: invoice.status, occurredAt: invoice.occurredAt ?? null,
+      reversedAt: invoice.reversal?.occurredAt ?? null, items: lines };
+  });
+  return {
+    summary: Object.fromEntries(Object.entries(summary).map(([key, value]) => [key, value.toString()])),
+    items: items.map(({ sku, orderedQuantity, receivedQuantity }) => {
+      const { active, blocked, reversed } = quantities.get(sku) ?? { active: 0n, blocked: 0n, reversed: 0n };
+      return { sku, orderedQuantity, receivedQuantity, invoicedQuantity: active.toString(),
+        blockedInvoiceQuantity: blocked.toString(), reversedInvoiceQuantity: reversed.toString(),
+        orderedMinusInvoicedQuantity: (BigInt(orderedQuantity) - active).toString(),
+        receivedMinusInvoicedQuantity: (BigInt(receivedQuantity) - active).toString() };
+    }),
+    invoices,
+  };
+}
+
 export function summarizePurchaseReceipts(purchase) {
   const totals = new Map();
   const receipts = purchase.receipts.map(receipt => {
@@ -19,5 +53,5 @@ export function summarizePurchaseReceipts(purchase) {
     return { sku, orderedQuantity: ordered.toString(), receivedQuantity: received.toString(),
       reversedQuantity: reversed.toString(), pendingQuantity: (pending > 0n ? pending : 0n).toString() };
   });
-  return { items, receipts };
+  return { items, receipts, invoiceReview: summarizePurchaseInvoices(purchase, items) };
 }

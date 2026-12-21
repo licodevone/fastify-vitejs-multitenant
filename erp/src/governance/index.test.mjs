@@ -8,6 +8,7 @@ import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, listControlTestSchedules, listOverdueControlTestSchedules, reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
+  generateBranchRecurringControlTests, previewBranchRecurringControlTests,
   previewRecurringControlTestBatch, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -198,6 +199,29 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const conflict = (await preview()).occurrences.find(row => row.status === 'CONFLICT');
     const { rows: [manual] } = await db.query('SELECT recurrence_id FROM erp_control_test_schedule WHERE id = $1', [conflict.scheduleId]);
     assert.equal(manual.recurrence_id, null);
+
+    const secondBase = await transaction(db, client => createControlTestSchedule(client, owner, risk.id, { period: '2026-10', controlCode: 'REC-SECOND',
+      evidenceReference: 'PLANO-REC-02', reason: 'Segunda programação da filial' }));
+    await transaction(db, client => reviewControlTestSchedule(client, reviewer, risk.id, secondBase.id, { decision: 'approve', note: 'Programação conferida' }));
+    const secondRule = await propose(owner, { scheduleId: secondBase.id });
+    await transaction(db, client => reviewControlTestRecurrence(client, reviewer, risk.id, secondRule.id,
+      { decision: 'approve', note: 'Segunda recorrência conferida' }));
+    const filter = { period: '2027-04' };
+    const branchPreview = (actor = owner, query = filter) => previewBranchRecurringControlTests(db, actor, query);
+    const branchGenerate = () => transaction(db, client => generateBranchRecurringControlTests(client, owner, filter));
+    await assert.rejects(branchPreview(reviewer), { code: 'CONTROL_TEST_RECURRENCE_ACCESS_DENIED' });
+    await assert.rejects(branchPreview(owner, { ...filter, cursor: 'invalid' }), { code: 'CONTROL_TEST_RECURRENCE_INVALID_BRANCH_BATCH' });
+    assert.deepEqual((await branchPreview({ ...owner, id: 'another-owner' })).occurrences, []);
+    assert.deepEqual((await branchPreview({ ...owner, branchId: 'mg' })).occurrences, []);
+    assert.deepEqual((await branchPreview(owner, { period: '2027-02' })).occurrences, []);
+    const firstPage = await branchPreview(owner, { ...filter, limit: '1' });
+    const lastPage = await branchPreview(owner, { ...filter, limit: 1, cursor: firstPage.nextCursor });
+    assert.equal(firstPage.truncated, true);
+    assert.equal(lastPage.nextCursor, null);
+    assert.deepEqual([...firstPage.occurrences, ...lastPage.occurrences].map(row => row.status).sort(), ['CONFLICT', 'READY']);
+    const branchBatches = await Promise.all([branchGenerate(), branchGenerate()]);
+    assert.deepEqual(branchBatches.map(result => result.occurrences.find(row => row.recurrenceId === secondRule.id).status).sort(), ['CREATED', 'EXISTING']);
+    assert.ok(branchBatches.every(result => result.occurrences.find(row => row.recurrenceId === recurrence.id).scheduleId === conflict.scheduleId));
   });
 
   await t.test('programa competências explícitas e acompanha somente a revisão vigente do teste correspondente', async () => {

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, postJournalDelta,
-  summarizePeriodBalancesByType } from './index.mjs';
+  previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -21,6 +21,9 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   await assert.rejects(summarizePeriodBalancesByType(db, { ...actor, role: 'treasury' }, { period: '2026-04' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(summarizePeriodBalancesByType(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(previewResultClosing(db, { ...actor, role: 'treasury' }, { period: '2026-06' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(previewResultClosing(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(previewResultClosing(db, actor, { period: '2026-06', equityAccount: '' }), { code: 'INVALID_RESULT_CLOSING_ACCOUNT' });
 });
 
 function post(id, currency = 'BRL', amount = 20, occurredAt = '2026-05-01T01:00:00.000Z') {
@@ -200,5 +203,48 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(branch.unclassifiedAccounts, []);
     assert.deepEqual(await summarizePeriodBalancesByType(pool, actor, { period: '2026-03' }),
       { period: '2026-03', groups: [], unclassifiedAccounts: [] });
+  });
+
+  await t.test('propõe zerar receitas e despesas por moeda sem alterar o razão', async () => {
+    const sale = (id, amount, occurredAt) => {
+      const entry = post(id, 'BRL', amount, occurredAt);
+      entry.lines[1].account = 'TEST_REVENUE';
+      return entry;
+    };
+    const expense = (currency, amount) => {
+      const entry = post(`EXPENSE-${currency}`, currency, amount, '2026-06-02T12:00:00.000Z');
+      entry.lines[0].account = 'TEST_EXPENSE';
+      return entry;
+    };
+    await withTransaction(pool, async client => {
+      await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable, active) VALUES
+        ('main', 'TEST_REVENUE', 'Receita', 'REVENUE', true, true), ('main', 'TEST_EXPENSE', 'Despesa', 'EXPENSE', true, true),
+        ('main', 'TEST_EQUITY', 'Resultados', 'EQUITY', true, true), ('main', 'TEST_INACTIVE', 'Inativa', 'EQUITY', true, false),
+        ('other', 'OTHER_EQUITY', 'Outra empresa', 'EQUITY', true, true)`);
+      await postJournalDelta(client, actor, { module: 'sales', documentId: randomUUID(), entries: [
+        sale('REVENUE-1', Number.MAX_SAFE_INTEGER, '2026-05-01T12:00:00.000Z'),
+        sale('REVENUE-2', 21, '2026-06-02T12:00:00.000Z'), expense('BRL', 12), expense('USD', 5),
+      ] });
+    });
+    const period = '2026-06';
+    const before = await listPeriodBalances(pool, actor, { period });
+    const preview = await previewResultClosing(pool, actor, { period, equityAccount: 'TEST_EQUITY' });
+    assert.equal(preview.equityAccount, 'TEST_EQUITY');
+    assert.deepEqual(preview.currencies, [
+      { currency: 'BRL', resultMinor: '9007199254741000', lines: [
+        { account: 'TEST_EXPENSE', type: 'EXPENSE', closingMinor: '12', debitMinor: '0', creditMinor: '12' },
+        { account: 'TEST_REVENUE', type: 'REVENUE', closingMinor: '-9007199254741012', debitMinor: '9007199254741012', creditMinor: '0' },
+      ], counterpart: { account: 'TEST_EQUITY', debitMinor: '0', creditMinor: '9007199254741000' } },
+      { currency: 'USD', resultMinor: '-5', lines: [
+        { account: 'TEST_EXPENSE', type: 'EXPENSE', closingMinor: '5', debitMinor: '0', creditMinor: '5' },
+      ], counterpart: { account: 'TEST_EQUITY', debitMinor: '5', creditMinor: '0' } },
+    ]);
+    assert.deepEqual(preview.unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', currency: 'BRL', closingMinor: '-6' }]);
+    assert.ok((await previewResultClosing(pool, actor, { period })).currencies.every(row => row.counterpart === null));
+    assert.deepEqual((await previewResultClosing(pool, { ...actor, branchId: 'mg' }, { period })).currencies, []);
+    for (const equityAccount of ['INVENTORY', '3', 'TEST_INACTIVE', 'OTHER_EQUITY']) {
+      await assert.rejects(previewResultClosing(pool, actor, { period, equityAccount }), { code: 'INVALID_RESULT_CLOSING_ACCOUNT' });
+    }
+    assert.deepEqual(await listPeriodBalances(pool, actor, { period }), before);
   });
 });

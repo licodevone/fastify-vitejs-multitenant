@@ -1,4 +1,5 @@
 const receiptStatus = { RECORDED: 'Registrado', REVERSED: 'Estornado' };
+const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', PAID: 'Paga', BLOCKED: 'Bloqueada', REVERSED: 'Estornada' };
 
 export function renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }) {
   const section = element('details', undefined, 'accounting-section');
@@ -9,9 +10,9 @@ export function renderPurchaseReceiptReview(purchase, { api, element, makeTable,
   section.addEventListener('toggle', async () => {
     if (!section.open || loading) return;
     loading = true;
-    output.textContent = 'Consultando recebimentos…';
+    output.textContent = 'Consultando recebimentos e notas…';
     try {
-      const { items, receipts } = await api(`/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`);
+      const { items, receipts, invoiceReview } = await api(`/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`);
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
       ])));
@@ -23,6 +24,17 @@ export function renderPurchaseReceiptReview(purchase, { api, element, makeTable,
         ]));
         output.append(makeTable(['Recebimento', 'SKU', 'Quantidade', 'Situação', 'Registrado em', 'Estornado em'], evidence));
       } else output.append(element('p', 'Nenhum recebimento registrado para esta compra.'));
+      const { summary, invoices } = invoiceReview;
+      output.append(element('h4', 'Conferência das notas por SKU'),
+        element('p', `${summary.active} vigente(s), ${summary.blocked} bloqueada(s) e ${summary.reversed} estornada(s).`),
+        makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Faturado vigente', 'Em notas bloqueadas', 'Em notas estornadas',
+          'Pedido menos faturado', 'Recebido menos faturado'], invoiceReview.items.map(row => [row.sku, row.orderedQuantity,
+          row.receivedQuantity, row.invoicedQuantity, row.blockedInvoiceQuantity, row.reversedInvoiceQuantity,
+          row.orderedMinusInvoicedQuantity, row.receivedMinusInvoicedQuantity])));
+      if (invoices.length) output.append(makeTable(['Nota', 'SKU', 'Quantidade', 'Situação', 'Registrada em', 'Estornada em'],
+        invoices.flatMap(invoice => invoice.items.map(({ sku, quantity }) => [invoice.id, sku, quantity,
+          invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
+          invoice.reversedAt ? activityDate(invoice.reversedAt) : '—']))));
     } catch (error) {
       output.textContent = error.message;
     } finally {
@@ -30,6 +42,6 @@ export function renderPurchaseReceiptReview(purchase, { api, element, makeTable,
     }
   });
 
-  section.append(element('summary', 'Conferência de recebimentos por SKU'), output);
+  section.append(element('summary', 'Conferência de recebimentos e notas por SKU'), output);
   return section;
 }

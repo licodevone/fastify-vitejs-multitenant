@@ -74,8 +74,12 @@ function activeReceipts(purchase) {
   return purchase.receipts.filter((receipt) => receipt.status === 'RECORDED');
 }
 
+export function isPostedInvoice(invoice) {
+  return ['OPEN', 'PARTIALLY_PAID', 'PAID'].includes(invoice.status);
+}
+
 function postedInvoices(purchase) {
-  return purchase.invoices.filter((invoice) => ['OPEN', 'PARTIALLY_PAID', 'PAID'].includes(invoice.status));
+  return purchase.invoices.filter(isPostedInvoice);
 }
 
 function activePayments(purchase, invoiceId) {

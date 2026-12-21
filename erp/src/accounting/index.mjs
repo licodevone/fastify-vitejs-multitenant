@@ -209,19 +209,23 @@ export async function comparePeriodBalances(db, actor, { from, to } = {}) {
 
 const balanceFields = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'debitMinor', 'creditMinor', 'movementMinor', 'closingMinor'];
 
+async function chartForBalances(db, actor, balances, extraAccount) {
+  const accounts = [...new Set(balances.map(row => row.account))];
+  if (extraAccount && !accounts.includes(extraAccount)) accounts.push(extraAccount);
+  if (!accounts.length) return new Map();
+  const { rows } = await db.query(`SELECT code, type, postable, active FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[])`, [actor.companyId, accounts]);
+  return new Map(rows.map(row => [row.code, row]));
+}
+
 export async function summarizePeriodBalancesByType(db, actor, { period } = {}) {
   const { balances } = await listPeriodBalances(db, actor, { period });
-  if (!balances.length) return { period, groups: [], unclassifiedAccounts: [] };
-
-  const accounts = [...new Set(balances.map(row => row.account))];
-  const { rows: chart } = await db.query(`SELECT code, type FROM erp_chart_account
-    WHERE company_id = $1 AND code = ANY($2::text[])`, [actor.companyId, accounts]);
-  const types = new Map(chart.map(row => [row.code, row.type]));
+  const chart = await chartForBalances(db, actor, balances);
   const totals = new Map();
   const unclassifiedAccounts = [];
   for (const balance of balances) {
     const { account, currency } = balance;
-    const type = types.get(account) ?? 'UNCLASSIFIED';
+    const type = chart.get(account)?.type ?? 'UNCLASSIFIED';
     if (type === 'UNCLASSIFIED') unclassifiedAccounts.push({ account, currency });
     const key = `${currency}:${type}`;
     let group = totals.get(key);
@@ -236,4 +240,42 @@ export async function summarizePeriodBalancesByType(db, actor, { period } = {}) 
     .sort((left, right) => left.currency.localeCompare(right.currency) || left.type.localeCompare(right.type))
     .map(({ amounts, ...group }) => ({ ...group, ...Object.fromEntries(balanceFields.map(field => [field, String(amounts[field])])) }));
   return { period, groups, unclassifiedAccounts };
+}
+
+function closingAmounts(netDebit) {
+  return { debitMinor: netDebit > 0n ? String(netDebit) : '0', creditMinor: netDebit < 0n ? String(-netDebit) : '0' };
+}
+
+export async function previewResultClosing(db, actor, { period, equityAccount } = {}) {
+  requireRead(actor);
+  if (equityAccount !== undefined && (typeof equityAccount !== 'string' || !/^[A-Z0-9][A-Z0-9._-]{0,39}$/.test(equityAccount))) {
+    fail(400, 'Informe um código de conta de patrimônio líquido válido.', 'INVALID_RESULT_CLOSING_ACCOUNT');
+  }
+  const { balances } = await listPeriodBalances(db, actor, { period });
+  const chart = await chartForBalances(db, actor, balances, equityAccount);
+  if (equityAccount !== undefined) {
+    const equity = chart.get(equityAccount);
+    if (equity?.type !== 'EQUITY' || !equity.active || !equity.postable) {
+      fail(400, 'Selecione uma conta ativa e lançável de patrimônio líquido.', 'INVALID_RESULT_CLOSING_ACCOUNT');
+    }
+  }
+
+  const byCurrency = new Map();
+  const unclassifiedAccounts = [];
+  for (const { account, currency, closingMinor } of balances) {
+    const type = chart.get(account)?.type;
+    if (!type) unclassifiedAccounts.push({ account, currency, closingMinor });
+    if (!['REVENUE', 'EXPENSE'].includes(type) || closingMinor === '0') continue;
+    const group = byCurrency.get(currency) ?? { currency, result: 0n, lines: [] };
+    const reversal = -BigInt(closingMinor);
+    group.result += reversal;
+    group.lines.push({ account, type, closingMinor, ...closingAmounts(reversal) });
+    byCurrency.set(currency, group);
+  }
+
+  const currencies = [...byCurrency.values()].map(({ currency, result, lines }) => ({
+    currency, resultMinor: String(result), lines,
+    counterpart: equityAccount && result !== 0n ? { account: equityAccount, ...closingAmounts(-result) } : null,
+  }));
+  return { period, equityAccount: equityAccount ?? null, currencies, unclassifiedAccounts };
 }

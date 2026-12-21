@@ -8,7 +8,7 @@ import { summarizePurchaseReceipts } from './receipt-review.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 
-test('conferência de recebimentos preserva quantidades exatas e a evidência da compra no escopo da filial', { skip: !testUrl }, async t => {
+test('conferência de recebimentos e notas preserva quantidades exatas e evidência no escopo da filial', { skip: !testUrl }, async t => {
   const schema = `erp_receipt_review_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });
   await admin.query(`CREATE SCHEMA ${schema}`);
@@ -31,6 +31,13 @@ test('conferência de recebimentos preserva quantidades exatas e a evidência da
     { id: 'R-1', status: 'REVERSED', occurredAt, reversal: { occurredAt: reversedAt }, items: [line('A', largeQuantity)] },
     { id: 'R-2', status: 'REVERSED', occurredAt, items: [line('A', largeQuantity)] },
     { id: 'R-3', status: 'RECORDED', occurredAt, items: [line('A', 3), line('B', 2)] },
+  ], invoices: [
+    { id: 'N-1', status: 'OPEN', occurredAt, items: [line('A', 4)] },
+    { id: 'N-2', status: 'PARTIALLY_PAID', occurredAt, items: [line('B', 1)] },
+    { id: 'N-3', status: 'PAID', occurredAt, items: [line('B', 1)] },
+    { id: 'N-4', status: 'BLOCKED', occurredAt, items: [line('C', 1)] },
+    { id: 'N-5', status: 'REVERSED', occurredAt, reversal: { occurredAt: reversedAt }, items: [line('A', largeQuantity)] },
+    { id: 'N-6', status: 'REVERSED', occurredAt, items: [line('A', largeQuantity)] },
   ] };
   await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)', [id, actor.companyId, actor.branchId, purchase]);
   const purchases = createPurchaseStore(db);
@@ -43,6 +50,18 @@ test('conferência de recebimentos preserva quantidades exatas e a evidência da
   ]);
   assert.deepEqual(review.receipts[0], { id: 'R-1', status: 'REVERSED', occurredAt, reversedAt, items: [line('A', '5000000000000000')] });
   assert.equal(review.receipts[1].reversedAt, null);
+  assert.deepEqual(review.invoiceReview.summary, { active: '3', blocked: '1', reversed: '2' });
+  assert.deepEqual(review.invoiceReview.items, [
+    { sku: 'A', orderedQuantity: '5000000000000000', receivedQuantity: '3', invoicedQuantity: '4', blockedInvoiceQuantity: '0',
+      reversedInvoiceQuantity: '10000000000000000', orderedMinusInvoicedQuantity: '4999999999999996', receivedMinusInvoicedQuantity: '-1' },
+    { sku: 'B', orderedQuantity: '2', receivedQuantity: '2', invoicedQuantity: '2', blockedInvoiceQuantity: '0',
+      reversedInvoiceQuantity: '0', orderedMinusInvoicedQuantity: '0', receivedMinusInvoicedQuantity: '0' },
+    { sku: 'C', orderedQuantity: '1', receivedQuantity: '0', invoicedQuantity: '0', blockedInvoiceQuantity: '1',
+      reversedInvoiceQuantity: '0', orderedMinusInvoicedQuantity: '1', receivedMinusInvoicedQuantity: '0' },
+  ]);
+  assert.deepEqual(review.invoiceReview.invoices[4], { id: 'N-5', status: 'REVERSED', occurredAt, reversedAt, items: [line('A', '5000000000000000')] });
+  assert.deepEqual(summarizePurchaseReceipts({ items: [], receipts: [] }).invoiceReview,
+    { summary: { active: '0', blocked: '0', reversed: '0' }, items: [], invoices: [] });
   assert.deepEqual(snapshot, purchase);
   assert.deepEqual(await purchases.get(actor, id), purchase);
   await assert.rejects(purchases.get({ ...actor, branchId: 'mg' }, id), { code: 'PURCHASE_NOT_FOUND' });

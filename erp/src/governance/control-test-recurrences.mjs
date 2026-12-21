@@ -191,3 +191,62 @@ export async function generateRecurringControlTestBatch(client, actor, riskId, i
   }
   return { from, to, occurrences };
 }
+
+async function branchBatch(db, actor, { period, cursor, limit = pageSize }, write) {
+  const keys = scope(actor, ['risk_owner']);
+  const date = periodDate(period);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize || (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor)))) {
+    fail(400, 'Informe um cursor válido e um limite de 1 a 100.', 'CONTROL_TEST_RECURRENCE_INVALID_BRANCH_BATCH');
+  }
+  const { rows } = await db.query(`${projection} AND risk.owner_id = $3 AND rule.status = 'APPROVED'
+    AND $4::date > rule.starts_in AND $4::date <= rule.ends_in
+    AND ((extract(year FROM age($4::date, rule.starts_in))::int * 12
+      + extract(month FROM age($4::date, rule.starts_in))::int) % rule.interval_months) = 0
+    AND ($5::uuid IS NULL OR rule.id > $5) ORDER BY rule.id LIMIT $6${write ? ' FOR UPDATE OF rule' : ''}`,
+  [...keys, actor.id, date, cursor ?? null, size + 1]);
+  const selected = rows.slice(0, size);
+  const truncated = rows.length > size;
+  const ids = selected.map(rule => rule.id);
+  if (!ids.length) return { period, occurrences: [], truncated, nextCursor: null };
+
+  // Locking the same recurrence rows as individual generation serializes overlapping batches.
+  const created = new Map();
+  if (write) {
+    const { rows: inserted } = await db.query(`INSERT INTO erp_control_test_schedule
+      (company_id, branch_id, risk_id, id, control_code, period, evidence_reference, reason, created_by, recurrence_id)
+      SELECT rule.company_id, rule.branch_id, rule.risk_id, item.id, rule.control_code, $3, anchor.evidence_reference,
+        rule.reason, $4, rule.id
+      FROM unnest($5::uuid[], $6::uuid[]) AS item(recurrence_id, id)
+      JOIN erp_control_test_recurrence rule ON rule.id = item.recurrence_id
+      JOIN erp_control_test_schedule anchor ON anchor.id = rule.anchor_id
+      WHERE rule.company_id = $1 AND rule.branch_id = $2 ORDER BY rule.id
+      ON CONFLICT DO NOTHING RETURNING recurrence_id AS "recurrenceId", id`, [...keys, date, actor.id, ids, ids.map(() => randomUUID())]);
+    for (const entry of inserted) created.set(entry.recurrenceId, entry.id);
+  }
+
+  const { rows: matches } = await db.query(`SELECT rule.id AS "recurrenceId", matched.id AS "scheduleId",
+      CASE WHEN matched.recurrence_id = rule.id THEN 'EXISTING' ELSE 'CONFLICT' END AS status
+    FROM erp_control_test_recurrence rule CROSS JOIN LATERAL (
+      SELECT schedule.id, schedule.recurrence_id FROM erp_control_test_schedule schedule
+      WHERE schedule.company_id = rule.company_id AND schedule.branch_id = rule.branch_id
+        AND schedule.risk_id = rule.risk_id AND schedule.control_code = rule.control_code AND schedule.period = $3
+        AND (schedule.recurrence_id = rule.id OR schedule.status <> 'REJECTED')
+      ORDER BY schedule.recurrence_id = rule.id DESC NULLS LAST, schedule.id LIMIT 1
+    ) matched WHERE rule.company_id = $1 AND rule.branch_id = $2 AND rule.id = ANY($4::uuid[])`, [...keys, date, ids]);
+  const existing = new Map(matches.map(({ recurrenceId, ...match }) => [recurrenceId, match]));
+  const occurrences = selected.map(({ id, riskId, riskTitle, controlCode }) => ({
+    recurrenceId: id, riskId, riskTitle, controlCode,
+    ...(created.has(id) ? { scheduleId: created.get(id), status: 'CREATED' }
+      : existing.get(id) ?? { status: write ? 'CONFLICT' : 'READY', scheduleId: null }),
+  }));
+  return { period, occurrences, truncated, nextCursor: truncated ? ids.at(-1) : null };
+}
+
+export function previewBranchRecurringControlTests(db, actor, input = {}) {
+  return branchBatch(db, actor, input, false);
+}
+
+export function generateBranchRecurringControlTests(client, actor, input = {}) {
+  return branchBatch(client, actor, input, true);
+}

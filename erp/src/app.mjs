@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, summarizePeriodBalancesByType } from './accounting/index.mjs';
+import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+  summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
@@ -600,6 +601,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/result-closing-preview', async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => previewResultClosing(client, actor, request.query), { consistentSnapshot: true });
+  });
   app.get('/api/accounting/trial-balance/by-type', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => summarizePeriodBalancesByType(client, actor, request.query), { consistentSnapshot: true });

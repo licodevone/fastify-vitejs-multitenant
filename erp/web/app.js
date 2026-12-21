@@ -1666,6 +1666,42 @@ function renderAnalyticsHistory() {
   return section;
 }
 
+function renderResultClosingPreview(month) {
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Gerar prévia", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("equityAccount", "Código da conta patrimonial de contrapartida", { optional: true, maxLength: 40 }), submit);
+  section.append(element("summary", "Prévia de encerramento das contas de resultado"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando resultado acumulado…";
+    try {
+      const params = new URLSearchParams({ period: month });
+      const account = String(new FormData(form).get("equityAccount")).trim();
+      if (account) params.set("equityAccount", account);
+      const { currencies, unclassifiedAccounts } = await api(`/api/accounting/result-closing-preview?${params}`);
+      output.replaceChildren(element("p", `Saldos acumulados até ${month}. A prévia é somente leitura.`));
+      for (const { currency, resultMinor, lines, counterpart } of currencies) {
+        output.append(element("h4", `Resultado em ${currency} · ${accountingMoney(resultMinor, currency)}`),
+          makeTable(["Conta", "Tipo", "Saldo", "Débito proposto", "Crédito proposto"], lines.map(row => [row.account,
+            row.type === "REVENUE" ? "Receita" : "Despesa", accountingMoney(row.closingMinor, currency),
+            accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)])));
+        if (counterpart) output.append(element("p", `Contrapartida ${counterpart.account} · débito ${accountingMoney(counterpart.debitMinor, currency)} · crédito ${accountingMoney(counterpart.creditMinor, currency)}`));
+      }
+      if (!currencies.length) output.append(element("p", "Nenhuma conta de resultado com saldo neste recorte."));
+      if (unclassifiedAccounts.length) output.append(element("h4", "Contas sem classificação no plano atual"),
+        makeTable(["Conta", "Moeda", "Saldo"], unclassifiedAccounts.map(row => [row.account, row.currency, accountingMoney(row.closingMinor, row.currency)])));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return section;
+}
+
 function renderTrialBalanceByType(month) {
   const section = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -1789,7 +1825,8 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month), entrySection,
+  container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
+    renderResultClosingPreview(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
