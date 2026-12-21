@@ -308,6 +308,9 @@ function renderRolloutExceptions(path, issues, { exceptions, effectiveDecision, 
   section.append(rows.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], rows)
     : element('p', 'Nenhuma decisão registrada.'));
   if (truncated) section.append(element('p', 'Exibindo as decisões mais recentes.'));
+  const download = element('a', 'Baixar decisões de exceção em JSON', 'secondary');
+  download.href = `${path}/export`;
+  section.append(download);
   return section;
 }
 

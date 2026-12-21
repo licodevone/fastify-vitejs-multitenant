@@ -21,7 +21,7 @@ import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, lis
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
-import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
@@ -53,7 +53,7 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPa
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
-import { cancelProductionSlot, createProductionResource, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -304,6 +304,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const stockSerialPath = '/api/stock/serials';
   app.get(stockSerialPath, async request => listStockSerials(pool, requireActor(request), request.query));
+  app.get(`${stockSerialPath}/export`, async (request, reply) => {
+    const report = await exportStockSerials(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="numeros-serie-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(stockSerialPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -458,6 +463,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/resource-calendar', async request => {
     const { resourceId, from, to } = request.query;
     return listProductionCalendar(pool, requireActor(request), { resourceId, from, to });
+  });
+  app.get('/api/planning/resource-calendar/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const { resourceId, from, to } = request.query;
+    const report = await transaction(pool, client => exportProductionCalendar(client, actor, { resourceId, from, to }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="calendario-diario-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   const weeklyCalendarPath = '/api/planning/resource-calendar/weekly';
   app.get(weeklyCalendarPath, async request => listProductionWeeklyCalendar(pool, requireActor(request), { resourceId: request.query.resourceId }));

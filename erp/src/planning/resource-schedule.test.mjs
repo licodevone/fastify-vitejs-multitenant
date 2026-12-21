@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { cancelProductionSlot, createProductionResource, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
@@ -166,7 +166,14 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
     const outcomes = await Promise.allSettled([edit({ date: raceDate }), book({ orderId: crossing, startsOn: raceDate })]);
     assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1);
     await assert.rejects(db.query('DELETE FROM erp_production_resource_calendar WHERE resource_id = $1', [machine.id]), { code: 'P0001' });
-    assert.deepEqual((await listProductionCalendar(db, planner, window)).days, [opened]);
+    const calendar = await listProductionCalendar(db, planner, window);
+    assert.deepEqual(calendar.days, [opened]);
+    assert.deepEqual(await exportProductionCalendar(db, planner, { ...window, resourceId: machine.id.toUpperCase() }), {
+      schemaVersion: 1, filters: window, ...calendar,
+    });
+    await assert.rejects(exportProductionCalendar(db, { ...planner, branchId: 'other' }, window), { statusCode: 404 });
+    await assert.rejects(exportProductionCalendar(db, { ...planner, role: 'requester' }, window), { statusCode: 403 });
+    await assert.rejects(exportProductionCalendar(db, planner, { ...window, to: '2026-12-21' }), { statusCode: 400 });
   });
   await t.test('simula etapas em sequência de prioridade com bloqueios virtuais de recurso e ordem', async () => {
     const batchFirst = await order('main');

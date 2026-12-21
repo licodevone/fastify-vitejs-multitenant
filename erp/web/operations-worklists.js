@@ -966,6 +966,9 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
       output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
       if (truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      const download = element("a", "Baixar números de série em JSON", "secondary");
+      download.href = params.size ? `${path}/export?${params}` : `${path}/export`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -1241,6 +1244,9 @@ function renderResourceCalendar(resourceChoices, today, { actor, api, element, b
           rule.revision, rule.reason,
         ])) : element("p", "Nenhuma regra semanal para este recurso."));
       if (truncated) output.append(element("p", "Exibindo as revisões semanais mais recentes."));
+      const download = element("a", "Baixar datas configuradas em JSON", "secondary");
+      download.href = `${path}/export?${selection}`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

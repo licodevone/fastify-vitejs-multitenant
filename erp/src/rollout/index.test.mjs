@@ -9,7 +9,7 @@ import { authorizeParallelCutover, createParallelObservation, getParallelRun, re
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
-import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
+import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, getEvidenceAttestation,
   listEvidenceAttestations, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
@@ -402,6 +402,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const records = await listRolloutExceptions(db, approver, id);
       assert.equal(records.effectiveDecision?.decision, 'CONTINUE');
       assert.deepEqual(records.exceptions.map(record => [record.revision, record.status]), [[3, 'CONFIRMED'], [2, 'RETURNED'], [1, 'CONFIRMED']]);
+      assert.deepEqual(await transaction(db, client => exportRolloutExceptions(client, approver, id.toUpperCase()), { consistentSnapshot: true }), {
+        schemaVersion: 1, waveId: id, ...records,
+      });
+      await assert.rejects(exportRolloutExceptions(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportRolloutExceptions(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportRolloutExceptions(db, { ...planner, role: 'requester' }, id), { code: 'ROLLOUT_EXCEPTION_ACCESS_DENIED' });
       const continuedBundle = await bundleFor(id);
       assert.deepEqual(continuedBundle.gaps, []);
       assert.equal(continuedBundle.summary.openIssues, '1');

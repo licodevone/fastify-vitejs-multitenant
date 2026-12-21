@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from './serials.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -135,5 +135,22 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
       await assert.rejects(db.query('DELETE FROM erp_stock_serial_return_review'), { code: 'P8701' });
       await assert.rejects(db.query('DELETE FROM erp_stock_serial_return'), { code: 'P8701' });
     });
+  });
+
+  await t.test('exportação preserva o recorte, a evidência e o limite do cadastro', async () => {
+    await db.query(`INSERT INTO erp_stock_serial (id, company_id, branch_id, sku, serial, evidence_reference, reason, created_by)
+      SELECT gen_random_uuid(), 'co', 'main', 'A', 'SERIE-' || n, 'PROVA', 'Série de teste', 'warehouse'
+      FROM generate_series(1, 101) AS n`);
+    const registry = await listStockSerials(db, controller);
+    assert.equal(registry.serials.length, 100);
+    assert.equal(registry.truncated, true);
+    assert.deepEqual(await exportStockSerials(db, controller), { schemaVersion: 1, filters: { sku: null, serial: null }, ...registry });
+    const filter = { sku: ' a ', serial: ' sn-001 ' };
+    const exported = await exportStockSerials(db, warehouse, filter);
+    assert.deepEqual(exported, { schemaVersion: 1, filters: { sku: 'A', serial: 'SN-001' }, serials: [closed], truncated: false });
+    assert.deepEqual((await exportStockSerials(db, target, filter)).serials, []);
+    assert.notEqual((await exportStockSerials(db, outside, filter)).serials[0].id, record.id);
+    await assert.rejects(exportStockSerials(db, { ...controller, role: 'requester' }), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
+    await assert.rejects(exportStockSerials(db, controller, { serial: ' ' }), { code: 'INVALID_STOCK_SERIAL_INPUT' });
   });
 });

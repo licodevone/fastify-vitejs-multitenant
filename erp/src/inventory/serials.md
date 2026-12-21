@@ -4,6 +4,8 @@ O almoxarifado registra o SKU ativo, o número de série e uma referência da co
 
 O cadastro registra a identificação física declarada. A quantidade disponível é apurada por filial e SKU. Transferência e venda por número de série exigem fluxos operacionais próprios.
 
+O painel baixa o recorte consultado em JSON versionado por `GET /api/stock/serials/export`. O arquivo inclui `schemaVersion`, os filtros normalizados `sku` e `serial`, os registros e o indicador `truncated` quando houver mais de 100 resultados. O download usa as mesmas permissões e o mesmo escopo da filial que a consulta.
+
 ## Saída física por série
 
 O almoxarifado registra uma solicitação por série ativa e informa a evidência de que a unidade conferida pertence ao saldo livre da filial. A solicitação aguarda avaliação da controladoria. A revisão deve partir de uma identidade diferente de quem cadastrou a série e de quem solicitou a saída. A aprovação movimenta uma unidade pelo controle de estoque existente e encerra o registro da série na mesma transação. O saldo reservado e os lotes protegidos permanecem indisponíveis para essa saída. O motivo e a evidência ficam no histórico da série. Uma rejeição permite uma nova solicitação. O encerramento cadastral por si só segue como outra ação e aguarda a decisão quando há uma saída física em análise.

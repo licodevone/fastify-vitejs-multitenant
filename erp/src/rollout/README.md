@@ -59,6 +59,8 @@ Cada onda admite uma proposta pendente por vez. Um aprovador independente confir
 
 `createRolloutException` e `reviewRolloutException` exigem cliente PostgreSQL transacional. `listRolloutExceptions` retorna até 100 registros por onda e a última confirmação, inclusive quando estiver fora da página. A migração `092-rollout-exceptions.sql` depende da migração de suporte `072-rollout-support.sql`.
 
+`GET /api/rollout/waves/:id/exceptions/export` baixa o JSON versionado das decisões de exceção da onda. O arquivo inclui a decisão vigente, o histórico de propostas e pareceres e a indicação de truncamento. A exportação aplica as permissões e o escopo por empresa e filial da consulta e usa o mesmo instantâneo para o histórico e a decisão vigente.
+
 ## Dossiê interno de evidências
 
 `getCutoverEvidenceBundle` reúne a onda e seu checklist, as comparações da operação paralela, a autorização de corte, os ensaios, as versões da janela e da comunicação, as ocorrências e as propostas de interrupção e retomada. A consulta e a exportação JSON usam o mesmo contrato, com `schemaVersion` e escopo da filial. O chamador executa a leitura em uma transação com instantâneo consistente.

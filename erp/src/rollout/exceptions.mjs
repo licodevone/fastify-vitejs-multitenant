@@ -83,6 +83,11 @@ export async function listRolloutExceptions(db, actor, waveId) {
   return { exceptions: rows.slice(0, pageSize), effectiveDecision: await latestConfirmed(db, cutoverId), truncated: rows.length > pageSize };
 }
 
+export async function exportRolloutExceptions(db, actor, waveId) {
+  const report = await listRolloutExceptions(db, actor, waveId);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...report };
+}
+
 export async function createRolloutException(client, actor, waveId, payload) {
   const params = scope(actor, waveId, 'rollout_planner');
   const { decision, issueId, evidenceReference, reason } = payload ?? {};

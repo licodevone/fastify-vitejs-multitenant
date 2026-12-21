@@ -10,7 +10,7 @@ import { authorizeParallelCutover, createParallelObservation, getParallelRun, re
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
-import { createRolloutException, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
+import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
@@ -354,6 +354,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get(rolloutExceptionPath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listRolloutExceptions(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.get(`${rolloutExceptionPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportRolloutExceptions(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="decisoes-excecao-corte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(rolloutExceptionPath, async (request, reply) => {
     const actor = requireActor(request);

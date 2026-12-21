@@ -105,6 +105,11 @@ export async function listProductionCalendar(db, actor, { resourceId, from, to }
   return { days, timeZone: zone };
 }
 
+export async function exportProductionCalendar(db, actor, { resourceId, from, to } = {}) {
+  const report = await listProductionCalendar(db, actor, { resourceId, from, to });
+  return { schemaVersion: 1, filters: { resourceId: resourceId.toLowerCase(), from, to }, ...report };
+}
+
 export async function listProductionWeeklyCalendar(db, actor, { resourceId } = {}) {
   const scope = authorize(actor);
   await getResource(db, scope, resourceId);

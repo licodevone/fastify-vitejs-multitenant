@@ -789,6 +789,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(calendarOpen.statusCode, 201, calendarOpen.payload);
   const calendar = await get(`${calendarPath}?resourceId=${slotPayload.resourceId}&from=${calendarDate}&to=${calendarDate}`, planner);
   assert.deepEqual(calendar.days.map(({ revision, opensAt, closesAt }) => [revision, opensAt, closesAt]), [[2, '10:00', '12:00']]);
+  const calendarFilters = { resourceId: slotPayload.resourceId, from: calendarDate, to: calendarDate };
+  const calendarExportPath = `${calendarPath}/export?${new URLSearchParams(calendarFilters)}`;
+  await get(calendarExportPath, requester, 403);
+  const calendarDownload = await app.inject({ url: calendarExportPath, headers: { cookie: planner } });
+  assert.equal(calendarDownload.statusCode, 200, calendarDownload.payload);
+  assert.equal(calendarDownload.headers['content-disposition'], 'attachment; filename="calendario-diario-producao.json"');
+  assert.equal(calendarDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(calendarDownload.json(), { schemaVersion: 1, filters: calendarFilters, ...calendar });
   const weeklyCalendarPath = `${calendarPath}/weekly`;
   const weeklyClosure = await post(productionManager, weeklyCalendarPath, {
     resourceId: slotPayload.resourceId, effectiveFrom: '2026-12-01', weekday: 2, status: 'CLOSED', reason: 'Parada semanal da bancada',
@@ -2224,7 +2232,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'confirm', reason: 'Correção e encerramento verificados',
   });
   assert.equal(confirmedContinuation.statusCode, 200, confirmedContinuation.payload);
-  assert.equal((await get(exceptionPath, rolloutPlanner)).effectiveDecision.decision, 'CONTINUE');
+  const rolloutExceptionRegistry = await get(exceptionPath, rolloutPlanner);
+  assert.equal(rolloutExceptionRegistry.effectiveDecision.decision, 'CONTINUE');
+  const rolloutExceptionExportPath = `${exceptionPath}/export`;
+  await get(rolloutExceptionExportPath, requester, 403);
+  const rolloutExceptionDownload = await app.inject({ url: rolloutExceptionExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(rolloutExceptionDownload.statusCode, 200, rolloutExceptionDownload.payload);
+  assert.equal(rolloutExceptionDownload.headers['content-disposition'], 'attachment; filename="decisoes-excecao-corte.json"');
+  assert.equal(rolloutExceptionDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(rolloutExceptionDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rolloutExceptionRegistry });
   const cutoverDownload = await app.inject({ url: `${cutoverBundlePath}?download=1`, headers: { cookie: rolloutPlanner } });
   assert.equal(cutoverDownload.statusCode, 200, cutoverDownload.payload);
   assert.match(cutoverDownload.headers['content-disposition'], /^attachment; filename="dossie-corte-/);
@@ -3282,7 +3298,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     evidenceReference: 'ENCERRA-SN-01', reason: 'Encerramento da identificação conferido',
   });
   assert.equal(serialRetirement.statusCode, 200, serialRetirement.payload);
-  assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-001`, warehouse)).serials[0].status, 'RETIRED');
+  const serialRegistry = await get(`${serialPath}?sku=CAIXA&serial=SN-001`, warehouse);
+  assert.equal(serialRegistry.serials[0].status, 'RETIRED');
+  const serialExportPath = `${serialPath}/export?sku=CAIXA&serial=SN-001`;
+  await get(serialExportPath, requester, 403);
+  const serialDownload = await app.inject({ url: serialExportPath, headers: { cookie: warehouse } });
+  assert.equal(serialDownload.statusCode, 200, serialDownload.payload);
+  assert.equal(serialDownload.headers['content-disposition'], 'attachment; filename="numeros-serie-estoque.json"');
+  assert.equal(serialDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(serialDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA', serial: 'SN-001' }, ...serialRegistry });
   assert.equal((await stock()).onHand, originBefore - 2);
   const physicalSerial = await post(warehouse, serialPath, { ...serialPayload, serial: 'SN-002' });
   assert.equal(physicalSerial.statusCode, 201, physicalSerial.payload);

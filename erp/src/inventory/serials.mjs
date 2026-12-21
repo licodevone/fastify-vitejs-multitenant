@@ -76,14 +76,23 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-export async function listStockSerials(db, actor, { sku, serial } = {}) {
+async function readStockSerials(db, actor, { sku, serial } = {}) {
   const params = scope(actor);
   const skuFilter = sku === undefined ? null : code(sku, 'o SKU', 80);
   const serialFilter = serial === undefined ? null : code(serial, 'o número de série', 120);
   const { rows } = await db.query(`${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
     AND ($4::text IS NULL OR item.serial = $4) ORDER BY item.created_at DESC, item.id DESC LIMIT $5`,
   [...params, skuFilter, serialFilter, pageSize + 1]);
-  return { serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  return { filters: { sku: skuFilter, serial: serialFilter }, serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listStockSerials(db, actor, query) {
+  const { serials, truncated } = await readStockSerials(db, actor, query);
+  return { serials, truncated };
+}
+
+export async function exportStockSerials(db, actor, query) {
+  return { schemaVersion: 1, ...await readStockSerials(db, actor, query) };
 }
 
 export async function registerStockSerial(client, actor, { sku, serial, evidenceReference, reason } = {}) {

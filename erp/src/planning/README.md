@@ -81,6 +81,8 @@ A gerência de manufatura registra, com justificativa, uma janela local de funci
 
 A agenda usa primeiro a configuração explícita da data, inclusive quando ela libera um recurso fechado no padrão semanal. Em sua ausência, seleciona a regra semanal mais recente com vigência iniciada para aquele dia da semana. Datas sem configuração seguem a janela da consulta e as alocações existentes. Uma janela semanal com limite inexistente por mudança do relógio local bloqueia a data até que a equipe cadastre uma exceção diária válida.
 
+`GET /api/planning/resource-calendar/export` baixa em JSON versionado as datas configuradas do recurso no período selecionado. O arquivo preserva o fuso horário, os filtros aplicados, a revisão vigente de cada data e a autoria. O download aplica as mesmas permissões e limites de intervalo da consulta diária.
+
 As sugestões e a simulação intersectam a janela solicitada com a disponibilidade do recurso. A reserva verifica cada data atravessada pela alocação. Uma mudança de calendário que conflita com uma reserva ativa exige cancelar ou reagendar a reserva antes da mudança. A simulação de capacidade total por turno continua disponível para cenários que agregam capacidade sem informar recursos.
 
 ## Previsão de demanda por SKU
