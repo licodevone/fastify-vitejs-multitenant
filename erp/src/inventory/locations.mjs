@@ -80,6 +80,11 @@ export async function listStockLocationCoverage(db, actor, { sku, status, limit 
   return { positions: result.positions.slice(0, size), summary: result.summary, truncated: result.positions.length > size };
 }
 
+export async function exportStockLocationCoverage(db, actor, filters) {
+  const coverage = await listStockLocationCoverage(db, actor, filters);
+  return { schemaVersion: 1, ...coverage };
+}
+
 export async function createStockLocation(client, actor, { code, name, zone, reason } = {}) {
   const params = scope(actor, ['controller']);
   const { rows: [location] } = await client.query(`INSERT INTO erp_stock_location

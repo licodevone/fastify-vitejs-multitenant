@@ -28,7 +28,15 @@ O detalhe, o dossiê e a fila de saldos usam `outputReversal` para expor o ident
 
 O gerente pode cancelar a ordem quando não houver unidades boas ou perdas por estornar. A revisão da estrutura precisa estar ativa na liberação e no primeiro apontamento. Depois do início, a ordem usa a revisão congelada, inclusive após a ativação de outra revisão. A disponibilidade dos insumos e a atividade dos cadastros são verificadas a cada apontamento. A liberação da ordem não reserva material.
 
-A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes o vínculo de lotes com expedições e transferências, números de série, estorno de unidades boas, custo e contabilização da produção.
+A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes os números de série, a valoração oficial e a contabilização da produção.
+
+## Prévia de custo dos insumos consumidos
+
+Planejamento, gestão de fabricação e controladoria podem usar `POST /api/production/orders/:id/input-cost-preview` na filial ativa. O corpo inclui `currency`, um código de moeda de três letras, e a lista opcional `unitCosts` de até 100 itens. Cada item informa `sku` e `unitCostMinor`, um inteiro não negativo de até 26 dígitos em unidades monetárias mínimas por unidade física. Para preservar a precisão, envie o valor em texto. Informe uma única moeda por consulta. Use zero quando essa for a premissa deliberada.
+
+A consulta soma as baixas físicas de insumos registradas na ordem, incluindo as perdas, e deduz os movimentos compensatórios dos estornos. O saldo líquido por SKU não inclui o produto acabado nem quantidades planejadas. Uma ordem com saldo líquido registrado igual a zero retorna uma lista vazia e total zero.
+
+A resposta apresenta `consumedQuantity`, `unitCostMinor` e `costMinor` como texto. Para um insumo sem premissa, `unitCostMinor` e `costMinor` ficam nulos. O campo `pricedSubtotalMinor` soma os itens precificados e `totalMinor` é nulo enquanto `complete` for falso. Premissas de SKUs sem consumo líquido ficam fora da resposta. A prévia usa os preços informados na consulta e não cria movimentos nem lançamentos contábeis.
 
 ## Saldo reconciliado por lote
 

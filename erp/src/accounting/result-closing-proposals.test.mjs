@@ -4,9 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { listPeriodBalances, postJournalDelta } from './index.mjs';
+import { listPeriodBalances, lockBranchLedger, postJournalDelta } from './index.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
   reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
+import { inspectCompanyResultClosing } from './result-closing-readiness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
@@ -25,8 +26,8 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
-  await db.query("INSERT INTO erp_company VALUES ('demo','Demo')");
-  await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG')");
+  await db.query("INSERT INTO erp_company VALUES ('demo','Demo'), ('other','Outra empresa')");
+  await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG'), ('other','sp','Outra São Paulo','BR-SP')");
   for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql',
     './136-result-closing-postings.sql', './137-result-closing-reversals.sql', './139-result-closing-reapplications.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
@@ -39,17 +40,23 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const create = (actor = controller) => transaction(db, client => createResultClosingProposal(client, actor, input));
   const review = (id, decision = 'approve', actor = manager) => transaction(db,
     client => reviewResultClosingProposal(client, actor, id, { decision, reason: 'Revisão do encerramento' }));
-  const post = (id, amountMinor, actor = controller, occurredAt = '2026-12-20T12:00:00.000Z', credit = 'SALES') =>
+  const post = (id, amountMinor, actor = controller, occurredAt = '2026-12-20T12:00:00.000Z', credit = 'SALES', currency = 'BRL') =>
     transaction(db, client => postJournalDelta(client, actor, {
-    module: 'sales', documentId: randomUUID(), entries: [{ id, currency: 'BRL', kind: 'invoice', reference: 'FAT-001',
+    module: 'sales', documentId: randomUUID(), entries: [{ id, currency, kind: 'invoice', reference: 'FAT-001',
       occurredAt,
       lines: [{ account: 'BANK', debitMinor: amountMinor, creditMinor: 0 },
         { account: credit, debitMinor: 0, creditMinor: amountMinor }] }],
   }));
+  const readiness = (options = {}, actor = manager) => transaction(db,
+    client => inspectCompanyResultClosing(client, actor, { period, ...options }), { consistentSnapshot: !options.lockBranches });
+  const emptyReadiness = { period, ready: true, branches: [] };
+  await assert.rejects(readiness({}, controller), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(readiness({ period: '0000-12' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(create(manager), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
   await assert.rejects(create(), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
   await post('J-1', Number.MAX_SAFE_INTEGER);
   await post('J-2', 9);
+  assert.deepEqual(await readiness(), emptyReadiness);
   const race = await Promise.allSettled([create(), create()]);
   const first = race.find(item => item.status === 'fulfilled').value;
   assert.equal(race.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_PROPOSAL_CONFLICT');
@@ -117,6 +124,9 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(beforeReversal.status, 'POSTED');
   assert.equal(beforeReversal.summary.entryCount, '0');
   assert.equal(beforeReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, '0');
+  const readyBranch = { branchId: 'sp', status: 'READY', postingId: posting.id, residualAccounts: [] };
+  assert.deepEqual(await readiness({}, { ...manager, branchId: 'mg' }), { period, ready: true, branches: [readyBranch] });
+  assert.deepEqual(await readiness({}, { ...manager, companyId: 'other' }), emptyReadiness);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_posting WHERE id = $1', [posting.id]), /history is append-only/);
 
   const reverse = (actor = manager) => transaction(db, client => reverseResultClosingPosting(client, actor,
@@ -143,6 +153,8 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const restored = await listPeriodBalances(db, controller, { period });
   assert.equal(restored.balances.find(row => row.account === 'SALES').closingMinor, `-${result}`);
   assert.equal(restored.balances.find(row => row.account === 'RESULT').closingMinor, '0');
+  assert.deepEqual(await readiness(), { period, ready: false, branches: [{ branchId: 'sp', status: 'POSTING_REQUIRED',
+    postingId: null, residualAccounts: [{ currency: 'BRL', account: 'SALES', type: 'REVENUE', closingMinor: `-${result}` }] }] });
   const listed = await listResultClosingProposals(db, manager, { period });
   assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_reversal WHERE id = $1', [reversal.id]), /history is append-only/);
@@ -181,6 +193,28 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal((await listPeriodBalances(db, controller, { period })).balances.find(row => row.account === 'SALES').closingMinor, '0');
   assert.equal((await readLater(renewedProposal.id)).summary.entryCount, '0');
   assert.equal((await readLater()).summary.entryCount, '3');
+  const newReadyBranch = { ...readyBranch, postingId: renewedPosting.id };
+  assert.deepEqual(await readiness({ lockBranches: true }), { period, ready: true, branches: [newReadyBranch] });
+  assert.deepEqual(await readiness({ period: '2027-01' }), { ...emptyReadiness, period: '2027-01' });
+
+  await transaction(db, async closer => {
+    await inspectCompanyResultClosing(closer, manager, { period, lockBranches: true });
+    const lockInAnotherTransaction = actor => transaction(db, async writer => {
+      await writer.query("SET LOCAL lock_timeout = '100ms'");
+      await lockBranchLedger(writer, actor);
+    });
+    await assert.rejects(lockInAnotherTransaction({ ...controller, branchId: 'mg' }), { code: '55P03' });
+    await assert.rejects(lockInAnotherTransaction(controller), { code: '55P03' });
+    await lockInAnotherTransaction({ ...controller, companyId: 'other' });
+  });
+
+  await post('BACKDATED-RESULT', 11, controller, '2026-11-12T12:00:00.000Z');
+  await post('RESULT-USD', 7, controller, '2026-12-26T12:00:00.000Z', 'SALES', 'USD');
+  assert.deepEqual(await readiness(), { period, ready: false, branches: [{ ...newReadyBranch, status: 'RESIDUAL_BALANCES',
+    residualAccounts: [
+      { currency: 'BRL', account: 'SALES', type: 'REVENUE', closingMinor: '-11' },
+      { currency: 'USD', account: 'SALES', type: 'REVENUE', closingMinor: '-7' },
+    ] }] });
 
   // The chain cannot fork even if a caller bypasses the application-level branch lock.
   await assert.rejects(db.query(`INSERT INTO erp_result_closing_posting

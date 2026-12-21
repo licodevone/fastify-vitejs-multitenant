@@ -23,7 +23,8 @@ import { createStockSerialIssue, createStockSerialReturn, listStockSerialIssues,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
-import { assignStockLocation, createStockLocation, listStockLocationCoverage, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
+import { assignStockLocation, createStockLocation, exportStockLocationCoverage, listStockLocationCoverage,
+  listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
@@ -351,6 +352,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const locationsPath = '/api/stock/locations';
   app.get(locationsPath, async request => listStockLocations(pool, requireActor(request), { sku: request.query.sku }));
   app.get(`${locationsPath}/coverage`, async request => listStockLocationCoverage(pool, requireActor(request), request.query));
+  app.get(`${locationsPath}/coverage/export`, async (request, reply) => {
+    const report = await exportStockLocationCoverage(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="cobertura-enderecos-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${locationsPath}/history`, async request => listStockLocationHistory(pool, requireActor(request), { sku: request.query.sku }));
   for (const [path, key, execute] of [
     [locationsPath, 'location', createStockLocation], [`${locationsPath}/assignments`, 'assignment', assignStockLocation],

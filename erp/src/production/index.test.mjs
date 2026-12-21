@@ -14,6 +14,7 @@ import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
+import { previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
 import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -116,6 +117,37 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     [{ sku: 'AA', onHand: 2, reserved: 0 }, { sku: 'BB', onHand: 3, reserved: 2 }, { sku: 'CC', onHand: 2, reserved: 2 }]);
   const movements = await db.query('SELECT sku, on_hand_delta FROM erp_stock_movement WHERE source_id = $1 ORDER BY sku', [original.id]);
   assert.deepEqual(movements.rows, [{ sku: 'AA', on_hand_delta: '2' }, { sku: 'BB', on_hand_delta: '-4' }, { sku: 'CC', on_hand_delta: '-4' }]);
+  const costPreview = (actor, input) => previewProductionInputCost(db, actor, original.id, input);
+  const costAssumptions = { currency: 'BRL', unitCosts: [{ sku: 'bb', unitCostMinor: '9007199254740993' }] };
+  const preview = await transaction(db, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return previewProductionInputCost(client, planner, original.id, costAssumptions);
+  });
+  assert.deepEqual(preview, {
+    orderId: original.id, currency: 'BRL',
+    inputs: [
+      { sku: 'BB', consumedQuantity: '4', unitCostMinor: '9007199254740993', costMinor: '36028797018963972' },
+      { sku: 'CC', consumedQuantity: '4', unitCostMinor: null, costMinor: null },
+    ],
+    pricedSubtotalMinor: '36028797018963972', totalMinor: null, complete: false,
+  });
+  assert.deepEqual(await costPreview({ ...manager, role: 'controller' }, {
+    ...costAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'CC', unitCostMinor: '0' }],
+  }), {
+    ...preview, inputs: [preview.inputs[0], { ...preview.inputs[1], unitCostMinor: '0', costMinor: '0' }],
+    totalMinor: '36028797018963972', complete: true,
+  });
+  await assert.rejects(costPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });
+  await assert.rejects(costPreview({ ...manager, branchId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+  await assert.rejects(costPreview({ ...manager, companyId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+  for (const input of [
+    { ...costAssumptions, currency: 'BRL,USD' },
+    { ...costAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'BB', unitCostMinor: '1' }] },
+    { ...costAssumptions, unitCosts: [{ sku: 'BB', unitCostMinor: Number.MAX_SAFE_INTEGER + 1 }] },
+    { ...costAssumptions, unitCosts: [{ sku: 'BB', unitCostMinor: '1.05' }] },
+  ]) {
+    await assert.rejects(costPreview(planner, input), { code: 'INVALID_PRODUCTION_INPUT_COST' });
+  }
   await assert.rejects(act(manager, original.id, 'cancel'), { code: 'PRODUCTION_INVALID_STATE' });
 
   const stale = await open(1);
@@ -194,6 +226,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const lot = { sku: 'AA', lotCode: 'ESTORNO-OUTPUT' };
     const produced = await transaction(db, client => actOnProductionOrder(client, operator, order.id, 'complete', { reason, lotCode: lot.lotCode }));
     const reportId = produced.reports[0].id;
+    const preview = () => previewProductionInputCost(db, manager, order.id, { currency: 'BRL' });
+    assert.deepEqual((await preview()).inputs.map(({ sku, consumedQuantity }) => [sku, consumedQuantity]),
+      [['BB', '3'], ['CC', '3']]);
     const reverse = actor => transaction(db, client => actOnProductionOrder(client, actor, order.id, 'reverse-output', { reportId, reason }));
     await assert.rejects(reverse(operator), { code: 'PRODUCTION_ACCESS_DENIED' });
     await assert.rejects(reverse({ ...manager, branchId: 'other' }), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
@@ -206,6 +241,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reversed.status, 'RELEASED');
     assert.equal(reversed.remainingQuantity, 1);
     assert.equal(reversed.producedQuantity, 0);
+    assert.deepEqual(await preview(), {
+      orderId: order.id, currency: 'BRL', inputs: [], pricedSubtotalMinor: '0', totalMinor: '0', complete: true,
+    });
     assert.equal(reversed.reports[0].reversal.reversedBy, manager.id);
     assert.deepEqual(await listStock(db, planner), stockBefore);
     const after = await getProductionLotStock(db, controller, lot);
@@ -251,6 +289,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const lossId = loss.reports[0].id;
     const completed = await act(operator, order.id, 'complete');
     const outputId = completed.reports.find(report => report.kind === 'OUTPUT').id;
+    const preview = () => previewProductionInputCost(db, manager, order.id, {
+      currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: 5 }, { sku: 'CC', unitCostMinor: 5 }],
+    });
+    assert.equal((await preview()).totalMinor, '60');
     const reverse = (actor, reportId = lossId) => transaction(db, client =>
       actOnProductionOrder(client, actor, order.id, 'reverse-loss', { reason, reportId }));
     await assert.rejects(reverse(operator), { code: 'PRODUCTION_ACCESS_DENIED' });
@@ -265,6 +307,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reopened.status, 'RELEASED');
     assert.equal(reopened.completedAt, null);
     assert.equal(reopened.lostQuantity, 0);
+    assert.equal((await preview()).totalMinor, '30');
     assert.equal(reopened.producedQuantity, 1);
     assert.equal(reopened.remainingQuantity, 1);
     const reversal = reopened.reports.find(report => report.id === lossId).reversal;

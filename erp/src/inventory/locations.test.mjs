@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { assignStockLocation, createStockLocation, listStockLocationCoverage, listStockLocationHistory, listStockLocations } from './locations.mjs';
+import { assignStockLocation, createStockLocation, exportStockLocationCoverage, listStockLocationCoverage,
+  listStockLocationHistory, listStockLocations } from './locations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -69,22 +70,30 @@ test('endereços preservam o histórico por filial e registram atribuições con
       locationCode: 'A-02', locationName: 'Gaveta', zone: 'A', revision: 2 }],
     summary: { assigned: '1', unassigned: '1', total: '2' }, truncated: true,
   });
+  assert.deepEqual(await exportStockLocationCoverage(db, warehouse, { limit: '1' }), { schemaVersion: 1, ...coverage });
   const missing = await listStockLocationCoverage(db, controller, { status: 'UNASSIGNED', limit: 1 });
   assert.deepEqual(missing, {
     positions: [{ sku: 'B', onHand: '0', reserved: '0', addressStatus: 'UNASSIGNED',
       locationCode: null, locationName: null, zone: null, revision: null }],
     summary: coverage.summary, truncated: false,
   });
+  assert.deepEqual(await exportStockLocationCoverage(db, controller, { status: 'UNASSIGNED', limit: 1 }),
+    { schemaVersion: 1, ...missing });
   const branchCoverage = await listStockLocationCoverage(db, target, { sku: 'a', status: 'ASSIGNED' });
   assert.equal(branchCoverage.positions[0].locationCode, 'A-01');
   assert.equal(branchCoverage.positions[0].onHand, '7');
   assert.deepEqual(branchCoverage.summary, { assigned: '1', unassigned: '0', total: '1' });
+  assert.deepEqual(await exportStockLocationCoverage(db, target, { sku: 'a', status: 'ASSIGNED' }),
+    { schemaVersion: 1, ...branchCoverage });
   const companyCoverage = await listStockLocationCoverage(db, outside);
   assert.equal(companyCoverage.positions[0].onHand, '5');
   assert.equal(companyCoverage.positions[0].addressStatus, 'UNASSIGNED');
+  assert.deepEqual(await exportStockLocationCoverage(db, outside), { schemaVersion: 1, ...companyCoverage });
   await assert.rejects(listStockLocationCoverage(db, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
+  await assert.rejects(exportStockLocationCoverage(db, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
   await assert.rejects(listStockLocationCoverage(db, warehouse, { status: 'INVALID' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
   await assert.rejects(listStockLocationCoverage(db, warehouse, { limit: '101' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
+  await assert.rejects(exportStockLocationCoverage(db, warehouse, { limit: '101' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
   await assert.rejects(db.query('UPDATE erp_stock_location SET name = $1 WHERE id = $2', ['Alterado', first.id]), { code: 'P7801' });
   await assert.rejects(db.query('DELETE FROM erp_stock_location_assignment WHERE company_id = $1', ['co']), { code: 'P7801' });
 });

@@ -7,6 +7,7 @@ import { createAccount, listAccountHistory, listAccounts, reviseAccount } from '
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
+import { inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -23,6 +24,7 @@ import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { resolveMaterialPolicies } from './planning/policies.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
+import { previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -710,6 +712,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/production/orders', async request => ({ orders: await listProductionOrders(pool, requireActor(request)) }));
+  app.post('/api/production/orders/:id/input-cost-preview', async request => {
+    const actor = requireActor(request);
+    const scenario = bodyObject(request);
+    return transaction(pool, client => previewProductionInputCost(client, actor, request.params.id, scenario), { consistentSnapshot: true });
+  });
   app.get('/api/production/lots', async request => ({
     lot: await findProductionLot(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
   }));
@@ -801,12 +808,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return transaction(pool, async client => ({ plan: await calculateMaterialPlan(client, actor, scenario) }), { consistentSnapshot: true });
   });
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
+  app.get('/api/accounting/result-closing-readiness', async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => inspectCompanyResultClosing(client, actor, { period: request.query.period }), { consistentSnapshot: true });
+  });
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
     const actor = requireActor(request);
     const { period, action } = request.params;
     const { reason } = bodyObject(request);
     const updated = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'accounting', period, action, reason },
       async client => {
+        const readiness = action === 'close'
+          ? await inspectCompanyResultClosing(client, actor, { period, lockBranches: true }) : null;
         const result = await changePeriod(client, actor, { period, action, reason });
         if (action === 'close') {
           // The period row remains locked until the check and the closing commit together.
@@ -816,6 +829,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
             if (!reconciliation.balanced) {
               fail(409, 'O período tem divergências entre os documentos e o razão da empresa.', 'ACCOUNTING_RECONCILIATION_REQUIRED');
             }
+          }
+          if (!readiness.ready) {
+            fail(409, 'Há filiais com encerramento de resultado pendente nesta competência.', 'ACCOUNTING_RESULT_CLOSING_REQUIRED');
           }
         }
         return result;

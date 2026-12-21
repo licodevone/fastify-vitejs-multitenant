@@ -851,6 +851,61 @@ function openBankMatch(title, statementEntryId, choices, direction) {
   openOperationalForm(title, null, fields, "", { statementEntryId });
 }
 
+function renderProductionInputCost(order, path) {
+  const panel = element("details");
+  const form = element("form", undefined, "filter");
+  form.append(field("currency", "Moeda", { value: "BRL", maxLength: 3 }));
+  for (const { sku } of order.components) {
+    form.append(field(`cost-${sku}`, `Preço unitário de ${sku} em unidades mínimas da moeda`,
+      { optional: true, inputMode: "numeric" }));
+  }
+  const submit = element("button", "Calcular prévia", "secondary");
+  submit.type = "submit";
+  form.append(submit);
+  const message = element("p");
+  message.setAttribute("role", "status");
+  const result = element("div");
+  form.addEventListener("input", () => {
+    result.replaceChildren();
+    message.textContent = "";
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const values = new FormData(form);
+    const unitCosts = order.components.flatMap(({ sku }) => {
+      const unitCostMinor = values.get(`cost-${sku}`).trim();
+      return unitCostMinor ? [{ sku, unitCostMinor }] : [];
+    });
+    const scenario = { currency: values.get("currency"), unitCosts };
+    submit.disabled = true;
+    const inputs = form.querySelectorAll("input");
+    for (const input of inputs) input.disabled = true;
+    result.replaceChildren();
+    message.textContent = "Calculando a prévia.";
+    try {
+      const preview = await api(path, scenario);
+      const number = new Intl.NumberFormat("pt-BR");
+      const format = amount => amount === null ? "Sem preço" : number.format(BigInt(amount));
+      const unit = `unidades mínimas de ${preview.currency}`;
+      message.textContent = preview.complete ? `Total estimado de insumos: ${format(preview.totalMinor)} ${unit}.`
+        : `Subtotal com preços informados: ${format(preview.pricedSubtotalMinor)} ${unit}. Informe os preços dos demais insumos para calcular o total.`;
+      if (preview.inputs.length) {
+        result.append(makeTable(["Insumo", "Consumo líquido", "Preço unitário", "Custo estimado"],
+          preview.inputs.map(row => [row.sku, row.consumedQuantity, format(row.unitCostMinor), format(row.costMinor)])));
+      }
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      for (const input of inputs) input.disabled = false;
+      submit.disabled = false;
+    }
+  });
+  panel.append(element("summary", "Prévia de custo dos insumos"),
+    element("p", "Informe preços de referência em centavos para BRL. A prévia usa o consumo registrado líquido de estornos."),
+    form, message, result);
+  return panel;
+}
+
 function renderProductionOrders() {
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -908,6 +963,9 @@ function renderProductionOrders() {
         })));
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
+    }
+    if (["manufacturing_planner", "manufacturing_manager", "controller"].includes(state.actor.role)) {
+      controls.append(renderProductionInputCost(order, `${base}/${encodeURIComponent(order.id)}/input-cost-preview`));
     }
     const routing = order.routing ? renderRouteExecution(order, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
@@ -1866,6 +1924,35 @@ function renderTrialBalanceComparison(month) {
   return section;
 }
 
+function renderCompanyResultClosingReadiness(month) {
+  const section = element("section", undefined, "accounting-section");
+  const message = element("p");
+  message.setAttribute("role", "status");
+  const result = element("div");
+  const consult = button("Consultar encerramento das filiais", async () => {
+    consult.disabled = true;
+    result.replaceChildren();
+    message.textContent = "Consultando as filiais.";
+    try {
+      const report = await api(`/api/accounting/result-closing-readiness?${new URLSearchParams({ period: month })}`);
+      message.textContent = report.branches.length
+        ? (report.ready ? "As filiais participantes concluíram o encerramento do resultado." : "Há filiais com pendências de encerramento do resultado.")
+        : "Nenhuma filial efetivou encerramento de resultado nesta competência.";
+      if (!report.branches.length) return;
+      const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais" };
+      result.append(makeTable(["Filial", "Situação", "Saldos em contas de resultado"],
+        report.branches.map(row => [row.branchId, labels[row.status] ?? row.status,
+          row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—"])));
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      consult.disabled = false;
+    }
+  });
+  section.append(element("h3", "Encerramento de resultado por filial"), consult, message, result);
+  return section;
+}
+
 function renderAccounting(container) {
   const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -1940,6 +2027,7 @@ function renderAccounting(container) {
   container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
+  if (state.actor.role === "accounting_manager") check.after(renderCompanyResultClosingReadiness(month));
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({

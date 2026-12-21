@@ -733,6 +733,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(completion.json().order.reports.map(report => report.quantity).sort(), [1, 2]);
   const replayCompletion = await post(operator, `${productionAction}/complete`, { reason: 'Lote concluído' }, completionKey);
   assert.equal(replayCompletion.statusCode, 200, replayCompletion.payload);
+  const inputCostPath = `${productionUrl}/${production.id}/input-cost-preview`;
+  assert.equal((await post(operator, inputCostPath, { currency: 'BRL' })).statusCode, 403);
+  const incompleteInputCost = await post(planner, inputCostPath, { currency: 'BRL' });
+  assert.equal(incompleteInputCost.statusCode, 200, incompleteInputCost.payload);
+  assert.equal(incompleteInputCost.json().totalMinor, null);
+  const inputCost = await post(productionManager, inputCostPath, { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }] });
+  assert.equal(inputCost.statusCode, 200, inputCost.payload);
+  assert.equal(inputCost.json().totalMinor, '375');
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
   assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
 
@@ -1889,6 +1897,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.equal(closedTrialBalance.balances.find(balance => balance.account === row.account && balance.currency === 'BRL').closingMinor, '0');
   }
   assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
+  const readinessPath = '/api/accounting/result-closing-readiness?period=2027-01';
+  await get(readinessPath, warehouse, 403);
+  assert.equal((await get(readinessPath, localAccountingManager)).ready, true);
   const { periods: periodsAfterPosting } = await get('/api/accounting/periods', controller);
   assert.equal(periodsAfterPosting.find(row => row.period === '2027-01').status, 'OPEN');
   const laterMovementsPath = `${closingProposalsPath}/${closingDraftId}/later-movements`;
@@ -1905,6 +1916,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(duplicateClosingReversal.statusCode, 409, duplicateClosingReversal.payload);
   assert.equal(duplicateClosingReversal.json().code, 'RESULT_CLOSING_ALREADY_REVERSED');
+  const blockedReadiness = await get(readinessPath, localAccountingManager);
+  assert.equal(blockedReadiness.ready, false);
+  assert.ok(blockedReadiness.branches.some(branch => branch.status === 'POSTING_REQUIRED' && branch.postingId === null));
+  const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
+    reason: 'Tentativa de fechar após estorno de resultado',
+  });
+  assert.equal(blockedResultClosing.statusCode, 409, blockedResultClosing.payload);
+  assert.equal(blockedResultClosing.json().code, 'ACCOUNTING_RESULT_CLOSING_REQUIRED');
+  assert.equal((await get('/api/accounting/periods', controller)).periods.find(row => row.period === '2027-01').status, 'OPEN');
   const reversedMovementReview = await get(laterMovementsPath, controller);
   assert.equal(reversedMovementReview.status, 'REVERSED');
   assert.equal(reversedMovementReview.ledgerBoundaryId, postedMovementReview.ledgerBoundaryId);
@@ -2495,6 +2515,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(stockLocationCoverage.summary.assigned, '1');
   assert.equal(stockLocationCoverage.positions[0].locationCode, 'A-01');
   assert.equal(stockLocationCoverage.positions[0].onHand, String(originBefore - 2));
+  const locationExportPath = `${locationsPath}/coverage/export?sku=CAIXA&status=ASSIGNED`;
+  await get(locationExportPath, requester, 403);
+  const locationExport = await app.inject({ url: locationExportPath, headers: { cookie: warehouse } });
+  assert.equal(locationExport.statusCode, 200, locationExport.payload);
+  assert.equal(locationExport.headers['content-disposition'], 'attachment; filename="cobertura-enderecos-estoque.json"');
+  assert.equal(locationExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(locationExport.json(), { schemaVersion: 1, ...stockLocationCoverage });
   assert.equal((await stock()).onHand, originBefore - 2);
   const serialPath = '/api/stock/serials';
   const serialPayload = { sku: 'CAIXA', serial: 'SN-001', evidenceReference: 'CONTAGEM-SN-01', reason: 'Identificação conferida no armazém' };
@@ -2740,8 +2767,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reappliedClosing = await post(localAccountingManager, `${closingProposalsPath}/${replacementClosingId}/post`, postingReason);
   assert.equal(reappliedClosing.statusCode, 200, reappliedClosing.payload);
   assert.equal(reappliedClosing.json().posting.supersedesPostingId, postedClosing.json().posting.id);
+  assert.equal((await get(readinessPath, localAccountingManager)).ready, true);
   const closingChain = (await get(`${closingProposalsPath}?period=2027-01`, controller)).proposals;
   assert.equal(closingChain.find(row => row.id === closingDraftId).posting.reversal.id, postedReversal.json().reversal.id);
   assert.equal(closingChain.find(row => row.id === replacementClosingId).posting.reversal, null);
   assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
+  const companyClose = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
+    reason: 'Fechar competência após a nova efetivação de resultado',
+  });
+  assert.equal(companyClose.statusCode, 200, companyClose.payload);
+  assert.equal(companyClose.json().period.status, 'CLOSED');
 });

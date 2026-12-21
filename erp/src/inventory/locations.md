@@ -7,3 +7,5 @@ O desenho guarda o endereço vigente e o histórico imutável de revisões, com 
 Os métodos de gravação do módulo recebem um cliente PostgreSQL transacional. As leituras são limitadas aos primeiros 100 resultados e sinalizam recortes truncados. O histórico de um SKU começa pela atribuição mais recente.
 
 A consulta `/api/stock/locations/coverage` lista posições da filial por SKU e usa a última revisão do endereço padrão. Aceita os filtros opcionais `sku` e `status` (`ASSIGNED` ou `UNASSIGNED`) e um `limit` de 1 a 100. O resumo conta as posições do recorte de SKU antes do filtro de situação e da paginação; uma posição com saldo zero continua no recorte. `onHand` e `reserved` são quantidades exatas da posição da filial, retornadas como texto. O endereço continua sendo referência de armazenagem.
+
+`GET /api/stock/locations/coverage/export` baixa `cobertura-enderecos-estoque.json` com `schemaVersion` igual a `1`, `positions`, `summary` e `truncated`. O download usa os filtros da consulta exibida no painel e resgata os dados vigentes da filial da sessão. As permissões, o limite de posições e o cálculo do resumo seguem a mesma consulta.
