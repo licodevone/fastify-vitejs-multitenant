@@ -5,7 +5,7 @@ import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutbou
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
-import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
+import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
@@ -233,6 +233,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/rollout/waves', async request => ({
     waves: await listRolloutWaves(pool, requireActor(request), { status: request.query.status }),
   }));
+  app.get('/api/rollout/waves/export', async (request, reply) => {
+    const report = await exportRolloutWaveRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="ondas-implantacao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/rollout/evidence-attestation-worklist', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listEvidenceAttestationWorklist(client, actor, request.query), { consistentSnapshot: true });

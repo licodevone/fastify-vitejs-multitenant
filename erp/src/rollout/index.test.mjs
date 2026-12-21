@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
-import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
+import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
@@ -167,12 +167,25 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const recent = await listRolloutWaves(db, planner);
     assert.equal(recent.length, 100);
     assert.ok(recent.every(wave => wave.status === 'DRAFT'));
+    assert.deepEqual(await exportRolloutWaveRegistry(db, planner), {
+      schemaVersion: 1, filters: { status: null }, waves: recent, truncated: true,
+    });
     const matches = await listRolloutWaves(db, approver, { status: 'CONCLUDED' });
     assert.deepEqual(matches.map(wave => wave.id), [concluded.id]);
+    assert.deepEqual(await exportRolloutWaveRegistry(db, approver, { status: 'CONCLUDED' }), {
+      schemaVersion: 1, filters: { status: 'CONCLUDED' }, waves: matches, truncated: false,
+    });
     assert.deepEqual(await listRolloutWaves(db, other, { status: 'CONCLUDED' }), []);
     assert.deepEqual(await listRolloutWaves(db, external, { status: 'CONCLUDED' }), []);
+    for (const actor of [other, external]) {
+      assert.deepEqual(await exportRolloutWaveRegistry(db, actor, { status: 'CONCLUDED' }), {
+        schemaVersion: 1, filters: { status: 'CONCLUDED' }, waves: [], truncated: false,
+      });
+    }
     await assert.rejects(listRolloutWaves(db, planner, { status: '' }), { code: 'INVALID_ROLLOUT_WAVE_STATUS' });
     await assert.rejects(listRolloutWaves(db, { ...planner, role: 'requester' }, { status: 'CONCLUDED' }), { code: 'ROLLOUT_ACCESS_DENIED' });
+    await assert.rejects(exportRolloutWaveRegistry(db, planner, { status: '' }), { code: 'INVALID_ROLLOUT_WAVE_STATUS' });
+    await assert.rejects(exportRolloutWaveRegistry(db, { ...planner, role: 'requester' }), { code: 'ROLLOUT_ACCESS_DENIED' });
   });
   const removed = concluded.history.find(item => item.action === 'clear_evidence');
   assert.equal(removed.criterion, 'ROLLBACK');

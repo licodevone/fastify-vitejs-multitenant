@@ -190,8 +190,8 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
     try {
-      const [{ categories }, { assignments }, firstPage] = await Promise.all([
-        api(`${base}/categories`), api(`${base}/assignments?${query}`), api(`${base}/inputs?${inputQuery}`),
+      const [{ categories }, { assignments }, firstPage, { preview }] = await Promise.all([
+        api(`${base}/categories`), api(`${base}/assignments?${query}`), api(`${base}/inputs?${inputQuery}`), api(`${base}/preview?${query}`),
       ]);
       const controls = element('div', undefined, 'panel-head');
       controls.append(element('h3', `Competência ${period}`));
@@ -254,7 +254,12 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       }
       appendInputs(firstPage.inputs);
       more.hidden = !cursor;
-      result.replaceChildren(controls, records, more, notice);
+      const summary = makeTable(['Situação', 'Apontamentos'], [
+        ...Object.entries(statuses).map(([status, label]) => [label, preview.counts[status]]),
+        ['Total', preview.total],
+      ]);
+      result.replaceChildren(controls, element('h4', 'Resumo da competência'), summary,
+        element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   }

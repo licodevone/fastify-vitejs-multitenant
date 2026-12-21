@@ -958,9 +958,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="planejamento-materiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
+  app.get('/api/accounting/periods', async request => ({
+    periods: await listPeriods(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/accounting/periods/export', async (request, reply) => {
-    const report = await exportAccountingPeriods(pool, requireActor(request));
+    const report = await exportAccountingPeriods(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="periodos-contabeis.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

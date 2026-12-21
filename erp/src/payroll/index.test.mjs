@@ -118,4 +118,17 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   await db.query(`UPDATE erp_hr_assignment SET ends_on='2026-04-15', ended_by='rh', ended_at=now(),
     end_reason='Retificação de vínculo' WHERE id = $1`, [assignment]);
   assert.equal((await previewPayrollMonth(db, officer, { period })).invalidAssignments, 2);
+  await transaction(db, async client => {
+    for (let index = 0; index < 100; index++) {
+      await createPayrollInput(client, preparer, { ...draft, eventDate: '2026-04-14', reference: `RESUMO-${index}` });
+    }
+  });
+  const fullMonth = await previewPayrollMonth(db, preparer, { period });
+  assert.equal(fullMonth.total, 102);
+  assert.equal(fullMonth.truncated, true);
+  assert.equal(fullMonth.inputs.length, 100);
+  assert.deepEqual(fullMonth.counts, { APPROVED: 1, DRAFT: 101, SUBMITTED: 0, REJECTED: 0 });
+  assert.equal(fullMonth.invalidAssignments, 2);
+  const otherBranch = await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, { period });
+  assert.deepEqual(otherBranch.counts, { APPROVED: 0, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
 });

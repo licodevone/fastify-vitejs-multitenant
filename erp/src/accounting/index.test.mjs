@@ -12,6 +12,12 @@ const manager = { ...actor, role: 'accounting_manager' };
 
 test('balancete acumulado valida o perfil e a competência antes da consulta', async () => {
   const db = { query: () => assert.fail('Consulta indevida') };
+  for (const readPeriods of [listPeriods, exportAccountingPeriods]) {
+    await assert.rejects(readPeriods(db, { ...actor, role: 'warehouse' }, { status: 'ARCHIVED' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+    for (const status of ['', null, 'ARCHIVED', ['OPEN', 'CLOSED']]) {
+      await assert.rejects(readPeriods(db, actor, { status }), { code: 'INVALID_ACCOUNTING_PERIOD_STATUS' });
+    }
+  }
   await assert.rejects(listLedger(db, { ...actor, role: 'treasury' }, { period: '2026-04', module: 'purchase' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(listLedger(db, actor, { period: '2026-13', module: 'purchase' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
@@ -129,9 +135,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     closer.release();
   }
 
+  const closedPeriods = await listPeriods(pool, { ...actor, branchId: 'mg' }, { status: 'CLOSED' });
+  assert.deepEqual(closedPeriods, [{ period: '2026-04', status: 'CLOSED' }]);
+  assert.deepEqual(await listPeriods(pool, actor, { status: 'OPEN' }), []);
+  const closedExport = await exportAccountingPeriods(pool, actor, { status: 'CLOSED' });
+  assert.deepEqual(closedExport.filters, { status: 'CLOSED' });
+  assert.deepEqual(closedExport.periods.map(({ period, status }) => ({ period, status })), closedPeriods);
+  assert.deepEqual(closedExport.periods[0].history.map(({ action }) => action), ['close']);
+  assert.deepEqual(await exportAccountingPeriods(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { status: 'CLOSED' }),
+    { schemaVersion: 1, filters: { status: 'CLOSED' }, periods: [] });
+
   await withTransaction(pool, client => changePeriod(client, manager,
     { period: '2026-04', action: 'reopen', reason: 'Ajuste documentado' }));
   const periodExport = await exportAccountingPeriods(pool, actor);
+  assert.deepEqual(await exportAccountingPeriods(pool, actor, { status: 'OPEN' }),
+    { ...periodExport, filters: { status: 'OPEN' } });
   assert.deepEqual(periodExport.periods.map(({ period, status }) => ({ period, status })), await listPeriods(pool, actor));
   assert.deepEqual(periodExport.periods[0].history.map(({ action, actorId, reason }) => ({ action, actorId, reason })), [
     { action: 'close', actorId: manager.id, reason: 'Conciliação do piloto' },

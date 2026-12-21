@@ -500,6 +500,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const periodHistory = exportedPeriods.periods.find(row => row.period === date).history;
   assert.deepEqual(periodHistory.map(row => [row.action, row.reason]), [['close', 'Fechamento mensal'], ['reopen', 'Revisão contábil autorizada']]);
   assert.ok(periodHistory.every(row => typeof row.id === 'string' && row.actorId && row.occurredAt));
+  const openAccountingPeriods = await get('/api/accounting/periods?status=OPEN', controller);
+  assert.ok(openAccountingPeriods.periods.some(row => row.period === date));
+  const openAccountingExport = await get(`${accountingPeriodsExportPath}?status=OPEN`, controller);
+  assert.deepEqual(openAccountingExport, {
+    schemaVersion: 1, filters: { status: 'OPEN' }, periods: exportedPeriods.periods.filter(row => row.status === 'OPEN'),
+  });
+  assert.deepEqual(openAccountingExport.periods.map(({ period, status }) => ({ period, status })), openAccountingPeriods.periods);
+  assert.ok(!(await get('/api/accounting/periods?status=CLOSED', controller)).periods.some(row => row.period === date));
+  assert.equal((await get('/api/accounting/periods?status=INVALID', controller, 400)).code, 'INVALID_ACCOUNTING_PERIOD_STATUS');
+  await get(`${accountingPeriodsExportPath}?status=OPEN`, warehouse, 403);
   await expectPurchase(linkedCommand(warehouse, 'receive', receivePayload));
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 105, reserved: 0 });
 
@@ -2417,6 +2427,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${rolloutUrl}?status=DRAFT`, rolloutApprover)).waves.some(row => row.id === wave.json().wave.id));
   assert.equal((await get(`${rolloutUrl}?status=INVALID`, rolloutPlanner, 400)).code, 'INVALID_ROLLOUT_WAVE_STATUS');
   await get(`${rolloutUrl}?status=IN_PROGRESS`, requester, 403);
+  const wavesExportPath = `${rolloutUrl}/export?status=IN_PROGRESS`;
+  await get(wavesExportPath, requester, 403);
+  const waveRegistryDownload = await app.inject({ url: wavesExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(waveRegistryDownload.statusCode, 200, waveRegistryDownload.payload);
+  assert.equal(waveRegistryDownload.headers['content-disposition'], 'attachment; filename="ondas-implantacao.json"');
+  assert.equal(waveRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(waveRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'IN_PROGRESS' }, ...activeWaves, truncated: false });
   const parallelRunPath = wavePath + '/parallel-run';
   const earlyCutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Validar pré-requisitos' });
   assert.equal(earlyCutover.statusCode, 409, earlyCutover.payload);
@@ -2679,6 +2696,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${payrollInputsPath}&status=INVALID`, payrollOfficer, 400)).code, 'PAYROLL_INVALID_STATUS');
   await get(`${payrollInputsPath}&status=APPROVED`, controller, 403);
   assert.equal(payrollReport.preview.counts.APPROVED, 1);
+  assert.equal(payrollReport.preview.total, 1);
+  assert.equal(payrollReport.preview.counts.SUBMITTED, 0);
   assert.equal(payrollReport.preview.readyForSubmission, false);
 
   const transportFiscalUrl = '/api/fiscal/transport';

@@ -4,6 +4,8 @@ O piloto registra ondas por empresa e filial. A equipe de planejamento abre a on
 
 A consulta `GET /api/rollout/waves` aceita `status` opcional com `DRAFT`, `APPROVED`, `IN_PROGRESS`, `PAUSED` ou `CONCLUDED`. O filtro é aplicado antes do limite de 100 ondas da filial. Omitir o filtro exibe todas as situações, em ordem decrescente de atualização.
 
+O painel baixa o recorte consultado por `GET /api/rollout/waves/export`. O JSON versionado inclui a situação aplicada, as ondas com seus checklists e `truncated` quando o recorte contém mais de 100 ondas. O download usa as mesmas permissões e o mesmo escopo de empresa e filial da consulta.
+
 | Critério | Evidência sugerida |
 | --- | --- |
 | Treinamento | Registro da capacitação da equipe e responsáveis pelos processos |

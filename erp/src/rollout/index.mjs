@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 export const ROLLOUT_CRITERIA = Object.freeze(['TRAINING', 'MIGRATION', 'RECONCILIATION', 'ROLLBACK']);
 const roles = new Set(['rollout_planner', 'rollout_approver']);
 const waveStatuses = new Set(['DRAFT', 'APPROVED', 'IN_PROGRESS', 'PAUSED', 'CONCLUDED']);
+const waveLimit = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const evidenceActions = new Set(['record_evidence', 'clear_evidence']);
 const transitions = new Map([
@@ -59,7 +60,7 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-export async function listRolloutWaves(db, actor, { status } = {}) {
+async function readRolloutWaveRegistry(db, actor, { status } = {}) {
   authorize(actor);
   if (status !== undefined && !waveStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para as ondas de implantação.', 'INVALID_ROLLOUT_WAVE_STATUS');
@@ -67,9 +68,19 @@ export async function listRolloutWaves(db, actor, { status } = {}) {
   const { rows } = await db.query(
     `SELECT ${waveColumns} FROM erp_rollout_wave w WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [...scope(actor), status ?? null],
+     ORDER BY updated_at DESC, id DESC LIMIT $4`, [...scope(actor), status ?? null, waveLimit + 1],
   );
-  return rows.map(serialize);
+  return { filters: { status: status ?? null }, waves: rows.slice(0, waveLimit).map(serialize), truncated: rows.length > waveLimit };
+}
+
+export async function listRolloutWaves(db, actor, selection) {
+  const { waves } = await readRolloutWaveRegistry(db, actor, selection);
+  return waves;
+}
+
+export async function exportRolloutWaveRegistry(db, actor, selection) {
+  const registry = await readRolloutWaveRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function getRolloutWave(db, actor, id) {

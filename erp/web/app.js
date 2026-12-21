@@ -2334,6 +2334,27 @@ function renderLedgerEntries(month, entries) {
   return section;
 }
 
+function renderAccountingPeriods(periods) {
+  const section = element("section", undefined, "accounting-section");
+  const filter = field("status", "Situação da competência", {
+    optional: true, choices: [["", "Todas"], ["OPEN", "Aberta"], ["CLOSED", "Fechada"]],
+  });
+  const results = element("div");
+  const download = element("a", "Baixar histórico de competências em JSON", "secondary");
+  function show(status = "") {
+    const records = status ? periods.filter(period => period.status === status) : periods;
+    results.replaceChildren(records.length ? makeTable(["Competência", "Situação"],
+      records.map(period => [period.period, period.status === "CLOSED" ? "Fechada" : "Aberta"]))
+      : element("p", "Nenhuma competência neste recorte.", "empty"));
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    download.href = `/api/accounting/periods/export${query}`;
+  }
+  filter.addEventListener("change", event => show(event.target.value));
+  show();
+  section.append(element("h3", "Competências contábeis"), filter, results, download);
+  return section;
+}
+
 function renderAccounting(container) {
   const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -2369,9 +2390,6 @@ function renderAccounting(container) {
     }
   });
   header.append(title, filter, element("span", closed ? "Período fechado" : "Período aberto", "status"));
-  const downloadPeriods = element("a", "Baixar histórico de competências em JSON", "secondary");
-  downloadPeriods.href = "/api/accounting/periods/export";
-  header.append(downloadPeriods);
   if (state.actor.role === "accounting_manager") {
     const action = closed ? "reopen" : "close";
     header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
@@ -2401,7 +2419,7 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
+  container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyResultClosingReadiness(month));

@@ -131,17 +131,28 @@ export async function changePeriod(client, actor, { period, action, reason }) {
   return { period, status };
 }
 
-export async function listPeriods(pool, actor) {
+function periodStatusFilter(status) {
+  if (status === undefined) return null;
+  if (status !== 'OPEN' && status !== 'CLOSED') {
+    fail(400, 'Informe uma situação válida para consultar as competências contábeis.', 'INVALID_ACCOUNTING_PERIOD_STATUS');
+  }
+  return status;
+}
+
+export async function listPeriods(pool, actor, { status } = {}) {
   requireRead(actor);
+  const selectedStatus = periodStatusFilter(status);
   const { rows } = await pool.query(
     `SELECT to_char(period, 'YYYY-MM') AS period, status
-     FROM erp_accounting_period WHERE company_id = $1 ORDER BY period DESC`, [actor.companyId],
+     FROM erp_accounting_period WHERE company_id = $1 AND ($2::text IS NULL OR status = $2)
+     ORDER BY period DESC`, [actor.companyId, selectedStatus],
   );
   return rows;
 }
 
-export async function exportAccountingPeriods(pool, actor) {
+export async function exportAccountingPeriods(pool, actor, { status } = {}) {
   requireRead(actor);
+  const selectedStatus = periodStatusFilter(status);
   const { rows } = await pool.query(
     `SELECT to_char(period.period, 'YYYY-MM') AS period, period.status,
        coalesce(jsonb_agg(jsonb_build_object('id', event.id::text, 'action', event.action,
@@ -149,10 +160,10 @@ export async function exportAccountingPeriods(pool, actor) {
          FILTER (WHERE event.id IS NOT NULL), '[]'::jsonb) AS history
      FROM erp_accounting_period period
      LEFT JOIN erp_accounting_period_action event USING (company_id, period)
-     WHERE period.company_id = $1
-     GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId],
+     WHERE period.company_id = $1 AND ($2::text IS NULL OR period.status = $2)
+     GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId, selectedStatus],
   );
-  return { schemaVersion: 1, periods: rows };
+  return { schemaVersion: 1, ...(selectedStatus ? { filters: { status: selectedStatus } } : {}), periods: rows };
 }
 
 export async function listLedger(pool, actor, { period, module, sourceReference } = {}) {

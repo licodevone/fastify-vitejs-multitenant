@@ -194,8 +194,10 @@ export function renderRollout(container, { data, actor, api, element, field, but
   const notice = element('p');
   notice.setAttribute('role', 'status');
   const results = element('div');
-  function show(waves) {
+  const download = element('a', 'Baixar este recorte de ondas em JSON', 'secondary');
+  function show(waves, query = '') {
     results.replaceChildren(...(waves.length ? waves.map(renderWave) : [element('p', 'Nenhuma onda neste recorte da filial.')]));
+    download.href = `${base}/export${query}`;
     notice.textContent = waves.length === 100 ? 'Exibindo até 100 ondas.' : '';
   }
   filters.addEventListener('submit', async event => {
@@ -207,7 +209,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     notice.textContent = 'Consultando ondas…';
     try {
       const { waves } = await api(base + query);
-      show(waves);
+      show(waves, query);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
@@ -215,7 +217,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     }
   });
   show(data.waves);
-  container.append(filters, notice, results);
+  container.append(filters, notice, download, results);
 }
 
 function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
