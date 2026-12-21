@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from './index.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
@@ -68,4 +68,28 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   const registry = await listHrRegistry(db, reader);
   assert.equal(registry.positions.find(row => row.id === assistant.id).supervisorPositionId, lead.id);
   assert.deepEqual(registry.collaborators.find(row => row.id === person.id), ended);
+
+  await t.test('resume posições por equipe e conta as atribuições vigentes mesmo com mais de um colaborador na posição', async () => {
+    const counts = (positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators) => ({
+      positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators,
+    });
+    const emptyTeam = await team(manager, 'Administração');
+    await create(manager, { ...payload, code: 'OP-3', startsOn: registry.asOf });
+    await create(manager, { ...payload, code: 'OP-4' });
+    const ending = await create(manager, { ...payload, code: 'OP-5', positionId: lead.id });
+    await change(manager, ending.id, 'end', { effectiveOn: registry.asOf, reason: 'Encerramento no dia da consulta' });
+    const remotePosition = await position(remote, remoteTeam.id, 'Analista');
+    await create(remote, { ...payload, positionId: remotePosition.id });
+    await assert.rejects(getHrStaffingSummary(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
+    assert.deepEqual(await getHrStaffingSummary(db, reader), {
+      asOf: registry.asOf,
+      teams: [
+        { teamId: emptyTeam.id, name: emptyTeam.name, ...counts(0, 0, 0, 0) },
+        { teamId: operations.id, name: operations.name, ...counts(3, 1, 2, 2) },
+      ],
+      totals: counts(3, 1, 2, 2),
+    });
+    assert.deepEqual((await getHrStaffingSummary(db, remote)).totals, counts(1, 1, 0, 1));
+    assert.deepEqual(await getHrStaffingSummary(db, external), { asOf: registry.asOf, teams: [], totals: counts(0, 0, 0, 0) });
+  });
 });

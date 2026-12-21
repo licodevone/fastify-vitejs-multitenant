@@ -70,3 +70,4 @@ jobs:
           node --check web/demand-backtest.js
           node --check web/project-financial-overview.js
           node --check web/transport-load-deadlines.js
+          node --check web/hr-staffing-summary.js

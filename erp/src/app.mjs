@@ -18,7 +18,7 @@ import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers,
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { resolveMaterialPolicies } from './planning/policies.mjs';
-import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './production/index.mjs';
+import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -81,6 +81,7 @@ const assets = {
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],
+  '/hr-staffing-summary.js': ['hr-staffing-summary.js', 'text/javascript; charset=utf-8'],
   '/project-milestone-deadlines.js': ['project-milestone-deadlines.js', 'text/javascript; charset=utf-8'],
   '/milestone-acceptance.js': ['milestone-acceptance.js', 'text/javascript; charset=utf-8'],
   '/control-check-queue.js': ['control-check-queue.js', 'text/javascript; charset=utf-8'],
@@ -639,6 +640,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/production/lots', async request => ({
     lot: await findProductionLot(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
   }));
+  app.get('/api/production/lots/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const dossier = await transaction(pool, client => exportProductionLotDossier(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-lote-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
+  });
   app.post('/api/production/orders', async (request, reply) => {
     const actor = requireActor(request);
     const { sku, quantity } = bodyObject(request);

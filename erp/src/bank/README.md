@@ -10,4 +10,6 @@ A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos 
 
 O controle e a tesouraria podem filtrar por moeda e direção. Os totais de valor e quantidade são calculados para todo o recorte, separados por moeda, direção e origem. O detalhe mostra primeiro os pendentes mais antigos, com até 100 linhas e indicação de que há mais resultados. Valores e totais usam texto decimal em unidades monetárias mínimas para preservar a precisão.
 
+O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. A consulta inclui somente faixas com pendências no recorte e calcula as contagens e os valores sobre todos os registros elegíveis.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

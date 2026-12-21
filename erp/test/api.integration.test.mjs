@@ -40,7 +40,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
-    'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js',
+    'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
     'control-test-recurrences.js', 'project-financial-overview.js', 'project-budget-revisions.js', 'custody-reconciliation.js',
@@ -992,6 +992,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const registry = await app.inject({ url: `${hr}/registry`, headers: { cookie: hrReader } });
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
+  const hrStaffingPath = `${hr}/staffing-summary`;
+  await get(hrStaffingPath, controller, 403);
+  const hrStaffingSummary = await get(hrStaffingPath, hrReader);
+  const staffingForTeam = hrStaffingSummary.teams.find(row => row.teamId === teamId);
+  assert.equal(staffingForTeam.positionCount, 2);
+  const assignedCount = Number(hrStaffingSummary.asOf >= '2026-12-01');
+  assert.equal(staffingForTeam.positionsWithAssignment, assignedCount);
+  assert.equal(staffingForTeam.positionsWithoutAssignment, 2 - assignedCount);
+  assert.equal(staffingForTeam.assignedCollaborators, assignedCount);
   const staffingPath = `${projectUrl}/staffing`;
   const staffingDates = { startsOn: '2026-12-20', endsOn: '2026-12-24' };
   const eligibleStaff = await get(`${staffingPath}/candidates?${new URLSearchParams(staffingDates)}`, projectManager);
@@ -1824,6 +1833,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(worklist.lines.some(line => line.statementEntryId === wrongEntry.id && line.ageDays === 1));
   assert.ok(!worklist.lines.some(line => line.statementEntryId === correctEntry.id));
   assert.ok(worklist.summary.some(row => row.source === 'STATEMENT' && row.amountMinor === '2001'));
+  assert.ok(worklist.agingBuckets.some(row => row.source === 'STATEMENT' && row.direction === 'DEBIT' && row.currency === 'BRL'
+    && row.bucket === 'DAYS_0_7' && row.amountMinor === '2001' && row.count === '1'));
   await get(worklistUrl, planner, 403);
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
@@ -2393,6 +2404,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { lot: inputStock } = await get(`${lotStockBase}?sku=KIT&lotCode=LOTE-INSUMO`, warehouse);
   assert.equal(inputStock.quantity, '0');
   assert.ok(inputStock.events.some(event => event.action === 'production_consume' && event.quantity === '1'));
+  const lotDossierPath = '/api/production/lots/export?sku=KIT&lotCode=LOTE-INSUMO';
+  await get(lotDossierPath, requester, 403);
+  assert.deepEqual(await get(lotDossierPath, planner), { schemaVersion: 1, lot: usedInput, stock: null });
+  const lotDossierDownload = await app.inject({ url: lotDossierPath, headers: { cookie: warehouse } });
+  assert.equal(lotDossierDownload.statusCode, 200, lotDossierDownload.payload);
+  assert.equal(lotDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-lote-producao.json"');
+  assert.equal(lotDossierDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(lotDossierDownload.json(), { schemaVersion: 1, lot: usedInput, stock: inputStock });
   const issueLotSelection = { sku: 'KIT-RASTRO', lotCode: 'LOTE-MONTADO' };
   const issueLotCount = await post(controller, lotStockBase, { ...issueLotSelection, action: 'initialize', quantity: 1, reason: 'Conferência do lote a transferir' });
   assert.equal(issueLotCount.statusCode, 200, issueLotCount.payload);

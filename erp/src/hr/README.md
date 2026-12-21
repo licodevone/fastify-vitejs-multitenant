@@ -5,3 +5,5 @@ O perfil de gestão de RH cadastra equipes, posições e colaboradores por filia
 O colaborador tem nome profissional, código interno e histórico de lotações. Cada transferência encerra o período anterior e inicia outro na mesma data, com uma transação única. A data final é exclusiva e a nova data precisa ser posterior ao início da lotação anterior. O encerramento e as transferências registram motivo, identidade e momento da ação. A consulta distingue lotações agendadas, ativas e encerradas na data civil de São Paulo.
 
 O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhista, folha, CPF, remuneração, dados pessoais adicionais, correção de vigências e atualização da hierarquia continuam fora deste recorte.
+
+O resumo `/api/hr/staffing-summary` informa, por equipe e para toda a filial, quantas posições estão cadastradas, quantas têm atribuição vigente e quantos colaboradores distintos estão atribuídos. O início da atribuição é inclusivo e o fim é exclusivo. Uma posição sem atribuição vigente pode ter atribuições futuras e o cadastro não define capacidade ou vagas. A resposta não expõe nomes nem códigos de colaboradores.

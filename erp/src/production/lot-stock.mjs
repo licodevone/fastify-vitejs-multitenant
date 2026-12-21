@@ -14,6 +14,10 @@ function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à operação por lote.', 'PRODUCTION_LOT_STOCK_ACCESS_DENIED');
 }
 
+export function canReadProductionLotStock(actor) {
+  return readers.includes(actor?.role);
+}
+
 function identity({ sku, lotCode }) {
   if (typeof sku !== 'string' || typeof lotCode !== 'string' || !pattern.test(sku.trim()) || !pattern.test(lotCode.trim().toUpperCase())) {
     fail(400, 'Informe o SKU e o código do lote de fabricação.', 'INVALID_PRODUCTION_LOT_STOCK_FILTER');

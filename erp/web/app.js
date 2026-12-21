@@ -1,4 +1,5 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
+import { renderHrStaffingSummary } from './hr-staffing-summary.js';
 import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets, renderLiquidityPlans } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
@@ -470,7 +471,11 @@ function renderAlternate() {
   if (state.view === "entregas-fornecedores") return renderSupplierDelivery(container);
   if (["rh", "transporte", "riscos"].includes(state.view)) {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
-    if (state.view === "rh") return renderHr(container, { ...options, data: state.hr });
+    if (state.view === "rh") {
+      renderHr(container, { ...options, data: state.hr });
+      container.append(renderHrStaffingSummary(options));
+      return;
+    }
     if (state.view === "transporte") {
       renderTransport(container, { ...options, data: state.transport });
       container.append(renderTransportLoadDeadlines(options), renderCarrierPerformance(options));

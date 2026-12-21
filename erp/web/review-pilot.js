@@ -70,6 +70,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   output.setAttribute("aria-live", "polite");
   const labels = { STATEMENT: "Linha de extrato", CUSTOMER_RECEIPT: "Recebimento de cliente",
     SUPPLIER_PAYMENT: "Pagamento a fornecedor", CUSTOMER_REFUND: "Reembolso a cliente" };
+  const ageLabels = { DAYS_0_7: "0 a 7 dias", DAYS_8_30: "8 a 30 dias", DAYS_31_60: "31 a 60 dias", DAYS_61_PLUS: "61 dias ou mais" };
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -88,6 +89,9 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
       }
       output.replaceChildren(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
         data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
+      element("h4", "Pendências por faixa de idade"), makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
+        data.agingBuckets.map(row => [labels[row.source], direction(row.direction), row.currency, ageLabels[row.bucket], row.count,
+          accountingMoney(row.amountMinor, row.currency)])),
       element("h4", "Pendências mais antigas"), makeTable(["Origem", "Referência", "Data", "Dias", "Direção", "Valor"],
         data.lines.map(row => [labels[row.source], row.reference, row.recordedOn, row.ageDays, direction(row.direction), accountingMoney(row.amountMinor, row.currency)])));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));

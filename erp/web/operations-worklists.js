@@ -422,6 +422,9 @@ export function renderProductionLots({ api, element, field, makeTable, activityD
       if (lot.usedIn?.length) result.append(element("h4", "Fabricações que consumiram este lote"),
         makeTable(["Produto", "Lote fabricado", "Quantidade de insumo", "Apontamento de destino"], lot.usedIn.map(line => [line.sku, line.lotCode, line.quantity, line.reportId])));
       if (lot.usedInTruncated) result.append(element("p", "Exibindo os 100 usos mais recentes."));
+      const download = element("a", "Baixar dossiê do lote em JSON");
+      download.href = `/api/production/lots/export?${new URLSearchParams({ sku: lot.sku, lotCode: lot.lotCode })}`;
+      result.append(download);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

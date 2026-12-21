@@ -4,7 +4,7 @@ import { createControlTestSchedule, listControlTestSchedules, listOverdueControl
 import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   previewRecurringControlTestBatch, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, listHrRegistry } from '../hr/index.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
@@ -16,6 +16,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   }
 
   app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request)));
+  app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request)));
   for (const [segment, field, create] of [
     ['teams', 'team', createHrTeam], ['positions', 'position', createHrPosition], ['collaborators', 'collaborator', createHrCollaborator],
   ]) {

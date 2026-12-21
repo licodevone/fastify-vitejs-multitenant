@@ -90,6 +90,26 @@ export async function listHrRegistry(db, actor) {
     collaborators: result.collaborators.map(row => collaboratorRow(row, row.assignments, asOf)) };
 }
 
+export async function getHrStaffingSummary(db, actor) {
+  authorize(actor);
+  const asOf = today();
+  const { rows } = await db.query(`SELECT team.id AS "teamId", team.name,
+    count(DISTINCT position.id)::integer AS "positionCount",
+    count(DISTINCT position.id) FILTER (WHERE assignment.id IS NOT NULL)::integer AS "positionsWithAssignment",
+    (count(DISTINCT position.id) - count(DISTINCT position.id) FILTER (WHERE assignment.id IS NOT NULL))::integer AS "positionsWithoutAssignment",
+    count(DISTINCT assignment.collaborator_id)::integer AS "assignedCollaborators"
+    FROM erp_hr_team team
+    LEFT JOIN erp_hr_position position ON (position.company_id, position.branch_id, position.team_id) = (team.company_id, team.branch_id, team.id)
+    LEFT JOIN erp_hr_assignment assignment ON (assignment.company_id, assignment.branch_id, assignment.position_id) =
+      (position.company_id, position.branch_id, position.id)
+      AND assignment.starts_on <= $3::date AND (assignment.ends_on IS NULL OR assignment.ends_on > $3::date)
+    WHERE team.company_id = $1 AND team.branch_id = $2
+    GROUP BY GROUPING SETS ((team.id, team.name), ())
+    ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, asOf]);
+  const { teamId, name, ...totals } = rows.pop();
+  return { asOf, teams: rows, totals };
+}
+
 export async function createHrTeam(client, actor, payload) {
   authorize(actor, true);
   allowFields(payload, ['name']);

@@ -184,7 +184,7 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4), ($5,$6,$3,$4)',
     [randomUUID(), controller.companyId, controller.branchId, { currency: 'USD', receipts }, randomUUID(), external.companyId]);
   const asOf = '2026-12-19';
-  const { summary, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });
+  const { summary, agingBuckets, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: '1' });
   assert.equal(truncated, true);
   assert.equal(lines.length, 1);
   assert.deepEqual(summary, [
@@ -193,12 +193,30 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     { currency: 'USD', direction: 'CREDIT', source: 'CUSTOMER_RECEIPT', count: '1', amountMinor: '500' },
     { currency: 'USD', direction: 'CREDIT', source: 'STATEMENT', count: '1', amountMinor: '500' },
   ]);
+  assert.deepEqual(agingBuckets, summary.map(row => ({ ...row, bucket: 'DAYS_0_7' })));
   const credits = await listBankReconciliationWorklist(db, controller, { asOf, currency: 'USD', direction: 'CREDIT' });
   assert.equal(credits.truncated, false);
   assert.deepEqual(credits.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]),
     [['C-ERP', '2026-12-18', 1], ['C-01', '2026-12-18', 1]]);
+  assert.deepEqual(credits.agingBuckets, agingBuckets.filter(row => row.currency === 'USD' && row.direction === 'CREDIT'));
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf })).lines.map(line => line.reference), ['OUTRA-FILIAL']);
   assert.deepEqual((await listBankReconciliationWorklist(db, external, { asOf })).lines.map(line => line.reference), ['C-ERP']);
+  assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf, currency: 'USD' })).agingBuckets, []);
+});
+
+test('as faixas da conciliação cobrem seus dias limite sem depender da página', { skip: !url }, async t => {
+  const { db, treasury } = await bankFixture(t);
+  await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  const asOf = '2026-12-19';
+  const entries = ['2026-12-19', '2026-12-12', '2026-12-11', '2026-11-19', '2026-11-18', '2026-10-20', '2026-10-19']
+    .map((postedOn, index) => ({ postedOn, reference: `A-${index}`, currency: 'BRL', direction: 'CREDIT', amountMinor: index + 1 }));
+  await transaction(db, client => importBankStatement(client, treasury, { accountCode: 'B01', accountLabel: 'Conta de teste', entries }));
+  const { agingBuckets, lines, truncated } = await listBankReconciliationWorklist(db, treasury, { asOf, limit: 1 });
+  assert.equal(truncated, true);
+  assert.equal(lines.length, 1);
+  assert.deepEqual(agingBuckets.map(({ bucket, count, amountMinor }) => [bucket, count, amountMinor]), [
+    ['DAYS_0_7', '2', '3'], ['DAYS_8_30', '2', '7'], ['DAYS_31_60', '2', '11'], ['DAYS_61_PLUS', '1', '7'],
+  ]);
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {

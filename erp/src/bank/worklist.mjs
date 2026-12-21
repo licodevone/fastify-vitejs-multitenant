@@ -38,20 +38,29 @@ WITH source_rows AS (
   CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') payment
   WHERE purchase.company_id = $1 AND purchase.branch_id = $2 AND payment->>'status' = 'RECORDED'
 ), pending AS MATERIALIZED (
-  SELECT * FROM source_rows
+  SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
   FROM pending GROUP BY currency, direction, source
+), aging AS (
+  SELECT currency, direction, source,
+         CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
+              WHEN age_days <= 30 THEN 'DAYS_8_30'
+              WHEN age_days <= 60 THEN 'DAYS_31_60'
+              ELSE 'DAYS_61_PLUS' END AS bucket,
+         count(*)::text AS count, sum(amount)::text AS "amountMinor", min(age_days) AS youngest
+  FROM pending GROUP BY currency, direction, source, bucket
 ), lines AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
-         $3::date - recorded_on AS "ageDays", reference, statement_entry_id AS "statementEntryId",
+         age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
          account_code AS "accountCode", document_id AS "documentId"
   FROM pending
   ORDER BY recorded_on, source, reference, statement_entry_id, document_id
   LIMIT $6::integer
 )
 SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
+       coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
@@ -65,7 +74,7 @@ export async function listBankReconciliationWorklist(db, actor, { asOf, currency
     fail(400, 'Informe data de referência, filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
-  const { rows: [{ summary, lines }] } = await db.query(worklist,
+  const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, pageSize + 1]);
-  return { asOf, summary, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
+  return { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
 }

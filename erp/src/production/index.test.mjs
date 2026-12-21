@@ -14,7 +14,7 @@ import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
-import { actOnProductionOrder, createProductionOrder, findProductionLot, listProductionOrders } from './index.mjs';
+import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from './lot-stock.mjs';
 
@@ -317,6 +317,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(lot.quantity, 1);
     assert.equal(lot.routingRevision, order.routing.revision);
     assert.deepEqual(lot.components, [{ sku: 'BB', quantity: 3 }, { sku: 'CC', quantity: 3 }]);
+    const lookup = { sku: lot.sku, lotCode: 'lote-42/a' };
+    assert.deepEqual(await exportProductionLotDossier(db, planner, lookup), { schemaVersion: 1, lot, stock: null });
+    await assert.rejects(exportProductionLotDossier(db, other, lookup), { code: 'PRODUCTION_LOT_NOT_FOUND' });
+    await assert.rejects(exportProductionLotDossier(db, { ...planner, role: 'sales' }, lookup), { code: 'PRODUCTION_ACCESS_DENIED' });
+    await assert.rejects(exportProductionLotDossier(db, planner, { ...lookup, lotCode: '\u0000' }), { statusCode: 400 });
     assert.deepEqual((await findProductionLot(db, planner, { sku: 'AA', lotCode: 'LOTE-42/B' })).components, lot.components);
     await assert.rejects(findProductionLot(db, other, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_LOT_NOT_FOUND' });
     await assert.rejects(findProductionLot(db, { ...planner, role: 'sales' }, { sku: 'AA', lotCode: lot.lotCode }), { code: 'PRODUCTION_ACCESS_DENIED' });
@@ -333,6 +338,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const unknown = await getProductionLotStock(db, warehouse, lot);
     assert.equal(unknown.status, 'UNVERIFIED');
     assert.equal(unknown.quantity, null);
+    assert.deepEqual((await exportProductionLotDossier(db, warehouse, lot)).stock, unknown);
     const record = (actor, item, expiresOn) => transaction(db, client => recordProductionLotExpiry(client, actor, { ...item, expiresOn, reason }));
     await assert.rejects(record(warehouse, lot, unknown.businessDate), { statusCode: 403 });
     await assert.rejects(record(controller, lot, unknown.businessDate), { code: 'PRODUCTION_LOT_EXPIRY_UNTRACKED' });
@@ -355,6 +361,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(BigInt(afterIssue.onHand), BigInt(unknown.onHand) - 1n);
     assert.equal(afterIssue.reserved, unknown.reserved);
     assert.equal(afterIssue.events[0].action, 'issue');
+    assert.deepEqual((await exportProductionLotDossier(db, controller, lot)).stock, afterIssue);
     assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement WHERE source_type = $1 AND source_id = $2',
       ['production_lot_issue', afterIssue.events[0].id])).rows[0].count, 1);
     await assert.rejects(db.query('DELETE FROM erp_production_lot_stock_event WHERE id = $1', [afterIssue.events[0].id]));
@@ -828,6 +835,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const { lotCode } = results.find(item => item.status === 'fulfilled').value.reports[0];
     const destination = await findProductionLot(db, planner, { sku: 'LEG', lotCode });
     assert.deepEqual(destination.inputLots, [{ ...source, quantity: 2, reportId: counted.reportId }]);
+    assert.deepEqual((await exportProductionLotDossier(db, planner, { sku: 'LEG', lotCode })).lot.inputLots, destination.inputLots);
     assert.deepEqual(destination.components, [{ sku: 'AA', quantity: 2 }]);
     const afterProduction = await getProductionLotStock(db, controller, source);
     assert.equal(afterProduction.quantity, '1');
@@ -837,6 +845,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(event.quantity, '2');
     assert.deepEqual((await findProductionLot(db, planner, source)).usedIn,
       [{ sku: 'LEG', lotCode, quantity: 2, reportId: destination.reportId }]);
+    const dossier = await transaction(db, client => exportProductionLotDossier(client, controller, source), { consistentSnapshot: true });
+    assert.deepEqual(dossier.lot.usedIn, [{ sku: 'LEG', lotCode, quantity: 2, reportId: destination.reportId }]);
+    assert.deepEqual(dossier.stock, afterProduction);
     await assert.rejects(db.query('DELETE FROM erp_production_input_lot WHERE output_report_id = $1', [destination.reportId]));
 
     const store = createSalesStore(db);

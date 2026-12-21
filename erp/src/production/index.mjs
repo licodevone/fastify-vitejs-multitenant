@@ -3,6 +3,7 @@ import { lockManufacturingDefinitions } from '../manufacturing/index.mjs';
 import { getActiveManufacturingRouting } from '../manufacturing/routings.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock, stockPosition } from '../platform/stock.mjs';
+import { canReadProductionLotStock, getProductionLotStock } from './lot-stock.mjs';
 
 const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const validLot = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i;
@@ -121,6 +122,12 @@ export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
   );
   if (!lot) fail(404, 'Lote de produção não encontrado nesta filial.', 'PRODUCTION_LOT_NOT_FOUND');
   return { ...lot, quantity: Number(lot.quantity), usedIn: lot.usedIn.slice(0, 100), usedInTruncated: lot.usedIn.length > 100 };
+}
+
+export async function exportProductionLotDossier(db, actor, filter) {
+  const lot = await findProductionLot(db, actor, filter);
+  const stock = canReadProductionLotStock(actor) ? await getProductionLotStock(db, actor, lot) : null;
+  return { schemaVersion: 1, lot, stock };
 }
 
 export async function createProductionOrder(client, actor, { sku, quantity }) {
