@@ -1,4 +1,4 @@
-export function renderAccessReviews(container, { actor, grants, registry, personas, roleLabels, element, button, makeTable, openOperationalForm, money }) {
+export function renderAccessReviews(container, { actor, grants, registry, personas, roleLabels, api, element, field, button, makeTable, openOperationalForm, money }) {
   const base = "/api/access-review/reviews";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Revisão de acessos da filial"));
@@ -13,7 +13,7 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       { name: "reference", label: "Referência" }, { name: "reason", label: "Motivo da solicitação" },
     ])));
   const decisionLabels = { retain: "Manter acesso", remove: "Remover acesso", investigate: "Investigar acesso" };
-  const rows = registry.reviews.map(review => {
+  const reviewRow = review => {
     const controls = element("div", undefined, "filter");
     if (["access_review_reviewer", "risk_reviewer"].includes(actor.role) && review.status === "PENDING" &&
         review.createdBy !== actor.id && review.grant.personaId !== actor.id) {
@@ -29,13 +29,40 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     controls.append(download);
     const decision = review.decision ? `${decisionLabels[review.decision] ?? review.decision} · ${personLabel(review.decidedBy)} · ${review.decisionReason}` : "Pendente";
     return [review.reference, personLabel(review.grant.personaId), roleLabel(review.grant.role), personLabel(review.createdBy), review.reason, decision, controls];
-  });
+  };
   const snapshot = element("details", undefined, "accounting-section");
   snapshot.append(element("summary", "Perfis de demonstração da filial"), makeTable(["Perfil", "Papel", "Alçada de aprovação"],
     grants.map(grant => [personLabel(grant.personaId), roleLabel(grant.role), grant.approvalLimitMinor != null ? money(grant.approvalLimitMinor) : "—"])));
-  container.replaceChildren(header, rows.length ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], rows)
-    : element("p", "Nenhuma revisão registrada nesta filial."), snapshot);
-  if (registry.truncated) container.append(element("p", "Exibindo as revisões mais recentes."));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar revisões", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ["PENDING", "Pendentes"], ["REVIEWED", "Revisadas"]] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const output = element("div");
+  function show({ reviews, truncated }) {
+    output.replaceChildren(reviews.length
+      ? makeTable(["Referência", "Perfil", "Papel", "Solicitante", "Motivo", "Parecer", "Ações"], reviews.map(reviewRow))
+      : element("p", "Nenhuma revisão neste recorte da filial."));
+    notice.textContent = truncated ? "Exibindo até 100 revisões." : "";
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(form).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando revisões…";
+    try {
+      show(await api(base + query));
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  show(registry);
+  container.replaceChildren(header, form, notice, output, snapshot);
 }
 
 export function renderCommercialContacts(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

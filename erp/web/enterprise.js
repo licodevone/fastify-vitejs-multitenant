@@ -250,6 +250,9 @@ function renderFreightContracts(load, loadPath, { actor, api, element, button, m
       result.replaceChildren(rows.length ? makeTable(["Referência", "Situação", "Valor", "Ações"], rows)
         : element("p", "Nenhuma contratação registrada nesta carga."));
       if (truncated) result.append(element("p", "Exibindo as contratações mais recentes."));
+      const download = element("a", "Baixar contratações de frete em JSON", "secondary");
+      download.href = `${path}/export`;
+      result.append(download);
       if (dispatcher && load.status === "RELEASED" && !contracts.some(item => ["PENDING", "CONFIRMED"].includes(item.status))) {
         const { estimates } = await api(`${loadPath}/freight-estimates`);
         const latest = estimates[0];

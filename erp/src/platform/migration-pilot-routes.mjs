@@ -60,7 +60,7 @@ import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplen
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
-import { actOnFreightContract, createFreightContract, listFreightContracts } from '../transport/freight-contracts.mjs';
+import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -605,6 +605,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
     pool, requireActor(request), request.params.id,
   ));
+  app.get('/api/transport/loads/:id/freight-contracts/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportFreightContracts(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="contratacoes-frete.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/transport/loads/:id/freight-contracts', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -734,7 +741,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/access-review/grants', async request => listAccessGrants(pool, requireActor(request, { accessReview: true })));
-  app.get('/api/access-review/reviews', async request => listAccessReviews(pool, requireActor(request, { accessReview: true })));
+  app.get('/api/access-review/reviews', async request => listAccessReviews(
+    pool, requireActor(request, { accessReview: true }), { status: request.query.status },
+  ));
   app.get('/api/access-review/reviews/:id/export', async (request, reply) => {
     const actor = requireActor(request, { accessReview: true });
     const report = await exportAccessReview(pool, actor, request.params.id);

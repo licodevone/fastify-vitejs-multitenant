@@ -4,6 +4,8 @@ Cada revisão preserva a identificação, o papel e, quando aplicável, a alçad
 
 O perfil solicitante abre a revisão. Os perfis revisores podem recomendar manter, retirar ou investigar a concessão. O titular e o solicitante ficam impedidos de tomar a decisão, mesmo quando possuem um perfil de revisão. Uma nova revisão exige outra referência. A lista mostra até 100 revisões, priorizando as pendentes.
 
+`GET /api/access-review/reviews` aceita o filtro opcional `status` com os valores `PENDING` e `REVIEWED`. A consulta aplica a situação antes do limite de 100 registros e preserva as permissões e o escopo da filial. O painel oferece os mesmos filtros e inicia com todas as situações.
+
 Cada revisão tem um dossiê JSON em `GET /api/access-review/reviews/:id/export`. O relatório informa a empresa, a filial e a revisão registrada, com versão do formato, concessão preservada, autoria, datas e parecer quando disponível. A consulta usa as permissões da lista e lê apenas a revisão da filial ativa.
 
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

@@ -16,7 +16,7 @@ import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttes
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
-import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
+import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -107,6 +107,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/tax-rules', async request => listTaxRules(pool, requireActor(request), { ruleKey: request.query.ruleKey, cursor: request.query.cursor }));
+  app.get('/api/tax-rules/export', async (request, reply) => {
+    const { ruleKey, cursor } = request.query;
+    const report = await exportTaxRules(pool, requireActor(request), { ruleKey, cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="regras-tributarias-sinteticas.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   const publicationPath = '/api/tax-rules/publications';
   app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId }));
   app.post(publicationPath, async (request, reply) => {

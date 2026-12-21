@@ -471,7 +471,7 @@ function renderAlternate() {
     actor: state.actor, api, element, field, button, makeTable, accountingMoney, statusText, purchaseNumber, openOperationalForm, activityDate,
   });
   if (state.view === "revisao-acessos") return renderAccessReviews(container, {
-    actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, element, button, makeTable, openOperationalForm, money,
+    actor: state.actor, ...state.accessReview, personas: state.personas, roleLabels, api, element, field, button, makeTable, openOperationalForm, money,
   });
   if (state.view === "indicadores") return renderAnalytics(container);
   if (state.view === "alertas-operacionais") return renderOperationalAlerts(container);

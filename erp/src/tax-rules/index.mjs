@@ -150,6 +150,11 @@ export async function listTaxRules(db, actor, { ruleKey = null, cursor = null } 
   return { rules: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
 }
 
+export async function exportTaxRules(db, actor, { ruleKey = null, cursor = null } = {}) {
+  const page = await listTaxRules(db, actor, { ruleKey, cursor });
+  return { schemaVersion: 1, filters: { ruleKey, cursor: cursor?.toLowerCase() ?? null }, ...page };
+}
+
 export async function simulateTaxRule(db, actor, id, input) {
   allowRead(actor);
   shape(input, [...scopeFields, 'taxDate', 'baseMinor']);

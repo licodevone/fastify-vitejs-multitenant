@@ -66,7 +66,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     } catch (error) { if (detailVersion === version) detail.textContent = error.message; }
   }
   const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };
-  const rows = data.rules.map(rule => {
+  const ruleRow = rule => {
     const actions = element("div", undefined, "filter");
     if (rule.status === "APPROVED") actions.append(button("Simular", () => simulate(rule)), button("Publicações de teste", () => showPublications(rule)));
     if (actor.role === "tax_rule_checker" && rule.status === "PENDING") {
@@ -75,9 +75,55 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     }
     return [rule.ruleKey, rule.version, `${rule.country} · ${rule.jurisdiction}`, `${rule.operation} · ${rule.regime}`,
       rule.effectiveFrom, rule.rateBasisPoints, states[rule.status] ?? rule.status, actions];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar regras", "secondary");
+  submit.type = "submit";
+  form.append(field("ruleKey", "Chave da regra", { optional: true }), submit);
+  const output = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const next = button("Próxima página de regras", () => load(true));
+  let pageCursor = data.nextCursor;
+  let query = new URLSearchParams();
+  function show(page, params) {
+    const download = element("a", "Baixar esta página de regras em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
+    output.replaceChildren(page.rules.length
+      ? makeTable(["Regra", "Versão", "Jurisdição", "Escopo", "Vigência", "Pontos-base", "Situação", "Ações"], page.rules.map(ruleRow))
+      : element("p", "Nenhuma regra sintética nesta consulta."), download);
+    pageCursor = page.nextCursor;
+    next.hidden = !pageCursor;
+  }
+  async function load(more) {
+    if (submit.disabled || (more && !pageCursor)) return;
+    const params = new URLSearchParams(more ? query : []);
+    if (more) params.set("cursor", pageCursor);
+    else {
+      const ruleKey = new FormData(form).get("ruleKey").trim();
+      if (ruleKey) params.set("ruleKey", ruleKey);
+    }
+    submit.disabled = next.disabled = true;
+    status.textContent = "Consultando regras…";
+    try {
+      const page = await api(`${base}?${params}`);
+      query = params;
+      detailVersion++;
+      detail.replaceChildren();
+      show(page, params);
+      status.textContent = `${page.rules.length} regra(s) nesta página.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = next.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(false);
   });
-  container.replaceChildren(header, rows.length ? makeTable(["Regra", "Versão", "Jurisdição", "Escopo", "Vigência", "Pontos-base", "Situação", "Ações"], rows)
-    : element("p", "Nenhuma regra sintética cadastrada."), detail);
+  show(data, query);
+  container.replaceChildren(header, form, status, output, next, detail);
 }
 
 export function renderFiscalOutbound(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {

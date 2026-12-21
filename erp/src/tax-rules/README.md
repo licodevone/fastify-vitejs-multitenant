@@ -6,6 +6,8 @@ O registrador propõe uma versão e outro usuário, com perfil de revisão, apro
 
 A base é uma string inteira de unidades monetárias mínimas. A alíquota hipotética é um inteiro em pontos-base. O cálculo multiplica a base pelos pontos-base, divide por 10.000 e arredonda empates para cima na unidade mínima. O resultado inclui o contexto, a unidade de entrada e saída, a taxa, a revisão e a versão selecionada. A simulação é somente leitura e usa o ambiente de homologação. Este fluxo registra cenários fictícios. Obrigações, autorizações e cálculos tributários reais exigem regras oficiais verificadas e integração própria.
 
+`GET /api/tax-rules/export` baixa em JSON versionado (`schemaVersion: 1`) a página do catálogo de regras sintéticas. O arquivo inclui os filtros aplicados (`ruleKey` e `cursor`), as versões da consulta e `nextCursor` para continuar a paginação. O download usa as mesmas permissões e o mesmo escopo por empresa da listagem.
+
 ## Evidência de publicação em ambiente de testes
 
 O registrador solicita a publicação de uma versão sintética já aprovada. Informa a referência da publicação, a evidência do ensaio e o motivo. Pode vincular uma mudança regulatória aprovada ou com ativação registrada quando ela pertence à mesma empresa, filial e jurisdição da regra. Um revisor distinto confirma ou rejeita a evidência. Uma filial admite somente um registro pendente ou confirmado por versão. A rejeição conserva o histórico e permite nova tentativa com referência própria.

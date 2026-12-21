@@ -33,6 +33,8 @@ Outro usuário com perfil de recebimento pode confirmar ou rejeitar. O despacho 
 
 O registro é interno. A confirmação preserva o fluxo independente de despacho, pagamento e emissão fiscal. A trilha de eventos e a estimativa congelada permanecem disponíveis após rejeição ou cancelamento.
 
+`GET /api/transport/loads/:id/freight-contracts/export` baixa a lista da carga em JSON com `schemaVersion: 1`, `loadId`, `contracts` e `truncated`. A exportação mantém o escopo da filial, os perfis da consulta, os valores monetários exatos em texto e a trilha de autoria e decisões de cada contratação.
+
 ## Desempenho de transportadoras
 
 O despacho pode registrar a data local prometida de entrega no momento da criação do transporte, no campo opcional `promisedDeliveryOn` no formato AAAA-MM-DD. O prazo fica congelado, e o detalhe do transporte exibe a data registrada. Registros antigos e novos sem prazo permanecem na contagem de despachos e entregas. A classificação de pontualidade usa somente registros com prazo explícito.

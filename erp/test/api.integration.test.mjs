@@ -1951,6 +1951,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(newTaxRule.statusCode, 201, newTaxRule.payload);
   const taxPath = `${taxUrl}/${newTaxRule.json().rule.id}`;
   assert.equal((await post(taxChecker, `${taxPath}/review`, { decision: 'approve', reason: 'Somente para teste' })).statusCode, 200);
+  const taxRegistry = await get(`${taxUrl}?ruleKey=COMPRA-PILOTO`, taxChecker);
+  assert.ok(taxRegistry.rules.some(row => row.id === newTaxRule.json().rule.id));
+  const taxRegistryExport = `${taxUrl}/export?ruleKey=COMPRA-PILOTO`;
+  await get(taxRegistryExport, requester, 403);
+  const taxRegistryDownload = await app.inject({ url: taxRegistryExport, headers: { cookie: taxChecker } });
+  assert.equal(taxRegistryDownload.statusCode, 200, taxRegistryDownload.payload);
+  assert.equal(taxRegistryDownload.headers['content-disposition'], 'attachment; filename="regras-tributarias-sinteticas.json"');
+  assert.equal(taxRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(taxRegistryDownload.json(), { schemaVersion: 1, filters: { ruleKey: 'COMPRA-PILOTO', cursor: null }, ...taxRegistry });
   const catalogPublicationPath = `${taxUrl}/publications`;
   const publicationInput = { ruleVersionId: newTaxRule.json().rule.id, reference: 'CAT-TST-01', evidenceReference: 'EVID-SIM-01', reason: 'Evidência da versão sintética' };
   const wrongJurisdiction = await post(taxMaker, catalogPublicationPath, { ...publicationInput, regulatoryChangeId: submittedChange.json().change.id });
@@ -2696,6 +2705,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(decision.statusCode, 200, decision.payload);
   assert.equal(decision.json().review.status, 'REVIEWED');
+  const reviewedAccessQueue = await get(`${accessUrl}?status=REVIEWED`, accessReviewer);
+  assert.ok(reviewedAccessQueue.reviews.some(row => row.id === review.id));
+  assert.ok(reviewedAccessQueue.reviews.every(row => row.status === 'REVIEWED'));
+  assert.ok(!(await get(`${accessUrl}?status=PENDING`, accessRequester)).reviews.some(row => row.id === review.id));
+  assert.equal((await get(`${accessUrl}?status=INVALID`, accessReviewer, 400)).code, 'INVALID_ACCESS_REVIEW_STATUS');
+  await get(`${accessUrl}?status=REVIEWED`, controller, 403);
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
   const reviewedAccessPath = `${accessUrl}/${review.id}/export`;
   await get(reviewedAccessPath, controller, 403);
@@ -2849,6 +2864,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedContract.statusCode, 200, confirmedContract.payload);
   assert.equal(confirmedContract.json().contract.status, 'CONFIRMED');
+  const freightContractRegistry = await get(contractsPath, deliveryReceiver);
+  const freightContractExportPath = `${contractsPath}/export`;
+  await get(freightContractExportPath, requester, 403);
+  const freightContractDownload = await app.inject({ url: freightContractExportPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(freightContractDownload.statusCode, 200, freightContractDownload.payload);
+  assert.equal(freightContractDownload.headers['content-disposition'], 'attachment; filename="contratacoes-frete.json"');
+  assert.equal(freightContractDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(freightContractDownload.json(), { schemaVersion: 1, loadId: stagedLoad.json().load.id, ...freightContractRegistry });
   const blockedLoadCancellation = await post(dispatcher, loadUrl + '/actions/cancel', { reason: 'Teste de dependência da contratação' });
   assert.equal(blockedLoadCancellation.statusCode, 409, blockedLoadCancellation.payload);
 

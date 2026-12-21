@@ -8,7 +8,7 @@ import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
-import { actOnFreightContract, createFreightContract, listFreightContracts } from './freight-contracts.mjs';
+import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
 import { exportCarrierPerformance, getCarrierPerformance } from './carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from './load-deadlines.mjs';
 
@@ -213,9 +213,15 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       await assert.rejects(db.query('UPDATE erp_transport_freight_contract SET reference = $1 WHERE id = $2',
         ['alterada', contract.id]), { code: 'P0001' });
       assert.equal((await decide(receiver, 'cancel')).status, 'CANCELLED');
-      const persisted = (await listFreightContracts(db, receiver, load.id)).contracts[0];
+      const registry = await listFreightContracts(db, receiver, load.id);
+      const persisted = registry.contracts[0];
       assert.deepEqual(persisted.history.map(event => event.action), ['create', 'confirm', 'cancel']);
       assert.equal(persisted.estimateSnapshot.id, draft.id);
+      const exported = await exportFreightContracts(db, receiver, load.id.toUpperCase());
+      assert.deepEqual(exported, { schemaVersion: 1, loadId: load.id, ...registry });
+      assert.equal(exported.contracts[0].totalMinor, '9007199254750471');
+      await assert.rejects(exportFreightContracts(db, other, load.id), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
+      await assert.rejects(exportFreightContracts(db, { ...receiver, role: 'controller' }, load.id), { code: 'FREIGHT_CONTRACT_ACCESS_DENIED' });
     });
 
     const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });

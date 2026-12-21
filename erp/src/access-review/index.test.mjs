@@ -78,4 +78,21 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   await assert.rejects(db.query('DELETE FROM erp_access_review WHERE id = $1', [pending.id]), { code: '23514' });
   assert.ok(listAccessGrants(null, requester).grants.some(grant => grant.personaId === input.personaId && grant.role === 'approver'));
   assert.equal((await listAccessReviews(db, reviewer)).reviews.length, 2);
+  await db.query(`INSERT INTO erp_access_review (id, company_id, branch_id, persona_id, grant_role, reference, reason, created_by)
+    SELECT id, $2, $3, 'perfil-' || position, 'approver', 'PENDENTE-' || position, 'Conferência do filtro', $4
+    FROM unnest($1::uuid[]) WITH ORDINALITY AS fixture(id, position)`,
+  [Array.from({ length: 101 }, () => randomUUID()), requester.companyId, requester.branchId, requester.id]);
+  const all = await listAccessReviews(db, reviewer);
+  assert.equal(all.reviews.length, 100);
+  assert.equal(all.truncated, true);
+  assert.ok(!all.reviews.some(review => review.id === pending.id));
+  const pendingPage = await listAccessReviews(db, requester, { status: 'PENDING' });
+  assert.deepEqual(pendingPage, all);
+  const reviewedPage = await listAccessReviews(db, reviewer, { status: 'REVIEWED' });
+  assert.deepEqual(reviewedPage.reviews.map(review => review.id), [next.id, pending.id]);
+  assert.equal(reviewedPage.truncated, false);
+  assert.deepEqual(await listAccessReviews(db, remote, { status: 'REVIEWED' }), { reviews: [], truncated: false });
+  assert.deepEqual(await listAccessReviews(db, { ...reviewer, companyId: 'vertice' }, { status: 'PENDING' }), { reviews: [], truncated: false });
+  await assert.rejects(listAccessReviews(db, reviewer, { status: 'INVALID' }), { code: 'INVALID_ACCESS_REVIEW_STATUS' });
+  await assert.rejects(listAccessReviews(db, { ...requester, role: 'approver' }, { status: 'PENDING' }), { code: 'ACCESS_REVIEW_DENIED' });
 });

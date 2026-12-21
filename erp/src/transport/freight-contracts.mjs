@@ -89,6 +89,11 @@ export async function listFreightContracts(db, actor, loadId) {
   return { contracts: rows.slice(0, rowsLimit), truncated: rows.length > rowsLimit };
 }
 
+export async function exportFreightContracts(db, actor, loadId) {
+  const registry = await listFreightContracts(db, actor, loadId);
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...registry };
+}
+
 export async function createFreightContract(client, actor, loadId, payload = {}) {
   const scoped = scope(actor, ['transport_dispatcher']);
   const { estimateId } = payload;

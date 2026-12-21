@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createTaxRule, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
+import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
 import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -82,6 +82,16 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
   await assert.rejects(simulateTaxRule(db, writer, v3.id, simulation), { code: 'TAX_RULE_VERSION_NOT_FOUND' });
   assert.equal((await listTaxRules(db, { ...writer, companyId: 'b' })).rules.length, 0);
   assert.equal((await listTaxRules(db, writer, { ruleKey: rule.ruleKey })).rules.length, 3);
+  const registry = await listTaxRules(db, writer, { ruleKey: rule.ruleKey });
+  const cursor = registry.rules[0].id;
+  const page = await listTaxRules(db, writer, { ruleKey: rule.ruleKey, cursor });
+  assert.equal(page.rules.length, 2);
+  assert.deepEqual(await exportTaxRules(db, writer, { ruleKey: rule.ruleKey, cursor: cursor.toUpperCase() }), {
+    schemaVersion: 1, filters: { ruleKey: rule.ruleKey, cursor }, ...page,
+  });
+  assert.deepEqual((await exportTaxRules(db, { ...writer, companyId: 'b' }, { ruleKey: rule.ruleKey })).rules, []);
+  await assert.rejects(exportTaxRules(db, { ...writer, role: 'requester' }), { code: 'TAX_RULE_ACCESS_DENIED' });
+  await assert.rejects(exportTaxRules(db, writer, { cursor: 'invalid' }), { code: 'INVALID_CURSOR' });
   await t.test('preserva evidências de publicação sintética e confirma somente após revisão independente', async () => {
     const publishingWriter = { ...writer, branchId: 'sp' };
     const publishingReviewer = { ...reviewer, branchId: 'sp' };

@@ -45,11 +45,16 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-export async function listAccessReviews(db, actor) {
+export async function listAccessReviews(db, actor, { status } = {}) {
   authorize(actor);
+  if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
+  }
+  const pending = status === undefined ? null : status === 'PENDING';
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
-     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
+       AND ($3::boolean IS NULL OR (decision IS NULL) = $3)
+     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $4`, [...scope(actor), pending, pageSize + 1]);
   return { reviews: rows.slice(0, pageSize).map(expose), truncated: rows.length > pageSize };
 }
 
