@@ -210,6 +210,13 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual(await listStock(db, planner), stockBefore);
     const after = await getProductionLotStock(db, controller, lot);
     assert.equal(after.quantity, '0');
+    assert.equal(after.status, 'TRACKED');
+    assert.deepEqual(after.outputReversal, { ...reversed.reports[0].reversal });
+    const dossier = await exportProductionLotDossier(db, controller, lot);
+    assert.deepEqual(dossier.lot.outputReversal, after.outputReversal);
+    assert.deepEqual(dossier.stock.outputReversal, after.outputReversal);
+    assert.deepEqual(await exportProductionLotDossier(db, planner, lot), { ...dossier, stock: null });
+    assert.ok((await getProductionLotReversalEvidence(db, controller, lot)).blockers.includes('OUTPUT_ALREADY_REVERSED'));
     assert.ok(after.events.some(event => event.action === 'production_output_reversal' && event.quantity === '1'));
     await assert.rejects(db.query('DELETE FROM erp_production_output_reversal WHERE report_id = $1', [reportId]), { code: 'P0001' });
 
@@ -220,6 +227,16 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     for (const action of ['initialize', 'release']) {
       await transaction(db, client => actOnProductionLotStock(client, controller, { ...usedLot, action, quantity: 1, reason }));
     }
+    const released = await getProductionLotStock(db, controller, usedLot);
+    assert.equal(released.quantity, '0');
+    assert.equal(released.outputReversal, null);
+    const queue = reversalStatus => listProductionLotStockQueue(db, controller, { sku: 'AA', reversalStatus });
+    assert.deepEqual((await queue('REVERSED')).lots.map(row => [row.lotCode, row.quantity, row.outputReversal]),
+      [[lot.lotCode, '0', after.outputReversal]]);
+    assert.ok((await queue('NOT_REVERSED')).lots.some(row => row.lotCode === usedLot.lotCode && row.outputReversal === null));
+    assert.deepEqual(await listProductionLotStockQueue(db, { ...controller, branchId: 'other' }, { reversalStatus: 'REVERSED' }),
+      { lots: [], truncated: false });
+    await assert.rejects(queue('INVALID'), { code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER' });
     await assert.rejects(transaction(db, client => actOnProductionOrder(client, manager, another.id, 'reverse-output',
       { reportId: output.reports[0].id, reason })), { code: 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE' });
   });

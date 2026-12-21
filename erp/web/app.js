@@ -1780,6 +1780,7 @@ function renderResultClosingProposals(month) {
         if (proposal.posting) {
           const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
+          if (proposal.posting.supersedesPostingId) evidence.append(element("p", `Substitui a efetivação estornada ${proposal.posting.supersedesPostingId}.`));
           evidence.append(renderClosingLaterMovements(proposal.id));
           if (reversal) evidence.append(element("p", `Estorno em ${reversal.accountingDate} · ${reversal.reversedBy} · ${activityDate(reversal.reversedAt)} · ${reversal.reason}`));
           else if (state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {

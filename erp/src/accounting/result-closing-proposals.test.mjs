@@ -28,7 +28,7 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   await db.query("INSERT INTO erp_company VALUES ('demo','Demo')");
   await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG')");
   for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql',
-    './136-result-closing-postings.sql', './137-result-closing-reversals.sql']) {
+    './136-result-closing-postings.sql', './137-result-closing-reversals.sql', './139-result-closing-reapplications.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
@@ -93,6 +93,7 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const effects = await Promise.allSettled([effect(approved), effect(secondApproved)]);
   assert.equal(effects.filter(item => item.status === 'fulfilled').length, 1, effects.map(item => item.reason?.stack).join('\n'));
   const posting = effects.find(item => item.status === 'fulfilled').value;
+  assert.equal(posting.supersedesPostingId, null);
   assert.equal(effects.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_ALREADY_POSTED');
   assert.equal(posting.accountingDate, '2026-12-31');
   assert.equal(posting.postedBy, manager.id);
@@ -158,4 +159,32 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.ok(afterReversal.entries.every(row => BigInt(row.id) > BigInt(afterReversal.ledgerBoundaryId)));
   assert.equal(afterReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, String(-BigInt(result) - 3n));
   assert.equal(afterReversal.truncated, false);
+
+  await assert.rejects(effect(postedProposal), { code: 'RESULT_CLOSING_ALREADY_POSTED' });
+  const unused = [approved, secondApproved].find(proposal => proposal.id !== postedProposal.id);
+  await assert.rejects(effect(unused), { code: 'RESULT_CLOSING_REAPPLICATION_REQUIRES_NEW_PROPOSAL' });
+  await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+    VALUES ('demo','LEGACY','Conta recuperada do cadastro','ASSET',true)`);
+  const replacement = await review((await create()).id);
+  const alternative = await review((await create()).id);
+  const replacements = await Promise.allSettled([effect(replacement), effect(alternative)]);
+  const renewedPosting = replacements.find(item => item.status === 'fulfilled').value;
+  assert.equal(replacements.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_ALREADY_POSTED');
+  assert.equal(renewedPosting.supersedesPostingId, posting.id);
+  assert.notEqual(renewedPosting.id, posting.id);
+  const reapplied = await listResultClosingProposals(db, manager, { period });
+  const renewedProposal = reapplied.proposals.find(row => row.posting?.id === renewedPosting.id);
+  assert.notEqual(renewedProposal.id, postedProposal.id);
+  assert.equal(renewedProposal.posting.supersedesPostingId, posting.id);
+  assert.equal(renewedProposal.posting.reversal, null);
+  assert.equal(reapplied.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
+  assert.equal((await listPeriodBalances(db, controller, { period })).balances.find(row => row.account === 'SALES').closingMinor, '0');
+  assert.equal((await readLater(renewedProposal.id)).summary.entryCount, '0');
+  assert.equal((await readLater()).summary.entryCount, '3');
+
+  // The chain cannot fork even if a caller bypasses the application-level branch lock.
+  await assert.rejects(db.query(`INSERT INTO erp_result_closing_posting
+      (company_id, branch_id, period, proposal_id, id, accounting_date, posted_by, reason, journal, supersedes_posting_id)
+    SELECT company_id, branch_id, period, $2, $3, accounting_date, posted_by, reason, journal, id
+    FROM erp_result_closing_posting WHERE id = $1`, [posting.id, unused.id, randomUUID()]), { code: '23505' });
 });

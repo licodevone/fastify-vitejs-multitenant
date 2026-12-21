@@ -2720,4 +2720,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.equal(stockAfterOutputReversal.find(row => row.sku === sku).onHand, beforeOutputReversal.find(row => row.sku === sku).onHand);
   }
   assert.equal((await post(productionManager, reverseOutputPath, reverseOutputInput)).statusCode, 409);
+  const reversedOutputQuery = '?sku=KIT&lotCode=LOTE-ESTORNO';
+  const reversedOutputTrace = await get(`/api/production/lots/export${reversedOutputQuery}`, warehouse);
+  const outputReversal = reversedOutput.json().order.reports.find(row => row.id === outputToReverse.id).reversal;
+  assert.equal(reversedOutputTrace.lot.outputReversal.id, outputReversal.id);
+  assert.deepEqual(reversedOutputTrace.lot.outputReversal, reversedOutputTrace.stock.outputReversal);
+  assert.equal(reversedOutputTrace.stock.quantity, '0');
+  const reversedOutputQueue = await get(`${lotStockBase}/queue?sku=KIT&reversalStatus=REVERSED`, warehouse);
+  assert.ok(reversedOutputQueue.lots.some(row => row.lotCode === 'LOTE-ESTORNO' && row.outputReversal.id === outputReversal.id));
+
+  const replacementClosing = await post(controller, closingProposalsPath, { ...closingRequest, reason: 'Nova proposta após o estorno integral' });
+  assert.equal(replacementClosing.statusCode, 201, replacementClosing.payload);
+  const replacementClosingId = replacementClosing.json().proposal.id;
+  assert.notEqual(replacementClosingId, closingDraftId);
+  const replacementApproval = await post(localAccountingManager, `${closingProposalsPath}/${replacementClosingId}/review`, {
+    decision: 'approve', reason: 'Nova revisão após a conferência do estorno',
+  });
+  assert.equal(replacementApproval.statusCode, 200, replacementApproval.payload);
+  const reappliedClosing = await post(localAccountingManager, `${closingProposalsPath}/${replacementClosingId}/post`, postingReason);
+  assert.equal(reappliedClosing.statusCode, 200, reappliedClosing.payload);
+  assert.equal(reappliedClosing.json().posting.supersedesPostingId, postedClosing.json().posting.id);
+  const closingChain = (await get(`${closingProposalsPath}?period=2027-01`, controller)).proposals;
+  assert.equal(closingChain.find(row => row.id === closingDraftId).posting.reversal.id, postedReversal.json().reversal.id);
+  assert.equal(closingChain.find(row => row.id === replacementClosingId).posting.reversal, null);
+  assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
 });

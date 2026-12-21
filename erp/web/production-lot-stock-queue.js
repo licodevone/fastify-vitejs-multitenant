@@ -6,7 +6,9 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
   const submit = element('button', 'Consultar lotes', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
-    field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+    field('status', 'Situação da conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('reversalStatus', 'Estorno da produção', { optional: true, choices: [['', 'Todos'], ['REVERSED', 'Estornados'],
+      ['NOT_REVERSED', 'Sem estorno']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -23,8 +25,9 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
       }
       const { lots, truncated } = await api(`/api/stock/production-lots/queue?${params}`);
       output.replaceChildren(lots.length ? makeTable([
-        'SKU', 'Lote', 'Quantidade produzida', 'Situação', 'Saldo atribuído', 'Reservado',
-      ], lots.map(row => [row.sku, row.lotCode, row.producedQuantity, labels[row.status], row.quantity ?? '—', row.lotReserved ?? '—']))
+        'SKU', 'Lote', 'Quantidade produzida', 'Conferência', 'Saldo atribuído', 'Reservado', 'Estorno da produção',
+      ], lots.map(row => [row.sku, row.lotCode, row.producedQuantity, labels[row.status], row.quantity ?? '—', row.lotReserved ?? '—',
+        row.outputReversal ? 'Estornado' : '—']))
         : element('p', 'Nenhum lote no recorte consultado.'));
       if (truncated) output.append(element('p', 'Exibindo os primeiros 100 lotes. Use os filtros para refinar a consulta.'));
       loaded = true;

@@ -3,7 +3,7 @@ import { lockManufacturingDefinitions } from '../manufacturing/index.mjs';
 import { getActiveManufacturingRouting } from '../manufacturing/routings.mjs';
 import { fail } from '../platform/errors.mjs';
 import { moveStock, stockPosition } from '../platform/stock.mjs';
-import { canReadProductionLotStock, getProductionLotStock } from './lot-stock.mjs';
+import { canReadProductionLotStock, getProductionLotStock, outputReversalEvidence } from './lot-stock.mjs';
 import { requireFinishedRouteSteps } from './route-execution.mjs';
 
 const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
@@ -109,6 +109,7 @@ export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
     `SELECT report.lot_code AS "lotCode", report.lot_sku AS sku, report.order_id AS "orderId",
        report.id AS "reportId", report.quantity, report.reference, report.reported_at AS "reportedAt", report.reported_by AS "reportedBy",
        order_row.bill_revision AS "billRevision", (order_row.routing_snapshot->>'revision')::integer AS "routingRevision",
+       ${outputReversalEvidence} AS "outputReversal",
        ARRAY(SELECT jsonb_build_object('sku', movement.sku, 'quantity', -movement.on_hand_delta)
          FROM erp_stock_movement movement
          WHERE movement.company_id = report.company_id AND movement.branch_id = report.lot_branch_id
@@ -123,6 +124,7 @@ export async function findProductionLot(db, actor, { sku, lotCode } = {}) {
          FROM erp_production_input_lot input JOIN erp_production_report destination ON destination.id = input.output_report_id
          WHERE input.input_report_id = report.id ORDER BY destination.reported_at DESC, destination.id DESC LIMIT 101) AS "usedIn"
      FROM erp_production_report report JOIN erp_production_order order_row ON order_row.id = report.order_id
+     LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
      WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_sku = $3 AND report.lot_code = $4`,
     [actor.companyId, actor.branchId, sku, normalizeLotCode(lotCode)],
   );

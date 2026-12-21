@@ -40,7 +40,9 @@ No ensaio local de 20/12/2026, a origem terminou com a competência reaberta, a 
 
 O ensaio ampliado com 124 migrações também conferiu a ordem liberada e os eventos da primeira etapa de fabricação. A origem preservou o início e o encerramento. A instância recuperada preservou o início, com autoria, justificativa e horário, e deixou o encerramento posterior fora da trilha restaurada.
 
-O backup e o WAL ficam no mesmo contêiner e são descartados ao término. O cenário insere os dados por SQL e confere compras, estoque, contabilidade e a trilha da etapa de fabricação. A validação para produção exige armazenamento independente do WAL e do backup, retenção definida e testes com volume representativo, fluxos da aplicação e integrações.
+Uma segunda ordem sintética conclui a produção de duas unidades, consome três unidades de insumo e registra a contagem inicial do lote antes do marcador. O estorno posterior retira o produto, repõe o insumo e reabre a ordem na origem. O banco recuperado mantém a ordem concluída, duas unidades do produto, quatro de insumo e os movimentos originais. A conferência exige que o estorno, o evento do lote e os movimentos inversos apareçam apenas na origem.
+
+O backup e o WAL ficam no mesmo contêiner e são descartados ao término. O cenário insere os dados por SQL e confere compras, estoque, contabilidade e a trilha da fabricação. A validação para produção exige armazenamento independente do WAL e do backup, retenção definida e testes com volume representativo, fluxos da aplicação e integrações.
 
 Para guardar a evidência do ensaio em JSON, informe um arquivo novo em um diretório já existente.
 
@@ -48,7 +50,7 @@ Para guardar a evidência do ensaio em JSON, informe um arquivo novo em um diret
 pwsh -NoProfile -File ./scripts/rehearse-pitr.ps1 -ReportPath ./pitr-ensaio.json
 ```
 
-O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de recuperação, segmento WAL posterior ao alvo, quantidade de migrações e estados da origem e da instância recuperada. O campo `productionStepEvents` de cada estado contém os eventos conferidos da etapa, com identificador da ordem, SKU, situação da ordem, sequência, ação, autoria, justificativa e horário. O campo `durationMs` cobre a leitura das migrações e a execução completa do contêiner. O campo `amountMinor` usa texto decimal para preservar os valores exatos em unidades monetárias mínimas.
+O arquivo é publicado após o sucesso do ensaio. O relatório registra alvo de recuperação, segmento WAL posterior ao alvo, quantidade de migrações e estados da origem e da instância recuperada. O campo `productionStepEvents` de cada estado contém os eventos conferidos da etapa, com identificador da ordem, SKU, situação da ordem, sequência, ação, autoria, justificativa e horário. O campo `productionOutput` registra o estado da segunda ordem, os saldos do lote, produto e insumo, a evidência de estorno e os eventos e movimentos físicos conferidos. O campo `durationMs` cobre a leitura das migrações e a execução completa do contêiner. O campo `amountMinor` usa texto decimal para preservar os valores exatos em unidades monetárias mínimas.
 
 ## Critérios para produção
 

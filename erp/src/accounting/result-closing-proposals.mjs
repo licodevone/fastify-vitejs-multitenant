@@ -12,7 +12,7 @@ const columns = `id, to_char(period, 'YYYY-MM') AS period, equity_account AS "eq
   snapshot, status, created_by AS "createdBy", created_at AS "createdAt", reason,
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const postingColumns = `id, to_char(period, 'YYYY-MM') AS period, to_char(accounting_date, 'YYYY-MM-DD') AS "accountingDate",
-  posted_by AS "postedBy", posted_at AS "postedAt", reason`;
+  posted_by AS "postedBy", posted_at AS "postedAt", reason, supersedes_posting_id AS "supersedesPostingId"`;
 const reversalColumns = `id, reversed_by AS "reversedBy", reversed_at AS "reversedAt", reason`;
 const maxLineAmount = BigInt(Number.MAX_SAFE_INTEGER);
 const maxPostingAmount = 9223372036854775807n;
@@ -195,9 +195,24 @@ export async function postResultClosingProposal(client, actor, id, { reason } = 
 
   // All operational journal writers use the shared lock for this branch, including writers to earlier competencies.
   await lockBranchLedger(client, actor, true);
-  const { rowCount: alreadyPosted } = await client.query(`SELECT 1 FROM erp_result_closing_posting
-    WHERE ${scopeSql} AND period = $3`, [...keys, date]);
-  if (alreadyPosted) fail(409, 'A filial já tem um encerramento efetivado nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
+  const { rowCount: alreadyPosted } = await client.query('SELECT 1 FROM erp_result_closing_posting WHERE proposal_id = $1', [id]);
+  if (alreadyPosted) fail(409, 'Esta proposta já foi efetivada.', 'RESULT_CLOSING_ALREADY_POSTED');
+  const { rows: [previous] } = await client.query(`
+    SELECT posting.id, reversal.id IS NOT NULL AS reversed,
+      candidate.created_at >= reversal.reversed_at AS "createdAfterReversal"
+    FROM erp_result_closing_posting posting
+    JOIN erp_result_closing_proposal candidate ON candidate.id = $4
+    LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+    WHERE posting.company_id = $1 AND posting.branch_id = $2 AND posting.period = $3
+      AND NOT EXISTS (
+        SELECT 1 FROM erp_result_closing_posting successor WHERE successor.supersedes_posting_id = posting.id
+      )`, [...keys, date, id]);
+  if (previous && !previous.reversed) {
+    fail(409, 'A filial já tem um encerramento vigente nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
+  }
+  if (previous && !previous.createdAfterReversal) {
+    fail(409, 'Crie e revise uma nova proposta após o estorno.', 'RESULT_CLOSING_REAPPLICATION_REQUIRES_NEW_PROPOSAL');
+  }
   await requireOpenPeriod(client, actor.companyId, date);
   const { rows: [calendar] } = await client.query(`SELECT to_char(c.day, 'YYYY-MM-DD') AS "accountingDate",
       (c.day + time '12:00') AT TIME ZONE policy.time_zone AS "occurredAt"
@@ -219,9 +234,9 @@ export async function postResultClosingProposal(client, actor, id, { reason } = 
     lines: [...lines, ...(counterpart ? [counterpart] : [])].flatMap(splitClosingLine),
   }));
   const { rows: [posting] } = await client.query(`INSERT INTO erp_result_closing_posting
-    (company_id, branch_id, period, proposal_id, id, accounting_date, posted_by, reason, journal)
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${postingColumns}`,
-  [...keys, date, id, randomUUID(), calendar.accountingDate, actor.id, note, JSON.stringify(entries)]);
+    (company_id, branch_id, period, proposal_id, id, accounting_date, posted_by, reason, journal, supersedes_posting_id)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING RETURNING ${postingColumns}`,
+  [...keys, date, id, randomUUID(), calendar.accountingDate, actor.id, note, JSON.stringify(entries), previous?.id ?? null]);
   if (!posting) fail(409, 'A filial já tem um encerramento efetivado nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
   await postJournalDelta(client, actor, { module: 'result_closing', documentId: posting.id, entries });
   return posting;

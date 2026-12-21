@@ -69,6 +69,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/result-closing-proposals` preserva as partidas propostas e a decisão de revisão. A controladoria propõe, a gestão contábil revisa e o ERP reconfirma os saldos e a competência aberta ao aprovar.
 - `/api/accounting/result-closing-proposals/:id/post` permite à gestão contábil efetivar uma proposta aprovada após nova conferência. A efetivação registra partidas no razão e conserva o estado da competência.
 - `/api/accounting/result-closing-proposals/:id/reverse` registra o estorno integral uma vez na mesma competência aberta, com vínculo às partidas originais e trilha de autoria.
+- Uma nova efetivação na mesma filial e competência exige que a anterior esteja estornada e que uma nova proposta seja revisada e aprovada. O vínculo com a efetivação anterior fica registrado.
 - `/api/accounting/result-closing-proposals/:id/later-movements` confere lançamentos inseridos depois da efetivação na mesma competência e filial, inclusive os que têm data contábil anterior à efetivação.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
@@ -78,6 +79,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/production/lots/export` exporta a rastreabilidade em JSON com o saldo quando o perfil também tem permissão para consultar o estoque por lote.
 - `/api/stock/production-lots/reversal-evidence` mostra saldo, reservas, consumo e impedimentos observados para conferência de um possível estorno da produção.
 - `/api/production/orders/:id/actions/reverse-output` estorna um apontamento integral de lote conferido, sem uso posterior ou insumo identificado, e repõe os insumos dos movimentos originais.
+- O dossiê e a fila de lotes mostram a evidência do estorno quando houver. A fila aceita `reversalStatus=REVERSED` ou `NOT_REVERSED`.
 - A ação `loss` registra unidades perdidas com quantidade, referência e justificativa. A perda consome insumos proporcionais e reduz o saldo da ordem. A inspeção de ordem concluída usa a quantidade efetivamente fabricada.
 - A ação `reverse-loss` exige o identificador do apontamento e justificativa da gerência de produção. O estorno devolve os insumos da perda e, se a ordem estiver concluída e ainda não tiver inspeção, reabre o saldo.
 - `/api/production/orders/:id/route-execution` registra minutos reais nas etapas do roteiro congelado durante a execução da ordem. A consulta apresenta totais por etapa e histórico paginado.

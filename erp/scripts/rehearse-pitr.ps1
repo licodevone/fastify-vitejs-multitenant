@@ -70,17 +70,32 @@ INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
 VALUES ('a65cad3b-9031-4844-8bf7-321b5101b7ed', 'pitr', 'pitr-sp', '{"status":"APPROVED"}');
 INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES ('pitr', 'pitr-sp', 'PITR-001');
 INSERT INTO erp_product (company_id, sku, name, unit)
-VALUES ('pitr', 'PITR-STEP', 'Produto sintético de fabricação', 'UN');
+VALUES ('pitr', 'PITR-STEP', 'Produto sintético de fabricação', 'UN'),
+    ('pitr', 'PITR-OUT', 'Produto sintético para estorno', 'UN'),
+    ('pitr', 'PITR-INPUT', 'Insumo sintético para estorno', 'UN');
+INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand)
+VALUES ('pitr', 'pitr-sp', 'PITR-OUT', 0), ('pitr', 'pitr-sp', 'PITR-INPUT', 7);
 INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by,
     activated_by, activated_at, activation_reason)
 VALUES ('3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a2', 'pitr', 'PITR-STEP', 1, 'ACTIVE', 'pitr-planner',
-    'pitr-release', TIMESTAMPTZ '2026-12-15 09:00:00-03', 'Estrutura sintética conferida');
+    'pitr-release', TIMESTAMPTZ '2026-12-15 09:00:00-03', 'Estrutura sintética conferida'),
+    ('3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a3', 'pitr', 'PITR-OUT', 1, 'ACTIVE', 'pitr-planner',
+     'pitr-release', TIMESTAMPTZ '2026-12-15 09:00:00-03', 'Estrutura sintética conferida');
+INSERT INTO erp_bill_of_materials_component (company_id, bill_id, sku, quantity)
+VALUES ('pitr', '3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a3', 'PITR-INPUT', 3);
 INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status,
     created_by, released_by, released_at, release_reason, routing_snapshot)
 VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 'pitr', 'pitr-sp', 'PITR-STEP',
     '3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a2', 1, 1, 'RELEASED', 'pitr-planner', 'pitr-release',
     TIMESTAMPTZ '2026-12-15 09:15:00-03', 'Ordem sintética conferida',
     '{"revision":1,"steps":[{"sequence":1,"description":"Montagem","durationMinutes":30}]}');
+INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision, quantity, status,
+    created_by, released_by, released_at, release_reason)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'pitr', 'pitr-sp', 'PITR-OUT',
+    '3a0aa93c-7f42-4b6c-99b3-f3d7ff9599a3', 1, 2, 'RELEASED', 'pitr-planner', 'pitr-release',
+    TIMESTAMPTZ '2026-12-15 09:15:00-03', 'Ordem sintética para estorno');
+INSERT INTO erp_production_order_component (company_id, order_id, sku, quantity)
+VALUES ('pitr', '57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'PITR-INPUT', 3);
 COMMIT;
 BEFORE_BACKUP
 
@@ -88,7 +103,7 @@ pg_basebackup -h /tmp -p 5443 -U postgres --no-password -D "$restored" --wal-met
 query 5443 <<'BEFORE_TARGET'
 BEGIN;
 UPDATE erp_purchase SET snapshot = '{"status":"RECEIVED"}';
-UPDATE erp_stock_position SET on_hand = 5;
+UPDATE erp_stock_position SET on_hand = 5 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-001';
 INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
 VALUES ('pitr', 'pitr-sp', 'PITR-001', 'purchase', 'a65cad3b-9031-4844-8bf7-321b5101b7ed', 5, 0);
 INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key)
@@ -109,6 +124,24 @@ VALUES ('pitr', DATE '2026-12-01', 'close', 'pitr-accountant', 'Fechamento sint�
 INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
 VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 1, 'start', 'pitr-production',
     'Início sintético', TIMESTAMPTZ '2026-12-15 10:00:00-03');
+UPDATE erp_production_order SET produced_quantity = 2, status = 'COMPLETED', completed_by = 'pitr-production',
+    completed_at = TIMESTAMPTZ '2026-12-15 10:05:00-03', completion_reason = 'Produção sintética concluída'
+WHERE id = '57dd3be5-0ddb-4099-88eb-3539df71bc1b';
+INSERT INTO erp_production_report (id, company_id, order_id, quantity, reported_by, reported_at, reason,
+    kind, lot_code, lot_branch_id, lot_sku)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'pitr', '57dd3be5-0ddb-4099-88eb-3539df71bc1b',
+    2, 'pitr-production', TIMESTAMPTZ '2026-12-15 10:05:00-03', 'Produção sintética concluída',
+    'OUTPUT', 'PITR-LOT', 'pitr-sp', 'PITR-OUT');
+UPDATE erp_stock_position SET on_hand = 2 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-OUT';
+UPDATE erp_stock_position SET on_hand = 4 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-INPUT';
+INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+VALUES ('pitr', 'pitr-sp', 'PITR-OUT', 'production_order', '57dd3be5-0ddb-4099-88eb-3539df71bc1b', 2, 0),
+    ('pitr', 'pitr-sp', 'PITR-INPUT', 'production_order', '57dd3be5-0ddb-4099-88eb-3539df71bc1b', -3, 0);
+INSERT INTO erp_production_lot_stock (report_id, company_id, branch_id, sku, quantity)
+VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1b', 'pitr', 'pitr-sp', 'PITR-OUT', 2);
+INSERT INTO erp_production_lot_stock_event (id, report_id, action, quantity, actor_id, reason, occurred_at)
+VALUES ('b2e43738-b643-40a0-b24a-23ab691fa31a', '57dd3be5-0ddb-4099-88eb-3539df71bc1b',
+    'initialize', 2, 'pitr-stock', 'Contagem sintética inicial', TIMESTAMPTZ '2026-12-15 10:06:00-03');
 COMMIT;
 BEFORE_TARGET
 target_lsn=$(query 5443 -c "SELECT pg_create_restore_point('erp_pitr_target');")
@@ -119,7 +152,7 @@ UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'pitr' AND p
 INSERT INTO erp_accounting_period_action (company_id, period, action, actor_id, reason)
 VALUES ('pitr', DATE '2026-12-01', 'reopen', 'pitr-accountant', 'Reabertura para estorno sintético');
 UPDATE erp_purchase SET snapshot = '{"status":"REVERSED"}';
-UPDATE erp_stock_position SET on_hand = 0;
+UPDATE erp_stock_position SET on_hand = 0 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-001';
 INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
 VALUES ('pitr', 'pitr-sp', 'PITR-001', 'purchase', 'a65cad3b-9031-4844-8bf7-321b5101b7ed', -5, 0);
 INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key)
@@ -141,6 +174,21 @@ JOIN erp_ledger_line line ON line.entry_id = original.id;
 INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason, occurred_at)
 VALUES ('57dd3be5-0ddb-4099-88eb-3539df71bc1a', 1, 'finish', 'pitr-production',
     'Encerramento sintético', TIMESTAMPTZ '2026-12-15 10:30:00-03');
+INSERT INTO erp_production_output_reversal (id, report_id, reversed_by, reversed_at, reason)
+VALUES ('b2e43738-b643-40a0-b24a-23ab691fa31b', '57dd3be5-0ddb-4099-88eb-3539df71bc1b',
+    'pitr-release', TIMESTAMPTZ '2026-12-15 11:05:00-03', 'Estorno sintético da produção');
+UPDATE erp_production_lot_stock SET quantity = 0 WHERE report_id = '57dd3be5-0ddb-4099-88eb-3539df71bc1b';
+INSERT INTO erp_production_lot_stock_event (id, report_id, action, quantity, actor_id, reason, occurred_at)
+VALUES ('b2e43738-b643-40a0-b24a-23ab691fa31b', '57dd3be5-0ddb-4099-88eb-3539df71bc1b',
+    'production_output_reversal', 2, 'pitr-release', 'Estorno sintético da produção', TIMESTAMPTZ '2026-12-15 11:05:00-03');
+UPDATE erp_stock_position SET on_hand = 0 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-OUT';
+UPDATE erp_stock_position SET on_hand = 7 WHERE company_id = 'pitr' AND branch_id = 'pitr-sp' AND sku = 'PITR-INPUT';
+INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
+VALUES ('pitr', 'pitr-sp', 'PITR-OUT', 'production_output_reversal', 'b2e43738-b643-40a0-b24a-23ab691fa31b', -2, 0),
+    ('pitr', 'pitr-sp', 'PITR-INPUT', 'production_output_reversal', 'b2e43738-b643-40a0-b24a-23ab691fa31b', 3, 0);
+UPDATE erp_production_order SET produced_quantity = 0, status = 'RELEASED',
+    completed_by = NULL, completed_at = NULL, completion_reason = NULL
+WHERE id = '57dd3be5-0ddb-4099-88eb-3539df71bc1b';
 COMMIT;
 AFTER_TARGET
 archived_wal=$(query 5443 -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn());')
@@ -176,9 +224,9 @@ until [ "$(query 5444 -c 'SELECT NOT pg_is_in_recovery();' 2>/dev/null)" = t ]; 
 done
 
 state_sql="SELECT (SELECT snapshot->>'status' FROM erp_purchase) || '|' ||
-    (SELECT on_hand FROM erp_stock_position) || '|' ||
-    (SELECT count(*) FROM erp_stock_movement) || '|' ||
-    (SELECT sum(on_hand_delta) FROM erp_stock_movement) || '|' ||
+    (SELECT on_hand FROM erp_stock_position WHERE sku = 'PITR-001') || '|' ||
+    (SELECT count(*) FROM erp_stock_movement WHERE sku = 'PITR-001') || '|' ||
+    (SELECT sum(on_hand_delta) FROM erp_stock_movement WHERE sku = 'PITR-001') || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY id) FROM erp_purchase_action) || '|' ||
     (SELECT string_agg(request_key, ',' ORDER BY request_key) FROM erp_action_request)"
 source_state=$(query 5443 -c "$state_sql")
@@ -217,12 +265,57 @@ PRODUCTION
 source_production=$(production_state 5443)
 restored_production=$(production_state 5444)
 
+production_output_state() {
+    query "$1" -v json="$2" <<'OUTPUT_STATE'
+WITH output AS (
+    SELECT orders.status AS "orderStatus", orders.produced_quantity AS "producedQuantity",
+        report.id AS "reportId", report.quantity AS "originalQuantity", report.lot_code AS "lotCode",
+        lot.quantity AS "lotQuantity", lot.reserved AS "lotReserved",
+        product.on_hand AS "productOnHand", component.on_hand AS "inputOnHand",
+        reversal.id AS "reversalId", reversal.reversed_by AS "reversedBy", reversal.reason AS "reversalReason",
+        to_char(reversal.reversed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "reversedAt",
+        (SELECT json_agg(json_build_object('action', event.action, 'quantity', event.quantity, 'actorId', event.actor_id)
+            ORDER BY event.occurred_at, event.id)
+         FROM erp_production_lot_stock_event event WHERE event.report_id = report.id) AS "lotEvents",
+        (SELECT json_agg(json_build_object('sourceType', movement.source_type, 'sourceId', movement.source_id,
+             'sku', movement.sku, 'onHandDelta', movement.on_hand_delta, 'reservedDelta', movement.reserved_delta)
+             ORDER BY movement.id)
+         FROM erp_stock_movement movement WHERE movement.company_id = orders.company_id AND movement.branch_id = orders.branch_id
+           AND movement.source_id IN (report.id, reversal.id)) AS movements
+    FROM erp_production_report report
+    JOIN erp_production_order orders ON orders.id = report.order_id
+    JOIN erp_production_lot_stock lot ON lot.report_id = report.id
+    JOIN erp_stock_position product ON product.company_id = orders.company_id AND product.branch_id = orders.branch_id
+        AND product.sku = report.lot_sku
+    JOIN erp_stock_position component ON component.company_id = orders.company_id AND component.branch_id = orders.branch_id
+        AND component.sku = 'PITR-INPUT'
+    LEFT JOIN erp_production_output_reversal reversal ON reversal.report_id = report.id
+    WHERE orders.company_id = 'pitr' AND orders.branch_id = 'pitr-sp' AND report.lot_code = 'PITR-LOT'
+)
+SELECT CASE WHEN :'json' = 'true' THEN row_to_json(output)::text ELSE
+    concat_ws('|', "orderStatus", "producedQuantity", "reportId", "originalQuantity", "lotCode",
+        "lotQuantity", "lotReserved", "productOnHand", "inputOnHand",
+        coalesce("reversalId"::text, '-'), coalesce("reversedBy", '-'), coalesce("reversalReason", '-'), coalesce("reversedAt", '-'),
+        (SELECT string_agg(concat_ws(':', event->>'action', event->>'quantity', event->>'actorId'), ',' ORDER BY ordinal)
+         FROM json_array_elements("lotEvents") WITH ORDINALITY AS events(event, ordinal)),
+        (SELECT string_agg(concat_ws(':', movement->>'sourceType', movement->>'sku', movement->>'onHandDelta',
+             movement->>'reservedDelta'), ',' ORDER BY ordinal)
+         FROM json_array_elements(movements) WITH ORDINALITY AS entries(movement, ordinal)))
+    END
+FROM output;
+OUTPUT_STATE
+}
+source_output=$(production_output_state 5443 false)
+restored_output=$(production_output_state 5444 false)
+
 printf 'Origem (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$source_state"
 printf 'Recuperado (compra|estoque|movimentos|saldo dos movimentos|auditoria|idempotência): %s\n' "$restored_state"
 printf 'Contabilidade na origem (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$source_accounting"
 printf 'Contabilidade recuperada (competência, trilha, lançamentos e saldos em centavos)\n%s\n' "$restored_accounting"
 printf 'Etapa de produção na origem\n%s\n' "$source_production"
 printf 'Etapa de produção recuperada\n%s\n' "$restored_production"
+printf 'Lote produzido na origem\n%s\n' "$source_output"
+printf 'Lote produzido recuperado\n%s\n' "$restored_output"
 
 if [ "$source_state" != 'REVERSED|0|2|0|before-target,after-target|after-target,before-target' ] ||
    [ "$restored_state" != 'RECEIVED|5|1|5|before-target|before-target' ] ||
@@ -239,7 +332,9 @@ INVENTORY|5000
 RECEIPT_CLEARING|-5000' ] ||
    [ "$source_production" != 'PITR-STEP|RELEASED|1|start|pitr-production|Início sintético|2026-12-15T13:00:00Z
 PITR-STEP|RELEASED|1|finish|pitr-production|Encerramento sintético|2026-12-15T13:30:00Z' ] ||
-   [ "$restored_production" != 'PITR-STEP|RELEASED|1|start|pitr-production|Início sintético|2026-12-15T13:00:00Z' ]; then
+   [ "$restored_production" != 'PITR-STEP|RELEASED|1|start|pitr-production|Início sintético|2026-12-15T13:00:00Z' ] ||
+   [ "$source_output" != 'RELEASED|0|57dd3be5-0ddb-4099-88eb-3539df71bc1b|2|PITR-LOT|0|0|0|7|b2e43738-b643-40a0-b24a-23ab691fa31b|pitr-release|Estorno sintético da produção|2026-12-15T14:05:00Z|initialize:2:pitr-stock,production_output_reversal:2:pitr-release|production_order:PITR-OUT:2:0,production_order:PITR-INPUT:-3:0,production_output_reversal:PITR-OUT:-2:0,production_output_reversal:PITR-INPUT:3:0' ] ||
+   [ "$restored_output" != 'COMPLETED|2|57dd3be5-0ddb-4099-88eb-3539df71bc1b|2|PITR-LOT|2|0|2|4|-|-|-|-|initialize:2:pitr-stock|production_order:PITR-OUT:2:0,production_order:PITR-INPUT:-3:0' ]; then
     printf 'O estado do ERP diverge do resultado esperado da recuperação.\n' >&2
     exit 1
 fi
@@ -249,15 +344,16 @@ printf 'Migrações SQL aplicadas: __ERP_MIGRATION_COUNT__\n'
 printf 'LSN do alvo: %s\nSegmento arquivado após o alvo: %s\n' "$target_lsn" "$archived_wal"
 
 state_json() {
-    query "$1" <<'EVIDENCE'
+    query "$1" -v production_output="$(production_output_state "$1" true)" <<'EVIDENCE'
 SELECT json_build_object(
   'purchaseStatus', (SELECT snapshot->>'status' FROM erp_purchase),
-  'unitsOnHand', (SELECT on_hand FROM erp_stock_position),
-  'stockMovementCount', (SELECT count(*) FROM erp_stock_movement),
-  'stockMovementBalance', (SELECT sum(on_hand_delta) FROM erp_stock_movement),
+  'unitsOnHand', (SELECT on_hand FROM erp_stock_position WHERE sku = 'PITR-001'),
+  'stockMovementCount', (SELECT count(*) FROM erp_stock_movement WHERE sku = 'PITR-001'),
+  'stockMovementBalance', (SELECT sum(on_hand_delta) FROM erp_stock_movement WHERE sku = 'PITR-001'),
   'accountingPeriod', (SELECT period FROM erp_accounting_period),
   'accountingPeriodStatus', (SELECT status FROM erp_accounting_period),
   'ledgerEntryCount', (SELECT count(*) FROM erp_ledger_entry),
+  'productionOutput', :'production_output'::json,
   'productionStepEvents', (
     SELECT json_agg(json_build_object('orderId', event.order_id, 'sku', production.sku, 'orderStatus', production.status,
       'stepSequence', event.step_sequence, 'action', event.action, 'actorId', event.actor_id, 'reason', event.reason,
@@ -321,7 +417,7 @@ if ($ReportPath) {
     $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)
     try {
         try {
-            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 10) + [Environment]::NewLine)
             $pendingStream.Write($reportBytes, 0, $reportBytes.Length)
         } finally {
             $pendingStream.Dispose()

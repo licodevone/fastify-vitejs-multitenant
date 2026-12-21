@@ -415,6 +415,13 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
   return details;
 }
 
+function renderProductionOutputReversal({ id, reversedAt, reversedBy, reason }, { element, makeTable, activityDate }) {
+  const section = element("section");
+  section.append(element("h4", "Estorno da produção"), makeTable(["Registro", "Data", "Responsável", "Justificativa"],
+    [[id, activityDate(reversedAt), reversedBy, reason]]));
+  return section;
+}
+
 export function renderProductionLots({ api, element, field, makeTable, activityDate }) {
   const details = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -433,6 +440,7 @@ export function renderProductionLots({ api, element, field, makeTable, activityD
       result.replaceChildren(makeTable(["Produto", "Lote", "Ordem", "Quantidade", "Produzido em", "Estrutura", "Roteiro"], [[
         lot.sku, lot.lotCode, lot.orderId.slice(0, 8).toUpperCase(), lot.quantity, activityDate(lot.reportedAt), lot.billRevision, lot.routingRevision ?? "—",
       ]]), element("h4", "Insumos do apontamento"), makeTable(["SKU", "Quantidade"], lot.components.map(line => [line.sku, line.quantity])));
+      if (lot.outputReversal) result.append(renderProductionOutputReversal(lot.outputReversal, { element, makeTable, activityDate }));
       if (lot.inputLots?.length) result.append(element("h4", "Lotes de insumos identificados"),
         makeTable(["SKU", "Lote", "Quantidade", "Apontamento de origem"], lot.inputLots.map(line => [line.sku, line.lotCode, line.quantity, line.reportId])));
       if (lot.usedIn?.length) result.append(element("h4", "Fabricações que consumiram este lote"),
@@ -473,6 +481,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
           tracked ? lot.quantity : "Aguardando contagem física", lot.lotReserved ?? "—", lot.lotAvailable ?? "—",
           lot.onHand, lot.reserved, lot.unassignedAvailable,
         ]]));
+      if (lot.outputReversal) result.append(renderProductionOutputReversal(lot.outputReversal, { element, makeTable, activityDate }));
       if (lot.qualityHold) result.append(element("p", `Bloqueado pela qualidade · ${lot.qualityHold.reason}`));
       if (lot.expiresOn) result.append(element("p", [lot.expired ? "Lote vencido" : "Válido até", lot.expiresOn,
         lot.expiryEvidence?.reason].filter(Boolean).join(" · ")));
@@ -492,6 +501,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
           const query = new URLSearchParams({ sku: lot.sku, lotCode: lot.lotCode });
           const evidence = await api(`${path}/reversal-evidence?${query}`);
           const blockers = {
+            OUTPUT_ALREADY_REVERSED: "Produção do lote já estornada",
             UNVERIFIED_STOCK: "Saldo ainda sem contagem física",
             RESERVED_QUANTITY: "Quantidade reservada no lote",
             INSUFFICIENT_LOCAL_UNRESERVED: "Saldo local sem reserva abaixo da quantidade produzida",

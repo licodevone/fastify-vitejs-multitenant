@@ -9,6 +9,9 @@ const readers = ['controller', 'warehouse'];
 const qualityReaders = [...readers, 'quality_inspector', 'quality_manager'];
 const actionRoles = new Map([['initialize', 'controller'], ['issue', 'warehouse'], ['release', 'controller']]);
 const pageSize = 100;
+export const outputReversalEvidence = `CASE WHEN output_reversal.id IS NOT NULL THEN jsonb_build_object(
+  'id', output_reversal.id, 'reversedAt', output_reversal.reversed_at,
+  'reversedBy', output_reversal.reversed_by, 'reason', output_reversal.reason) END`;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso à operação por lote.', 'PRODUCTION_LOT_STOCK_ACCESS_DENIED');
@@ -28,7 +31,7 @@ function identity({ sku, lotCode }) {
 async function snapshot(db, actor, sku, lotCode) {
   const { rows: [lot] } = await db.query(
     `SELECT report.id AS "reportId", report.order_id AS "productionOrderId", report.lot_sku AS sku, report.lot_code AS "lotCode",
-            report.quantity::text AS "producedQuantity", tag.quantity::text,
+            report.quantity::text AS "producedQuantity", tag.quantity::text, ${outputReversalEvidence} AS "outputReversal",
             tag.reserved::text AS "lotReserved",
             (CASE WHEN hold.id IS NULL AND NOT validity.expired THEN tag.quantity - tag.reserved ELSE 0 END)::text AS "lotAvailable",
             to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn", validity.expired,
@@ -56,6 +59,7 @@ async function snapshot(db, actor, sku, lotCode) {
               ) event
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
+       LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
        LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
        LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = tag.report_id
        CROSS JOIN LATERAL (SELECT erp_lot_business_date(report.company_id, report.lot_branch_id) AS business_date) branch_day
@@ -94,6 +98,7 @@ export async function getProductionLotReversalEvidence(db, actor, filter = {}) {
       coalesce((SELECT jsonb_agg(to_jsonb(movements) ORDER BY action) FROM movements), '[]') AS movements`, [lot.reportId]);
 
   const blockers = [];
+  if (lot.outputReversal) blockers.push('OUTPUT_ALREADY_REVERSED');
   let unreservedQuantity = null;
   if (lot.status === 'UNVERIFIED') blockers.push('UNVERIFIED_STOCK');
   else {
@@ -111,25 +116,28 @@ export async function getProductionLotReversalEvidence(db, actor, filter = {}) {
     status: blockers.length ? 'BLOCKING_EVIDENCE' : 'REQUIRES_REVIEW' };
 }
 
-export async function listProductionLotStockQueue(db, actor, { sku, status, limit = pageSize } = {}) {
+export async function listProductionLotStockQueue(db, actor, { sku, status, reversalStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((sku !== undefined && !pattern.test(product)) || (status !== undefined && !['UNVERIFIED', 'TRACKED'].includes(status))
+    || (reversalStatus !== undefined && !['REVERSED', 'NOT_REVERSED'].includes(reversalStatus))
     || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe SKU, situação e limite entre 1 e 100 válidos.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
   }
   const { rows } = await db.query(`SELECT report.id AS "reportId", report.order_id AS "productionOrderId",
       report.lot_sku AS sku, report.lot_code AS "lotCode", report.quantity::text AS "producedQuantity",
-      tag.quantity::text, tag.reserved::text AS "lotReserved",
+      tag.quantity::text, tag.reserved::text AS "lotReserved", ${outputReversalEvidence} AS "outputReversal",
       CASE WHEN tag.report_id IS NULL THEN 'UNVERIFIED' ELSE 'TRACKED' END AS status
     FROM erp_production_report report
+    LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
     LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
     WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_code IS NOT NULL
       AND ($3::text IS NULL OR report.lot_sku = $3)
       AND ($4::text IS NULL OR (tag.report_id IS NULL AND $4 = 'UNVERIFIED') OR (tag.report_id IS NOT NULL AND $4 = 'TRACKED'))
+      AND ($6::text IS NULL OR (output_reversal.id IS NOT NULL) = ($6 = 'REVERSED'))
     ORDER BY (tag.report_id IS NULL) DESC, report.reported_at, report.id LIMIT $5`,
-  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1]);
+  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null]);
   return { lots: rows.slice(0, size), truncated: rows.length > size };
 }
 
