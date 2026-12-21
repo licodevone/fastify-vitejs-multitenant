@@ -235,9 +235,12 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.deepEqual(await exportServiceEscalationQueue(db, manager, { status: 'ALL' }), {
       schemaVersion: 1, ...capped, owners: complete.owners, totals: complete.totals,
     });
-    const ownedExport = await exportServiceEscalationQueue(db, manager, { status: 'ACKNOWLEDGED', ownership: 'MINE' });
+    const ownedFilters = { status: 'ACKNOWLEDGED', ownership: 'MINE' };
+    const ownedAfterReopen = await listServiceEscalationQueue(db, manager, ownedFilters);
+    assert.deepEqual(ownedAfterReopen.escalations.map(row => [row.id, row.ticketStatus]), [[firstEscalation.id, 'OPEN']]);
+    const ownedExport = await exportServiceEscalationQueue(db, manager, ownedFilters);
     assert.deepEqual(ownedExport, {
-      schemaVersion: 1, ...reviewedEscalations, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],
+      schemaVersion: 1, ...ownedAfterReopen, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],
       totals: { pending: '0', acknowledged: '1', pendingClosed: '0' },
     });
   });
