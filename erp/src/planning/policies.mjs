@@ -49,7 +49,7 @@ function readCursor(value, filter) {
   fail(400, 'Informe um cursor válido para o filtro selecionado.', 'INVALID_MATERIAL_POLICY_CURSOR');
 }
 
-export async function listMaterialPolicies(db, actor, { sku, prefix, cursor, limit } = {}) {
+async function readMaterialPolicyPage(db, actor, { sku, prefix, cursor, limit } = {}) {
   authorize(actor);
   if (sku !== undefined && prefix !== undefined) {
     fail(400, 'Use o SKU exato ou o prefixo.', 'INVALID_MATERIAL_POLICY_FILTER');
@@ -76,7 +76,25 @@ export async function listMaterialPolicies(db, actor, { sku, prefix, cursor, lim
   const truncated = rows.length > size;
   const last = policies.at(-1);
   const nextCursor = truncated ? Buffer.from(JSON.stringify([...filter, sku === undefined ? last.sku : last.version])).toString('base64url') : null;
-  return { policies, truncated, nextCursor };
+  return {
+    filters: {
+      sku: sku === undefined ? null : filter[1],
+      prefix: prefix === undefined ? null : filter[1],
+      cursor: cursor ?? null,
+      limit: size,
+    },
+    page: { policies, truncated, nextCursor },
+  };
+}
+
+export async function listMaterialPolicies(db, actor, filters) {
+  const { page } = await readMaterialPolicyPage(db, actor, filters);
+  return page;
+}
+
+export async function exportMaterialPolicies(db, actor, query) {
+  const { filters, page } = await readMaterialPolicyPage(db, actor, query);
+  return { schemaVersion: 1, filters, ...page };
 }
 
 export async function compareMaterialPolicy(db, actor, { sku, from, to } = {}) {

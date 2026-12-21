@@ -50,7 +50,7 @@ import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMain
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
-import { compareMaterialPolicy, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
+import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
@@ -1008,6 +1008,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/policies', async request => {
     const { sku, prefix, cursor, limit } = request.query;
     return listMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit });
+  });
+  app.get('/api/planning/policies/export', async (request, reply) => {
+    const { sku, prefix, cursor, limit } = request.query;
+    const report = await exportMaterialPolicies(pool, requireActor(request), { sku, prefix, cursor, limit });
+    return reply.header('Content-Disposition', 'attachment; filename="politicas-materiais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/planning/policies/compare', async request => {
     const { sku, from, to } = request.query;

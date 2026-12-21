@@ -7,6 +7,8 @@ O vínculo é opcional no ganho e pode ser acrescentado depois. Exige pedido dis
 A oportunidade é um registro comercial interno. Um pedido ligado pode sofrer alterações no domínio de vendas, cujo estado deve ser consultado naquele domínio.
 
 `createOpportunity` e `actOnOpportunity` devem receber um cliente PostgreSQL em transação. `getOpportunity` devolve a trilha. `listOpportunities` e `listEligibleSalesOrders` ficam limitadas às 100 ocorrências mais recentes no âmbito da filial. A migração `015-crm.sql` depende do cadastro mestre e das vendas.
+
+O pipeline permite filtrar as oportunidades por situação antes de aplicar o limite. Envie `status` em `GET /api/crm/opportunities` com um dos valores `OPEN`, `QUALIFIED`, `PROPOSAL`, `WON` ou `LOST`. Omita o filtro para consultar todas as situações. Valores inválidos retornam HTTP 400 com o código `INVALID_CRM_OPPORTUNITY_STATUS`.
 ## Contatos comerciais
 
 Os perfis de CRM consultam contatos da filial e podem filtrar a lista pelo cliente cadastrado. O agente registra nome profissional, função opcional e e-mail profissional opcional. Use dados sintéticos na demonstração, como endereços de exemplo. A vinculação exige um cliente ativo da empresa.

@@ -640,6 +640,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
+  const policyRegistryPath = `${policyUrl}/export?sku=CAIXA&limit=1`;
+  await get(policyRegistryPath, warehouse, 403);
+  const policyRegistryDownload = await app.inject({ url: policyRegistryPath, headers: { cookie: planner } });
+  assert.equal(policyRegistryDownload.statusCode, 200, policyRegistryDownload.payload);
+  assert.equal(policyRegistryDownload.headers['content-disposition'], 'attachment; filename="politicas-materiais.json"');
+  assert.equal(policyRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(policyRegistryDownload.json(), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', prefix: null, cursor: null, limit: 1 }, ...policyHistory.json(),
+  });
   const comparedPolicy = await app.inject({
     url: policyUrl + '/compare?sku=CAIXA&from=2026-12-19&to=2026-12-20', headers: { cookie: planner },
   });
@@ -1265,6 +1274,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const attached = await post(crmManager, `${opportunity}/actions/link`, { reason: 'Conferência da identidade do cliente', salesOrderId: linkedSale.json().order.id });
   assert.equal(attached.statusCode, 200, attached.payload);
   assert.equal(attached.json().opportunity.salesOrderId, linkedSale.json().order.id);
+  const wonOpportunity = attached.json().opportunity.id;
+  const wonOpportunities = await get(`${crmBase}?status=WON`, crmAgent);
+  assert.ok(wonOpportunities.opportunities.some(row => row.id === wonOpportunity));
+  assert.ok(wonOpportunities.opportunities.every(row => row.status === 'WON'));
+  const openOpportunities = await get(`${crmBase}?status=OPEN`, crmAgent);
+  assert.ok(openOpportunities.opportunities.every(row => row.status === 'OPEN'));
+  assert.equal((await get(`${crmBase}?status=APPROVED`, crmAgent, 400)).code, 'INVALID_CRM_OPPORTUNITY_STATUS');
+  await get(`${crmBase}?status=WON`, controller, 403);
 
   const analyticsUrl = '/api/analytics/operations';
   const analytics = await app.inject({ url: analyticsUrl, headers: { cookie: controller } });
@@ -1585,6 +1602,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Custo, depreciação acumulada e perda conferidos',
   });
   assert.equal(approvedDisposal.statusCode, 200, approvedDisposal.payload);
+  const disposalReport = await get(disposalPath, assetManager);
+  await get(`${disposalPath}/export`, budgetManager, 403);
+  const disposalDownload = await app.inject({ url: `${disposalPath}/export`, headers: { cookie: assetManager } });
+  assert.equal(disposalDownload.statusCode, 200, disposalDownload.payload);
+  assert.equal(disposalDownload.headers['content-disposition'], 'attachment; filename="dossie-baixa-patrimonial.json"');
+  assert.equal(disposalDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(disposalDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...disposalReport });
   const disposalLedger = await get('/api/accounting/ledger?period=2026-11', controller);
   assert.equal(disposalLedger.entries.find(row => row.module === 'asset_disposal').lines.find(line => line.account === '1.46').creditMinor, '10001');
   assert.equal((await get('/api/accounting/reconciliation?period=2026-11', controller)).balanced, true);

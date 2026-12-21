@@ -149,6 +149,12 @@ export function renderFixedAssets(container, { data, actor, api, element, button
           detail.append(rows.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], rows)
             : element("p", "Nenhuma solicitação de contabilização deste ativo."));
           if (truncated) detail.append(element("p", "Exibindo as solicitações mais recentes."));
+          if (disposal) {
+            const download = element("a", "Baixar dossiê de baixa em JSON", "secondary");
+            download.href = `${postingPath}/export`;
+            download.download = "dossie-baixa-patrimonial.json";
+            detail.append(download);
+          }
         } catch (error) { if (selection === current) detail.textContent = error.message; }
       }));
     }

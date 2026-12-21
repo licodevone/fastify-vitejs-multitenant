@@ -7,6 +7,16 @@ import { transaction } from '../platform/store.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('filtro de situação rejeita valores inválidos antes de consultar oportunidades', async () => {
+  const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
+  for (const status of ['UNKNOWN', '', 'open', ['OPEN', 'WON']]) {
+    await assert.rejects(listOpportunities(null, agent, { status }), { code: 'INVALID_CRM_OPPORTUNITY_STATUS' });
+  }
+  await assert.rejects(listOpportunities(null, { ...agent, role: 'employee' }, { status: 'OPEN' }),
+    { code: 'CRM_ACCESS_DENIED' });
+});
+
 test('oportunidades preservam identidade, escopo, segregação e histórico de vínculo', { skip: !url }, async t => {
   const schema = `erp_crm_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: url });
@@ -93,9 +103,29 @@ test('oportunidades preservam identidade, escopo, segregação e histórico de v
   assert.equal((await getOpportunity(db, agent, links.find(result => result.status === 'fulfilled').value.id)).history.at(-1).action, 'link');
 
   const pending = await create(agent);
+  await create(other);
+  const externalAgent = { ...agent, companyId: 'external' };
+  await create(externalAgent, external);
   await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [customer]);
   await assert.rejects(act(agent, pending.id, 'qualify'), { code: 'CRM_CUSTOMER_INELIGIBLE' });
   const lost = await act(manager, pending.id, 'lose');
   assert.equal(lost.status, 'LOST');
   assert.equal(lost.partnerName, 'Cliente de teste');
+
+  await t.test('filtra no escopo da filial antes do limite das ocorrências mais recentes', async () => {
+    await db.query(`INSERT INTO erp_crm_opportunity (id, company_id, branch_id, partner_id, partner_name,
+      partner_version, title, currency, status, created_by, updated_at)
+      SELECT gen_random_uuid(), 'co', 'main', $1, 'Cliente de teste', 1, 'Nova oportunidade', 'BRL',
+        'OPEN', 'agent', statement_timestamp() + n * interval '1 second'
+      FROM generate_series(1, 101) AS n`, [customer]);
+
+    const unfiltered = await listOpportunities(db, agent);
+    const open = await listOpportunities(db, agent, { status: 'OPEN' });
+    assert.equal(open.length, 100);
+    assert.deepEqual(open, unfiltered);
+    assert.ok(open.every(row => row.companyId === 'co' && row.branchId === 'main' && row.status === 'OPEN'));
+    assert.deepEqual((await listOpportunities(db, manager, { status: 'LOST' })).map(row => row.id), [lost.id]);
+    assert.deepEqual(await listOpportunities(db, other, { status: 'LOST' }), []);
+    assert.deepEqual(await listOpportunities(db, externalAgent, { status: 'LOST' }), []);
+  });
 });

@@ -493,7 +493,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { entry };
   });
 
-  app.get('/api/crm/opportunities', async request => ({ opportunities: await listOpportunities(pool, requireActor(request)) }));
+  app.get('/api/crm/opportunities', async request => ({
+    opportunities: await listOpportunities(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/crm/opportunities/:id', async request => ({ opportunity: await getOpportunity(pool, requireActor(request), request.params.id) }));
   app.get('/api/crm/opportunities/:id/eligible-sales', async request => ({
     orders: await listEligibleSalesOrders(pool, requireActor(request), request.params.id),

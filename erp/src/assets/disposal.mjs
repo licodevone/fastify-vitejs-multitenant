@@ -89,6 +89,11 @@ export async function listAssetDisposal(db, actor, assetId) {
   return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportAssetDisposal(db, actor, assetId) {
+  const report = await listAssetDisposal(db, actor, assetId);
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...report };
+}
+
 export async function createAssetDisposal(client, actor, assetId, input = {}) {
   const parameters = scope(actor, 'asset_manager');
   if (Object.keys(input).some(key => !['lossAccount', 'reason'].includes(key))) {

@@ -23,6 +23,8 @@ O painel oferece `POST /api/planning/materials/export` com os dados da última p
 
 `GET /api/planning/policies` lista a última versão registrada de cada SKU. Use `?prefix=CX` para filtrar por prefixo ou `?sku=CX-01` para consultar o histórico de um SKU. A página traz até 100 registros. Para avançar, mantenha o filtro e envie `nextCursor` no parâmetro `cursor`. O parâmetro `limit` aceita valores de 1 a 100. Planejadores e gerentes de produção podem consultar as políticas.
 
+`GET /api/planning/policies/export` baixa uma página da consulta em JSON com `schemaVersion: 1`, `filters`, `policies`, `truncated` e `nextCursor`. A exportação aceita os mesmos filtros e aplica as permissões por perfil, empresa e filial. O objeto `filters` registra `sku`, `prefix`, `cursor` e `limit`. Filtros omitidos ficam com valor `null` e o limite padrão é 100. Para baixar a página seguinte, repita os filtros e envie o `nextCursor` como `cursor`. O download consulta os registros disponíveis no momento da exportação.
+
 `GET /api/planning/policies/compare?sku=CX-01&from=2026-12-10&to=2026-12-16` retorna a revisão vigente em cada data. Cada lado traz a data solicitada e a política correspondente. Uma data anterior a qualquer vigência retorna política nula. Se uma retirada estiver vigente, a resposta mostra a revisão com `active: false`. O campo `changed` indica diferença entre as revisões selecionadas.
 
 `GET /api/planning/policies/compare/export` baixa a comparação em JSON com `schemaVersion: 1`. O arquivo usa o SKU e as datas da última consulta do painel e preserva os perfis de leitura, o escopo da filial e a trilha das revisões. As políticas vigentes para as datas selecionadas são consultadas no momento do download.

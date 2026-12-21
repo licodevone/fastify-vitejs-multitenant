@@ -7,7 +7,7 @@ import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { createAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { createAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
-import { createAssetDisposal, listAssetDisposal, reviewAssetDisposal } from './disposal.mjs';
+import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from './disposal.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -54,6 +54,11 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   await transaction(db, client => reviewAssetDepreciation(client, reviewer, asset.id, depreciation.id, { decision: 'approve', reason: 'Projeção conferida' }));
   await assert.rejects(request('CAPITAL'), { code: 'INVALID_ASSET_DISPOSAL_ACCOUNTS' });
   await assert.rejects(request('DISPOSAL_LOSS', { ...manager, branchId: 'horizonte-mg' }), { code: 'ASSET_NOT_FOUND' });
+  const rejected = await request();
+  const rejectionReason = 'Termo de descarte precisa de correção';
+  await transaction(db, client => reviewAssetDisposal(client, reviewer, asset.id, rejected.id, {
+    decision: 'reject', reason: rejectionReason,
+  }));
   const requests = await Promise.allSettled([request(), request()]);
   const accepted = requests.find(result => result.status === 'fulfilled').value;
   assert.equal(requests.find(result => result.status === 'rejected').reason.code, 'ASSET_DISPOSAL_DUPLICATE');
@@ -78,4 +83,26 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   ]);
   assert.equal((await reconcileLedger(db, reviewer, { period: '2026-02' })).balanced, true);
   await assert.rejects(db.query("UPDATE erp_asset_disposal SET reason = 'Alterada' WHERE id = $1", [accepted.id]), /immutable/);
+
+  const registrar = actor('asset_registrar');
+  const report = await exportAssetDisposal(db, registrar, asset.id.toUpperCase());
+  assert.deepEqual(report, { schemaVersion: 1, assetId: asset.id, ...await listAssetDisposal(db, registrar, asset.id) });
+  const [posted, denied] = report.postings;
+  assert.deepEqual([posted.id, posted.status, posted.reviewedBy, posted.reviewReason],
+    [accepted.id, 'APPROVED', reviewer.id, 'Termo de baixa e contas conferidos']);
+  assert.deepEqual([posted.acquisitionMinor, posted.accumulatedMinor, posted.carryingMinor], ['10001', '3001', '7000']);
+  assert.deepEqual([posted.createdBy, posted.reason, posted.postedEntryId],
+    [manager.id, 'Baixa sem receita conforme termo de descarte', entries[0].id]);
+  assert.deepEqual([denied.id, denied.status, denied.reviewReason, denied.postedEntryId],
+    [rejected.id, 'REJECTED', rejectionReason, null]);
+
+  const otherAsset = await transaction(db, client => createAsset(client, registrar, {
+    assetTag: 'DISP-02', name: 'Outro ativo', acquisitionDate: '2026-01-05', acquisitionAmountMinor: 1000,
+    residualAmountMinor: 0, usefulLifeMonths: 12,
+  }));
+  assert.deepEqual(await exportAssetDisposal(db, registrar, otherAsset.id),
+    { schemaVersion: 1, assetId: otherAsset.id, postings: [], truncated: false });
+  await assert.rejects(exportAssetDisposal(db, actor('viewer'), asset.id), { code: 'ASSET_DISPOSAL_ACCESS_DENIED' });
+  await assert.rejects(exportAssetDisposal(db, { ...registrar, branchId: 'horizonte-mg' }, asset.id), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(exportAssetDisposal(db, registrar, 'inválido'), { code: 'INVALID_ASSET_IDENTIFIER' });
 });

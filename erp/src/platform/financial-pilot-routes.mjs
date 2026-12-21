@@ -1,6 +1,6 @@
 import { actOnAsset, createAsset, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
-import { createAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
+import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
@@ -142,6 +142,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/assets/:id/schedule/export', async (request, reply) => {
     const report = await exportAssetSchedule(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="cronograma-depreciacao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/assets/:id/disposal/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportAssetDisposal(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-baixa-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   for (const [kind, list, create, review] of [

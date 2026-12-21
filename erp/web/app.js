@@ -736,14 +736,16 @@ function renderMaterialPolicies(initialRegistry) {
   const next = button("Carregar mais", () => load(true));
   let query = new URLSearchParams();
   let cursor = initialRegistry.nextCursor;
-  const render = (registry, more) => {
-    const editable = manager && !query.has("sku");
+  const render = (registry, more, params) => {
+    const editable = manager && !params.has("sku");
     const table = registry.policies.length ? makeTable(["SKU", "Versão", "Vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Justificativa", "Ações"],
       registry.policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
         policy.active ? "Ativa" : "Desativada", policy.reason, editable ? button("Revisar política", () => edit(policy)) : "—"]))
       : element("p", "Nenhuma política neste recorte.");
-    if (more) output.append(table);
-    else output.replaceChildren(table);
+    const download = element("a", "Baixar esta página de políticas em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
+    if (more) output.append(table, download);
+    else output.replaceChildren(table, download);
     cursor = registry.nextCursor;
     next.hidden = !cursor;
   };
@@ -753,7 +755,7 @@ function renderMaterialPolicies(initialRegistry) {
       const params = new URLSearchParams(query);
       if (more) params.set("cursor", cursor);
       const registry = await api(`${base}?${params}`);
-      render(registry, more);
+      render(registry, more, params);
       status.textContent = `${registry.policies.length} revisão(ões) carregada(s).`;
     } catch (error) {
       status.textContent = error.message;
@@ -774,7 +776,7 @@ function renderMaterialPolicies(initialRegistry) {
     next.hidden = true;
     void load(false);
   });
-  render(initialRegistry, false);
+  render(initialRegistry, false, query);
   section.append(header, form, status, output, next, renderMaterialPolicyComparison(base));
   return section;
 }
@@ -1475,7 +1477,7 @@ function renderCrm(container) {
   ])));
   const statuses = { OPEN: "Aberta", QUALIFIED: "Qualificada", PROPOSAL: "Proposta", WON: "Ganha", LOST: "Perdida" };
   const states = { qualify: "Qualificar", propose: "Avançar para proposta", win: "Marcar como ganha", lose: "Encerrar como perdida", link: "Vincular venda" };
-  const rows = state.opportunities.map(opportunity => {
+  const opportunityRow = opportunity => {
     const path = `${base}/${encodeURIComponent(opportunity.id)}`;
     const actions = element("div", undefined, "filter");
     const history = element("details");
@@ -1517,9 +1519,37 @@ function renderCrm(container) {
     return [opportunity.title, opportunity.partnerName, statuses[opportunity.status],
       opportunity.estimatedAmountMinor == null ? "—" : accountingMoney(opportunity.estimatedAmountMinor, opportunity.currency),
       opportunity.salesOrderId ? purchaseNumber({ id: opportunity.salesOrderId }) : "—", actions];
+  };
+  const filter = element("form", undefined, "filter");
+  const submit = element("button", "Consultar oportunidades", "secondary");
+  submit.type = "submit";
+  filter.append(field("status", "Etapa comercial", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  const showOpportunities = (opportunities, stage) => {
+    results.replaceChildren(opportunities.length
+      ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], opportunities.map(opportunityRow))
+      : element("p", stage ? "Nenhuma oportunidade nesta etapa." : "Nenhuma oportunidade nesta filial.", "empty"));
+  };
+  filter.addEventListener("submit", async event => {
+    event.preventDefault();
+    const stage = new FormData(filter).get("status");
+    const path = stage ? `${base}?${new URLSearchParams({ status: stage })}` : base;
+    submit.disabled = true;
+    status.textContent = "Consultando oportunidades…";
+    try {
+      const { opportunities } = await api(path);
+      showOpportunities(opportunities, stage);
+      status.textContent = `${opportunities.length} oportunidade(s) nesta consulta.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Etapa", "Valor estimado", "Pedido", "Ações"], rows)
-    : element("p", "Nenhuma oportunidade nesta filial.", "empty"), renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
+  showOpportunities(state.opportunities);
+  container.replaceChildren(header, filter, status, results, renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
