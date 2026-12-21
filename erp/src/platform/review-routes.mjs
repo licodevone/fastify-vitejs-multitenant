@@ -3,7 +3,7 @@ import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, getRegulatoryChange,
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
@@ -81,6 +81,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/regulatory/changes', async request => ({
     changes: await listRegulatoryChanges(pool, requireActor(request), { status: request.query.status }),
   }));
+  app.get('/api/regulatory/changes/export', async (request, reply) => {
+    const report = await exportRegulatoryRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="mudancas-regulatorias.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/regulatory/changes/deadlines', async request => {
     const { days, jurisdiction } = request.query;
     return listRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });

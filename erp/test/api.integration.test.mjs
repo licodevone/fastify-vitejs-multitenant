@@ -1268,6 +1268,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(approvedTime.statusCode, 200, approvedTime.payload);
   const projectList = await app.inject({ url: '/api/projects', headers: { cookie: projectMember } });
   assert.equal(projectList.json().projects[0].approvedMinutes, '95');
+  const projectId = projectRes.json().project.id;
+  const projectByName = await get(`/api/projects?${new URLSearchParams({ q: 'IMPLANTAÇÃO' })}`, projectMember);
+  assert.deepEqual(projectByName.projects.map(row => row.id), [projectId]);
+  assert.deepEqual(await get(`/api/projects?q=${projectId}`, projectMember), projectByName);
+  assert.deepEqual(await get('/api/projects?q=nao-ha-esse-projeto', projectMember), { projects: [] });
+  await get(`/api/projects?q=${projectId}`, requester, 403);
   const laborCostPath = `${projectUrl}/labor-costs`;
   const requestedCost = await post(projectManager, laborCostPath, { period: '2026-12', hourlyRateMinor: '6000', reason: 'Tarifa interna da implantação' });
   assert.equal(requestedCost.statusCode, 201, requestedCost.payload);
@@ -2200,6 +2206,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${regulatoryUrl}?status=DRAFT`, regulatoryAnalyst)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.equal((await get(`${regulatoryUrl}?status=INVALID`, regulatoryAnalyst, 400)).code, 'INVALID_REGULATORY_STATUS');
   await get(`${regulatoryUrl}?status=ACTIVATION_RECORDED`, requester, 403);
+  const registryExportPath = `${regulatoryUrl}/export?status=ACTIVATION_RECORDED`;
+  await get(registryExportPath, requester, 403);
+  const regulatoryRegistryDownload = await app.inject({ url: registryExportPath, headers: { cookie: regulatoryAnalyst } });
+  assert.equal(regulatoryRegistryDownload.statusCode, 200, regulatoryRegistryDownload.payload);
+  assert.equal(regulatoryRegistryDownload.headers['content-disposition'], 'attachment; filename="mudancas-regulatorias.json"');
+  assert.equal(regulatoryRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(regulatoryRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'ACTIVATION_RECORDED' },
+    ...recordedRegulatoryChanges, truncated: false });
   assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 
@@ -2658,6 +2672,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedInput.statusCode, 200, reviewedInput.payload);
   const payrollReport = await get(payrollUrl + '/preview?period=2026-12', payrollOfficer);
+  const payrollInputsPath = `${payrollUrl}/inputs?period=2026-12`;
+  const approvedPayrollInputs = await get(`${payrollInputsPath}&status=APPROVED`, payrollOfficer);
+  assert.deepEqual(approvedPayrollInputs.inputs.map(row => row.id), [movement.json().input.id]);
+  assert.deepEqual((await get(`${payrollInputsPath}&status=SUBMITTED`, payrollPreparer)).inputs, []);
+  assert.equal((await get(`${payrollInputsPath}&status=INVALID`, payrollOfficer, 400)).code, 'PAYROLL_INVALID_STATUS');
+  await get(`${payrollInputsPath}&status=APPROVED`, controller, 403);
   assert.equal(payrollReport.preview.counts.APPROVED, 1);
   assert.equal(payrollReport.preview.readyForSubmission, false);
 

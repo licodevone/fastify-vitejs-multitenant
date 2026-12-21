@@ -5,6 +5,7 @@ const preparer = 'payroll_preparer';
 const officer = 'payroll_officer';
 const roles = new Set([preparer, officer]);
 const units = new Set(['hours', 'days', 'units']);
+const inputStatuses = new Set(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED']);
 const actions = {
   revise: [['version', 'eventDate', 'quantity'], ['note']],
   submit: [['version'], []],
@@ -139,13 +140,17 @@ export async function listPayrollAssignments(db, actor, { period, cursor = null 
   return paginated(rows, 'assignments', 'assignmentId');
 }
 
-export async function listPayrollInputs(db, actor, { period, cursor = null } = {}) {
+export async function listPayrollInputs(db, actor, { period, cursor = null, status } = {}) {
   requireRead(actor);
+  if (status !== undefined && !inputStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar os apontamentos.', 'PAYROLL_INVALID_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
-       AND ($4::uuid IS NULL OR entry.id > $4) ORDER BY entry.id LIMIT $5`,
-    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), pageSize + 1],
+       AND ($4::uuid IS NULL OR entry.id > $4) AND ($5::text IS NULL OR revision.status = $5)
+     ORDER BY entry.id LIMIT $6`,
+    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), status ?? null, pageSize + 1],
   );
   return paginated(rows, 'inputs');
 }

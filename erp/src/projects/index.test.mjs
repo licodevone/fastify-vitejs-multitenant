@@ -63,5 +63,18 @@ test('projetos isolam filial e apontamentos, somam minutos exatos e bloqueiam re
   assert.equal(report.timeEntryCount, '2');
   assert.deepEqual(report.milestones, [mark]);
   assert.equal(report.timeEntries.find(row => row.id === entry.id).reviewedBy, manager.id);
-  assert.deepEqual((await listProjects(db, member)).find(row => row.id === project.id).timeEntries.map(row => row.id), [entry.id]);
+  await db.query(`INSERT INTO erp_project (id, company_id, branch_id, name, budget_minor, currency, due_date, created_by, created_at)
+    SELECT gen_random_uuid(), 'co', 'main', 'Projeto recente ' || n, 0, 'BRL', '2027-03-15', 'manager', clock_timestamp()
+    FROM generate_series(1, 100) n`);
+  await create(scoped, { ...projectDraft, name: projectDraft.name + ' fora da filial' });
+  await create(external, { ...projectDraft, name: projectDraft.name + ' fora da empresa' });
+  assert.ok(!(await listProjects(db, manager)).some(row => row.id === project.id));
+  assert.deepEqual((await listProjects(db, manager, { q: '  IMPLANTAÇÃO ' })).map(row => row.id), [second.id, project.id]);
+  assert.deepEqual(await listProjects(db, manager, { q: '%' }), []);
+  assert.deepEqual(await listProjects(db, manager, { q: project.id.toUpperCase() }), [report]);
+  const [memberProject] = await listProjects(db, member, { q: project.id });
+  assert.deepEqual(memberProject.timeEntries.map(row => row.id), [entry.id]);
+  assert.equal(memberProject.timeEntryCount, '1');
+  await assert.rejects(listProjects(db, manager, { q: 'a'.repeat(121) }), { code: 'INVALID_PROJECT_SEARCH' });
+  await assert.rejects(listProjects(db, { ...manager, role: 'purchaser' }, { q: project.id }), { code: 'PROJECT_ACCESS_DENIED' });
 });

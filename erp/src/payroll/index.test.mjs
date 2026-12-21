@@ -102,10 +102,20 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.deepEqual(detail.history.map(version => version.status), ['APPROVED', 'SUBMITTED', 'DRAFT', 'REJECTED', 'SUBMITTED', 'DRAFT']);
   assert.equal(detail.history.at(-1).quantity, '2.5001');
   assert.equal((await listPayrollInputs(db, { ...officer, branchId: 'mg' }, { period })).inputs.length, 0);
+  const waiting = await create({ ...draft, reference: 'T-2' });
+  const approved = await listPayrollInputs(db, officer, { period, status: 'APPROVED' });
+  assert.deepEqual(approved.inputs.map(row => row.id), [initial.id]);
+  assert.deepEqual((await listPayrollInputs(db, preparer, { period, status: 'DRAFT' })).inputs.map(row => row.id), [waiting.id]);
+  assert.deepEqual(await listPayrollInputs(db, officer, { period, status: 'DRAFT', cursor: waiting.id }), { inputs: [], nextCursor: null });
+  assert.deepEqual(await listPayrollInputs(db, officer, { period, status: 'REJECTED' }), { inputs: [], nextCursor: null });
+  assert.deepEqual(await listPayrollInputs(db, officer, { period: '2026-03', status: 'APPROVED' }), { inputs: [], nextCursor: null });
+  assert.deepEqual(await listPayrollInputs(db, { ...officer, companyId: 'b' }, { period, status: 'APPROVED' }), { inputs: [], nextCursor: null });
+  await assert.rejects(listPayrollInputs(db, officer, { period, status: 'INVALID' }), { code: 'PAYROLL_INVALID_STATUS' });
+  await assert.rejects(listPayrollInputs(db, { ...officer, role: 'requester' }, { period, status: 'APPROVED' }), { code: 'PAYROLL_ACCESS_DENIED' });
   await assert.rejects(getPayrollInput(db, { ...officer, companyId: 'b' }, initial.id), { code: 'PAYROLL_INPUT_NOT_FOUND' });
   await assert.rejects(db.query('DELETE FROM erp_payroll_revision'), /append-only/);
   assert.equal((await db.query('SELECT 1 FROM erp_ledger_entry')).rowCount, 0);
   await db.query(`UPDATE erp_hr_assignment SET ends_on='2026-04-15', ended_by='rh', ended_at=now(),
     end_reason='Retificação de vínculo' WHERE id = $1`, [assignment]);
-  assert.equal((await previewPayrollMonth(db, officer, { period })).invalidAssignments, 1);
+  assert.equal((await previewPayrollMonth(db, officer, { period })).invalidAssignments, 2);
 });

@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { parseProjectSearch } from './search.mjs';
 
 const pageSize = 100;
 const roles = new Set(['project_manager', 'controller']);
@@ -14,11 +15,7 @@ function requirePortfolioRead(actor) {
 
 export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}) {
   requirePortfolioRead(actor);
-  if (typeof q !== 'string' || q.length > 120 || q.includes('\0')) {
-    fail(400, 'Informe até 120 caracteres do nome ou código do projeto.', 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
-  }
-  const term = q.trim();
-  const projectId = identifier.test(term) ? term : null;
+  const { term, projectId } = parseProjectSearch(q, 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
   const { rows } = await db.query(`SELECT id, name FROM erp_project
     WHERE company_id = $1 AND branch_id = $2
       AND (($4::uuid IS NOT NULL AND id = $4) OR ($4::uuid IS NULL AND ($3 = '' OR strpos(lower(name), lower($3)) > 0)))

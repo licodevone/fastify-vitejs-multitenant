@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, getRegulatoryChange,
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -147,5 +147,15 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual(await listRegulatoryChanges(db, external, activation), []);
     await assert.rejects(listRegulatoryChanges(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
     await assert.rejects(listRegulatoryChanges(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, activation), {
+      schemaVersion: 1, filters: activation, changes: await listRegulatoryChanges(db, reviewer, activation), truncated: false,
+    });
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer), {
+      schemaVersion: 1, filters: { status: null }, changes: await listRegulatoryChanges(db, reviewer), truncated: true,
+    });
+    assert.deepEqual((await exportRegulatoryRegistry(db, other, activation)).changes, []);
+    assert.deepEqual((await exportRegulatoryRegistry(db, external, activation)).changes, []);
+    await assert.rejects(exportRegulatoryRegistry(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
+    await assert.rejects(exportRegulatoryRegistry(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
   });
 });

@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_release']);
 const statuses = new Set(['DRAFT', 'PREPARED', 'SIMULATED', 'IN_REVIEW', 'APPROVED', 'ACTIVATION_RECORDED']);
+const registryLimit = 100;
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const columns = "c.*, to_char(c.effective_date, 'YYYY-MM-DD') AS effective_iso";
@@ -88,7 +89,7 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-export async function listRegulatoryChanges(db, actor, { status } = {}) {
+async function readRegulatoryRegistry(db, actor, { status } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
@@ -96,9 +97,18 @@ export async function listRegulatoryChanges(db, actor, { status } = {}) {
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
      AND ($3::text IS NULL OR c.status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
+     ORDER BY updated_at DESC, id DESC LIMIT $4`, [actor.companyId, actor.branchId, status ?? null, registryLimit + 1],
   );
-  return rows.map(serialize);
+  return { filters: { status: status ?? null }, changes: rows.slice(0, registryLimit).map(serialize), truncated: rows.length > registryLimit };
+}
+
+export async function listRegulatoryChanges(db, actor, selection) {
+  const { changes } = await readRegulatoryRegistry(db, actor, selection);
+  return changes;
+}
+
+export async function exportRegulatoryRegistry(db, actor, selection) {
+  return { schemaVersion: 1, ...await readRegulatoryRegistry(db, actor, selection) };
 }
 
 async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = {}) {

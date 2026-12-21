@@ -45,6 +45,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 ## Prazos dos marcos do portfólio
 
+`GET /api/projects` aceita o filtro opcional `q` com até 120 caracteres. A consulta encontra um trecho literal do nome sem distinguir maiúsculas e minúsculas ou localiza um projeto pelo UUID completo. O filtro é aplicado na filial antes da seleção dos 100 projetos mais recentes. Os membros continuam a ver apenas seus próprios apontamentos.
+
 `GET /api/projects/milestone-deadlines` consulta os marcos da filial para planejamento e controladoria. O horizonte vai de 1 a 180 dias, com padrão de 30, e o filtro `status` seleciona `ALL`, `OVERDUE`, `DUE_TODAY` ou `UPCOMING`. A referência é a data local da filial. A consulta prioriza os prazos mais antigos e sinaliza o limite de 100 marcos.
 
 O filtro opcional `projectId` recebe o UUID do projeto e pode ser combinado com os filtros de prazo e aceite no painel e na API. O campo `projectSummary` reúne contagens exatas por projeto para todo o recorte, antes do limite. Ele distingue marcos sem solicitação de aceite, aguardando decisão e aceitos. As contagens de prazos vencidos, de hoje e futuros abrangem os marcos cujo aceite ainda está pendente ou ainda precisa ser solicitado.

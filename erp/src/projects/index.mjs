@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { parseProjectSearch } from './search.mjs';
 
 const roles = ['project_manager', 'project_member', 'controller'];
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -50,8 +51,9 @@ function timeRow(row) {
   };
 }
 
-export async function listProjects(db, actor) {
+export async function listProjects(db, actor, { q = '' } = {}) {
   authorize(actor, roles);
+  const { term, projectId } = parseProjectSearch(q, 'INVALID_PROJECT_SEARCH');
   const { rows } = await db.query(
     `SELECT project.*, to_char(project.due_date, 'YYYY-MM-DD') AS date_text,
        ARRAY(SELECT to_jsonb(milestone) || jsonb_build_object('date_text', to_char(milestone.due_date, 'YYYY-MM-DD'))
@@ -71,8 +73,10 @@ export async function listProjects(db, actor) {
          AND entry.project_id = project.id AND ($3::text IS NULL OR entry.submitted_by = $3)
      ) totals
      WHERE project.company_id = $1 AND project.branch_id = $2
+       AND (($5::uuid IS NOT NULL AND project.id = $5)
+         OR ($5::uuid IS NULL AND ($4 = '' OR strpos(lower(project.name), lower($4)) > 0)))
      ORDER BY project.created_at DESC, project.id DESC LIMIT 100`,
-    [actor.companyId, actor.branchId, actor.role === 'project_member' ? actor.id : null],
+    [actor.companyId, actor.branchId, actor.role === 'project_member' ? actor.id : null, term, projectId],
   );
   return rows.map(row => projectRow(row, row.milestones.map(milestoneRow), row.entries.map(timeRow), row.approved_minutes, row.entry_count));
 }

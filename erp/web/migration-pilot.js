@@ -170,20 +170,29 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   const base = '/api/payroll';
   const title = element('h2', 'Movimentos internos de folha');
   const form = element('form', undefined, 'filter');
-  const submit = element('button', 'Consultar competência', 'secondary');
+  const statuses = { DRAFT: 'Rascunho', SUBMITTED: 'Em revisão', APPROVED: 'Aprovado internamente', REJECTED: 'Rejeitado' };
+  const submit = element('button', 'Consultar movimentos', 'secondary');
   submit.type = 'submit';
-  form.append(field('period', 'Competência', { type: 'month', value: initialMonth }), submit);
+  form.append(field('period', 'Competência', { type: 'month', value: initialMonth }),
+    field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
   const result = element('section', undefined, 'accounting-section');
   result.setAttribute('aria-live', 'polite');
   container.replaceChildren(title, element('p', 'Registre quantidades de referência. Este piloto não calcula remuneração nem envia eventos ao eSocial.'), form, result);
   async function load() {
-    const period = new FormData(form).get('period');
+    if (submit.disabled) return;
+    const filters = new FormData(form);
+    const period = filters.get('period');
+    const status = filters.get('status');
     periodChanged(period);
-    const query = `?period=${encodeURIComponent(period)}`;
+    const query = new URLSearchParams({ period });
+    const inputQuery = new URLSearchParams(query);
+    if (status) inputQuery.set('status', status);
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
     try {
-      const [{ categories }, { assignments }, { preview }] = await Promise.all([api(`${base}/categories`), api(`${base}/assignments${query}`), api(`${base}/preview${query}`)]);
+      const [{ categories }, { assignments }, firstPage] = await Promise.all([
+        api(`${base}/categories`), api(`${base}/assignments?${query}`), api(`${base}/inputs?${inputQuery}`),
+      ]);
       const controls = element('div', undefined, 'panel-head');
       controls.append(element('h3', `Competência ${period}`));
       const download = element('a', 'Baixar categorias de folha em JSON', 'secondary');
@@ -200,8 +209,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         { name: 'reference', label: 'Referência interna' }, { name: 'eventDate', label: 'Data do movimento', options: { type: 'date' } },
         { name: 'quantity', label: 'Quantidade decimal (use ponto)' },
       ], '', { period })));
-      const statuses = { DRAFT: 'Rascunho', SUBMITTED: 'Em revisão', APPROVED: 'Aprovado internamente', REJECTED: 'Rejeitado' };
-      const rows = preview.inputs.map(input => {
+      const inputRow = input => {
         const actions = element('div', undefined, 'filter');
         const url = `${base}/inputs/${encodeURIComponent(input.id)}/actions`;
         if (actor.role === 'payroll_preparer' && actor.id === input.ownerId && ['DRAFT', 'REJECTED'].includes(input.status)) {
@@ -218,10 +226,35 @@ export function renderPayroll(container, { actor, api, element, button, field, m
         }
         return [input.reference, input.collaboratorCode, input.categoryName, input.eventDate, input.quantity,
           input.assignmentValid ? statuses[input.status] : `${statuses[input.status]} · atribuição fora da vigência`, actions];
+      };
+      const records = element('div');
+      const notice = element('p');
+      notice.setAttribute('role', 'status');
+      let cursor = firstPage.nextCursor;
+      const more = button('Carregar mais movimentos', async () => {
+        more.disabled = true;
+        try {
+          const pageQuery = new URLSearchParams(inputQuery);
+          pageQuery.set('cursor', cursor);
+          const page = await api(`${base}/inputs?${pageQuery}`);
+          appendInputs(page.inputs);
+          cursor = page.nextCursor;
+          more.hidden = !cursor;
+          notice.textContent = `Movimentos carregados nesta página: ${page.inputs.length}.`;
+        } catch (error) {
+          notice.textContent = error.message;
+        } finally {
+          more.disabled = false;
+        }
       });
-      result.replaceChildren(controls, rows.length ? makeTable(['Referência', 'Colaborador', 'Categoria', 'Data', 'Quantidade', 'Situação', 'Ações'], rows)
-        : element('p', 'Nenhum movimento na competência selecionada.'));
-      if (preview.truncated) result.append(element('p', `Exibindo ${rows.length} de ${preview.total} movimentos nesta prévia.`));
+      function appendInputs(inputs) {
+        records.append(inputs.length
+          ? makeTable(['Referência', 'Colaborador', 'Categoria', 'Data', 'Quantidade', 'Situação', 'Ações'], inputs.map(inputRow))
+          : element('p', 'Nenhum movimento neste recorte.'));
+      }
+      appendInputs(firstPage.inputs);
+      more.hidden = !cursor;
+      result.replaceChildren(controls, records, more, notice);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   }

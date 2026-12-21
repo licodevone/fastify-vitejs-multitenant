@@ -1278,7 +1278,37 @@ function renderProjects(container) {
   if (["project_manager", "controller"].includes(state.actor.role)) {
     container.append(renderProjectMilestoneDeadlines({ api, element, field, makeTable, activityDate, projects: state.projects }));
   }
-  for (const project of state.projects) {
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar projetos", "secondary");
+  submit.type = "submit";
+  form.append(field("q", "Nome ou código completo do projeto", { optional: true, maxLength: 120 }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  function showProjects(projects) {
+    results.replaceChildren(...(projects.length ? projects.map(renderProject)
+      : [element("p", "Nenhum projeto neste recorte da filial.", "empty")]));
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const q = new FormData(form).get("q").trim();
+    const query = q ? `?${new URLSearchParams({ q })}` : "";
+    submit.disabled = true;
+    try {
+      const { projects } = await api(`${base}${query}`);
+      showProjects(projects);
+      status.textContent = `Projetos exibidos: ${projects.length}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  showProjects(state.projects);
+  container.append(form, status, results);
+
+  function renderProject(project) {
     const path = `${base}/${encodeURIComponent(project.id)}`;
     const section = element("section", undefined, "accounting-section");
     const heading = element("div", undefined, "panel-head");
@@ -1325,9 +1355,8 @@ function renderProjects(container) {
         actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
       }), renderProjectContract(project),
     );
-    container.append(section);
+    return section;
   }
-  if (!state.projects.length) container.append(element("p", "Nenhum projeto cadastrado nesta filial.", "empty"));
 }
 
 function renderProjectContract(project) {

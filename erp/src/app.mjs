@@ -298,7 +298,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="fila-entregas-fornecedores.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
+  app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request), { q: request.query.q }) }));
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
     const evidence = await exportProjectFinancialOverview(pool, requireActor(request), request.params.id, request.query);

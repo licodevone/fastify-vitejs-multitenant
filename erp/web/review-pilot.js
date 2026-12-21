@@ -251,9 +251,11 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const results = element("div");
-  function show(changes) {
+  function show(changes, query = "") {
+    const download = element("a", "Baixar este recorte de mudanças em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     results.replaceChildren(changes.length ? makeTable(columns, changes.map(changeRow))
-      : element("p", "Nenhuma mudança neste recorte da filial."));
+      : element("p", "Nenhuma mudança neste recorte da filial."), download);
     feedback.textContent = changes.length === 100 ? "Exibindo até 100 mudanças." : "";
   }
   filters.addEventListener("submit", async event => {
@@ -265,7 +267,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     feedback.textContent = "Consultando mudanças…";
     try {
       const { changes } = await api(base + query);
-      show(changes);
+      show(changes, query);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
   });
