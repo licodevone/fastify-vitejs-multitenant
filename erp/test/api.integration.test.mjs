@@ -798,7 +798,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
   const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME`;
   await get(maintenanceWorklistPath, requester, 403);
-  assert.ok((await get(maintenanceWorklistPath, technician)).workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
+  const activeMaintenanceWorklist = await get(maintenanceWorklistPath, technician);
+  assert.ok(activeMaintenanceWorklist.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
+  const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME`;
+  await get(maintenanceWorklistExportPath, requester, 403);
+  const maintenanceWorklistDownload = await app.inject({ url: maintenanceWorklistExportPath, headers: { cookie: technician } });
+  assert.equal(maintenanceWorklistDownload.statusCode, 200, maintenanceWorklistDownload.payload);
+  assert.equal(maintenanceWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-ordens-manutencao.json"');
+  assert.equal(maintenanceWorklistDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(maintenanceWorklistDownload.json(), { schemaVersion: 1, ...activeMaintenanceWorklist });
   assert.equal(started.statusCode, 200, started.payload);
   const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
   assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
@@ -989,6 +997,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedDeadlines = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}`, controller);
   assert.deepEqual(scopedDeadlines.milestones.map(row => row.id), [milestone.json().milestone.id]);
   assert.deepEqual(scopedDeadlines.projectSummary.map(row => row.projectId), [projectRes.json().project.id]);
+  const projectSearchPath = '/api/projects/milestone-deadlines/projects';
+  await get(`${projectSearchPath}?q=piloto`, projectMember, 403);
+  const matchingProjects = await get(`${projectSearchPath}?q=PILOTO`, controller);
+  assert.ok(matchingProjects.projects.some(row => row.id === projectRes.json().project.id && row.name === 'Implantação piloto'));
+  assert.deepEqual(await get(`${projectSearchPath}?q=${projectRes.json().project.id}`, controller), {
+    projects: [{ id: projectRes.json().project.id, name: 'Implantação piloto' }], truncated: false,
+  });
   const unmatchedDeadlines = await get(`${projectDeadlinesPath}&projectId=${randomUUID()}`, controller);
   assert.deepEqual([unmatchedDeadlines.milestones, unmatchedDeadlines.projectSummary], [[], []]);
   await get(`${projectDeadlinesPath}&projectId=invalido`, controller, 400);
@@ -1979,6 +1994,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inventoryComparison.fromClosingMinor, januaryInventory.closingMinor);
   assert.equal(inventoryComparison.toClosingMinor, februaryInventory.closingMinor);
   assert.equal(inventoryComparison.changeMinor, (BigInt(februaryInventory.closingMinor) - BigInt(januaryInventory.closingMinor)).toString());
+  const comparisonExportPath = '/api/accounting/trial-balance/comparison/export?from=2027-01&to=2027-02';
+  await get(comparisonExportPath, warehouse, 403);
+  await get('/api/accounting/trial-balance/comparison/export?from=2027-02&to=2027-01', controller, 400);
+  const balanceComparisonDownload = await app.inject({ url: comparisonExportPath, headers: { cookie: controller } });
+  assert.equal(balanceComparisonDownload.statusCode, 200, balanceComparisonDownload.payload);
+  assert.equal(balanceComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-balancetes.json"');
+  assert.equal(balanceComparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(balanceComparisonDownload.json(), { schemaVersion: 1, ...balanceComparison });
   const correctionPath = '/api/accounting/corrections';
   const { sources: correctionSources } = await get(`${correctionPath}/sources`, controller);
   const correctionSource = correctionSources.find(source => source.reference === 'ABERTURA-PILOTO');

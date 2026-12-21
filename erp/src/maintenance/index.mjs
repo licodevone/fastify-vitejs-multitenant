@@ -129,6 +129,11 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
   };
 }
 
+export async function exportMaintenanceWorkOrderWorklist(db, actor, filters) {
+  const page = await listMaintenanceWorkOrderWorklist(db, actor, filters);
+  return { schemaVersion: 1, ...page };
+}
+
 export async function getWorkOrder(db, actor, id) {
   requireRole(actor, planner, technician);
   const { rows: [order] } = await db.query(

@@ -7,12 +7,46 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   const acceptanceStatuses = { OPEN: 'Sem aceite', PENDING: 'Em análise', APPROVED: 'Aceito' };
   const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const projectChoices = projects.map(project => [project.id, project.name]);
-  filters.append(field('projectId', 'Projeto', { optional: true, choices: [['', 'Todos'], ...projectChoices] }),
+  const projectField = field('projectId', 'Projeto', { optional: true, choices: [['', 'Todos'], ...projectChoices] });
+  const projectSelect = projectField.querySelector('select');
+  filters.append(projectField,
     field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
+  const searchForm = element('form', undefined, 'filter');
+  const searchButton = element('button', 'Buscar projetos', 'secondary');
+  const searchMessage = element('p');
+  searchMessage.setAttribute('role', 'status');
+  searchButton.type = 'submit';
+  searchForm.append(field('q', 'Nome ou código do projeto', { type: 'search', optional: true, maxLength: 120 }), searchButton);
+  searchForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (searchButton.disabled) return;
+    searchButton.disabled = true;
+    searchMessage.textContent = 'Buscando projetos…';
+    try {
+      const query = new URLSearchParams(new FormData(searchForm));
+      const { projects: matches, truncated } = await api(`/api/projects/milestone-deadlines/projects?${query}`);
+      const selected = projectSelect.selectedOptions[0];
+      const options = [element('option', 'Todos')];
+      options[0].value = '';
+      if (selected?.value && !matches.some(project => project.id === selected.value)) options.push(selected);
+      for (const project of matches) {
+        const option = element('option', project.name);
+        option.value = project.id;
+        options.push(option);
+      }
+      const selectedId = selected?.value ?? '';
+      projectSelect.replaceChildren(...options);
+      projectSelect.value = selectedId;
+      searchMessage.textContent = truncated ? 'Mais de 100 projetos encontrados. Refine o nome ou informe o código do projeto.'
+        : matches.length ? `${matches.length} projeto(s) encontrado(s). Use o filtro Projeto para selecionar.`
+          : 'Nenhum projeto encontrado.';
+    } catch (error) { searchMessage.textContent = error.message; }
+    finally { searchButton.disabled = false; }
+  });
   let loaded = false;
 
   function evidenceDetail(title, evidence) {
@@ -63,6 +97,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   filters.addEventListener('submit', event => { event.preventDefault(); void load(); });
   section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
   section.append(element('summary', 'Prazos dos marcos do portfólio'),
-    element('p', 'O prazo segue a data local da filial. O aceite formal e as decisões sobre as medições aparecem em colunas próprias.'), filters, result);
+    element('p', 'O prazo segue a data local da filial. O aceite formal e as decisões sobre as medições aparecem em colunas próprias.'),
+    searchForm, searchMessage, filters, result);
   return section;
 }

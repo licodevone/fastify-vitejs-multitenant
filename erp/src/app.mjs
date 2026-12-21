@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, comparePeriodBalances, exportPeriodBalanceComparison, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -17,8 +17,8 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from '
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist,
-  listWorkOrders } from './maintenance/index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+  listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
@@ -40,7 +40,7 @@ import { createOperationalMetricsHistory } from './observability/metrics-history
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
-import { listProjectMilestoneDeadlines } from './projects/milestone-deadlines.mjs';
+import { listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
@@ -334,6 +334,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { revision };
   });
   app.get('/api/projects/milestone-deadlines', async request => listProjectMilestoneDeadlines(pool, requireActor(request), request.query));
+  app.get('/api/projects/milestone-deadlines/projects', async request =>
+    searchMilestoneDeadlineProjects(pool, requireActor(request), { q: request.query.q }));
   const contractPath = '/api/projects/:id/contract';
   app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));
   app.post(contractPath, async (request, reply) => {
@@ -668,6 +670,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     return transaction(pool, client => comparePeriodBalances(client, actor, request.query), { consistentSnapshot: true });
   });
+  app.get('/api/accounting/trial-balance/comparison/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportPeriodBalanceComparison(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-balancetes.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/reconciliation/export', async (request, reply) => {
     const report = await exportLedgerReconciliation(pool, requireActor(request), { period: request.query.period });
@@ -791,6 +799,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
     { cursor: request.query.cursor, assetCode: request.query.assetCode }));
   app.get('/api/maintenance/orders/worklist', async request => listMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query));
+  app.get('/api/maintenance/orders/worklist/export', async (request, reply) => {
+    const report = await exportMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-ordens-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/orders/:id', async request => ({ order: await getWorkOrder(pool, requireActor(request), request.params.id) }));
   app.post('/api/maintenance/orders', async (request, reply) => {
     const actor = requireActor(request);

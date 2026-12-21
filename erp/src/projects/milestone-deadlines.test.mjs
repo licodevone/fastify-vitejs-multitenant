@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
-import { listProjectMilestoneDeadlines } from './milestone-deadlines.mjs';
+import { listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './milestone-deadlines.mjs';
 import { requestMilestoneAcceptance, reviewMilestoneAcceptance } from './milestone-acceptance.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -22,6 +22,12 @@ test('protege a fila e valida o recorte antes de consultar o banco', async () =>
   for (const projectId of ['', 'invalid-id', [randomUUID()]]) {
     await assert.rejects(listProjectMilestoneDeadlines(null, manager, { projectId }),
       { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
+  }
+  await assert.rejects(searchMilestoneDeadlineProjects(null, { ...manager, role: 'project_member' }),
+    { code: 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED' });
+  for (const q of ['x'.repeat(121), ['projeto'], 'x\0']) {
+    await assert.rejects(searchMilestoneDeadlineProjects(null, manager, { q }),
+      { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH' });
   }
 });
 
@@ -126,4 +132,24 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   const otherBranch = await listProjectMilestoneDeadlines(db, reviewer, { projectId: outside.id });
   assert.deepEqual(otherBranch.milestones, []);
   assert.deepEqual(otherBranch.projectSummary, []);
+
+  await db.query(`INSERT INTO erp_project (id, company_id, branch_id, name, budget_minor, currency, due_date, created_by)
+    SELECT gen_random_uuid(), $1, $2, 'Apoio ' || n, 1000, 'BRL', $3, $4 FROM generate_series(1, 101) AS n`,
+  [manager.companyId, manager.branchId, dates.later, manager.id]);
+  const broadSearch = await searchMilestoneDeadlineProjects(db, reviewer);
+  assert.equal(broadSearch.projects.length, 100);
+  assert.equal(broadSearch.truncated, true);
+  assert.ok(!broadSearch.projects.some(row => row.id === project.id));
+  const scopedSearch = await searchMilestoneDeadlineProjects(db, reviewer, { q: '  EXEC  ' });
+  assert.deepEqual(scopedSearch, { projects: [{ id: project.id, name: project.name }], truncated: false });
+  await buildProject(manager, project.name);
+  assert.equal((await searchMilestoneDeadlineProjects(db, reviewer, { q: project.name })).projects.length, 2);
+  assert.deepEqual(await searchMilestoneDeadlineProjects(db, reviewer, { q: project.id.toUpperCase() }), scopedSearch);
+  assert.deepEqual(await searchMilestoneDeadlineProjects(db, reviewer, { q: outside.id }), { projects: [], truncated: false });
+  const projectOnly = await listProjectMilestoneDeadlines(db, reviewer, { projectId: scopedSearch.projects[0].id, days: '1' });
+  assert.deepEqual(projectOnly.milestones.map(row => row.id), [past.id, current.id, next.id]);
+  const literalName = await buildProject(manager, 'Entrega 100%');
+  assert.deepEqual((await searchMilestoneDeadlineProjects(db, reviewer, { q: '%' })).projects,
+    [{ id: literalName.id, name: literalName.name }]);
+  assert.deepEqual(await searchMilestoneDeadlineProjects(db, reviewer, { q: 'Outra filial' }), { projects: [], truncated: false });
 });

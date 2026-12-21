@@ -1,3 +1,4 @@
+const worklistPath = '/api/maintenance/orders/worklist';
 const priorities = {
   ACTIVE_DOWNTIME: 'Ativo indisponível',
   IN_PROGRESS: 'Em andamento',
@@ -20,11 +21,15 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
     submit.disabled = true;
     output.textContent = 'Consultando ordens abertas…';
     try {
-      const { workOrders, nextCursor } = await api(`/api/maintenance/orders/worklist?${query}`);
+      const { workOrders, nextCursor } = await api(`${worklistPath}?${query}`);
       output.replaceChildren(workOrders.length ? makeTable(['Ativo', 'Serviço', 'Tipo', 'Situação da fila', 'Solicitação', 'Início', 'Prazo cadastrado'],
         workOrders.map(row => [row.assetCode, row.summary, row.type === 'corrective' ? 'Corretiva' : 'Preventiva', priorities[row.priority],
           activityDate(row.requestedAt), row.startedAt ? activityDate(row.startedAt) : '—', row.dueAt ? activityDate(row.dueAt) : '—']))
         : element('p', 'Nenhuma ordem aberta neste recorte.'));
+      const download = element('a', 'Baixar página em JSON', 'secondary');
+      download.href = `${worklistPath}/export?${query}`;
+      download.download = 'fila-ordens-manutencao.json';
+      output.append(download);
       if (nextCursor) {
         const next = element('button', 'Próximas ordens', 'secondary');
         next.type = 'button';

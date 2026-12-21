@@ -6,10 +6,28 @@ const deadlineStatuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING']);
 const acceptanceStatuses = new Set(['ALL', 'OPEN', 'PENDING', 'APPROVED']);
 const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 
-export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId } = {}) {
+function requirePortfolioRead(actor) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso aos prazos do portfólio.', 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED');
   }
+}
+
+export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}) {
+  requirePortfolioRead(actor);
+  if (typeof q !== 'string' || q.length > 120 || q.includes('\0')) {
+    fail(400, 'Informe até 120 caracteres do nome ou código do projeto.', 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
+  }
+  const term = q.trim();
+  const projectId = identifier.test(term) ? term : null;
+  const { rows } = await db.query(`SELECT id, name FROM erp_project
+    WHERE company_id = $1 AND branch_id = $2
+      AND (($4::uuid IS NOT NULL AND id = $4) OR ($4::uuid IS NULL AND ($3 = '' OR strpos(lower(name), lower($3)) > 0)))
+    ORDER BY name COLLATE "C", id LIMIT $5`, [actor.companyId, actor.branchId, term, projectId, pageSize + 1]);
+  return { projects: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId } = {}) {
+  requirePortfolioRead(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
     || (projectId !== undefined && (typeof projectId !== 'string' || !identifier.test(projectId)))) {

@@ -1912,6 +1912,7 @@ function renderTrialBalanceByType(month) {
 
 function renderTrialBalanceComparison(month) {
   const section = element("details", undefined, "accounting-section");
+  const path = "/api/accounting/trial-balance/comparison";
   const form = element("form", undefined, "filter");
   const submit = element("button", "Comparar saldos", "secondary");
   submit.type = "submit";
@@ -1926,10 +1927,14 @@ function renderTrialBalanceComparison(month) {
     submit.disabled = true;
     output.textContent = "Comparando saldos acumulados…";
     try {
-      const { from, to, balances } = await api(`/api/accounting/trial-balance/comparison?${new URLSearchParams(new FormData(form))}`);
+      const query = new URLSearchParams(new FormData(form));
+      const { from, to, balances } = await api(`${path}?${query}`);
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
+      download.download = "comparacao-balancetes.json";
       output.replaceChildren(balances.length ? makeTable(["Conta", "Moeda", `Saldo até ${from}`, `Saldo até ${to}`, "Variação do saldo"],
         balances.map(row => [row.account, row.currency, ...[row.fromClosingMinor, row.toClosingMinor, row.changeMinor]
-          .map(amount => accountingMoney(amount, row.currency))])) : element("p", "Nenhum saldo nas competências consultadas."));
+          .map(amount => accountingMoney(amount, row.currency))])) : element("p", "Nenhum saldo nas competências consultadas."), download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

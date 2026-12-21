@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+  listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
   listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
@@ -37,6 +38,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { priority: 'COMPLETED' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
+  await assert.rejects(exportMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
 });
 
 test('opera ordens com isolamento, segregação de funções, reserva exclusiva de indisponibilidade e histórico', { skip: !testUrl }, async t => {
@@ -89,12 +93,20 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   const secondWorklistPage = await listMaintenanceWorkOrderWorklist(db, planner, { cursor: firstWorklistPage.nextCursor });
   assert.deepEqual(secondWorklistPage.workOrders.map(row => [row.id, row.priority]), [[parallel.id, 'IN_PROGRESS'], [waiting.id, 'REQUESTED']]);
   assert.equal(secondWorklistPage.nextCursor, null);
+  assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, tech, { limit: '1' }), { schemaVersion: 1, ...firstWorklistPage });
+  const exportFilters = { cursor: firstWorklistPage.nextCursor, type: waiting.type, priority: 'REQUESTED', limit: '1' };
+  assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, planner, exportFilters), {
+    schemaVersion: 1, workOrders: [secondWorklistPage.workOrders[1]], nextCursor: null,
+  });
   const correctiveWorklist = await listMaintenanceWorkOrderWorklist(db, tech, { type: 'corrective' });
   assert.ok(correctiveWorklist.workOrders.every(row => row.type === 'corrective' && row.dueAt === null));
   const preventiveWorklist = await listMaintenanceWorkOrderWorklist(db, tech, { type: 'preventive' });
   assert.equal(preventiveWorklist.workOrders[0].dueAt.toISOString(), '2026-12-30T14:00:00.000Z');
   assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, { ...tech, branchId: 'mg' }), { workOrders: [], nextCursor: null });
   assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, { ...tech, companyId: 'b' }), { workOrders: [], nextCursor: null });
+  for (const scope of [{ branchId: 'mg' }, { companyId: 'b' }]) {
+    assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, { ...tech, ...scope }), { schemaVersion: 1, workOrders: [], nextCursor: null });
+  }
   const done = await act(tech, running.id, 'finish', { reason: 'Serviço validado' });
   assert.equal(done.status, 'COMPLETED');
   const next = await act(tech, waiting.id, 'start', { downtime: true });

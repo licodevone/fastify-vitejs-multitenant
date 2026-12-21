@@ -216,6 +216,11 @@ export async function comparePeriodBalances(db, actor, { from, to } = {}) {
   return { from, to, balances };
 }
 
+export async function exportPeriodBalanceComparison(db, actor, filters) {
+  const comparison = await comparePeriodBalances(db, actor, filters);
+  return { schemaVersion: 1, ...comparison };
+}
+
 const balanceFields = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'debitMinor', 'creditMinor', 'movementMinor', 'closingMinor'];
 
 async function chartForBalances(db, actor, balances, extraAccount) {
