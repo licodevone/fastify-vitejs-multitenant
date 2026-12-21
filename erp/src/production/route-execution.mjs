@@ -85,20 +85,23 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
 }
 
-export async function listRouteExecutionWorklist(db, actor, { sku, status, lifecycleStatus, limit = pageSize } = {}) {
+export async function listRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
+  const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if ((sku !== undefined && (typeof sku !== 'string' || !skuPattern.test(sku)))
+      || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
+      || (sequence !== undefined && (!Number.isInteger(sequence) || sequence < 1 || sequence > 50))
       || (status !== undefined && !worklistStatuses.has(status))
       || (lifecycleStatus !== undefined && !lifecycleStatuses.has(lifecycleStatus))
       || !Number.isInteger(size) || size < 1 || size > pageSize) {
-    fail(400, 'Informe SKU, situação de apontamento e limite entre 1 e 50 válidos.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
+    fail(400, 'Informe filtros válidos. A sequência da etapa e o limite devem estar entre 1 e 50.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
   }
   const { rows } = await db.query(`
     WITH released AS (
       SELECT id, sku, released_at, routing_snapshot FROM erp_production_order
       WHERE company_id = $1 AND branch_id = $2 AND status = 'RELEASED' AND routing_snapshot IS NOT NULL
-        AND ($3::text IS NULL OR sku = $3)
+        AND ($3::text IS NULL OR sku = $3) AND ($4::uuid IS NULL OR id = $4)
     ), totals AS (
       SELECT event.order_id, event.step_sequence, sum(event.actual_minutes)::text AS minutes, count(*)::text AS entries
       FROM released JOIN erp_production_route_execution event ON event.order_id = released.id
@@ -123,9 +126,10 @@ export async function listRouteExecutionWorklist(db, actor, { sku, status, lifec
       LEFT JOIN erp_production_route_step_event finished ON finished.order_id = released.id AND finished.step_sequence = released.sequence AND finished.action = 'finish'
       LEFT JOIN erp_production_route_step_event previous ON previous.order_id = released.id AND previous.step_sequence = released.predecessor AND previous.action = 'finish'
     ) SELECT "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes", "actualMinutes", "entryCount", status, "lifecycleStatus", "canStart"
-    FROM candidates WHERE ($4::text IS NULL OR status = $4) AND ($6::text IS NULL OR "lifecycleStatus" = $6)
-    ORDER BY released_at, "orderId", "stepSequence" LIMIT $5`,
-  [actor.companyId, actor.branchId, sku ?? null, status ?? null, size + 1, lifecycleStatus ?? null]);
+    FROM candidates WHERE ($5::int IS NULL OR "stepSequence" = $5)
+      AND ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR "lifecycleStatus" = $7)
+    ORDER BY released_at, "orderId", "stepSequence" LIMIT $8`,
+  [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1]);
   return { steps: rows.slice(0, size), truncated: rows.length > size };
 }
 

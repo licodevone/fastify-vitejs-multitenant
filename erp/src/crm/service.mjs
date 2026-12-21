@@ -104,6 +104,10 @@ export async function listServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinut
     tickets: queue.tickets.slice(0, pageSize), truncated: queue.tickets.length > pageSize };
 }
 
+export async function exportServiceSlaQueue(db, actor, { bucket = 'ALL', soonMinutes } = {}) {
+  return { schemaVersion: 1, bucket, ...await listServiceSlaQueue(db, actor, { bucket, soonMinutes }) };
+}
+
 export async function getServiceTicket(db, actor, id) {
   authorize(actor);
   const { rows: [ticket] } = await db.query(`SELECT ${fields},

@@ -6,7 +6,8 @@ import { createAccountingCorrection, listAccountingCorrections, listCorrectionSo
 import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, listLiquidityPlans,
+  projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -18,6 +19,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.get(`${liquidityPath}/:id/projection/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportLiquidityPlanProjection(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="projecao-liquidez.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${liquidityPath}/:id/scenario`, async request => {
     const actor = requireActor(request);

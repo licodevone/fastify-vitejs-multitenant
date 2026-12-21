@@ -5,7 +5,8 @@ import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources,
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
-import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket, listEligibleServiceSales,
+  listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
@@ -623,6 +624,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     pool, requireActor(request), request.query.partnerId,
   ));
   app.get('/api/crm/service-tickets/sla-queue', async request => listServiceSlaQueue(pool, requireActor(request), request.query));
+  app.get('/api/crm/service-tickets/sla-queue/export', async (request, reply) => {
+    const report = await exportServiceSlaQueue(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-atendimento.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/crm/service-tickets/escalation-queue', async request => listServiceEscalationQueue(pool, requireActor(request), request.query));
   app.get('/api/crm/service-tickets/escalation-queue/summary', async request => summarizeServiceEscalationQueue(pool, requireActor(request), request.query));
   app.get('/api/crm/service-tickets/escalation-queue/export', async (request, reply) => {

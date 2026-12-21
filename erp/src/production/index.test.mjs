@@ -402,6 +402,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(listRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(worklist({ limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     await assert.rejects(worklist({ status: 'IN_PROGRESS' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
+    for (const filters of [{ orderId: order.id.slice(0, 8) }, ...[0, 51, '1.5', '01', null].map(stepSequence => ({ stepSequence }))]) {
+      await assert.rejects(worklist(filters), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
+    }
     await assert.rejects(record(operator, payload), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
     await assert.rejects(stepAction(operator, 1, 'start'), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
     await act(manager, order.id, 'release');
@@ -410,6 +413,12 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       [[1, 'Montar', 20, '0', '0'], [2, 'Conferir', 10, '0', '0']]);
     assert.equal(visible[0].routingRevision, routing.revision);
     assert.deepEqual(visible.map(({ lifecycleStatus, canStart }) => [lifecycleStatus, canStart]), [['NOT_STARTED', true], ['NOT_STARTED', false]]);
+    const selectedStep = await worklist({
+      orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: 1,
+    });
+    assert.deepEqual(selectedStep, { steps: [visible[1]], truncated: false });
+    assert.deepEqual(await worklist({ orderId: randomUUID(), stepSequence: 2 }), { steps: [], truncated: false });
+    assert.deepEqual(await listRouteExecutionWorklist(db, other, { orderId: order.id, stepSequence: 2 }), { steps: [], truncated: false });
     await assert.rejects(stepAction(manager, 1, 'start'), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(stepAction(other, 1, 'start'), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     await assert.rejects(stepAction({ ...operator, id: manager.id }, 1, 'start'), { code: 'PRODUCTION_SEGREGATION' });
@@ -444,6 +453,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(finished.startedAt, started.startedAt);
     assert.ok(finished.finishedAt >= finished.startedAt);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
+    assert.equal((await worklist({ orderId: order.id, stepSequence: 2 })).steps[0].canStart, true);
     assert.equal((await stepAction(operator, 2, 'start')).lifecycleStatus, 'IN_PROGRESS');
     const audited = await getRouteExecution(db, planner, order.id);
     assert.deepEqual(audited.completionGate, { required: true, ready: false, pendingStepSequences: [2] });

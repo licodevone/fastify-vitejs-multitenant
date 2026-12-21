@@ -41,6 +41,8 @@ A fila interna para agente e gerência usa o instante da consulta no banco para 
 
 A consulta prioriza os chamados vencidos pelo prazo mais antigo, seguidos pelos próximos do prazo, dentro da meta, sem meta e resolvidos fora do prazo. Os totais representam toda a filial, inclusive quando a tabela foi filtrada e limitada às primeiras 100 linhas.
 
+`GET /api/crm/service-tickets/sla-queue/export` baixa um JSON versionado para agentes e gerentes da filial. O painel aplica a faixa (`bucket`) e o horizonte (`soonMinutes`) da última consulta exibida. O arquivo inclui os filtros efetivos, o instante da nova consulta, o horizonte, os totais, os chamados ordenados e a indicação de truncamento. Os totais e a lista são calculados juntos no momento do download.
+
 ### Escalonamento interno
 
 O agente pode registrar um escalonamento com evidência e justificativa quando um chamado em aberto ou em atendimento ultrapassa seu prazo original. O registro guarda o prazo, a versão do chamado e o ciclo de atendimento. Cada ciclo comporta um escalonamento. Uma reabertura permite novo registro quando o prazo original já venceu.

@@ -7,11 +7,19 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
   const submit = element('button', 'Consultar etapas', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU do produto', { optional: true, maxLength: 80 }),
+    field('orderId', 'Identificador completo da ordem', { optional: true, maxLength: 36 }),
+    field('stepSequence', 'Número da etapa', { type: 'number', optional: true, min: 1, max: 50 }),
     field('status', 'Situação do apontamento', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
     field('lifecycleStatus', 'Situação da etapa', { choices: [['', 'Todas'], ...Object.entries(lifecycleLabels)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
+
+  function orderReference(orderId) {
+    const reference = element('details');
+    reference.append(element('summary', orderId.slice(0, 8).toUpperCase()), element('p', orderId));
+    return reference;
+  }
 
   function stepAction(step) {
     if (actor.role !== 'production_operator') return '—';
@@ -33,7 +41,7 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
       const { steps, truncated } = await api(`/api/production/route-execution/worklist?${params}`);
       output.replaceChildren(steps.length ? makeTable([
         'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação da etapa', 'Ação',
-      ], steps.map(step => [step.orderId.slice(0, 8).toUpperCase(), step.sku, step.routingRevision,
+      ], steps.map(step => [orderReference(step.orderId), step.sku, step.routingRevision,
         `${step.stepSequence} · ${step.description}`, step.plannedMinutes, step.actualMinutes, step.entryCount,
         lifecycleLabels[step.lifecycleStatus], stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));

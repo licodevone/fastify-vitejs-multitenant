@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from './liquidity.mjs';
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, listLiquidityPlans, projectLiquidityPlan,
+  reviewLiquidityPlan } from './liquidity.mjs';
 
 const treasury = { id: 'treasury-sp', role: 'treasury', companyId: 'comp1', branchId: 'sp' };
 const controller = { ...treasury, id: 'controller-sp', role: 'controller' };
@@ -51,6 +52,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(plan.status, 'PENDING');
     await assert.rejects(create({ ...scenario, reference: 'tes-dez' }), { code: 'LIQUIDITY_PLAN_DUPLICATE_REFERENCE' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
+    await assert.rejects(exportLiquidityPlanProjection(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     await assert.rejects(compareLiquidityPlanScenario(pool, treasury, plan.id, alternative), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     const review = actor => transaction(pool, client => reviewLiquidityPlan(client, actor, plan.id, { decision: 'approve', reason: 'Conferido' }));
     await assert.rejects(review({ ...controller, id: treasury.id }), { code: 'LIQUIDITY_PLAN_SEGREGATION' });
@@ -58,7 +60,8 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const decisions = await Promise.allSettled([review(controller), review(controller)]);
     assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
-    const { projection } = await projectLiquidityPlan(pool, controller, plan.id);
+    const report = await projectLiquidityPlan(pool, controller, plan.id);
+    const { projection } = report;
     assert.deepEqual(projection.days, [
       { date: '2026-12-20', inflowMinor: '0', outflowMinor: '100', closingMinor: '9007199254740899', shortfallMinor: '0' },
       { date: '2026-12-21', inflowMinor: '0', outflowMinor: '1', closingMinor: '9007199254740898', shortfallMinor: '1' },
@@ -69,6 +72,15 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(projection.undatedInflowMinor, '9');
     assert.equal(projection.undatedOutflowMinor, '7');
     assert.equal(projection.beyondHorizonOutflowMinor, '15');
+    const exportProjection = actor => transaction(pool, client => exportLiquidityPlanProjection(client, actor, plan.id),
+      { consistentSnapshot: true });
+    const serialized = JSON.parse(JSON.stringify(await exportProjection(treasury)));
+    assert.deepEqual(serialized, JSON.parse(JSON.stringify({ schemaVersion: 1, ...report })));
+    assert.equal(serialized.plan.openingMinor, '9007199254740999');
+    assert.equal(serialized.projection.days[0].closingMinor, '9007199254740899');
+    await assert.rejects(exportProjection({ ...treasury, branchId: 'mg' }), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    await assert.rejects(exportProjection({ ...treasury, companyId: 'comp2' }), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    await assert.rejects(exportProjection({ ...treasury, role: 'sales' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
     await assert.rejects(compareLiquidityPlanScenario(pool, { ...controller, branchId: 'mg' }, plan.id, alternative),
       { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
     await assert.rejects(compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, minimumMinor: '-1' }),

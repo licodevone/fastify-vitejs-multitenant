@@ -284,12 +284,17 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
       submit.disabled = true;
       result.textContent = "Consultando prazos de atendimento…";
       try {
-        const { asOf, dueSoonThrough, counts, tickets, truncated } = await api(`${base}/sla-queue?${new URLSearchParams(new FormData(filters))}`);
+        const query = new URLSearchParams(new FormData(filters));
+        const { asOf, dueSoonThrough, counts, tickets, truncated } = await api(`${base}/sla-queue?${query}`);
         result.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · próximos vencimentos até ${activityDate(dueSoonThrough)}`),
           makeTable(Object.values(buckets), [Object.keys(buckets).map(key => counts[key])]),
           tickets.length ? makeTable(["Faixa", ...columns], tickets.map(ticket => [buckets[ticket.slaBucket], ...ticketRow(ticket)]))
             : element("p", "Nenhum chamado no recorte selecionado."));
         if (truncated) result.append(element("p", "Exibindo os primeiros chamados do recorte ordenado por prazo."));
+        const download = element("a", "Baixar fila de prazos em JSON", "secondary");
+        download.href = `${base}/sla-queue/export?${query}`;
+        download.download = "fila-prazos-atendimento.json";
+        result.append(download);
         queue.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
       finally { submit.disabled = false; }

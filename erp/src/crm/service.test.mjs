@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceTicket, createServiceTicket, getServiceTicket, listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket,
+  listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from './service-escalations.mjs';
@@ -22,6 +23,9 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(listServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(listServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
+  await assert.rejects(exportServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
+  await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
+  await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { ownership: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
@@ -182,6 +186,16 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const closedLate = await listServiceSlaQueue(db, manager, { bucket: 'RESOLVED_LATE', soonMinutes: 15 });
     assert.deepEqual(closedLate.counts, { ...activeQueue.counts, OVERDUE: 0, RESOLVED_LATE: 1 });
     assert.deepEqual(closedLate.tickets.map(row => [row.id, row.status, row.slaBucket]), [[lateId, 'CLOSED', 'RESOLVED_LATE']]);
+    const { asOf: exportAsOf, dueSoonThrough: exportThrough, ...closedLateExport } =
+      await exportServiceSlaQueue(db, manager, { bucket: 'RESOLVED_LATE', soonMinutes: '15' });
+    assert.equal(exportThrough - exportAsOf, 15 * 60000);
+    assert.deepEqual(closedLateExport, { schemaVersion: 1, bucket: 'RESOLVED_LATE', soonMinutes: 15,
+      counts: closedLate.counts, tickets: closedLate.tickets, truncated: false });
+    const emptySlaExport = await exportServiceSlaQueue(db, { ...manager, branchId: 'other' });
+    assert.equal(emptySlaExport.bucket, 'ALL');
+    assert.deepEqual(emptySlaExport.tickets, []);
+    assert.deepEqual(
+      (await exportServiceSlaQueue(db, { ...manager, companyId: 'external' }, { bucket: 'RESOLVED_LATE' })).tickets, []);
     assert.deepEqual((await listServiceSlaQueue(db, { ...manager, branchId: 'other' })).tickets, []);
     assert.deepEqual((await listServiceSlaQueue(db, { ...manager, companyId: 'external' })).tickets, []);
     await assert.rejects(escalate(lateId), { code: 'CRM_ESCALATION_NOT_OVERDUE' });
@@ -225,6 +239,11 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       (id, company_id, branch_id, ticket_id, cycle_version, ticket_version, due_at, reason, evidence_reference, created_by)
     SELECT gen_random_uuid(), 'co', 'main', ticket_id, 1, 1, statement_timestamp() - interval '30 minutes', 'Atraso', 'EVID', $2 FROM events`,
     [partnerId, 'another-agent']);
+    const cappedSlaExport = await exportServiceSlaQueue(db, agent, { bucket: 'NO_SLA' });
+    assert.equal(cappedSlaExport.counts.NO_SLA, 103);
+    assert.equal(cappedSlaExport.tickets.length, 100);
+    assert.equal(cappedSlaExport.truncated, true);
+    assert.ok(cappedSlaExport.tickets.every(row => row.slaBucket === 'NO_SLA'));
     const capped = await listServiceEscalationQueue(db, manager, { status: 'ALL' });
     assert.equal(capped.escalations.length, 100);
     assert.equal(capped.truncated, true);

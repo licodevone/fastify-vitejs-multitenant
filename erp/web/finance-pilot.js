@@ -426,9 +426,13 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
     try {
-      const { plan, projection } = await api(`${path}/${encodeURIComponent(id)}/projection`);
+      const projectionPath = `${path}/${encodeURIComponent(id)}/projection`;
+      const { plan, projection } = await api(projectionPath);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
+      const download = element("a", "Baixar projeção de liquidez em JSON", "secondary");
+      download.href = `${projectionPath}/export`;
+      download.download = "projecao-liquidez.json";
       projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
       makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo"], projection.days.map(day => [day.date,
@@ -438,7 +442,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         ["Bloqueados", "—", amount(projection.blockedMinor)],
         ["Sem vencimento", amount(projection.undatedInflowMinor), amount(projection.undatedOutflowMinor)],
         ["Após o horizonte", amount(projection.beyondHorizonInflowMinor), amount(projection.beyondHorizonOutflowMinor)],
-      ]), scenarioForm(plan, current));
+      ]), download, scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
   details.addEventListener("toggle", async () => {

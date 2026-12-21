@@ -137,6 +137,11 @@ export async function projectLiquidityPlan(db, actor, id) {
   return { plan, projection: projectDays(plan, await projectionFlows(db, actor, plan)) };
 }
 
+export async function exportLiquidityPlanProjection(db, actor, id) {
+  const report = await projectLiquidityPlan(db, actor, id);
+  return { schemaVersion: 1, ...report };
+}
+
 export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
