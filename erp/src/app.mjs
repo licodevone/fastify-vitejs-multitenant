@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, listLedger, listPeriodBalances, listPeriods } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
-import { reconcileLedger } from './accounting/reconcile.mjs';
+import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -78,6 +78,7 @@ const assets = {
   '/demand-backtest.js': ['demand-backtest.js', 'text/javascript; charset=utf-8'],
   '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
+  '/production-lot-stock-queue.js': ['production-lot-stock-queue.js', 'text/javascript; charset=utf-8'],
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],
@@ -594,6 +595,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/reconciliation/export', async (request, reply) => {
+    const report = await exportLedgerReconciliation(pool, requireActor(request), { period: request.query.period });
+    return reply.header('Content-Disposition', 'attachment; filename="conciliacao-razao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), { cursor: request.query.cursor }));
   app.get('/api/accounting/accounts/:code/history', async request => {
     const actor = requireActor(request);

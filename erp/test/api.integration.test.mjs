@@ -39,7 +39,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
 
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
-  for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js',
+  for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -448,10 +448,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inventoryTrace.valuationStatus, 'PENDING_COST_BASIS');
   assert.equal(String(inventoryTrace.expectedDelta), '-2');
   assert.equal(inventoryTrace.movements.length, 1);
+  const filteredTrace = await get(`${adjustmentReviewPath}&status=TRACE_CONFIRMED&limit=1`, controller);
+  assert.ok(filteredTrace.adjustments.some(row => row.countId === count.id));
+  assert.equal(filteredTrace.summary.total, filteredTrace.summary.traceConfirmed);
+  assert.equal(filteredTrace.summary.divergent, '0');
+  assert.equal((await get(`${adjustmentReviewPath}&status=MISSING_MOVEMENT`, controller)).summary.total, '0');
+  await get(`${adjustmentReviewPath}&status=UNKNOWN`, controller, 400);
   const reconciliation = await app.inject({ url: `/api/accounting/reconciliation?period=${date}`, headers: { cookie: controller } });
   assert.equal(reconciliation.statusCode, 200, reconciliation.payload);
   assert.equal(reconciliation.json().balanced, true, reconciliation.payload);
   assert.ok(reconciliation.json().summary.matched > 0);
+  const ledgerExportPath = `/api/accounting/reconciliation/export?period=${date}`;
+  await get(ledgerExportPath, warehouse, 403);
+  const ledgerExport = await app.inject({ url: ledgerExportPath, headers: { cookie: controller } });
+  assert.equal(ledgerExport.statusCode, 200, ledgerExport.payload);
+  assert.equal(ledgerExport.headers['content-disposition'], 'attachment; filename="conciliacao-razao.json"');
+  assert.equal(ledgerExport.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(ledgerExport.json(), { schemaVersion: 1, ...reconciliation.json() });
 
   // Simulate a legacy source document in another branch without its ledger projection.
   await pool.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
@@ -2111,10 +2124,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const beforeLotStock = (await get(lotQuery, warehouse)).lot;
   assert.equal(beforeLotStock.status, 'UNVERIFIED');
   assert.equal(beforeLotStock.quantity, null);
+  const lotQueuePath = `${lotStockBase}/queue?sku=KIT`;
+  await get(lotQueuePath, planner, 403);
+  const { lots: uncountedLots } = await get(`${lotQueuePath}&status=UNVERIFIED`, warehouse);
+  assert.equal(uncountedLots.find(row => row.lotCode === lotSelection.lotCode).quantity, null);
   const countedLot = await post(controller, lotStockBase, { ...lotSelection, action: 'initialize', quantity: 1, reason: 'Uma unidade localizada na contagem' });
   assert.equal(countedLot.statusCode, 200, countedLot.payload);
   assert.equal(countedLot.json().lot.quantity, '1');
   assert.equal(countedLot.json().lot.onHand, beforeLotStock.onHand);
+  const { lots: countedLots } = await get(`${lotQueuePath}&status=TRACKED`, warehouse);
+  assert.equal(countedLots.find(row => row.lotCode === lotSelection.lotCode).quantity, '1');
   const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
   assert.equal(lotPosition.lotTracked, 1);
   const lotSale = await post(seller, '/api/sales', { customerId, items: [{ sku: 'KIT', quantity: 1, unitPriceMinor: 2000 }] });

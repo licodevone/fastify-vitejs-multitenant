@@ -16,6 +16,7 @@ import { renderSupplierCorrectiveActionSummary } from './supplier-corrective-act
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
+import { renderProductionLotStockQueue } from './production-lot-stock-queue.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderTransferredLotTrace } from './transferred-lot-trace.js';
@@ -537,7 +538,7 @@ function renderAlternate() {
     if (!state.stock.length) container.append(element("p", "Nenhuma posição de estoque nesta filial.", "empty"));
     else container.append(makeTable(["SKU", "Saldo físico", "Reservado", "Protegido, sem reserva", "Disponível genérico"], state.stock.map((position) =>
       [position.sku, position.onHand, position.reserved, position.lotTracked ?? 0, position.onHand - position.reserved - (position.lotTracked ?? 0)])));
-    if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderProductionLotStock({
+    if (canReadInventoryCounts()) container.append(renderInventoryCounts(), renderProductionLotStockQueue({ api, element, field, makeTable }), renderProductionLotStock({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderStockMovements({
       api, element, field, button, makeTable, activityDate,
@@ -1717,6 +1718,10 @@ function renderAccounting(container) {
   check.append(element("h3", "Conferência com documentos de origem"), element("p", reconciliation.balanced
     ? `${summary.matched} lançamento(s) coincidem com os documentos deste período.`
     : `${summary.missing} ausente(s), ${summary.extra} excedente(s) e ${summary.mismatched} divergente(s).`));
+  const exportReconciliation = element("a", "Baixar conferência em JSON", "secondary");
+  exportReconciliation.href = `/api/accounting/reconciliation/export?${new URLSearchParams({ period: month })}`;
+  exportReconciliation.download = "conciliacao-razao.json";
+  check.append(exportReconciliation);
   if (differences.length) {
     const labels = { MISSING: "Ausente no razão", EXTRA: "Ausente no documento", MISMATCH: "Divergente" };
     check.append(makeTable(["Documento", "Lançamento", "Situação", "Campos"], differences.map(row => [

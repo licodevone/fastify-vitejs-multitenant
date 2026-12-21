@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { postJournalDelta } from './index.mjs';
-import { reconcileLedger } from './reconcile.mjs';
+import { exportLedgerReconciliation, reconcileLedger } from './reconcile.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'controller' };
@@ -17,6 +17,9 @@ test('reconciliação valida perfil e período antes de consultar o banco', asyn
   await assert.rejects(reconcileLedger(null, { ...actor, role: 'requester' }, { period: '2026-04' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(reconcileLedger(null, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(exportLedgerReconciliation(null, { ...actor, role: 'requester' }, { period: '2026-04' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportLedgerReconciliation(null, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
 });
 
 test('reconcilia os dois módulos e aponta registros ausentes, órfãos e divergentes por filial', { skip: !testUrl }, async t => {
@@ -50,6 +53,7 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(initial.balanced, true);
   assert.deepEqual(initial.summary, { sourceEntries: 2, ledgerEntries: 2, matched: 2, missing: 0, extra: 0, mismatched: 0 });
   assert.deepEqual(initial.differences, []);
+  assert.deepEqual(await exportLedgerReconciliation(db, actor, { period: '2026-04' }), { schemaVersion: 1, ...initial });
 
   const missing = await seed({ source: [entry('J-MISSING')] });
   const extra = await seed({ posted: [entry('J-EXTRA')] });
@@ -87,4 +91,13 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   const following = await reconcileLedger(db, actor, { period: '2026-05' });
   assert.equal(following.summary.extra, 1);
   assert.equal(following.differences[0].documentId, period);
+
+  assert.deepEqual(await exportLedgerReconciliation(db, actor, { period: '2026-04' }), { schemaVersion: 1, ...reported });
+  await seed({ source: Array.from({ length: 101 }, (_, index) => entry(`J-LIMITE-${index}`)) });
+  const limited = await reconcileLedger(db, actor, { period: '2026-04' });
+  const exported = await exportLedgerReconciliation(db, actor, { period: '2026-04' });
+  assert.deepEqual(exported, { schemaVersion: 1, ...limited });
+  assert.equal(exported.differences.length, 100);
+  assert.equal(exported.summary.missing, 102);
+  assert.equal(exported.truncated, true);
 });

@@ -30,7 +30,8 @@ import { buildCrossBorderPreflight, listCrossBorderSources } from '../localizati
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from '../production/lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
+  listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
@@ -206,6 +207,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/stock/production-lots', async request => ({
     lot: await getProductionLotStock(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
   }));
+  app.get('/api/stock/production-lots/queue', async request => listProductionLotStockQueue(pool, requireActor(request), request.query));
   app.post('/api/stock/production-lots/expiry', async request => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

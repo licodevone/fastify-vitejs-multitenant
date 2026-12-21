@@ -16,7 +16,8 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
 import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock, recordProductionLotExpiry } from './lot-stock.mjs';
+import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
+  listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('ordens congelam a estrutura e concluem com consumo atômico, saldo disponível e segregação', { skip: !url }, async t => {
@@ -339,6 +340,17 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(unknown.status, 'UNVERIFIED');
     assert.equal(unknown.quantity, null);
     assert.deepEqual((await exportProductionLotDossier(db, warehouse, lot)).stock, unknown);
+    const queue = (filters, actor = warehouse) => listProductionLotStockQueue(db, actor, filters);
+    const firstPage = await queue({ sku: lot.sku, status: 'UNVERIFIED', limit: '1' });
+    assert.equal(firstPage.truncated, true);
+    assert.equal(firstPage.lots.length, 1);
+    assert.ok(firstPage.lots.every(row => row.quantity === null && row.lotReserved === null));
+    await assert.rejects(queue({}, planner), { statusCode: 403 });
+    await assert.rejects(queue({ limit: '101' }), { statusCode: 400 });
+    await assert.rejects(queue({ sku: '' }), { statusCode: 400 });
+    await assert.rejects(queue({ status: 'ALL' }), { statusCode: 400 });
+    assert.deepEqual(await queue({ sku: lot.sku }, { ...warehouse, branchId: 'other' }), { lots: [], truncated: false });
+    assert.deepEqual(await queue({ sku: lot.sku }, { ...warehouse, companyId: 'other' }), { lots: [], truncated: false });
     const record = (actor, item, expiresOn) => transaction(db, client => recordProductionLotExpiry(client, actor, { ...item, expiresOn, reason }));
     await assert.rejects(record(warehouse, lot, unknown.businessDate), { statusCode: 403 });
     await assert.rejects(record(controller, lot, unknown.businessDate), { code: 'PRODUCTION_LOT_EXPIRY_UNTRACKED' });
@@ -362,6 +374,14 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(afterIssue.reserved, unknown.reserved);
     assert.equal(afterIssue.events[0].action, 'issue');
     assert.deepEqual((await exportProductionLotDossier(db, controller, lot)).stock, afterIssue);
+    const { lots: trackedLots } = await queue({ sku: lot.sku, status: 'TRACKED' }, controller);
+    const zeroLot = trackedLots.find(row => row.reportId === afterIssue.reportId);
+    assert.equal(zeroLot.status, 'TRACKED');
+    assert.equal(zeroLot.quantity, '0');
+    assert.equal(zeroLot.lotReserved, '0');
+    const { lots: unverifiedLots } = await queue({ sku: lot.sku, status: 'UNVERIFIED' });
+    assert.ok(unverifiedLots.some(row => row.lotCode === 'LOTE-42/B' && row.quantity === null));
+    assert.ok(!unverifiedLots.some(row => row.reportId === zeroLot.reportId));
     assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_stock_movement WHERE source_type = $1 AND source_id = $2',
       ['production_lot_issue', afterIssue.events[0].id])).rows[0].count, 1);
     await assert.rejects(db.query('DELETE FROM erp_production_lot_stock_event WHERE id = $1', [afterIssue.events[0].id]));

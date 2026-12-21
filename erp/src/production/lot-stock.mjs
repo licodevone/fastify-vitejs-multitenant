@@ -84,6 +84,28 @@ export async function getProductionLotStock(db, actor, filter = {}) {
   return snapshot(db, actor, sku, lotCode);
 }
 
+export async function listProductionLotStockQueue(db, actor, { sku, status, limit = pageSize } = {}) {
+  authorize(actor, readers);
+  const product = typeof sku === 'string' ? sku.trim() : '';
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((sku !== undefined && !pattern.test(product)) || (status !== undefined && !['UNVERIFIED', 'TRACKED'].includes(status))
+    || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe SKU, situação e limite entre 1 e 100 válidos.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
+  }
+  const { rows } = await db.query(`SELECT report.id AS "reportId", report.order_id AS "productionOrderId",
+      report.lot_sku AS sku, report.lot_code AS "lotCode", report.quantity::text AS "producedQuantity",
+      tag.quantity::text, tag.reserved::text AS "lotReserved",
+      CASE WHEN tag.report_id IS NULL THEN 'UNVERIFIED' ELSE 'TRACKED' END AS status
+    FROM erp_production_report report
+    LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
+    WHERE report.company_id = $1 AND report.lot_branch_id = $2 AND report.lot_code IS NOT NULL
+      AND ($3::text IS NULL OR report.lot_sku = $3)
+      AND ($4::text IS NULL OR (tag.report_id IS NULL AND $4 = 'UNVERIFIED') OR (tag.report_id IS NOT NULL AND $4 = 'TRACKED'))
+    ORDER BY (tag.report_id IS NULL) DESC, report.reported_at, report.id LIMIT $5`,
+  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1]);
+  return { lots: rows.slice(0, size), truncated: rows.length > size };
+}
+
 export async function recordProductionLotExpiry(client, actor, input = {}) {
   authorize(actor, ['controller']);
   const { sku, lotCode } = identity(input);

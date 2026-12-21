@@ -44,3 +44,7 @@ O armazém registra a evidência de devolução integral da baixa aprovada. A re
 `GET /api/stock/transferred-lots/reconciliation` confere por SKU os comprovantes de recebimento, as alocações das liberações e baixas aprovadas, os movimentos de baixa e estorno e o total protegido em relação ao saldo físico livre da filial. Aceita `sku` e `limit` de 1 a 100. A consulta mantém no recorte lotes com custódia esgotada e prioriza os SKUs com divergências.
 
 As quantidades são inteiros textuais. A baixa reportada é líquida de estornos, que aparecem também em coluna própria. A proteção total do SKU inclui as demais fontes de bloqueio de estoque. A conferência é somente leitura.
+
+### Conferência de ajustes de inventário
+
+`GET /api/stock/inventory-adjustments` aceita o filtro de rastreio `status` com `TRACE_CONFIRMED`, `ZERO_DIFFERENCE`, `MISSING_MOVEMENT` ou `DIVERGENT`. O campo `summary` conta as contagens aprovadas no mesmo recorte da filial, depois dos filtros de data, SKU e rastreio e antes do limite da lista. Os totais são inteiros textuais.

@@ -3,12 +3,13 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Conferir ajustes', 'secondary');
   submit.type = 'submit';
-  form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
-    field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { TRACE_CONFIRMED: 'Movimento conferido', ZERO_DIFFERENCE: 'Sem diferença',
     MISSING_MOVEMENT: 'Movimento ausente', DIVERGENT: 'Movimento divergente' };
+  form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
+    field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
+    field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }), submit);
   const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', NOT_REQUIRED: 'Sem quantidade a valorar' };
 
   async function load() {
@@ -17,7 +18,7 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
     try {
-      const { from, to, timeZone, adjustments, truncated } = await api(`/api/stock/inventory-adjustments?${params}`);
+      const { from, to, timeZone, summary, adjustments, truncated } = await api(`/api/stock/inventory-adjustments?${params}`);
       const period = element('p', `${from} a ${to} · ${timeZone}`);
       const rows = adjustments.map(row => {
         const details = element('details');
@@ -29,9 +30,11 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
         return [row.sku, row.approvedOn, row.expectedQuantity, row.countedQuantity, row.expectedDelta,
           statuses[row.status], valuation[row.valuationStatus], details];
       });
-      output.replaceChildren(period, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Evidências'], rows)
-        : element('p', 'Nenhuma contagem aprovada no período.'));
-      if (truncated) output.append(element('p', `Exibindo as ${rows.length} contagens mais recentes. Refine o período ou o SKU para consultar as demais.`));
+      const overview = makeTable(['Contagens no recorte', 'Movimento conferido', 'Sem diferença', 'Movimento ausente', 'Movimento divergente'],
+        [[summary.total, summary.traceConfirmed, summary.zeroDifference, summary.missingMovement, summary.divergent]]);
+      output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Evidências'], rows)
+        : element('p', 'Nenhuma contagem aprovada no recorte.'));
+      if (truncated) output.append(element('p', `Exibindo as ${rows.length} contagens mais recentes. Refine o período, o SKU ou o rastreio para consultar as demais.`));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }

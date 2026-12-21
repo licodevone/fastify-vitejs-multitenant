@@ -132,3 +132,8 @@ export async function reconcileLedger(db, actor, { period } = {}) {
   }));
   return { period, balanced: differenceCount === 0, summary, differences, truncated: differenceCount > details.length };
 }
+
+export async function exportLedgerReconciliation(db, actor, filter) {
+  const report = await reconcileLedger(db, actor, filter);
+  return { schemaVersion: 1, ...report };
+}
