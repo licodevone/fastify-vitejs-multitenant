@@ -66,6 +66,11 @@ export async function listProjectContracts(db, actor, projectId) {
   return { contract, measurements: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportProjectContract(db, actor, projectId) {
+  const report = await listProjectContracts(db, actor, projectId);
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report };
+}
+
 export async function createProjectContract(client, actor, projectId, { reference, agreedMinor, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const document = requiredText(reference, 'a referência do contrato', 120);

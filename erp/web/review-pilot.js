@@ -71,6 +71,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   form.append(field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -83,7 +84,9 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const fields = new FormData(form);
     const params = new URLSearchParams({ asOf: fields.get("asOf") });
     const currency = fields.get("currency").trim().toUpperCase();
+    const accountCode = fields.get("accountCode").trim().toUpperCase();
     if (currency) params.set("currency", currency);
+    if (accountCode) params.set("accountCode", accountCode);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
@@ -105,14 +108,16 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
       }
       output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
         data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
-        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Referência", "Data", "Dias", "Direção", "Valor"],
-        data.lines.map(row => [labels[row.source], row.reference, row.recordedOn, row.ageDays, direction(row.direction), accountingMoney(row.amountMinor, row.currency)])));
+        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Conta do extrato", "Referência", "Data", "Dias", "Direção", "Valor"],
+        data.lines.map(row => [labels[row.source], row.accountCode ?? "—", row.reference, row.recordedOn, row.ageDays, direction(row.direction),
+          accountingMoney(row.amountMinor, row.currency)])));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
   section.append(element("h3", "Pendências de conciliação"),
-    element("p", "A consulta mostra itens pendentes hoje e calcula sua idade na data de referência."), form, output);
+    element("p", "A consulta mostra itens pendentes hoje e calcula sua idade na data de referência. O código da conta restringe a consulta às linhas daquele extrato."),
+    form, output);
   return section;
 }
 

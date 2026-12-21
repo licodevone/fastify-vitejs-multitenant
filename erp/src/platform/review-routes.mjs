@@ -37,12 +37,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     entries: await listBankStatementEntries(pool, requireActor(request), { accountCode: request.query.accountCode }),
   }));
   app.get('/api/bank/reconciliation-worklist', async request => {
-    const { asOf, currency, direction, source, ageBucket, limit } = request.query;
-    return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, ageBucket, limit });
+    const { asOf, currency, direction, source, accountCode, ageBucket, limit } = request.query;
+    return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, accountCode, ageBucket, limit });
   });
   app.get('/api/bank/reconciliation-worklist/export', async (request, reply) => {
-    const { asOf, currency, direction, source, ageBucket, limit } = request.query;
-    const report = await exportBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, ageBucket, limit });
+    const { asOf, currency, direction, source, accountCode, ageBucket, limit } = request.query;
+    const report = await exportBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, accountCode, ageBucket, limit });
     return reply.header('Content-Disposition', 'attachment; filename="fila-conciliacao-bancaria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

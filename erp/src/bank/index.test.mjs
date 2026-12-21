@@ -144,7 +144,8 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
   await assert.rejects(listBankReconciliationWorklist(db, { role: 'requester' }, { asOf: '2026-12-20' }),
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
-    { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] }]) {
+    { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
+    { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
@@ -211,10 +212,10 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(statements.agingBuckets, [agingBuckets[0]]);
   const statementFilters = { asOf, currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7' };
   const evidence = await exportBankReconciliationWorklist(db, treasury, { ...statementFilters, limit: '1' });
-  assert.deepEqual(JSON.parse(JSON.stringify(evidence)), { schemaVersion: 1, ...statements, filters: { ...statementFilters, limit: 1 } });
+  assert.deepEqual(JSON.parse(JSON.stringify(evidence)), { schemaVersion: 1, ...statements, filters: { ...statementFilters, accountCode: null, limit: 1 } });
   const remoteEvidence = await exportBankReconciliationWorklist(db, remote, { asOf });
   assert.deepEqual(remoteEvidence.lines.map(line => line.reference), ['OUTRA-FILIAL']);
-  assert.deepEqual(remoteEvidence.filters, { asOf, currency: null, direction: null, source: null, ageBucket: null, limit: 50 });
+  assert.deepEqual(remoteEvidence.filters, { asOf, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 });
   await assert.rejects(exportBankReconciliationWorklist(db, { ...treasury, role: 'requester' }, { asOf }),
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   const olderPayments = await listBankReconciliationWorklist(db, treasury, { asOf, source: 'SUPPLIER_PAYMENT', ageBucket: 'DAYS_8_30' });
@@ -226,6 +227,26 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf })).lines.map(line => line.reference), ['OUTRA-FILIAL']);
   assert.deepEqual((await listBankReconciliationWorklist(db, external, { asOf })).lines.map(line => line.reference), ['C-ERP']);
   assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf, currency: 'USD' })).agingBuckets, []);
+
+  await transaction(db, client => importBankStatement(client, treasury, {
+    accountCode: 'B02', accountLabel: 'Segunda conta', entries: [
+      { ...base, reference: 'D-OUTRA-CONTA', postedOn: '2026-11-24' },
+    ],
+  }));
+  const accountFilters = { asOf, limit: 1, accountCode: 'B01', ageBucket: 'DAYS_0_7' };
+  const accountReport = await listBankReconciliationWorklist(db, treasury, accountFilters);
+  assert.deepEqual(accountReport.summary, [summary[0], summary[3]]);
+  assert.deepEqual(accountReport.agingBuckets, [agingBuckets[0], agingBuckets[3]]);
+  assert.deepEqual(accountReport.lines.map(row => [row.reference, row.accountCode]), [['C-01', 'B01']]);
+  assert.equal(accountReport.truncated, true);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, accountFilters), {
+    schemaVersion: 1, ...accountReport, filters: { currency: null, direction: null, source: null, ...accountFilters },
+  });
+  for (const [actor, filters] of [[treasury, { accountCode: 'B01', source: 'CUSTOMER_RECEIPT' }],
+    [treasury, { accountCode: 'B99' }], [remote, { accountCode: 'B02' }], [external, { accountCode: 'B01' }]]) {
+    assert.deepEqual(await listBankReconciliationWorklist(db, actor, { asOf, ...filters }),
+      { asOf, summary: [], agingBuckets: [], lines: [], truncated: false });
+  }
 });
 
 test('as faixas da conciliação cobrem seus dias limite sem depender da página', { skip: !url }, async t => {

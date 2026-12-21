@@ -36,7 +36,8 @@ import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlerts,
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
-import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
+import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts,
+  reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
@@ -328,6 +329,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     searchMilestoneDeadlineProjects(pool, requireActor(request), { q: request.query.q }));
   const contractPath = '/api/projects/:id/contract';
   app.get(contractPath, async request => listProjectContracts(pool, requireActor(request), request.params.id));
+  app.get(`${contractPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportProjectContract(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="contrato-e-medicoes-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(contractPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

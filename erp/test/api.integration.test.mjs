@@ -1075,6 +1075,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(measuredDelivery.statusCode, 200, measuredDelivery.payload);
   const projectContractRegistry = await get(projectContractPath, controller);
+  const contractExportPath = `${projectContractPath}/export`;
+  await get(contractExportPath, projectMember, 403);
+  const contractDownload = await app.inject({ url: contractExportPath, headers: { cookie: controller } });
+  assert.equal(contractDownload.statusCode, 200, contractDownload.payload);
+  assert.equal(contractDownload.headers['content-disposition'], 'attachment; filename="contrato-e-medicoes-projeto.json"');
+  assert.equal(contractDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(contractDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...projectContractRegistry });
   assert.equal(projectContractRegistry.contract.approvedMinor, '12500');
   assert.equal(projectContractRegistry.contract.availableMinor, '7500');
   const projectBillingPath = `${projectUrl}/billing`;
@@ -2375,15 +2382,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(statementOnly.lines.every(line => line.source === 'STATEMENT' && line.ageDays <= 7));
   assert.deepEqual(statementOnly.agingBuckets, worklist.agingBuckets.filter(row => row.source === 'STATEMENT'));
   await get(`${worklistUrl}&source=UNKNOWN`, controller, 400);
+  const byBankAccount = await get(`${worklistUrl}&accountCode=TES-01&ageBucket=DAYS_0_7`, controller);
+  assert.ok(byBankAccount.lines.some(line => line.statementEntryId === wrongEntry.id));
+  assert.ok(byBankAccount.lines.every(line => line.source === 'STATEMENT' && line.accountCode === 'TES-01'));
+  const incompatibleBankAccount = await get(`${worklistUrl}&accountCode=TES-01&source=SUPPLIER_PAYMENT`, controller);
+  assert.deepEqual([incompatibleBankAccount.lines, incompatibleBankAccount.summary, incompatibleBankAccount.agingBuckets], [[], [], []]);
   const bankExportPath = worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?')
-    + '&source=STATEMENT&ageBucket=DAYS_0_7';
+    + '&accountCode=TES-01&ageBucket=DAYS_0_7';
   await get(bankExportPath, planner, 403);
   const bankWorklistDownload = await app.inject({ url: bankExportPath, headers: { cookie: controller } });
   assert.equal(bankWorklistDownload.statusCode, 200, bankWorklistDownload.payload);
   assert.equal(bankWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-conciliacao-bancaria.json"');
   assert.equal(bankWorklistDownload.headers['cache-control'], 'private, no-store');
-  assert.deepEqual(bankWorklistDownload.json(), { schemaVersion: 1, ...statementOnly,
-    filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7', limit: 50 },
+  assert.deepEqual(bankWorklistDownload.json(), { schemaVersion: 1, ...byBankAccount,
+    filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT', source: null, accountCode: 'TES-01', ageBucket: 'DAYS_0_7', limit: 50 },
   });
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
@@ -3113,10 +3125,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const custodyReconciliationPath = `/api/stock/transferred-lots/reconciliation?${new URLSearchParams({ sku: issueLotSelection.sku })}`;
   await get(custodyReconciliationPath, requester, 403);
   assert.deepEqual((await get(custodyReconciliationPath, warehouse)).rows, []);
-  const reconciledCustody = (await get(custodyReconciliationPath, receivingWarehouse)).rows[0];
+  const custodyReconciliation = await get(custodyReconciliationPath, receivingWarehouse);
+  const reconciledCustody = custodyReconciliation.rows[0];
   assert.ok(reconciledCustody, 'A filial de destino deve conciliar o lote protegido restaurado');
   assert.deepEqual([reconciledCustody.protectedQuantity, reconciledCustody.issuedQuantity, reconciledCustody.reversedQuantity], ['1', '0', '1']);
   assert.deepEqual(reconciledCustody.issues, []);
+  const custodyReconciliationExportPath = `/api/stock/transferred-lots/reconciliation/export?${new URLSearchParams({ sku: issueLotSelection.sku })}`;
+  await get(custodyReconciliationExportPath, requester, 403);
+  const custodyReportDownload = await app.inject({ url: custodyReconciliationExportPath, headers: { cookie: receivingWarehouse } });
+  assert.equal(custodyReportDownload.statusCode, 200, custodyReportDownload.payload);
+  assert.equal(custodyReportDownload.headers['content-disposition'], 'attachment; filename="conciliacao-lotes-custodia.json"');
+  assert.equal(custodyReportDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(custodyReportDownload.json(), { schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50 } });
 
   const beforeOutputReversal = (await get('/api/stock', warehouse)).positions;
   const reversibleOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });

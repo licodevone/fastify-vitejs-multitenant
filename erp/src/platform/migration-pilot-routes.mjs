@@ -29,7 +29,7 @@ import { assignStockLocation, createStockLocation, exportStockLocationCoverage, 
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
-import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
+import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
@@ -240,6 +240,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/stock/transferred-lots/reconciliation', async request => listCustodyReconciliation(pool, requireActor(request), request.query));
+  app.get('/api/stock/transferred-lots/reconciliation/export', async (request, reply) => {
+    const report = await exportCustodyReconciliation(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="conciliacao-lotes-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   const custodyReleasePath = '/api/stock/transferred-lots/releases';
   app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request)));
   app.post(custodyReleasePath, async (request, reply) => {

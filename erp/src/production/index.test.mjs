@@ -7,7 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
-import { listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
+import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
@@ -1057,6 +1057,16 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual((await reconcile({ ...reviewer, branchId: 'outside' })).rows, []);
     await assert.rejects(reconcile({ ...reviewer, role: 'sales' }), { statusCode: 403 });
     await assert.rejects(reconcile(reviewer, { limit: 0 }), { statusCode: 400 });
+    const filters = { sku: ` ${lot.sku.toLowerCase()} `, limit: '1' };
+    const exportReport = await exportCustodyReconciliation(db, reviewer, filters);
+    assert.deepEqual(JSON.parse(JSON.stringify(exportReport)), {
+      schemaVersion: 1, ...await reconcile(reviewer, filters), filters: { sku: lot.sku, limit: 1 },
+    });
+    assert.deepEqual(await exportCustodyReconciliation(db, { ...reviewer, branchId: 'outside' }), {
+      schemaVersion: 1, rows: [], truncated: false, filters: { sku: null, limit: 50 },
+    });
+    await assert.rejects(exportCustodyReconciliation(db, { ...reviewer, role: 'sales' }), { statusCode: 403 });
+    await assert.rejects(exportCustodyReconciliation(db, reviewer, { limit: 0 }), { statusCode: 400 });
 
     const rollback = new Error('Descartar divergências sintéticas');
     await assert.rejects(transaction(db, async client => {
@@ -1066,6 +1076,8 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
         VALUES ($1,'DIVERGENCIA-TESTE',$2,$3,$4)`, [transfer.id, JSON.stringify([{ ...lot, quantity: 1 }]), reason, receiver.id]);
       const [{ issues }] = (await listCustodyReconciliation(client, reviewer, { sku: lot.sku })).rows;
       assert.deepEqual(issues, ['RECEIPT_MISMATCH', 'MOVEMENT_MISMATCH']);
+      const divergentExport = await exportCustodyReconciliation(client, reviewer, { sku: lot.sku });
+      assert.deepEqual(divergentExport.rows[0].issues, issues);
       throw rollback;
     }), rollback);
   });

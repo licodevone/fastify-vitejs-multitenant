@@ -10,6 +10,8 @@ A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos 
 
 O controle e a tesouraria podem filtrar por moeda, direção, origem e faixa de idade. O parâmetro opcional `source` aceita `STATEMENT`, `SUPPLIER_PAYMENT`, `CUSTOMER_RECEIPT` e `CUSTOMER_REFUND`. O parâmetro opcional `ageBucket` aceita `DAYS_0_7`, `DAYS_8_30`, `DAYS_31_60` e `DAYS_61_PLUS`. Os totais de valor e quantidade são calculados para todo o recorte, separados por moeda, direção e origem. O detalhe mostra primeiro os pendentes mais antigos, com até 100 linhas e indicação de que há mais resultados. Valores e totais usam texto decimal em unidades monetárias mínimas para preservar a precisão.
 
+O filtro opcional `accountCode` usa o código cadastrado da conta, em maiúsculas. O recorte inclui somente linhas pendentes do extrato dessa conta na filial. A combinação com uma origem de documento interno retorna uma fila vazia. A distribuição por idade também considera a conta selecionada, e a exportação registra o filtro efetivo.
+
 O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. Ele considera data, moeda, direção e origem e preserva o total de cada faixa com pendências quando a seleção de idade restringe a lista e os totais do recorte.
 
 `GET /api/bank/reconciliation-worklist/export` disponibiliza o mesmo relatório em JSON versionado (`schemaVersion: 1`), com filtros efetivos em `filters`. O download aplica as permissões da consulta e recalcula as pendências vigentes no momento em que é solicitado. O arquivo preserva o limite de linhas, o indicador de truncamento e os totais exatos de todo o recorte.

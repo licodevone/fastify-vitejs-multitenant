@@ -1257,7 +1257,10 @@ function renderProjectContract(project) {
         output.append(rows.length ? makeTable(["Medição", "Marco", "Data", "Valor", "Evidência", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma medição registrada."));
         if (truncated) output.append(element("p", "Exibindo as medições mais recentes."));
-        output.append(renderProjectBilling(project));
+        const download = element("a", "Baixar contrato e medições em JSON", "secondary");
+        download.href = `${path}/export`;
+        download.download = "contrato-e-medicoes-projeto.json";
+        output.append(download, renderProjectBilling(project));
       }
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }

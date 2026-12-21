@@ -52,6 +52,8 @@ O armazém registra a evidência de devolução integral da baixa aprovada. A re
 
 As quantidades são inteiros textuais. A baixa reportada é líquida de estornos, que aparecem também em coluna própria. A proteção total do SKU inclui as demais fontes de bloqueio de estoque. A conferência é somente leitura.
 
+`GET /api/stock/transferred-lots/reconciliation/export` gera o relatório JSON versionado com os filtros efetivos, as quantidades, as divergências e o indicador de truncamento. O painel usa os parâmetros da última consulta. O download lê os dados vigentes com as mesmas permissões e o mesmo limite.
+
 ### Conferência de ajustes de inventário
 
 `GET /api/stock/inventory-adjustments` aceita o filtro de rastreio `status` com `TRACE_CONFIRMED`, `ZERO_DIFFERENCE`, `MISSING_MOVEMENT` ou `DIVERGENT`. O campo `summary` conta as contagens aprovadas no mesmo recorte da filial, depois dos filtros de data, SKU e rastreio e antes do limite da lista. Os totais são inteiros textuais.

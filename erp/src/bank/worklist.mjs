@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
+const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const defaultLimit = 50;
 
 const worklist = `
@@ -45,6 +46,7 @@ WITH source_rows AS (
   SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
     AND ($6::text IS NULL OR source = $6)
+    AND ($7::text IS NULL OR account_code = $7)
 ), pending AS MATERIALIZED (
   SELECT *, CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
                  WHEN age_days <= 30 THEN 'DAYS_8_30'
@@ -52,7 +54,7 @@ WITH source_rows AS (
                  ELSE 'DAYS_61_PLUS' END AS bucket
   FROM dated
 ), filtered AS (
-  SELECT * FROM pending WHERE $7::text IS NULL OR bucket = $7
+  SELECT * FROM pending WHERE $8::text IS NULL OR bucket = $8
 ), summary AS (
   SELECT currency, direction, source, count(*)::text AS count, sum(amount)::text AS "amountMinor"
   FROM filtered GROUP BY currency, direction, source
@@ -66,32 +68,34 @@ WITH source_rows AS (
          account_code AS "accountCode", document_id AS "documentId"
   FROM filtered
   ORDER BY recorded_on, source, reference, statement_entry_id, document_id
-  LIMIT $8::integer
+  LIMIT $9::integer
 )
 SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
-export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit = defaultLimit } = {}) {
+export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit = defaultLimit } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
   const limitText = typeof limit === 'number' || typeof limit === 'string' ? String(limit) : '';
   if (!isBusinessDate(asOf) || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction)) || (source !== undefined && !sources.has(source))
+    || (accountCode !== undefined && (typeof accountCode !== 'string' || !accountCodePattern.test(accountCode)))
     || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe data de referência, filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
   const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
-    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, ageBucket ?? null, pageSize + 1]);
+    [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
+      ageBucket ?? null, pageSize + 1]);
   return { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
 }
 
-export async function exportBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit = defaultLimit } = {}) {
-  const report = await listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit });
+export async function exportBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit = defaultLimit } = {}) {
+  const report = await listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit });
   return { schemaVersion: 1, ...report,
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
-      ageBucket: ageBucket ?? null, limit: Number(limit) } };
+      accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: Number(limit) } };
 }

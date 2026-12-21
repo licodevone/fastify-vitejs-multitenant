@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
-import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './contracts.mjs';
+import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts, reviewProjectMeasurement } from './contracts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -33,6 +33,12 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
   const base = { milestoneId: milestone.id, measuredOn: '2027-04-15', amountMinor: '4503599627370496', evidenceReference: 'ACEITE-1', reason: 'Entrega parcial' };
   const measure = (reference, input = {}) => transaction(db, client => createProjectMeasurement(client, manager, project.id, { ...base, ...input, reference }));
   const review = (id, decision, actor = reviewer) => transaction(db, client => reviewProjectMeasurement(client, actor, project.id, id, { decision, reason: 'Conferência independente' }));
+  const exportReport = (actor = reviewer, id = project.id) => transaction(db, client =>
+    exportProjectContract(client, actor, id), { consistentSnapshot: true });
+  assert.deepEqual(await exportReport(), { schemaVersion: 1, projectId: project.id, contract: null, measurements: [], truncated: false });
+  await assert.rejects(exportReport({ ...reviewer, role: 'warehouse' }), { code: 'PROJECT_CONTRACT_ACCESS_DENIED' });
+  await assert.rejects(exportReport({ ...reviewer, branchId: 'other' }), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportReport({ ...reviewer, companyId: 'external' }), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(measure('MED-ANTES'), { code: 'PROJECT_CONTRACT_REQUIRED' });
   await assert.rejects(register({ ...contract, agreedMinor: '9007199254740992' }), { code: 'INVALID_PROJECT_CONTRACT_AMOUNT' });
   assert.equal((await register(contract)).currency, 'EUR');
@@ -58,6 +64,20 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
     [contract.agreedMinor, '0', '0'],
   );
   assert.deepEqual(snapshot.measurements.map(item => item.status), ['APPROVED', 'REJECTED']);
+  await db.query(`INSERT INTO erp_project_measurement
+    (id, company_id, branch_id, project_id, contract_id, milestone_id, reference, measured_on, amount_minor,
+      evidence_reference, reason, created_by, created_at, status, reviewed_by, reviewed_at, review_reason)
+    SELECT gen_random_uuid(), $1, $2, $3, $4, $5, 'HIST-' || n, '2027-04-01', 1, 'EVID-HIST', 'Medição anterior',
+      $6, '2027-04-01T00:00:00Z', 'REJECTED', $7, '2027-04-02T00:00:00Z', 'Conferência do histórico'
+    FROM generate_series(1, 100) n`, [manager.companyId, manager.branchId, project.id, snapshot.contract.id, milestone.id,
+    manager.id, reviewer.id]);
+  const bounded = await listProjectContracts(db, reviewer, project.id);
+  const dossier = JSON.parse(JSON.stringify(await exportReport(reviewer, project.id.toUpperCase())));
+  assert.deepEqual(dossier, JSON.parse(JSON.stringify({ schemaVersion: 1, projectId: project.id, ...bounded })));
+  assert.equal(dossier.truncated, true);
+  assert.equal(dossier.measurements.length, 100);
+  assert.equal(dossier.contract.approvedMinor, contract.agreedMinor);
+  assert.equal(dossier.measurements[0].reviewedBy, reviewer.id);
   await assert.rejects(db.query('UPDATE erp_project_measurement SET evidence_reference = $2 WHERE id = $1',
     [replacement.id, 'NOVA-EVIDENCIA']), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_contract WHERE project_id = $1', [project.id]), { code: '55000' });

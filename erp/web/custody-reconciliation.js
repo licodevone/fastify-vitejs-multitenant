@@ -1,4 +1,5 @@
 export function renderCustodyReconciliation({ api, element, field, makeTable }) {
+  const path = '/api/stock/transferred-lots/reconciliation';
   const panel = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Conferir custódia', 'secondary');
@@ -19,13 +20,17 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     const sku = new FormData(form).get('sku').trim();
     const query = sku ? `?${new URLSearchParams({ sku })}` : '';
     try {
-      const { rows, truncated } = await api(`/api/stock/transferred-lots/reconciliation${query}`);
+      const { rows, truncated } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
         'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência'], rows.map(row => [row.sku, row.receivedQuantity, row.releasedQuantity,
         row.issuedQuantity, row.reversedQuantity, row.protectedQuantity, row.physicalQuantity, row.reservedQuantity,
         row.totalProtectedQuantity, row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido']))
         : element('p', 'Nenhum registro de custódia no recorte.'));
       if (truncated) output.append(element('p', 'Refine o SKU para consultar outros registros.'));
+      const download = element('a', 'Baixar conciliação em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      download.download = 'conciliacao-lotes-custodia.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

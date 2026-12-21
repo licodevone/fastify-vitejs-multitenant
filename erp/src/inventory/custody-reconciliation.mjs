@@ -1,8 +1,9 @@
 import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['warehouse', 'controller']);
+const defaultLimit = 50;
 
-export async function listCustodyReconciliation(db, actor, { sku, limit = 50 } = {}) {
+export async function listCustodyReconciliation(db, actor, { sku, limit = defaultLimit } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
   }
@@ -85,4 +86,9 @@ export async function listCustodyReconciliation(db, actor, { sku, limit = 50 } =
   ) SELECT * FROM summary ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
   [actor.companyId, actor.branchId, product || null, size + 1]);
   return { rows: rows.slice(0, size), truncated: rows.length > size };
+}
+
+export async function exportCustodyReconciliation(db, actor, { sku, limit = defaultLimit } = {}) {
+  const report = await listCustodyReconciliation(db, actor, { sku, limit });
+  return { schemaVersion: 1, ...report, filters: { sku: sku?.trim().toUpperCase() ?? null, limit: Number(limit) } };
 }
