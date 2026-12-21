@@ -5,7 +5,8 @@ import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
-import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
+import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
+  reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, listLiquidityPlans,
   projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -80,6 +81,12 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), {
     groupId: request.params.id, period: request.query.period,
   }));
+  app.get(`${reconciliationPath}/:recordId/export`, async (request, reply) => {
+    const actor = requireActor(request, { group: true });
+    const report = await exportIntercompanyReconciliation(pool, actor, { groupId: request.params.id, id: request.params.recordId });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-conciliacao-intercompanhia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(reconciliationPath, async (request, reply) => {
     const actor = requireActor(request, { group: true });
     const { period, lines, evidence, reason } = bodyObject(request);

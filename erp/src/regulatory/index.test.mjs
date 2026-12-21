@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, getRegulatoryChange,
+  listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('mudança por filial preserva revisões, evidências e papéis segregados', { skip: !url }, async t => {
@@ -100,6 +101,10 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
       [past.id, 'OVERDUE', -2], [today.id, 'DUE_TODAY', 0], [future.id, 'UPCOMING', 2],
     ]);
     assert.deepEqual(before.changes[1].evidence, { preparation: 'PREP-A', simulation: 'SIM-A' });
+    const withEvidence = await exportRegulatoryDeadlines(db, reviewer, { days: '2', jurisdiction: ' br-sp ' });
+    assert.deepEqual(JSON.parse(JSON.stringify(withEvidence)), JSON.parse(JSON.stringify({
+      schemaVersion: 1, ...before, filters: { days: 2, jurisdiction: 'BR-SP' },
+    })));
     await transition(reviewer, 'request_changes');
     await transition(analyst, 'prepare', 'PREP-B');
     const revisedWorklist = await listRegulatoryDeadlines(db, analyst, { days: 2 });
@@ -118,9 +123,17 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
       source_url, impact, status, created_by)
       SELECT gen_random_uuid(), 'co', 'main', 'Registro de teste', 'BR-SP', $1,
         'https://example.invalid/norma', 'Impacto de teste', 'DRAFT', 'analyst' FROM generate_series(1, 101)`, [date(-8)]);
-    assert.equal((await listRegulatoryDeadlines(db, analyst, { days: 2 })).truncated, true);
+    const unfiltered = await exportRegulatoryDeadlines(db, analyst, { days: 2 });
+    assert.equal(unfiltered.truncated, true);
+    assert.equal(unfiltered.changes.length, 100);
+    assert.deepEqual(unfiltered.filters, { days: 2, jurisdiction: null });
     const filteredAfterLimit = await listRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'BR' });
     assert.equal(filteredAfterLimit.truncated, false);
     assert.deepEqual(filteredAfterLimit.changes.map(row => row.id), [federal.id]);
+    assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'BR' }), {
+      schemaVersion: 1, ...filteredAfterLimit, filters: { days: 2, jurisdiction: 'BR' },
+    });
+    assert.deepEqual((await exportRegulatoryDeadlines(db, other, { days: 2, jurisdiction: 'BR-SP' })).changes.map(row => row.daysUntilEffective), [-3]);
+    await assert.rejects(exportRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
   });
 });

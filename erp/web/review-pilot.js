@@ -241,6 +241,10 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
         rows.length ? makeTable(["Prazo", "Dias até a vigência", "Evidência de preparação", "Evidência de simulação", ...columns], rows)
           : element("p", "Nenhuma mudança em aberto neste horizonte."));
       if (truncated) deadlineOutput.append(element("p", "Exibindo as mudanças com vigência mais próxima ou vencida primeiro."));
+      const download = element("a", "Baixar fila de prazos em JSON", "secondary");
+      download.href = `${base}/deadlines/export?${params}`;
+      download.download = "fila-prazos-regulatorios.json";
+      deadlineOutput.append(download);
       deadlines.dataset.loaded = "true";
     } catch (error) { deadlineOutput.textContent = error.message; }
     finally { deadlineSubmit.disabled = false; }

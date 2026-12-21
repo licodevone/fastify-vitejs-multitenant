@@ -1660,7 +1660,7 @@ function renderOperationalAlerts(container) {
     { name: "summary", label: "Ocorrência observada", options: { multiline: true, maxLength: 400 } },
     { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
   ])));
-  function display({ alerts, truncated, summary }) {
+  function display({ alerts, truncated, summary }, status) {
     const rows = alerts.map(alert => {
       const history = element("details");
       history.append(element("summary", "Ver histórico"), makeTable(["Ação", "Data", "Responsável", "Justificativa", "Evidência"], [
@@ -1684,16 +1684,21 @@ function renderOperationalAlerts(container) {
       summary.groups.map(row => [categories[row.category], severities[row.severity], ages[row.ageBand], row.count])));
     result.prepend(pending);
     if (truncated) result.append(element("p", "Exibindo os alertas mais recentes do recorte."));
+    const download = element("a", "Baixar alertas em JSON", "secondary");
+    download.href = `${path}/export${status ? `?${new URLSearchParams({ status })}` : ""}`;
+    download.download = "alertas-operacionais.json";
+    result.append(download);
   }
   const submit = element("button", "Consultar", "secondary");
   submit.type = "submit";
   filter.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
   filter.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     const status = new FormData(filter).get("status");
     result.textContent = "Consultando alertas…";
-    try { display(await api(status ? `${path}?${new URLSearchParams({ status })}` : path)); }
+    try { display(await api(status ? `${path}?${new URLSearchParams({ status })}` : path), status); }
     catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   });

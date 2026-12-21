@@ -72,6 +72,11 @@ export async function listOperationalAlerts(db, actor, { status } = {}) {
   return { alerts, truncated: report.alerts.length > pageSize, summary: report.summary };
 }
 
+export async function exportOperationalAlerts(db, actor, { status } = {}) {
+  const report = await listOperationalAlerts(db, actor, { status });
+  return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: pageSize } };
+}
+
 export async function createOperationalAlert(client, actor, { reference, category, severity, summary, evidenceReference } = {}) {
   const params = scope(actor, ['operations']);
   if (!categories.includes(category) || !severities.includes(severity)) {

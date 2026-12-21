@@ -8,7 +8,7 @@ import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from './index.mjs';
 import {
-  createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
+  createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
 } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -153,6 +153,8 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       const attempts = await Promise.allSettled([create(), create()]);
       const [draft] = attempts.filter(result => result.status === 'fulfilled').map(result => result.value);
       assert.equal(draft.status, 'DRAFT');
+      const dossier = (id, actor = reviewer) => exportIntercompanyReconciliation(db, actor, { groupId: april.groupId, id });
+      assert.deepEqual(await dossier(draft.id), { schemaVersion: 1, record: draft });
       assert.deepEqual(draft.snapshot, preview);
       assert.deepEqual(draft.evidence.map(({ companyId, reference }) => [companyId, reference]),
         draft.snapshot.lines.map(line => [line.companyId, input.evidence.find(item =>
@@ -191,10 +193,23 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         { code: 'P0001' });
       const history = await listIntercompanyReconciliations(db, controller, april);
       assert.deepEqual(history, { records: [approved, rejected], truncated: false });
+      const exportedApproval = await dossier(approved.id.toUpperCase());
+      const document = JSON.parse(JSON.stringify(exportedApproval));
+      assert.deepEqual(document, JSON.parse(JSON.stringify({ schemaVersion: 1, record: approved })));
+      assert.equal(document.record.snapshot.amountMinor, String(max));
+      assert.equal(document.record.decision.actorId, reviewer.id);
+      assert.deepEqual(await dossier(rejected.id, controller), { schemaVersion: 1, record: rejected });
+      await assert.rejects(dossier('invalido'), { code: 'INVALID_RECONCILIATION_ID' });
+      await assert.rejects(dossier(randomUUID()), { code: 'RECONCILIATION_NOT_FOUND' });
+      await assert.rejects(dossier(approved.id, { ...reviewer, role: 'controller' }), { code: 'CONSOLIDATION_ACCESS_DENIED' });
+      await assert.rejects(dossier(approved.id, { ...reviewer, branchId: 'horizonte-mg' }), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...april, period: '2026-05' }),
         { records: [], truncated: false });
       await assert.rejects(listIntercompanyReconciliations(db, { ...reviewer, branchId: 'horizonte-mg' }, april),
         { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+      await db.query('UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = $1', [reviewer.id]);
+      await assert.rejects(dossier(approved.id), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+      assert.deepEqual(await dossier(approved.id, controller), exportedApproval);
     });
 
     assert.deepEqual((await db.query('SELECT count(*) FROM erp_ledger_entry')).rows, before.rows);

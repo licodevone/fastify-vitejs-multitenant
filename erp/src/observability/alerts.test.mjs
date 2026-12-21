@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './alerts.mjs';
+import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './alerts.mjs';
 import { createOperationalErrorDetector } from './detection.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -68,6 +68,9 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   const closedOnly = await listOperationalAlerts(db, controller, { status: 'CLOSED' });
   assert.equal(closedOnly.alerts[0].id, alert.id);
   assert.deepEqual(closedOnly.summary, empty.summary);
+  assert.deepEqual(await exportOperationalAlerts(db, controller, { status: 'CLOSED' }), {
+    schemaVersion: 1, ...closedOnly, filters: { status: 'CLOSED', limit: 100 },
+  });
   assert.deepEqual(await listOperationalAlerts(db, controller, { status: 'OPEN' }), empty);
   await assert.rejects(db.query('UPDATE erp_operational_alert SET summary = $1 WHERE id = $2', ['Editado', alert.id]));
   await assert.rejects(db.query('DELETE FROM erp_operational_alert_event WHERE alert_id = $1', [alert.id]));
@@ -108,6 +111,16 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
     { category: 'DATABASE', severity: 'LOW', ageBand: 'UNDER_24H', count: '1' },
     { category: 'PROCESS', severity: 'CRITICAL', ageBand: 'AT_LEAST_72H', count: '101' },
   ] });
+  const exportedOpen = await exportOperationalAlerts(db, operations, { status: 'OPEN' });
+  assert.deepEqual(JSON.parse(JSON.stringify(exportedOpen)), {
+    schemaVersion: 1, ...JSON.parse(JSON.stringify(open)), filters: { status: 'OPEN', limit: 100 },
+  });
+  const exportedOther = await exportOperationalAlerts(db, otherController);
+  assert.deepEqual(exportedOther.filters, { status: null, limit: 100 });
+  assert.deepEqual(exportedOther.alerts.map(row => row.reference), ['FAIXA-25']);
+  assert.equal((await exportOperationalAlerts(db, { ...controller, companyId: 'external' })).summary.pendingCount, '1');
+  await assert.rejects(exportOperationalAlerts(db, { ...controller, role: 'requester' }), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
+  await assert.rejects(exportOperationalAlerts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_STATUS' });
   assert.equal((await listOperationalAlerts(db, controller)).summary.pendingCount, '104');
   assert.equal((await listOperationalAlerts(db, controller, { status: 'ACKNOWLEDGED' })).summary.pendingCount, '1');
   assert.equal((await listOperationalAlerts(db, otherController)).summary.pendingCount, '1');

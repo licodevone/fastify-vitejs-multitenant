@@ -3,7 +3,8 @@ import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from
 import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, getRegulatoryChange, listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, getRegulatoryChange,
+  listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
@@ -75,6 +76,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/regulatory/changes/deadlines', async request => {
     const { days, jurisdiction } = request.query;
     return listRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });
+  });
+  app.get('/api/regulatory/changes/deadlines/export', async (request, reply) => {
+    const { days, jurisdiction } = request.query;
+    const report = await exportRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-prazos-regulatorios.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/regulatory/changes/:id', async request => ({ change: await getRegulatoryChange(pool, requireActor(request), request.params.id) }));
   app.post('/api/regulatory/changes', async (request, reply) => {

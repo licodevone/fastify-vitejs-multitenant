@@ -33,7 +33,7 @@ import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.
 import { registerMigrationPilotRoutes } from './platform/migration-pilot-routes.mjs';
 import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
-import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
+import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
@@ -261,6 +261,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), { status: request.query.status }));
+  app.get(`${alertPath}/export`, async (request, reply) => {
+    const report = await exportOperationalAlerts(pool, alertActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="alertas-operacionais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/ops/metrics/history', async request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours }));
   app.post(alertPath, async (request, reply) => {
     const actor = requireActor(request, { operations: true });

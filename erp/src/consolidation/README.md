@@ -12,4 +12,8 @@ Uma única consulta retorna a posição do grupo. Ela usa as equivalências cada
 
 Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.
 
-A prévia devolve as duas linhas de origem e o par balanceado de ajustes propostos, em unidades monetárias mínimas e com débito e crédito invertidos por empresa e conta de grupo. A seleção do par é uma indicação do operador. A confirmação documental do vínculo bilateral e o lançamento da eliminação ficam para etapas posteriores.
+A prévia devolve as duas linhas de origem e o par balanceado de ajustes propostos, em unidades monetárias mínimas e com débito e crédito invertidos por empresa e conta de grupo. A seleção do par é uma indicação do operador. A confirmação documental ocorre na conciliação bilateral. O lançamento da eliminação permanece pendente.
+
+## Evidência de conciliação bilateral
+
+O painel oferece um dossiê JSON versionado por conciliação em `GET /api/consolidation/groups/:id/reconciliations/:recordId/export`. O arquivo reúne a prévia preservada no registro, as referências de evidência de cada empresa, a justificativa, a autoria e o parecer disponível no momento do download. Os valores permanecem em texto. A consulta exige papel de controle ou revisão do grupo e concessão vigente para o usuário na empresa e filial.

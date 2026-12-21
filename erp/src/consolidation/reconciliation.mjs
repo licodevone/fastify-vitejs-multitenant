@@ -21,6 +21,12 @@ const fromRecords = `
 const groupScope = (actor, groupId) => [actor.companyId, actor.branchId, actor.id, groupId];
 const lineKey = ({ entryId, lineNumber }) => ({ entryId, lineNumber });
 
+function requireRecordId(id) {
+  if (typeof id !== 'string' || !idFormat.test(id)) {
+    fail(400, 'Informe o identificador da conciliação.', 'INVALID_RECONCILIATION_ID');
+  }
+}
+
 function requireReason(value) {
   const reason = typeof value === 'string' ? value.trim() : '';
   if (!reason || reason.length > 1000 || reason.includes('\0')) {
@@ -80,6 +86,24 @@ export async function listIntercompanyReconciliations(db, actor, { groupId, peri
   return { records: records.slice(0, listLimit), truncated: records.length > listLimit };
 }
 
+export async function exportIntercompanyReconciliation(db, actor, { groupId, id } = {}) {
+  validateGroup(actor, groupId);
+  requireRecordId(id);
+  const { rows: [record] } = await db.query(`
+    WITH allowed AS (${authorizedGroups} AND groups.id = $4)
+    SELECT dossier.*
+    FROM allowed
+    LEFT JOIN LATERAL (
+      SELECT ${recordFields}
+      ${fromRecords}
+      WHERE record.group_id = allowed.id AND record.id = $5
+    ) dossier ON true
+  `, [...groupScope(actor, groupId), id]);
+  if (!record) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
+  if (!record.id) fail(404, 'Conciliação intercompanhia não encontrada.', 'RECONCILIATION_NOT_FOUND');
+  return { schemaVersion: 1, record };
+}
+
 export async function createIntercompanyReconciliation(client, actor, { groupId, period, lines, evidence, reason } = {}) {
   if (actor?.role !== 'group_controller') {
     fail(403, 'Somente a controladoria de grupo pode registrar uma conciliação.', 'RECONCILIATION_CREATE_DENIED');
@@ -127,9 +151,7 @@ export async function reviewIntercompanyReconciliation(client, actor, { groupId,
     fail(403, 'Somente revisores do grupo podem decidir sobre a conciliação.', 'RECONCILIATION_REVIEW_DENIED');
   }
   validateGroup(actor, groupId);
-  if (typeof id !== 'string' || !idFormat.test(id)) {
-    fail(400, 'Informe o identificador da conciliação.', 'INVALID_RECONCILIATION_ID');
-  }
+  requireRecordId(id);
   if (!['approve', 'reject'].includes(decision)) {
     fail(400, 'Informe se a conciliação foi aprovada ou rejeitada.', 'INVALID_RECONCILIATION_DECISION');
   }

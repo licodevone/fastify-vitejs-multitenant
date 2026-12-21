@@ -1481,6 +1481,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bilateralPath}?period=${date}`, groupReviewer), { records: [], truncated: false });
   const reviewerCreate = await post(groupReviewer, bilateralPath, { period: date });
   assert.equal(reviewerCreate.statusCode, 403, reviewerCreate.payload);
+  const bilateralRecordId = randomUUID();
+  await pool.query(`INSERT INTO erp_intercompany_reconciliation (id, group_id, period, snapshot, evidence, reason, created_by)
+    VALUES ($1, $2, $3::date, $4::jsonb, $5::jsonb, $6, $7)`, [
+    bilateralRecordId, groupId, `${date}-01`, JSON.stringify({ currency: 'BRL', amountMinor: '9007199254740993' }),
+    JSON.stringify([{ companyId: 'horizonte', reference: 'EVID-01' }, { companyId: 'vertice', reference: 'EVID-02' }]),
+    'Registro sintético para testar o dossiê', 'horizonte-sp-group_controller',
+  ]);
+  const { records: [bilateralRecord] } = await get(`${bilateralPath}?period=${date}`, groupReviewer);
+  const bilateralExportPath = `${bilateralPath}/${bilateralRecordId}/export`;
+  await get(bilateralExportPath, controller, 403);
+  await get(`${bilateralPath}/${randomUUID()}/export`, groupReviewer, 404);
+  const bilateralDownload = await app.inject({ url: bilateralExportPath, headers: { cookie: groupReviewer } });
+  assert.equal(bilateralDownload.statusCode, 200, bilateralDownload.payload);
+  assert.equal(bilateralDownload.headers['content-disposition'], 'attachment; filename="dossie-conciliacao-intercompanhia.json"');
+  assert.equal(bilateralDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(bilateralDownload.json(), { schemaVersion: 1, record: bilateralRecord });
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';
@@ -1601,6 +1617,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       const nationalDeadlines = await get(`${regulatoryUrl}/deadlines?days=30&jurisdiction=br`, regulatoryAnalyst);
       assert.ok(nationalDeadlines.changes.some(row => row.id === inQueue.id));
       assert.ok(nationalDeadlines.changes.every(row => row.jurisdiction === 'BR'));
+      const regulatoryExportPath = `${regulatoryUrl}/deadlines/export?days=30&jurisdiction=br`;
+      await get(regulatoryExportPath, requester, 403);
+      const regulatoryDownload = await app.inject({ url: regulatoryExportPath, headers: { cookie: regulatoryAnalyst } });
+      assert.equal(regulatoryDownload.statusCode, 200, regulatoryDownload.payload);
+      assert.equal(regulatoryDownload.headers['content-disposition'], 'attachment; filename="fila-prazos-regulatorios.json"');
+      assert.equal(regulatoryDownload.headers['cache-control'], 'private, no-store');
+      assert.deepEqual(regulatoryDownload.json(), { schemaVersion: 1, ...nationalDeadlines, filters: { days: 30, jurisdiction: 'BR' } });
       const stateDeadlines = await get(`${regulatoryUrl}/deadlines?days=30&jurisdiction=BR-SP`, regulatoryAnalyst);
       assert.ok(!stateDeadlines.changes.some(row => row.id === inQueue.id));
       await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
@@ -2833,7 +2856,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(acknowledgedAlert.statusCode, 200, acknowledgedAlert.payload);
   const closedAlert = await post(controller, `${operationalAlertPath}/close`, { reason: 'Fila normalizada', evidenceReference: 'OBS-OP-02' });
   assert.equal(closedAlert.statusCode, 200, closedAlert.payload);
-  assert.equal((await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor)).alerts[0].history.length, 2);
+  const closedOperationalAlerts = await get(`${operationalAlertsPath}?status=CLOSED`, technicalActor);
+  assert.equal(closedOperationalAlerts.alerts[0].history.length, 2);
+  const alertExportPath = `${operationalAlertsPath}/export?status=CLOSED`;
+  await get(alertExportPath, requester, 403);
+  const alertDownload = await app.inject({ url: alertExportPath, headers: { cookie: technicalActor } });
+  assert.equal(alertDownload.statusCode, 200, alertDownload.payload);
+  assert.equal(alertDownload.headers['content-disposition'], 'attachment; filename="alertas-operacionais.json"');
+  assert.equal(alertDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(alertDownload.json(), { schemaVersion: 1, ...closedOperationalAlerts, filters: { status: 'CLOSED', limit: 100 } });
 
   const traceProduct = await post(masterData, '/api/catalog/products', { sku: 'KIT-RASTRO', name: 'Kit rastreável de teste', unit: 'UN' });
   assert.equal(traceProduct.statusCode, 201, traceProduct.payload);

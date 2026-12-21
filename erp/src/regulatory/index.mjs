@@ -96,7 +96,7 @@ export async function listRegulatoryChanges(db, actor) {
   return rows.map(serialize);
 }
 
-export async function listRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = {}) {
+async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
@@ -134,7 +134,20 @@ export async function listRegulatoryDeadlines(db, actor, { days = 30, jurisdicti
     deadlineStatus: row.daysUntilEffective < 0 ? 'OVERDUE' : row.daysUntilEffective === 0 ? 'DUE_TODAY' : 'UPCOMING',
     evidence: { preparation: row.preparation, simulation: row.simulation },
   })) : [];
-  return { asOf, through, timeZone, days: horizon, changes, truncated: rows.length > 100 };
+  return {
+    report: { asOf, through, timeZone, days: horizon, changes, truncated: rows.length > 100 },
+    filters: { days: horizon, jurisdiction: jurisdictionCode },
+  };
+}
+
+export async function listRegulatoryDeadlines(db, actor, options) {
+  const { report } = await readRegulatoryDeadlines(db, actor, options);
+  return report;
+}
+
+export async function exportRegulatoryDeadlines(db, actor, options) {
+  const { report, filters } = await readRegulatoryDeadlines(db, actor, options);
+  return { schemaVersion: 1, ...report, filters };
 }
 
 export async function getRegulatoryChange(db, actor, id) {

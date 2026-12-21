@@ -298,6 +298,10 @@ function renderReconciliations(base, period, { actor, api, element, button, make
       const { records, truncated } = await api(`${path}?period=${encodeURIComponent(period)}`);
       const rows = records.map(record => {
         const controls = element("div", undefined, "filter");
+        const download = element("a", "Baixar conciliação em JSON", "secondary");
+        download.href = `${path}/${encodeURIComponent(record.id)}/export`;
+        download.download = "dossie-conciliacao-intercompanhia.json";
+        controls.append(download);
         const documents = element("ul");
         for (const proof of record.evidence) {
           const line = record.snapshot.lines.find(item => item.entryId === proof.entryId && item.lineNumber === proof.lineNumber);
