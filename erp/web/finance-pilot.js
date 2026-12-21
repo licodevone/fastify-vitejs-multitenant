@@ -376,7 +376,7 @@ export function renderAccountingCorrections({ actor, month, api, element, button
   return details;
 }
 
-export function renderLiquidityPlans({ actor, asOf, api, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderLiquidityPlans({ actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const path = "/api/treasury/liquidity-plans";
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -387,6 +387,41 @@ export function renderLiquidityPlans({ actor, asOf, api, element, button, makeTa
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const statuses = { PENDING: "Em revisão", APPROVED: "Aprovado", REJECTED: "Rejeitado" };
   let version = 0;
+
+  function scenarioForm(plan, current) {
+    const form = element("form", undefined, "filter");
+    const submit = element("button", "Comparar cenário", "secondary");
+    submit.type = "submit";
+    const result = element("div");
+    result.setAttribute("aria-live", "polite");
+    form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
+      field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }), submit);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      submit.disabled = true;
+      result.textContent = "Comparando saldos diários…";
+      try {
+        const params = new URLSearchParams(new FormData(form));
+        const { projection, scenario } = await api(`${path}/${encodeURIComponent(plan.id)}/scenario?${params}`);
+        if (version !== current) return;
+        const amount = value => accountingMoney(value, plan.currency);
+        result.replaceChildren(makeTable(["Primeiro dia abaixo do mínimo", "Plano aprovado", "Cenário alternativo"], [
+          ["Data", projection.firstShortfallDate ?? "Sem insuficiência", scenario.projection.firstShortfallDate ?? "Sem insuficiência"],
+        ]), makeTable(["Data", "Saldo no plano", "Insuficiência no plano", "Saldo no cenário", "Insuficiência no cenário"],
+          projection.days.map((day, index) => {
+            const alternate = scenario.projection.days[index];
+            return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
+          })));
+      } catch (error) { if (version === current) result.textContent = error.message; }
+      finally { submit.disabled = false; }
+    });
+    const section = element("section");
+    section.append(element("h5", "Cenário de liquidez"),
+      element("p", "A comparação usa os mesmos documentos e preserva o plano aprovado."), form, result);
+    return section;
+  }
+
   async function loadProjection(id) {
     const current = ++version;
     projectionOutput.textContent = "Projetando saldos diários…";
@@ -403,7 +438,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, button, makeTa
         ["Bloqueados", "—", amount(projection.blockedMinor)],
         ["Sem vencimento", amount(projection.undatedInflowMinor), amount(projection.undatedOutflowMinor)],
         ["Após o horizonte", amount(projection.beyondHorizonInflowMinor), amount(projection.beyondHorizonOutflowMinor)],
-      ]));
+      ]), scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
   details.addEventListener("toggle", async () => {

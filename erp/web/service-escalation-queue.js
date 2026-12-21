@@ -16,7 +16,10 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
     output.textContent = 'Consultando escalonamentos…';
     try {
       const params = new URLSearchParams(new FormData(filters));
-      const { escalations, truncated } = await api(`${base}/escalation-queue?${params}`);
+      const [{ escalations, truncated }, { owners, totals }] = await Promise.all([
+        api(`${base}/escalation-queue?${params}`),
+        api(`${base}/escalation-queue/summary?${params}`),
+      ]);
       const rows = escalations.map(row => {
         const details = element('details');
         details.append(element('summary', row.evidenceReference), element('p', row.reason));
@@ -31,7 +34,12 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
         return [row.subject, ticketLabels[row.ticketStatus], row.cycleVersion, activityDate(row.dueAt),
           `${row.createdBy} · ${activityDate(row.createdAt)}`, details, acknowledgment, action];
       });
-      output.replaceChildren(rows.length ? makeTable(['Chamado', 'Situação', 'Ciclo', 'Prazo original', 'Escalonado por', 'Evidência', 'Ciência', 'Ação'], rows)
+      const summary = element('details');
+      summary.append(element('summary', 'Resumo por quem escalonou'),
+        element('p', `${totals.pending} pendentes · ${totals.acknowledged} com ciência · ${totals.pendingClosed} pendentes em chamados encerrados`));
+      if (owners.length) summary.append(makeTable(['Escalonado por', 'Pendentes', 'Com ciência', 'Pendentes em chamados encerrados'],
+        owners.map(row => [row.createdBy, row.pending, row.acknowledged, row.pendingClosed])));
+      output.replaceChildren(summary, rows.length ? makeTable(['Chamado', 'Situação', 'Ciclo', 'Prazo original', 'Escalonado por', 'Evidência', 'Ciência', 'Ação'], rows)
         : element('p', 'Nenhum escalonamento para os filtros selecionados.'));
       if (truncated) output.append(element('p', `Exibindo os primeiros ${rows.length} registros na ordem de atendimento.`));
       loaded = true;

@@ -14,6 +14,12 @@ const recordFields = `escalation.id, escalation.ticket_id AS "ticketId", escalat
 const recordTables = `erp_crm_service_escalation escalation LEFT JOIN erp_crm_service_escalation_ack ack ON ack.escalation_id = escalation.id`;
 const records = `SELECT ${recordFields} FROM ${recordTables}
   WHERE escalation.company_id = $1 AND escalation.branch_id = $2 AND escalation.ticket_id = $3`;
+const queueSelection = `FROM ${recordTables}
+  JOIN erp_crm_service_ticket ticket ON ticket.company_id = escalation.company_id
+    AND ticket.branch_id = escalation.branch_id AND ticket.id = escalation.ticket_id
+  WHERE escalation.company_id = $1 AND escalation.branch_id = $2
+    AND ($3 = 'ALL' OR (ack.escalation_id IS NULL) = ($3 = 'PENDING'))
+    AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)`;
 
 function identifier(value) {
   if (typeof value !== 'string' || !identifierPattern.test(value)) {
@@ -68,21 +74,34 @@ export async function listServiceEscalations(db, actor, ticketId) {
   return { escalations: rows.slice(0, limit), truncated: rows.length > limit, eligible };
 }
 
-export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH' } = {}) {
-  const params = branchScope(actor);
+function queueParameters(actor, status, ownership) {
+  const branch = branchScope(actor);
   if (!queueStatuses.has(status) || !queueScopes.has(ownership)) {
     fail(400, 'Informe filtros válidos de ciência e responsabilidade.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
   }
+  return [...branch, status, ownership, actor.id];
+}
+
+export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH' } = {}) {
+  const params = queueParameters(actor, status, ownership);
   const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus"
-    FROM ${recordTables}
-    JOIN erp_crm_service_ticket ticket ON ticket.company_id = escalation.company_id
-      AND ticket.branch_id = escalation.branch_id AND ticket.id = escalation.ticket_id
-    WHERE escalation.company_id = $1 AND escalation.branch_id = $2
-      AND ($3 = 'ALL' OR (ack.escalation_id IS NULL) = ($3 = 'PENDING'))
-      AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)
+    ${queueSelection}
     ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $6`,
-  [...params, status, ownership, actor.id, limit + 1]);
+  [...params, limit + 1]);
   return { status, ownership, escalations: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
+export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH' } = {}) {
+  const params = queueParameters(actor, status, ownership);
+  const { rows: [totalRow, ...owners] } = await db.query(`SELECT escalation.created_by AS "createdBy",
+    (count(*) FILTER (WHERE ack.escalation_id IS NULL))::text AS pending,
+    (count(ack.escalation_id))::text AS acknowledged,
+    (count(*) FILTER (WHERE ack.escalation_id IS NULL AND ticket.status = 'CLOSED'))::text AS "pendingClosed"
+    ${queueSelection}
+    GROUP BY GROUPING SETS ((), (escalation.created_by))
+    ORDER BY escalation.created_by NULLS FIRST`, params);
+  const { pending, acknowledged, pendingClosed } = totalRow;
+  return { status, ownership, owners, totals: { pending, acknowledged, pendingClosed } };
 }
 
 export async function createServiceEscalation(client, actor, ticketId, { reason, evidenceReference } = {}) {

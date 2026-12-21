@@ -104,6 +104,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/corrections` registra o estorno integral de um lançamento de abertura em competência aberta. A aprovação independente gera partidas inversas, preserva o lançamento original e permite a reconciliação com o documento de retificação.
 - `/api/accounting/opening-balances/corrected-sources` lista estornos de abertura aprovados elegíveis a um novo lote corrigido. O lote vinculado preserva rastreio da abertura original e do estorno, e exige a revisão do responsável contábil.
 - `/api/treasury/liquidity-plans` registra as premissas do plano por filial e moeda e exige revisão independente. A projeção deriva saldos diários, insuficiências e valores fora do horizonte a partir dos documentos atuais em aberto.
+- `/api/treasury/liquidity-plans/:id/scenario` compara um plano aprovado a um saldo inicial e um limite mínimo alternativos sobre a mesma carteira, sem gravar o cenário.
 - `/api/budget/allocations/:id/usage` confere o uso do orçamento aprovado por revisão de compra e separa compromissos, faturas e pagamentos. Vínculos divergentes ficam identificados no relatório.
 - `/api/assets/:id/depreciation` solicita a contabilização da depreciação mensal projetada e registra a revisão independente. A aprovação em competência aberta gera partidas equilibradas e reconciliáveis no razão.
 - `/api/assets/:id/acquisition` contabiliza a aquisição de ativo em uso por aporte de capital documentado. O fluxo usa o valor cadastrado, exige revisão independente e registra débito em ativo e crédito no patrimônio líquido.
@@ -111,6 +112,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/governance/risks/:id/control-checks` registra testes mensais de eficácia vinculados ao risco, com método, amostra, evidência e decisão independente por revisão.
 - `/api/governance/control-check-queue` reúne as revisões vigentes dos testes registrados por risco, controle e competência. A consulta prioriza revisões pendentes e ajustes solicitados.
 - `/api/governance/control-test-schedules` acompanha a programação aprovada por risco, controle e competência. A situação da execução usa o teste mais recente do mesmo escopo.
+- `/api/governance/control-test-schedules/overdue` mostra programações aprovadas de competências encerradas com teste ausente, em revisão ou em retrabalho. O prazo é o último dia da competência no fuso da filial.
 - `/api/governance/control-test-recurrences` registra regras de recorrência a partir de programações aprovadas. A geração explícita de uma competência elegível é idempotente e cria uma programação para revisão.
 - `/api/governance/risks/:id/control-test-recurrences/:recurrenceId/batch` mostra a prévia das competências elegíveis e gera em lote as programações disponíveis para revisão.
 - `/api/consolidation/groups` e `/api/consolidation/groups/:id/trial-balance?period=AAAA-MM` para o balancete de movimentos do grupo sob concessão explícita, com detalhe por empresa, contas mapeadas e moedas separadas. Conversão e eliminações estão pendentes.
@@ -145,6 +147,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/crm/service-tickets/sla-queue` reúne chamados vencidos, próximos do vencimento, dentro do prazo, sem meta e resolvidos com atraso. O prazo vem da meta fixada na abertura de cada chamado.
 - `/api/crm/service-tickets/:id/escalations` registra um escalonamento interno por ciclo de chamado vencido, com evidência, prazo original e ciência independente da gerência.
 - `/api/crm/service-tickets/escalation-queue` reúne escalonamentos por situação da ciência e identificação do responsável. A fila mantém as pendências de chamados encerrados.
+- `/api/crm/service-tickets/escalation-queue/summary` totaliza por autor do escalonamento, mantendo os filtros, o escopo da filial e a contagem de pendências em chamados encerrados.
 - `/api/planning/resource-calendar` registra revisões diárias de horários e dias fechados por recurso. As datas configuradas limitam reservas e sugestões, e uma revisão que conflita com reservas ativas é bloqueada.
 - `/api/planning/resource-calendar/weekly` registra regras por dia da semana e vigência. Configurações de data específica prevalecem, e a agenda recusa revisões incompatíveis com reservas ativas.
 - `/api/analytics/operations/history` apresenta séries mensais por filial de produção, qualidade, solicitações de manutenção e movimentos de caixa por moeda. O mês atual aparece como parcial.

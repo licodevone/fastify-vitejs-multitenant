@@ -6,6 +6,7 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
+const overdueStatuses = ['AWAITING_TEST', 'IN_REVIEW', 'REWORK'];
 const projection = `SELECT schedule.id, schedule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
     risk.reviewer_id AS "reviewerId", schedule.control_code AS "controlCode", to_char(schedule.period, 'YYYY-MM') AS period,
     schedule.evidence_reference AS "evidenceReference", schedule.reason, schedule.status, schedule.created_by AS "createdBy",
@@ -62,6 +63,41 @@ export async function listControlTestSchedules(db, actor, { period } = {}) {
   const { rows } = await db.query(`${projection} AND ($3::date IS NULL OR schedule.period = $3)
     ORDER BY schedule.period DESC, schedule.created_at DESC, schedule.id DESC LIMIT $4`, [...keys, date, pageSize + 1]);
   return { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {
+  const keys = scope(actor);
+  const date = period === undefined ? null : periodDate(period);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((status !== undefined && !overdueStatuses.includes(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe uma situação de atraso válida e um limite de 1 a 100.', 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_FILTER');
+  }
+
+  const { rows: [result] } = await db.query(`WITH zone AS (
+      SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+        ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+          THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS name
+      FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+      WHERE branch.company_id = $1 AND branch.id = $2
+    ), clock AS (
+      SELECT name, (statement_timestamp() AT TIME ZONE name)::date AS day FROM zone
+    ), candidates AS (
+      ${projection} AND schedule.status = 'APPROVED' AND ($3::date IS NULL OR schedule.period = $3)
+        AND schedule.period < (SELECT date_trunc('month', day)::date FROM clock)
+    ), page AS (
+      SELECT candidates.*, to_char(due.day, 'YYYY-MM-DD') AS "dueOn", clock.day - due.day AS "daysOverdue"
+      FROM candidates CROSS JOIN clock CROSS JOIN LATERAL (
+        SELECT ((period || '-01')::date + interval '1 month')::date - 1 AS day
+      ) due
+      WHERE fulfillment <> 'TEST_REVIEWED' AND ($4::text IS NULL OR fulfillment = $4)
+      ORDER BY period, id LIMIT $5
+    )
+    SELECT to_char(day, 'YYYY-MM-DD') AS "asOf", name AS "timeZone",
+      coalesce((SELECT jsonb_agg(page ORDER BY period, id) FROM page), '[]') AS schedules
+    FROM clock`, [...keys, date, status ?? null, size + 1]);
+  if (!result) fail(404, 'Filial não encontrada no escopo do perfil.', 'CONTROL_TEST_SCHEDULE_BRANCH_NOT_FOUND');
+  const { schedules, ...clock } = result;
+  return { ...clock, schedules: schedules.slice(0, size), truncated: schedules.length > size };
 }
 
 export async function createControlTestSchedule(client, actor, riskId, input = {}) {

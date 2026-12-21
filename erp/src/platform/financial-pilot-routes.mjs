@@ -6,7 +6,7 @@ import { createAccountingCorrection, listAccountingCorrections, listCorrectionSo
 import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
+import { compareLiquidityPlanScenario, createLiquidityPlan, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -18,6 +18,10 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });
+  });
+  app.get(`${liquidityPath}/:id/scenario`, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => compareLiquidityPlanScenario(client, actor, request.params.id, request.query), { consistentSnapshot: true });
   });
   app.post(liquidityPath, async (request, reply) => {
     const actor = requireActor(request);

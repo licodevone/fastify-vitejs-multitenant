@@ -1,5 +1,6 @@
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
-import { createControlTestSchedule, listControlTestSchedules, reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
+import { createControlTestSchedule, listControlTestSchedules, listOverdueControlTestSchedules,
+  reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   previewRecurringControlTestBatch, reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
@@ -61,6 +62,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
   app.get('/api/governance/control-check-queue', async request => listControlCheckQueue(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
+  app.get('/api/governance/control-test-schedules/overdue', async request => listOverdueControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request)));
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
   const controlPath = '/api/governance/risks/:id/control-checks';

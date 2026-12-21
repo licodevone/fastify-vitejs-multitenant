@@ -21,6 +21,9 @@ Cada controle e competência pode ter uma revisão pendente por risco. Novas rev
 O responsável do risco propõe um teste por código de controle e competência, com referência de evidência e justificativa. O revisor designado decide em etapa separada. Um pedido rejeitado permanece no histórico e permite uma nova proposta. O vínculo entre uma programação aprovada e a revisão vigente do teste é calculado pela mesma empresa, filial, risco, controle e competência.
 
 As situações de acompanhamento distinguem espera por teste, revisão, ajustes e teste revisado. Um teste revisado registra que a evidência recebeu parecer. O resultado de eficácia continua no registro do teste.
+
+`GET /api/governance/control-test-schedules/overdue` consulta programações aprovadas com pendências na filial. O prazo é o último dia da competência, calculado com a data local da filial. A consulta considera a revisão mais recente do teste e aceita `period` (`AAAA-MM`), `status` (`AWAITING_TEST`, `IN_REVIEW` ou `REWORK`) e `limit` de 1 a 100. O resultado informa `dueOn` e `daysOverdue` e ordena os atrasos mais antigos primeiro.
+
 ### Recorrência de testes
 
 Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.

@@ -87,9 +87,13 @@ export async function reviewLiquidityPlan(client, actor, id, { decision, reason 
 
 function flow() { return { inflow: 0n, outflow: 0n }; }
 
-export async function projectLiquidityPlan(db, actor, id) {
+async function approvedPlan(db, actor, id) {
   const plan = await getPlan(db, scope(actor), identifier(id));
   if (plan.status !== 'APPROVED') fail(409, 'A projeção exige um plano aprovado.', 'LIQUIDITY_PLAN_NOT_APPROVED');
+  return plan;
+}
+
+async function projectionFlows(db, actor, plan) {
   const { documents, basis } = await getCashForecast(db, actor, { asOf: plan.asOf });
   const byDay = new Map();
   const undated = flow();
@@ -106,12 +110,18 @@ export async function projectLiquidityPlan(db, actor, id) {
     if (!byDay.has(date)) byDay.set(date, flow());
     byDay.get(date)[direction] += quantity;
   }
+  return { byDay, basis, blockedMinor: String(blocked),
+    undatedMinor: String(undated.inflow - undated.outflow), beyondHorizonMinor: String(beyondHorizon.inflow - beyondHorizon.outflow),
+    undatedInflowMinor: String(undated.inflow), undatedOutflowMinor: String(undated.outflow),
+    beyondHorizonInflowMinor: String(beyondHorizon.inflow), beyondHorizonOutflowMinor: String(beyondHorizon.outflow) };
+}
 
+function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }) {
   const days = [];
-  let closing = BigInt(plan.openingMinor);
-  const minimum = BigInt(plan.minimumMinor);
+  let closing = BigInt(openingMinor);
+  const minimum = BigInt(minimumMinor);
   let firstShortfallDate = null;
-  for (let cursor = utcMillis(plan.asOf); cursor <= utcMillis(plan.through); cursor += dayLength) {
+  for (let cursor = utcMillis(asOf); cursor <= utcMillis(through); cursor += dayLength) {
     const date = new Date(cursor).toISOString().slice(0, 10);
     const { inflow, outflow } = byDay.get(date) ?? flow();
     closing += inflow - outflow;
@@ -119,8 +129,17 @@ export async function projectLiquidityPlan(db, actor, id) {
     if (shortfall && firstShortfallDate === null) firstShortfallDate = date;
     days.push({ date, inflowMinor: String(inflow), outflowMinor: String(outflow), closingMinor: String(closing), shortfallMinor: String(shortfall) });
   }
-  return { plan, projection: { basis, days, blockedMinor: String(blocked), firstShortfallDate,
-    undatedMinor: String(undated.inflow - undated.outflow), beyondHorizonMinor: String(beyondHorizon.inflow - beyondHorizon.outflow),
-    undatedInflowMinor: String(undated.inflow), undatedOutflowMinor: String(undated.outflow),
-    beyondHorizonInflowMinor: String(beyondHorizon.inflow), beyondHorizonOutflowMinor: String(beyondHorizon.outflow) } };
+  return { ...totals, days, firstShortfallDate };
+}
+
+export async function projectLiquidityPlan(db, actor, id) {
+  const plan = await approvedPlan(db, actor, id);
+  return { plan, projection: projectDays(plan, await projectionFlows(db, actor, plan)) };
+}
+
+export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor } = {}) {
+  const plan = await approvedPlan(db, actor, id);
+  const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
+  const flows = await projectionFlows(db, actor, plan);
+  return { plan, projection: projectDays(plan, flows), scenario: { ...scenario, projection: projectDays({ ...plan, ...scenario }, flows) } };
 }

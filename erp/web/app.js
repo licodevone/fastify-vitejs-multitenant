@@ -1846,7 +1846,7 @@ function renderTreasury(container) {
     element("p", "Nenhum documento em aberto nesta filial.", "empty"));
   container.append(details);
   if (["treasury", "controller", "accounting_manager"].includes(state.actor.role)) container.append(renderLiquidityPlans({
-    actor: state.actor, asOf, api, element, button, makeTable, accountingMoney, openOperationalForm,
+    actor: state.actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm,
   }));
 }
 

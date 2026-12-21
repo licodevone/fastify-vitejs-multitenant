@@ -1,3 +1,36 @@
+function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment) {
+  const details = element('details');
+  const form = element('form', undefined, 'filter');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const search = element('button', 'Consultar atrasos', 'secondary');
+  search.type = 'submit';
+  form.append(field('period', 'Competência', { type: 'month', optional: true }), field('status', 'Situação do teste', {
+    optional: true, choices: [['', 'Todas'], ...['AWAITING_TEST', 'IN_REVIEW', 'REWORK'].map(status => [status, fulfillment[status]])],
+  }), search);
+  let loaded = false;
+  async function load() {
+    if (search.disabled) return;
+    search.disabled = true;
+    output.textContent = 'Consultando atrasos…';
+    try {
+      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      const { asOf, timeZone, schedules, truncated } = await api(`/api/governance/control-test-schedules/overdue?${params}`);
+      const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue, fulfillment[row.fulfillment]]);
+      output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
+        ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente'], rows)
+        : element('p', 'Nenhuma programação em atraso no recorte.'));
+      if (truncated) output.append(element('p', 'Exibindo os atrasos mais antigos. Refine os filtros para consultar os demais.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { search.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
+  details.append(element('summary', 'Testes em atraso'), form, output);
+  return details;
+}
+
 export function renderControlTestSchedules({ actor, data, api, element, button, field, makeTable, openOperationalForm, activityDate }) {
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
@@ -55,6 +88,6 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
     ])));
     section.append(source);
   }
-  section.append(form, output);
+  section.append(form, output, renderOverdueSchedules({ api, element, field, makeTable }, fulfillment));
   return section;
 }

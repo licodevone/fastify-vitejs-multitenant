@@ -401,11 +401,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityDraft.statusCode, 201, liquidityDraft.payload);
   const liquidityRecordPath = `${liquidityPath}/${liquidityDraft.json().plan.id}`;
   assert.equal((await app.inject({ url: `${liquidityRecordPath}/projection`, headers: { cookie: treasury } })).statusCode, 409);
+  const scenarioPath = `${liquidityRecordPath}/scenario?openingMinor=9000&minimumMinor=2000`;
+  await get(scenarioPath, treasury, 409);
+  await get(scenarioPath, requester, 403);
   const liquidityApproval = await post(controller, `${liquidityRecordPath}/review`, { decision: 'approve', reason: 'Premissas verificadas' });
   assert.equal(liquidityApproval.statusCode, 200, liquidityApproval.payload);
   const { projection: cashProjection } = await get(`${liquidityRecordPath}/projection`, treasury);
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
+  const { plan: scenarioPlan, projection: scenarioBaseline, scenario: liquidityScenario } = await get(scenarioPath, treasury);
+  assert.equal(scenarioPlan.openingMinor, '7000');
+  assert.deepEqual(scenarioBaseline, cashProjection);
+  assert.deepEqual(liquidityScenario.projection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '3000', shortfallMinor: '0' });
+  assert.equal(liquidityScenario.projection.firstShortfallDate, null);
 
   const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
   assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
@@ -1051,6 +1059,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(controlSchedulesPath, warehouse, 403);
   const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
   assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
+  const overdueSchedulesPath = '/api/governance/control-test-schedules/overdue';
+  await get(overdueSchedulesPath, warehouse, 403);
+  await get(`${overdueSchedulesPath}?limit=101`, controller, 400);
+  const historicalSchedule = await post(riskOwner, detailedSchedulesPath, { controlCode: 'COLETA', period: '2025-01',
+    evidenceReference: 'PLANO-COLETA-HIST', reason: 'Programação histórica sem teste entregue' });
+  assert.equal(historicalSchedule.statusCode, 201, historicalSchedule.payload);
+  const historicalScheduleId = historicalSchedule.json().schedule.id;
+  const approvedHistoricalSchedule = await post(riskReviewer, `${detailedSchedulesPath}/${historicalScheduleId}/review`, {
+    decision: 'approve', note: 'Programação histórica conferida',
+  });
+  assert.equal(approvedHistoricalSchedule.statusCode, 200, approvedHistoricalSchedule.payload);
+  const overdueSchedules = await get(`${overdueSchedulesPath}?period=2025-01&status=AWAITING_TEST`, controller);
+  const overdueSchedule = overdueSchedules.schedules.find(row => row.id === historicalScheduleId);
+  assert.equal(overdueSchedule.dueOn, '2025-01-31');
+  assert.equal(overdueSchedule.fulfillment, 'AWAITING_TEST');
   const controlRecurrencePath = `${riskPath}/control-test-recurrences`;
   const recurrence = await post(riskOwner, controlRecurrencePath, { scheduleId: plannedTestId, intervalMonths: 1,
     endsIn: '2027-03', reason: 'Programar conferências mensais adicionais' });
@@ -1992,6 +2015,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(escalationQueue.status, 'PENDING');
   assert.equal(escalationQueue.ownership, 'MINE');
   assert.deepEqual(escalationQueue.escalations, []);
+  const escalationSummaryPath = `${escalationQueuePath}/summary?ownership=MINE`;
+  await get(escalationSummaryPath, requester, 403);
+  const escalationSummary = await get(escalationSummaryPath, crmAgent);
+  assert.equal(escalationSummary.ownership, 'MINE');
+  assert.deepEqual(escalationSummary.owners, []);
+  assert.deepEqual(escalationSummary.totals, { pending: '0', acknowledged: '0', pendingClosed: '0' });
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
     assert.equal(decision.statusCode, 200, decision.payload);

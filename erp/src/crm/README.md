@@ -49,6 +49,8 @@ A gerência registra ciência com parecer, inclusive após o encerramento do cha
 
 `GET /api/crm/service-tickets/escalation-queue` lista até 100 escalonamentos da filial para agentes e gerentes. A consulta inicia com ciência pendente, ordenada pelo prazo original, e aceita `status=PENDING|ACKNOWLEDGED|ALL`. `ownership=MINE` filtra pela autoria do escalonamento ou da ciência da identidade autenticada. `ownership=BRANCH` é o padrão. O chamado encerrado permanece na fila enquanto o escalonamento aguarda ciência. A gerência pode registrar ciência pela mesma ação do histórico individual. A fila inclui a referência de evidência e sinaliza resultados truncados.
 
+`GET /api/crm/service-tickets/escalation-queue/summary` usa os mesmos perfis e filtros da fila, com `status=ALL` por padrão. Agrupa por quem registrou o escalonamento e retorna contagens exatas como texto em `owners` e `totals`, incluindo pendências em chamados encerrados. As contagens incluem todos os escalonamentos do recorte, mesmo quando a lista exibe apenas os primeiros 100.
+
 ### Portal de acompanhamento
 
 O portal usa a identidade sintética dedicada de cada filial. A gerência comercial vincula a identidade a um cliente ativo do cadastro da empresa e pode remover o vínculo. A versão esperada e a justificativa são registradas em uma trilha de alterações imutável. O portal resolve a concessão no servidor a cada consulta, inclusive em sessões já abertas.
