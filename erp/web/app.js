@@ -897,6 +897,12 @@ function renderProductionOrders() {
             reversal = button("Estornar perda", () => openOperationalForm("Estornar perda de produção", `${base}/${encodeURIComponent(order.id)}/actions/reverse-loss`,
               [{ name: "reason", label: "Justificativa" }], "O estorno devolve os insumos e reabre o saldo da ordem quando permitido.", { reportId: report.id }));
           }
+          if (!report.reversal && report.kind === "OUTPUT" && report.lotCode && state.actor.role === "manufacturing_manager"
+            && ["RELEASED", "COMPLETED"].includes(order.status)) {
+            reversal = button("Estornar produção", () => openOperationalForm("Estornar produção do lote", `${base}/${encodeURIComponent(order.id)}/actions/reverse-output`,
+              [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+              "O ERP confere o saldo do lote e a possibilidade de reverter os movimentos de insumos.", { reportId: report.id }));
+          }
           return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, report.lotCode ?? "—",
             activityDate(report.reportedAt), report.reason, reversal];
         })));
@@ -1722,6 +1728,32 @@ function renderResultClosingPreview(month) {
   return section;
 }
 
+function renderClosingLaterMovements(proposalId) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando movimentos registrados depois do encerramento…";
+    try {
+      const report = await api(`${resultClosingProposalsPath}/${encodeURIComponent(proposalId)}/later-movements`);
+      const { entryCount, resultEntryCount, unclassifiedEntryCount } = report.summary;
+      output.replaceChildren(element("p", `${entryCount} lançamentos posteriores, ${resultEntryCount} com contas de resultado e ${unclassifiedEntryCount} com contas sem classificação.`));
+      if (report.entries.length) output.append(makeTable(["Origem", "Referência", "Data contábil", "Moeda", "Linhas de resultado", "Linhas sem classificação"],
+        report.entries.map(row => [row.sourceType, row.sourceReference, activityDate(row.occurredAt), row.currency,
+          row.resultLineCount, row.unclassifiedLineCount])));
+      if (report.truncated) output.append(element("p", "Há outros lançamentos posteriores neste recorte."));
+      if (report.resultBalances.length) output.append(element("h4", "Saldos atuais das contas de resultado"),
+        makeTable(["Conta", "Moeda", "Saldo"], report.resultBalances.map(row => [row.account, row.currency, accountingMoney(row.closingMinor, row.currency)])));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  panel.append(element("summary", "Movimentos registrados depois do encerramento"), output);
+  return panel;
+}
+
 function renderResultClosingProposals(month) {
   const panel = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -1748,6 +1780,7 @@ function renderResultClosingProposals(month) {
         if (proposal.posting) {
           const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
+          evidence.append(renderClosingLaterMovements(proposal.id));
           if (reversal) evidence.append(element("p", `Estorno em ${reversal.accountingDate} · ${reversal.reversedBy} · ${activityDate(reversal.reversedAt)} · ${reversal.reason}`));
           else if (state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {
             actions.append(button("Estornar encerramento", () => openOperationalForm("Estornar encerramento do resultado",

@@ -1891,6 +1891,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
   const { periods: periodsAfterPosting } = await get('/api/accounting/periods', controller);
   assert.equal(periodsAfterPosting.find(row => row.period === '2027-01').status, 'OPEN');
+  const laterMovementsPath = `${closingProposalsPath}/${closingDraftId}/later-movements`;
+  await get(laterMovementsPath, warehouse, 403);
+  const postedMovementReview = await get(laterMovementsPath, controller);
+  assert.equal(postedMovementReview.status, 'POSTED');
+  assert.equal(postedMovementReview.summary.entryCount, '0');
   const closingReversalPath = `${closingProposalsPath}/${closingDraftId}/reverse`;
   const closingReversalReason = { reason: 'Estornar integralmente o encerramento para nova conferência' };
   assert.equal((await post(controller, closingReversalPath, closingReversalReason)).statusCode, 403);
@@ -1900,6 +1905,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(duplicateClosingReversal.statusCode, 409, duplicateClosingReversal.payload);
   assert.equal(duplicateClosingReversal.json().code, 'RESULT_CLOSING_ALREADY_REVERSED');
+  const reversedMovementReview = await get(laterMovementsPath, controller);
+  assert.equal(reversedMovementReview.status, 'REVERSED');
+  assert.equal(reversedMovementReview.ledgerBoundaryId, postedMovementReview.ledgerBoundaryId);
+  assert.equal(reversedMovementReview.summary.entryCount, '0');
   const reversedTrialBalance = await get('/api/accounting/trial-balance?period=2027-01', controller);
   assert.deepEqual(reversedTrialBalance.balances.map(({ account, currency, closingMinor }) => ({ account, currency, closingMinor })),
     january.balances.map(({ account, currency, closingMinor }) => ({ account, currency, closingMinor })));
@@ -2688,4 +2697,27 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(reconciledCustody, 'A filial de destino deve conciliar o lote protegido restaurado');
   assert.deepEqual([reconciledCustody.protectedQuantity, reconciledCustody.issuedQuantity, reconciledCustody.reversedQuantity], ['1', '0', '1']);
   assert.deepEqual(reconciledCustody.issues, []);
+
+  const beforeOutputReversal = (await get('/api/stock', warehouse)).positions;
+  const reversibleOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });
+  assert.equal(reversibleOrder.statusCode, 201, reversibleOrder.payload);
+  const outputReversalActions = `${productionUrl}/${reversibleOrder.json().order.id}/actions`;
+  assert.equal((await post(productionManager, `${outputReversalActions}/release`, { reason: 'Liberar lote sintético para teste de estorno' })).statusCode, 200);
+  const reversibleOutput = await post(operator, `${outputReversalActions}/complete`, { lotCode: 'LOTE-ESTORNO', reason: 'Registro inicial do lote conferível' });
+  assert.equal(reversibleOutput.statusCode, 200, reversibleOutput.payload);
+  const outputToReverse = reversibleOutput.json().order.reports.find(row => row.lotCode === 'LOTE-ESTORNO');
+  const outputCount = await post(controller, lotStockBase, { sku: 'KIT', lotCode: 'LOTE-ESTORNO', action: 'initialize', quantity: 1, reason: 'Contagem integral antes do estorno' });
+  assert.equal(outputCount.statusCode, 200, outputCount.payload);
+  const reverseOutputPath = `${outputReversalActions}/reverse-output`;
+  const reverseOutputInput = { reportId: outputToReverse.id, reason: 'Corrigir produção integral após conferência' };
+  assert.equal((await post(operator, reverseOutputPath, reverseOutputInput)).statusCode, 403);
+  const reversedOutput = await post(productionManager, reverseOutputPath, reverseOutputInput);
+  assert.equal(reversedOutput.statusCode, 200, reversedOutput.payload);
+  assert.equal(reversedOutput.json().order.producedQuantity, 0);
+  assert.ok(reversedOutput.json().order.reports.find(row => row.id === outputToReverse.id).reversal);
+  const stockAfterOutputReversal = (await get('/api/stock', warehouse)).positions;
+  for (const sku of ['KIT', 'CAIXA']) {
+    assert.equal(stockAfterOutputReversal.find(row => row.sku === sku).onHand, beforeOutputReversal.find(row => row.sku === sku).onHand);
+  }
+  assert.equal((await post(productionManager, reverseOutputPath, reverseOutputInput)).statusCode, 409);
 });

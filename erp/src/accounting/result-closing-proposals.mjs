@@ -74,6 +74,56 @@ export async function listResultClosingProposals(db, actor, { period } = {}) {
   return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function reviewResultClosingLaterMovements(db, actor, proposalId) {
+  const keys = scope(actor, ['controller', 'accounting_manager']);
+  if (typeof proposalId !== 'string' || !uuid.test(proposalId)) {
+    fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  const { rows: [report] } = await db.query(`
+    WITH target AS (
+      SELECT proposal.id AS proposal_id, posting.id AS posting_id, proposal.period, reversal.id AS reversal_id,
+        (SELECT max(entry.id) FROM erp_ledger_entry entry
+          WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = proposal.period
+            AND entry.module = 'result_closing' AND entry.document_id = posting.id AND entry.reversal_of IS NULL) AS boundary_id
+      FROM erp_result_closing_proposal proposal
+      LEFT JOIN erp_result_closing_posting posting ON posting.proposal_id = proposal.id
+      LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+      WHERE proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.id = $3
+    ), later AS (
+      SELECT entry.id, entry.module, entry.document_id AS "documentId", entry.source_type AS "sourceType",
+        entry.source_reference AS "sourceReference", entry.occurred_at AS "occurredAt", entry.currency,
+        count(*) FILTER (WHERE chart.type IN ('REVENUE', 'EXPENSE')) AS result_count,
+        count(*) FILTER (WHERE chart.code IS NULL) AS unclassified_count
+      FROM target JOIN erp_ledger_entry entry ON entry.company_id = $1 AND entry.branch_id = $2
+        AND entry.period = target.period AND entry.id > target.boundary_id
+        AND NOT (entry.module = 'result_closing' AND entry.document_id = target.posting_id)
+      JOIN erp_ledger_line line ON line.entry_id = entry.id
+      LEFT JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
+      GROUP BY entry.id
+    ), recent AS (
+      SELECT id AS sort_id, id::text, module, "documentId", "sourceType", "sourceReference", "occurredAt", currency,
+        result_count::text AS "resultLineCount", unclassified_count::text AS "unclassifiedLineCount"
+      FROM later ORDER BY later.id DESC LIMIT $4
+    ), result_balances AS (
+      SELECT line.account, chart.type, entry.currency, sum(line.debit_minor - line.credit_minor)::text AS "closingMinor"
+      FROM target JOIN erp_ledger_entry entry ON entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= target.period
+      JOIN erp_ledger_line line ON line.entry_id = entry.id
+      JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
+        AND chart.type IN ('REVENUE', 'EXPENSE')
+      GROUP BY line.account, chart.type, entry.currency
+    ) SELECT proposal_id AS "proposalId", posting_id AS "postingId", to_char(period, 'YYYY-MM') AS period,
+      CASE WHEN reversal_id IS NULL THEN 'POSTED' ELSE 'REVERSED' END AS status, boundary_id::text AS "ledgerBoundaryId",
+      (SELECT jsonb_build_object('entryCount', count(*)::text, 'resultEntryCount', count(*) FILTER (WHERE result_count > 0)::text,
+        'unclassifiedEntryCount', count(*) FILTER (WHERE unclassified_count > 0)::text) FROM later) AS summary,
+      coalesce((SELECT jsonb_agg(to_jsonb(recent) - 'sort_id' ORDER BY sort_id DESC) FROM recent), '[]') AS entries,
+      coalesce((SELECT jsonb_agg(to_jsonb(result_balances) ORDER BY currency, account) FROM result_balances), '[]') AS "resultBalances"
+    FROM target`, [...keys, proposalId, pageSize + 1]);
+  if (!report) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  if (!report.postingId) fail(409, 'Efetive o encerramento para consultar movimentos posteriores.', 'RESULT_CLOSING_NOT_POSTED');
+  if (!report.ledgerBoundaryId) fail(409, 'As partidas originais não identificam a sequência do encerramento.', 'RESULT_CLOSING_BOUNDARY_MISSING');
+  return { ...report, entries: report.entries.slice(0, pageSize), truncated: report.entries.length > pageSize };
+}
+
 export async function createResultClosingProposal(client, actor, { period, equityAccount, reason } = {}) {
   const keys = scope(actor, ['controller']);
   const date = dateFor(period);

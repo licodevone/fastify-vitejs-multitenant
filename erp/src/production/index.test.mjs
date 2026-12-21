@@ -81,6 +81,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     '085-transferred-lot-custody-release.sql', '115-transferred-lot-custody-issue.sql', '118-custody-issue-reversal.sql']) {
     await db.query(await readFile(new URL(`../inventory/${migration}`, import.meta.url), 'utf8'));
   }
+  await db.query(await readFile(new URL('./138-production-output-reversals.sql', import.meta.url), 'utf8'));
   const legacyOrder = (await listProductionOrders(db, planner)).find(row => row.id === legacyId);
   assert.equal(legacyOrder.producedQuantity, 3);
   assert.equal(legacyOrder.reports[0].reason, 'conclusão antiga');
@@ -182,6 +183,45 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(finished.status, 'COMPLETED');
     assert.equal(finished.remainingQuantity, 0);
     assert.equal(finished.producedQuantity + finished.lostQuantity, 3);
+  });
+
+  await t.test('estorno integral da produção confere lote e repõe os insumos dos movimentos originais', async () => {
+    await move('BB', 12);
+    await move('CC', 12);
+    const order = await open(1);
+    await act(manager, order.id, 'release');
+    const stockBefore = await listStock(db, planner);
+    const lot = { sku: 'AA', lotCode: 'ESTORNO-OUTPUT' };
+    const produced = await transaction(db, client => actOnProductionOrder(client, operator, order.id, 'complete', { reason, lotCode: lot.lotCode }));
+    const reportId = produced.reports[0].id;
+    const reverse = actor => transaction(db, client => actOnProductionOrder(client, actor, order.id, 'reverse-output', { reportId, reason }));
+    await assert.rejects(reverse(operator), { code: 'PRODUCTION_ACCESS_DENIED' });
+    await assert.rejects(reverse({ ...manager, branchId: 'other' }), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(reverse(manager), { code: 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE' });
+    const controller = { ...manager, role: 'controller' };
+    await transaction(db, client => actOnProductionLotStock(client, controller, { ...lot, action: 'initialize', quantity: 1, reason }));
+    const raced = await Promise.allSettled([reverse(manager), reverse(manager)]);
+    const reversed = raced.find(result => result.status === 'fulfilled').value;
+    assert.equal(raced.find(result => result.status === 'rejected').reason.code, 'PRODUCTION_OUTPUT_ALREADY_REVERSED');
+    assert.equal(reversed.status, 'RELEASED');
+    assert.equal(reversed.remainingQuantity, 1);
+    assert.equal(reversed.producedQuantity, 0);
+    assert.equal(reversed.reports[0].reversal.reversedBy, manager.id);
+    assert.deepEqual(await listStock(db, planner), stockBefore);
+    const after = await getProductionLotStock(db, controller, lot);
+    assert.equal(after.quantity, '0');
+    assert.ok(after.events.some(event => event.action === 'production_output_reversal' && event.quantity === '1'));
+    await assert.rejects(db.query('DELETE FROM erp_production_output_reversal WHERE report_id = $1', [reportId]), { code: 'P0001' });
+
+    const another = await open(1);
+    await act(manager, another.id, 'release');
+    const usedLot = { sku: 'AA', lotCode: 'ESTORNO-OUTPUT-BAIXADO' };
+    const output = await transaction(db, client => actOnProductionOrder(client, operator, another.id, 'complete', { reason, lotCode: usedLot.lotCode }));
+    for (const action of ['initialize', 'release']) {
+      await transaction(db, client => actOnProductionLotStock(client, controller, { ...usedLot, action, quantity: 1, reason }));
+    }
+    await assert.rejects(transaction(db, client => actOnProductionOrder(client, manager, another.id, 'reverse-output',
+      { reportId: output.reports[0].id, reason })), { code: 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE' });
   });
 
   await t.test('estorno restaura somente os insumos da perda, reabre a ordem e protege inspeções', async () => {

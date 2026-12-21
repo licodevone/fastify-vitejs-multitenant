@@ -25,7 +25,10 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     '../accounting/004-accounting.sql', '../master-data/005-master-data.sql', '../manufacturing/010-bills-of-materials.sql',
     '../production/011-production-orders.sql', './012-quality.sql', '../production/039-production-reports.sql',
     './043-quality-specifications.sql', '../production/044-production-loss.sql', '../production/048-production-loss-reversal.sql',
-    '../manufacturing/050-manufacturing-routings.sql', '../production/061-production-output-lots.sql']) {
+    '../manufacturing/050-manufacturing-routings.sql', '../production/061-production-output-lots.sql',
+    '../production/062-production-lot-stock.sql', '../production/065-sales-production-lots.sql', '../production/068-sales-lot-returns.sql',
+    '../inventory/073-stock-transfers.sql', '../inventory/076-stock-transfer-receipts.sql', '../inventory/082-transferred-lot-custody.sql',
+    '../production/138-production-output-reversals.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');

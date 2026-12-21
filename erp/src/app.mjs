@@ -6,7 +6,7 @@ import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, li
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
-  reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
+  reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -618,6 +618,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const closingProposalsPath = '/api/accounting/result-closing-proposals';
   app.get(closingProposalsPath, async request => listResultClosingProposals(pool, requireActor(request), request.query));
+  app.get(`${closingProposalsPath}/:id/later-movements`, async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id), { consistentSnapshot: true });
+  });
   app.post(closingProposalsPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -727,7 +731,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const { id, action } = request.params;
     const { reason, reference, quantity, reportId, lotCode, inputLots } = bodyObject(request);
     const payload = ['report', 'loss'].includes(action) ? { reason, reference, quantity }
-      : action === 'reverse-loss' ? { reason, reportId } : { reason };
+      : ['reverse-loss', 'reverse-output'].includes(action) ? { reason, reportId } : { reason };
     if (lotCode !== undefined) payload.lotCode = lotCode;
     if (inputLots !== undefined) payload.inputLots = inputLots;
     const order = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'production', id, action, ...payload },

@@ -16,6 +16,7 @@ const actions = new Map([
   ['report', { role: 'production_operator' }],
   ['loss', { role: 'production_operator' }],
   ['reverse-loss', { role: 'manufacturing_manager' }],
+  ['reverse-output', { role: 'manufacturing_manager' }],
   ['cancel', { role: 'manufacturing_manager', prefix: 'cancelled', reason: 'cancellation_reason', status: 'CANCELLED' }],
 ]);
 const withDetails = `SELECT order_row.*,
@@ -27,7 +28,11 @@ const withDetails = `SELECT order_row.*,
     'reversal', CASE WHEN reversal.id IS NOT NULL THEN jsonb_build_object('id', reversal.id,
       'reversedBy', reversal.reversed_by, 'reversedAt', reversal.reversed_at, 'reason', reversal.reason) END)
     FROM erp_production_report report
-    LEFT JOIN erp_production_loss_reversal reversal ON reversal.report_id = report.id
+    LEFT JOIN LATERAL (
+      SELECT id, reversed_by, reversed_at, reason FROM erp_production_loss_reversal WHERE report_id = report.id
+      UNION ALL
+      SELECT id, reversed_by, reversed_at, reason FROM erp_production_output_reversal WHERE report_id = report.id
+    ) reversal ON true
     WHERE report.company_id = order_row.company_id AND report.order_id = order_row.id
     ORDER BY report.reported_at DESC, report.id DESC LIMIT 51) AS reports
   FROM erp_production_order order_row`;
@@ -292,6 +297,59 @@ async function reverseLoss(client, actor, order, reportId, reason) {
   return expose(updated);
 }
 
+async function reverseOutput(client, actor, order, reportId, reason) {
+  const scope = [actor.companyId, actor.branchId, order.id];
+  const { rows: [report] } = await client.query(`SELECT report.quantity, report.kind, report.reported_by, report.lot_code,
+      reversal.id AS reversal_id,
+      EXISTS (SELECT 1 FROM erp_quality_inspection WHERE company_id = $1 AND branch_id = $2 AND production_order_id = $3) AS inspected
+    FROM erp_production_report report LEFT JOIN erp_production_output_reversal reversal ON reversal.report_id = report.id
+    WHERE report.company_id = $1 AND report.order_id = $3 AND report.id = $4`, [...scope, reportId]);
+  if (!report) fail(404, 'Apontamento não encontrado nesta ordem.', 'PRODUCTION_REPORT_NOT_FOUND');
+  if (report.kind !== 'OUTPUT' || !report.lot_code) fail(409, 'O estorno exige um apontamento de produção com lote identificado.', 'PRODUCTION_OUTPUT_LOT_REQUIRED');
+  if (report.reported_by === actor.id) fail(403, 'O estorno exige um responsável diferente de quem apontou a produção.', 'PRODUCTION_SEGREGATION');
+  if (report.reversal_id) fail(409, 'A produção já foi estornada.', 'PRODUCTION_OUTPUT_ALREADY_REVERSED');
+  if (report.inspected) fail(409, 'Uma ordem inspecionada exige outro processo de estorno.', 'PRODUCTION_OUTPUT_ORDER_INSPECTED');
+
+  const expected = new Map([[order.sku, BigInt(report.quantity)]]);
+  for (const { sku, quantity } of order.components) {
+    const consumed = BigInt(quantity) * BigInt(report.quantity) / BigInt(order.quantity);
+    if (consumed) expected.set(sku, -consumed);
+  }
+  const original = await client.query(`SELECT sku, on_hand_delta, reserved_delta FROM erp_stock_movement
+    WHERE company_id = $1 AND branch_id = $2 AND source_type IN ('production_order', 'production_report') AND source_id = $3`,
+  [scope[0], scope[1], reportId]);
+  if (original.rowCount !== expected.size || new Set(original.rows.map(row => row.sku)).size !== expected.size
+      || original.rows.some(row => BigInt(row.on_hand_delta) !== expected.get(row.sku) || row.reserved_delta !== '0')) {
+    fail(409, 'Os movimentos originais divergem do apontamento e dos componentes congelados.', 'PRODUCTION_OUTPUT_MOVEMENT_MISMATCH');
+  }
+  // Sales, transfers and production consumption lock the aggregate positions before checking or writing the lot.
+  for (const sku of [...expected.keys()].sort((a, b) => a.localeCompare(b))) await stockPosition(client, actor, sku);
+  const { rows: [lot] } = await client.query(`SELECT quantity, reserved,
+      EXISTS (SELECT 1 FROM erp_production_lot_stock_event WHERE report_id = $4 AND action <> 'initialize') AS destination,
+      EXISTS (SELECT 1 FROM erp_production_input_lot WHERE input_report_id = $4 OR output_report_id = $4) AS traced_use,
+      EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = $4) AS held
+    FROM erp_production_lot_stock WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND report_id = $4 FOR UPDATE`,
+  [scope[0], scope[1], order.sku, reportId]);
+  if (lot?.quantity !== report.quantity || lot.reserved !== '0' || lot.destination || lot.traced_use || lot.held) {
+    fail(409, 'O lote precisa ter saldo integral conferido, sem reserva, bloqueio, insumo identificado ou movimentação de destino.', 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE');
+  }
+
+  const reversalId = randomUUID();
+  await client.query('INSERT INTO erp_production_output_reversal (id, report_id, reversed_by, reason) VALUES ($1,$2,$3,$4)',
+    [reversalId, reportId, actor.id, reason]);
+  await client.query('UPDATE erp_production_lot_stock SET quantity = 0 WHERE report_id = $1', [reportId]);
+  await client.query(`INSERT INTO erp_production_lot_stock_event (id, report_id, action, quantity, actor_id, reason)
+    VALUES ($1,$2,'production_output_reversal',$3,$4,$5)`, [reversalId, reportId, report.quantity, actor.id, reason]);
+  const changes = new Map(original.rows.map(row => [row.sku, { onHand: -Number(row.on_hand_delta), reserved: 0 }]));
+  await moveStock(client, actor, 'production_output_reversal', reversalId, changes);
+  await client.query(`UPDATE erp_production_order SET produced_quantity = produced_quantity - $4, status = 'RELEASED',
+    completed_by = NULL, completed_at = NULL, completion_reason = NULL WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [...scope, report.quantity]);
+  const { rows: [updated] } = await client.query(
+    `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3`, scope);
+  return expose(updated);
+}
+
 export async function actOnProductionOrder(client, actor, id, action, { reason, quantity, reference, reportId, lotCode, inputLots }) {
   const transition = actions.get(action);
   if (!transition) fail(400, 'Ação de produção inválida.', 'INVALID_PRODUCTION_ACTION');
@@ -306,9 +364,9 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   const outputLot = lotCode === undefined ? null : normalizeLotCode(lotCode);
   if (!acceptsLot && inputLots !== undefined) fail(400, 'Informe lotes de insumos somente na fabricação.', 'INVALID_PRODUCTION_INPUT_LOTS');
   const inputs = inputLots === undefined ? [] : normalizeInputLots(inputLots, outputLot);
-  const reversing = action === 'reverse-loss';
+  const reversing = action === 'reverse-loss' || action === 'reverse-output';
   if (reversing && (typeof reportId !== 'string' || !validId.test(reportId))) {
-    fail(400, 'Informe o identificador do apontamento de perda.', 'INVALID_PRODUCTION_REPORT_ID');
+    fail(400, 'Informe o identificador do apontamento a estornar.', 'INVALID_PRODUCTION_REPORT_ID');
   }
   if (requiresReference && (!Number.isSafeInteger(quantity) || quantity < 1 || typeof reference !== 'string'
       || !reference.trim() || reference.trim().length > 100 || reference.includes('\0'))) {
@@ -324,7 +382,8 @@ export async function actOnProductionOrder(client, actor, id, action, { reason, 
   const allowed = action === 'cancel' ? ['DRAFT', 'RELEASED']
     : reversing ? ['RELEASED', 'COMPLETED'] : [action === 'release' ? 'DRAFT' : 'RELEASED'];
   if (!allowed.includes(order.status)) fail(409, 'A ordem não está no estado exigido para a ação.', 'PRODUCTION_INVALID_STATE');
-  if (reversing) return reverseLoss(client, actor, order, reportId, reason.trim());
+  if (action === 'reverse-loss') return reverseLoss(client, actor, order, reportId, reason.trim());
+  if (action === 'reverse-output') return reverseOutput(client, actor, order, reportId, reason.trim());
   if ((action === 'release' && order.created_by === actor.id)
       || (producing && [order.created_by, order.released_by].includes(actor.id))) {
     fail(403, 'Use a identidade de um responsável diferente das fases anteriores.', 'PRODUCTION_SEGREGATION');

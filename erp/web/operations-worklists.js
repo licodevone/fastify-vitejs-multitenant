@@ -77,6 +77,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const registry = await api(`/api/stock/movements?${params}`);
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
+        production_output_reversal: "Estorno da produção do lote",
         opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais", custody_lot_issue: "Baixa de lote transferido",
         custody_lot_issue_reversal: "Estorno de baixa de lote transferido",
         stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
@@ -458,7 +459,8 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   form.append(field("sku", "SKU"), field("lotCode", "Código do lote"), submit);
   const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
     sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda",
-    sale_return: "Devolução de venda", transfer_out: "Transferência de lote", production_consume: "Consumo em produção" };
+    sale_return: "Devolução de venda", transfer_out: "Transferência de lote", production_consume: "Consumo em produção",
+    production_output_reversal: "Estorno da produção do lote" };
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;

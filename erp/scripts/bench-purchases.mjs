@@ -18,15 +18,35 @@ function integer(value, option, maximum) {
   return Number(value);
 }
 
-const requests = integer(process.argv[2] ?? '100', 'Quantidade por fase', 1000);
-const concurrency = integer(process.argv[3] ?? '8', 'Concorrência', 32);
-const scenario = process.argv[4] ?? 'reference';
-const rounds = integer(process.argv[5] ?? '1', 'Quantidade de rodadas', 100);
+const positional = [];
+const limits = {};
+for (const arg of process.argv.slice(2)) {
+  if (!arg.startsWith('--')) {
+    positional.push(arg);
+    continue;
+  }
+  const option = /^--max-(p95|p99)-ms=([0-9]+(?:\.[0-9]{1,2})?)$/.exec(arg);
+  if (!option) throw new Error('Use --max-p95-ms=VALOR ou --max-p99-ms=VALOR com até duas casas decimais.');
+  const metric = `${option[1]}Ms`;
+  const value = Number(option[2]);
+  if (!Number.isFinite(value) || value <= 0 || Object.hasOwn(limits, metric)) {
+    throw new Error('Informe um limite positivo e finito por percentil, sem repetir a opção.');
+  }
+  limits[metric] = value;
+}
+if (positional.length > 4) throw new Error('Informe até quatro argumentos posicionais.');
+const requests = integer(positional[0] ?? '100', 'Quantidade por fase', 1000);
+const concurrency = integer(positional[1] ?? '8', 'Concorrência', 32);
+const scenario = positional[2] ?? 'reference';
+const rounds = integer(positional[3] ?? '1', 'Quantidade de rodadas', 100);
 if (!['reference', 'mixed'].includes(scenario) || (scenario === 'mixed' && (requests < 12 || requests % 4))) {
   throw new Error('Use reference ou mixed. No modo mixed, informe pelo menos 12 operações em múltiplos de quatro.');
 }
 if (scenario === 'reference' && rounds !== 1) {
   throw new Error('O ensaio com várias rodadas requer o modo mixed.');
+}
+if (scenario === 'reference' && Object.keys(limits).length) {
+  throw new Error('Os limites por rodada requerem o modo mixed.');
 }
 const poolSize = 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
@@ -169,6 +189,14 @@ async function mixedScenario(environment) {
     verified: history.length === rounds && history.every(round => round.verified),
     rounds: history,
   };
+  if (Object.keys(limits).length) {
+    const violations = history.flatMap(({ round, mixed }) => Object.entries(limits)
+      .filter(([metric, limitMs]) => mixed[metric] > limitMs)
+      .map(([metric, limitMs]) => ({ round, metric, observedMs: mixed[metric], limitMs })));
+    const passed = history.length === rounds && history.every(round => round.verified) && violations.length === 0;
+    report.acceptance = { limits, passed, violations };
+    if (!passed) process.exitCode = 1;
+  }
   console.log(JSON.stringify(report, null, 2));
 }
 

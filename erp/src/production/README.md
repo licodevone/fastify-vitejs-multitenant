@@ -22,6 +22,8 @@ A ordem é concluída quando unidades boas e perdidas somam o total planejado. A
 
 O gerente pode usar `reverse-loss` com `reportId` e `reason` para estornar uma perda da própria filial uma única vez. A ordem fica liberada para novos apontamentos se ainda não houver inspeção. O estorno restaura os insumos do movimento original com um movimento compensatório próprio e preserva o apontamento, os produtos acabados e a autoria da decisão.
 
+O estorno integral de produção boa usa a ação `reverse-output` da ordem, com o identificador do apontamento e justificativa. A gestão de fabricação, em identidade distinta de quem apontou, pode realizar a operação em lote identificado e integralmente conferido. A consulta bloqueia ordens inspecionadas e lotes com reserva, bloqueio de qualidade, movimentação de destino ou vínculo de consumo de lote de insumo. O estorno baixa o lote, repõe os insumos pelos movimentos originais conferidos e devolve a quantidade à ordem liberada. O apontamento e seu estorno permanecem consultáveis no histórico.
+
 O gerente pode cancelar a ordem quando não houver unidades boas ou perdas por estornar. A revisão da estrutura precisa estar ativa na liberação e no primeiro apontamento. Depois do início, a ordem usa a revisão congelada, inclusive após a ativação de outra revisão. A disponibilidade dos insumos e a atividade dos cadastros são verificadas a cada apontamento. A liberação da ordem não reserva material.
 
 A ordem usa apenas os componentes diretos da revisão congelada. Submontagens são componentes de estoque e podem ter suas próprias ordens. Permanecem pendentes o vínculo de lotes com expedições e transferências, números de série, estorno de unidades boas, custo e contabilização da produção.

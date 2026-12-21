@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, postJournalDelta } from './index.mjs';
 import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
-  reverseResultClosingPosting } from './result-closing-proposals.mjs';
+  reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
@@ -39,11 +39,12 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const create = (actor = controller) => transaction(db, client => createResultClosingProposal(client, actor, input));
   const review = (id, decision = 'approve', actor = manager) => transaction(db,
     client => reviewResultClosingProposal(client, actor, id, { decision, reason: 'Revisão do encerramento' }));
-  const post = (id, amountMinor) => transaction(db, client => postJournalDelta(client, controller, {
+  const post = (id, amountMinor, actor = controller, occurredAt = '2026-12-20T12:00:00.000Z', credit = 'SALES') =>
+    transaction(db, client => postJournalDelta(client, actor, {
     module: 'sales', documentId: randomUUID(), entries: [{ id, currency: 'BRL', kind: 'invoice', reference: 'FAT-001',
-      occurredAt: '2026-12-20T12:00:00.000Z',
+      occurredAt,
       lines: [{ account: 'BANK', debitMinor: amountMinor, creditMinor: 0 },
-        { account: 'SALES', debitMinor: 0, creditMinor: amountMinor }] }],
+        { account: credit, debitMinor: 0, creditMinor: amountMinor }] }],
   }));
   await assert.rejects(create(manager), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
   await assert.rejects(create(), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
@@ -106,6 +107,15 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const postedProposal = proposals.find(row => row.posting);
   assert.equal(postedProposal?.posting.id, posting.id);
   assert.equal(postedProposal.posting.reversal, null);
+  const readLater = (id = postedProposal.id, actor = controller) => transaction(db,
+    client => reviewResultClosingLaterMovements(client, actor, id), { consistentSnapshot: true });
+  await assert.rejects(readLater(postedProposal.id, { ...controller, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await assert.rejects(readLater(first.id), { code: 'RESULT_CLOSING_NOT_POSTED' });
+  await assert.rejects(readLater(postedProposal.id, { ...controller, role: 'warehouse' }), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  const beforeReversal = await readLater();
+  assert.equal(beforeReversal.status, 'POSTED');
+  assert.equal(beforeReversal.summary.entryCount, '0');
+  assert.equal(beforeReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, '0');
   await assert.rejects(db.query('DELETE FROM erp_result_closing_posting WHERE id = $1', [posting.id]), /history is append-only/);
 
   const reverse = (actor = manager) => transaction(db, client => reverseResultClosingPosting(client, actor,
@@ -135,4 +145,17 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const listed = await listResultClosingProposals(db, manager, { period });
   assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_reversal WHERE id = $1', [reversal.id]), /history is append-only/);
+
+  await post('OTHER-BRANCH', 4, { ...controller, branchId: 'mg' });
+  await post('OTHER-PERIOD', 5, controller, '2027-01-01T12:00:00.000Z');
+  await post('LATE-RESULT', 3, controller, '2026-12-01T12:00:00.000Z');
+  await post('LATE-UNCLASSIFIED', 2, controller, '2026-12-02T12:00:00.000Z', 'LEGACY');
+  const afterReversal = await readLater();
+  assert.equal(afterReversal.status, 'REVERSED');
+  assert.equal(afterReversal.ledgerBoundaryId, beforeReversal.ledgerBoundaryId);
+  assert.deepEqual(afterReversal.summary, { entryCount: '2', resultEntryCount: '1', unclassifiedEntryCount: '1' });
+  assert.deepEqual(afterReversal.entries.map(row => [row.resultLineCount, row.unclassifiedLineCount]), [['0', '1'], ['1', '0']]);
+  assert.ok(afterReversal.entries.every(row => BigInt(row.id) > BigInt(afterReversal.ledgerBoundaryId)));
+  assert.equal(afterReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, String(-BigInt(result) - 3n));
+  assert.equal(afterReversal.truncated, false);
 });

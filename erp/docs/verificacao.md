@@ -110,3 +110,17 @@ Em 20 de dezembro de 2026, a revisão `06cc04e` executou `node scripts/bench-pur
 As faixas mostram os menores e maiores percentis observados entre as 30 rodadas. A sequência levou 72.835,68 ms após a preparação, incluindo a conferência de cada rodada. As 30 verificações passaram. Os 4.500 pares de criação foram idempotentes e as 4.500 consultas entre escopos receberam HTTP 404. Cada filial terminou com 1.501 compras e 1.501 ações de criação auditadas, já incluída a compra de preparação. Confirmei a remoção do esquema antes de descartar o contêiner.
 
 O teste usou requisições em processo e compras sintéticas de três filiais de duas empresas. A validação de longa duração, o tráfego HTTP real, as operações concorrentes de outros módulos e as metas de desempenho corporativas seguem pendentes.
+
+### Limites opcionais por rodada
+
+No modo misto, informe um ou os dois limites em milissegundos positivos, com até duas casas decimais. O ensaio conserva o formato original quando os limites são omitidos.
+
+```powershell
+node scripts/bench-purchases.mjs 48 8 mixed 3 --max-p95-ms=120 --max-p99-ms=200
+```
+
+Cada limite é comparado ao percentil da fase mista de cada rodada, na precisão de centésimos de milissegundo que o relatório exibe. O valor no limite é aceito. A seção `acceptance` registra `limits`, `passed` e `violations`. Cada violação identifica a rodada, o percentil, o valor observado e o limite. Os percentis são calculados nas amostras de cada rodada.
+
+O código de saída é 1 se houver uma violação de latência ou falha funcional. Violações de latência deixam o ensaio percorrer todas as rodadas para reunir as ocorrências. Falhas funcionais continuam interrompendo a sequência. Os limites mostrados no exemplo são sintéticos.
+
+Em 21 de dezembro de 2026, a verificação com PostgreSQL descartável executou dois ensaios de três rodadas com 48 requisições por rodada e concorrência 8. Com os dois limites em 1.000 ms, a saída foi 0. Com os dois em 0,01 ms, foi 1 e o relatório registrou seis violações. As verificações funcionais passaram em todas as rodadas dos dois ensaios.

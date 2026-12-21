@@ -16,7 +16,7 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
 
 A migração `004-accounting.sql` projeta os lançamentos existentes com o instante histórico gravado pelos módulos. Ela verifica a presença de linhas e o equilíbrio entre créditos e débitos. Uma inconsistência interrompe a migração e precisa ser reconciliada antes da ativação. A abertura de nova empresa exige incluir sua política contábil.
 
-O piloto disponibiliza plano de contas versionado, reconciliação de fechamento, lotes de abertura, efetivação do encerramento das contas de resultado e estorno integral. Permanecem pendentes a conferência de movimentos registrados após a efetivação na mesma competência, as demonstrações e a homologação pelo responsável contábil.
+O piloto disponibiliza plano de contas versionado, reconciliação de fechamento, lotes de abertura, efetivação do encerramento das contas de resultado e estorno integral. Permanecem pendentes as demonstrações e a homologação pelo responsável contábil.
 
 ## Retificação interna de abertura
 
@@ -27,3 +27,9 @@ Só existe uma proposta pendente ou aprovada por lançamento. A rejeição prese
 ## Estorno de encerramento
 
 A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas. A competência continua com um único registro de efetivação e um único estorno possível.
+
+## Movimentos após a efetivação
+
+`reviewResultClosingLaterMovements` compara os IDs do razão na mesma filial e competência com o maior ID das partidas originais do encerramento. Os gravadores do razão no ERP compartilham o bloqueio da filial, que o encerramento adquire de forma exclusiva. Isso permite identificar partidas inseridas depois do encerramento mesmo quando a data contábil delas é anterior. Os lançamentos do próprio encerramento, inclusive seu estorno, ficam fora dos totais de movimentos posteriores. O estado do estorno aparece separadamente.
+
+A consulta distingue lançamentos com linhas de resultado e linhas sem cadastro no plano atual. Mostra os saldos acumulados atuais por conta de resultado e moeda, incluindo todos os lançamentos pertinentes e o estorno quando houver. O detalhe lista até 100 movimentos em ordem decrescente de inserção e os totais abrangem todo o recorte. A exportação ou importação externa que altere a ordem de IDs exige conferência própria.
