@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket,
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, getServiceTicket,
   listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from './service-levels.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
@@ -26,6 +26,8 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(exportServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
+  await assert.rejects(exportServiceTicketHistory(noDatabase, { ...agent, role: 'customer_portal' }, randomUUID()), { code: 'CRM_SERVICE_ACCESS_DENIED' });
+  await assert.rejects(exportServiceTicketHistory(noDatabase, manager, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { ownership: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
@@ -89,8 +91,15 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
   assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'CRM_SERVICE_STATE_CONFLICT');
   assert.deepEqual((await listServiceTickets(db, manager, { partnerId, status: 'CLOSED' })).tickets.map(row => row.id), [ticket.id]);
   assert.equal((await act(manager, 'reopen', 4)).status, 'OPEN');
-  assert.deepEqual((await getServiceTicket(db, manager, ticket.id)).history.map(event => event.action),
+  const ticketDetail = await getServiceTicket(db, manager, ticket.id);
+  assert.deepEqual(ticketDetail.history.map(event => event.action),
     ['reopen', 'close', 'resolve', 'start', 'create']);
+  assert.deepEqual(await exportServiceTicketHistory(db, agent, ticket.id.toUpperCase()), {
+    schemaVersion: 1, ticketId: ticket.id, status: 'OPEN', history: ticketDetail.history, historyTruncated: false,
+  });
+  for (const actor of [{ ...agent, branchId: 'other' }, { ...manager, companyId: 'external' }]) {
+    await assert.rejects(exportServiceTicketHistory(db, actor, ticket.id), { code: 'CRM_SERVICE_NOT_FOUND' });
+  }
   await assert.rejects(db.query('DELETE FROM erp_crm_service_ticket_event WHERE ticket_id = $1', [ticket.id]), { code: 'P0001' });
   assert.equal((await db.query('SELECT snapshot FROM erp_sales_order WHERE id = $1', [sale])).rows[0].snapshot.status, 'CONFIRMED');
 

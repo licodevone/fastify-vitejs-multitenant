@@ -2343,6 +2343,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { reason: 'Conferência independente de abertura' });
   assert.equal(appliedOpening.statusCode, 200, appliedOpening.payload);
   assert.equal(appliedOpening.json().batch.status, 'APPLIED');
+  const openingBalanceRegistry = await get(accountingOpeningUrl, controller);
+  const openingBalanceExportPath = `${accountingOpeningUrl}/export`;
+  await get(openingBalanceExportPath, requester, 403);
+  const openingBalanceDownload = await app.inject({ url: openingBalanceExportPath, headers: { cookie: controller } });
+  assert.equal(openingBalanceDownload.statusCode, 200, openingBalanceDownload.payload);
+  assert.equal(openingBalanceDownload.headers['content-disposition'], 'attachment; filename="saldos-contabeis-abertura.json"');
+  assert.equal(openingBalanceDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(openingBalanceRegistry.batches.some(row => row.id === appliedOpening.json().batch.id && row.status === 'APPLIED'));
+  assert.deepEqual(openingBalanceDownload.json(), { schemaVersion: 1, ...openingBalanceRegistry });
   const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
   assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);
   const openingReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);
@@ -2961,6 +2970,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(detailedTicket.ticket.history.some(event => event.action === 'resolve'));
 
   const portal = await login('horizonte-sp-customer_portal');
+  const ticketHistoryExportPath = `${ticketPath}/history/export`;
+  await get(ticketHistoryExportPath, portal, 403);
+  const ticketHistoryDownload = await app.inject({ url: ticketHistoryExportPath, headers: { cookie: crmManager } });
+  assert.equal(ticketHistoryDownload.statusCode, 200, ticketHistoryDownload.payload);
+  assert.equal(ticketHistoryDownload.headers['content-disposition'], 'attachment; filename="historico-atendimento.json"');
+  assert.equal(ticketHistoryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(ticketHistoryDownload.json(), { schemaVersion: 1, ticketId: ticket.id, status: detailedTicket.ticket.status,
+    history: detailedTicket.ticket.history, historyTruncated: detailedTicket.ticket.historyTruncated,
+  });
   const grantUrl = '/api/crm/customer-portal/grant';
   assert.equal((await get('/api/customer-portal', portal)).customer, null);
   await get('/api/sales', portal, 403);
@@ -3418,6 +3436,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Evidência da baixa aprovada no destino',
   });
   assert.equal(issueReview.statusCode, 200, issueReview.payload);
+  const approvedCustodyIssues = await get(`${custodyIssuePath}?status=APPROVED`, receivingWarehouse);
+  assert.ok(approvedCustodyIssues.issues.some(row => row.id === issueRequest.json().issue.id));
+  assert.ok(approvedCustodyIssues.issues.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${custodyIssuePath}?status=PENDING`, remoteController)).issues.some(row => row.id === issueRequest.json().issue.id));
+  assert.equal((await get(`${custodyIssuePath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_ISSUE_STATUS');
+  await get(`${custodyIssuePath}?status=APPROVED`, requester, 403);
   const { lots: issueTrace } = await get(`/api/stock/transferred-lots/trace?${new URLSearchParams(issueLotSelection)}`, receivingWarehouse);
   assert.deepEqual([issueTrace[0].releasedQuantity, issueTrace[0].issuedQuantity, issueTrace[0].protectedQuantity], ['0', '1', '0']);
   assert.equal((await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku).onHand, 0);

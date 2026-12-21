@@ -1024,6 +1024,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(review(remaining.id), { code: 'CUSTODY_ISSUE_RESTRICTED' });
     assert.equal((await listTransferredLotCustody(db, receiver)).lots.find(row => row.reportId === counted.reportId).expiredAtDestination, true);
     assert.equal((await listCustodyIssues(db, receiver)).issues.find(row => row.id === remaining.id).status, 'PENDING');
+    assert.ok((await listCustodyIssues(db, receiver, { status: 'PENDING' })).issues.some(row => row.id === remaining.id));
+    assert.ok(!(await listCustodyIssues(db, receiver, { status: 'REJECTED' })).issues.some(row => row.id === issue.id));
+    assert.ok(!(await listCustodyIssues(db, origin, { status: 'APPROVED' })).issues.some(row => row.id === issue.id));
+    await assert.rejects(listCustodyIssues(db, receiver, { status: '' }), { code: 'INVALID_CUSTODY_ISSUE_STATUS' });
     assert.ok(!(await listCustodyReleases(db, receiver)).releases.some(row => row.id === issue.id));
     const { lots: [trace] } = await getTransferredLotTrace(db, receiver, lot);
     assert.deepEqual([trace.receivedQuantity, trace.releasedQuantity, trace.issuedQuantity, trace.protectedQuantity], ['2', '0', '1', '1']);
@@ -1091,6 +1095,18 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       assert.deepEqual(issues, ['RECEIPT_MISMATCH', 'MOVEMENT_MISMATCH']);
       const divergentExport = await exportCustodyReconciliation(client, reviewer, { sku: lot.sku });
       assert.deepEqual(divergentExport.rows[0].issues, issues);
+      const laterIssueIds = Array.from({ length: 101 }, () => randomUUID());
+      await client.query(`INSERT INTO erp_transferred_lot_release
+        (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose, created_at)
+        SELECT id, $1, $2, $3, 1, 'FILA-SINTETICA', $4, $5, 'ISSUE', clock_timestamp() + interval '1 day'
+        FROM unnest($6::uuid[]) AS later(id)`,
+      [receiver.companyId, receiver.branchId, counted.reportId, reason, receiver.id, laterIssueIds]);
+      const unfiltered = await listCustodyIssues(client, reviewer);
+      assert.equal(unfiltered.truncated, true);
+      assert.ok(!unfiltered.issues.some(row => row.id === issue.id));
+      const approvedIssues = await listCustodyIssues(client, reviewer, { status: 'APPROVED' });
+      assert.ok(approvedIssues.issues.some(row => row.id === issue.id));
+      assert.ok(approvedIssues.issues.every(row => row.status === 'APPROVED'));
       throw rollback;
     }), rollback);
   });

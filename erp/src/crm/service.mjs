@@ -122,6 +122,11 @@ export async function getServiceTicket(db, actor, id) {
   return { ...ticket, history: ticket.history.slice(0, pageSize), historyTruncated: ticket.history.length > pageSize };
 }
 
+export async function exportServiceTicketHistory(db, actor, id) {
+  const { id: ticketId, status, history, historyTruncated } = await getServiceTicket(db, actor, id);
+  return { schemaVersion: 1, ticketId, status, history, historyTruncated };
+}
+
 export async function listEligibleServiceSales(db, actor, partnerId) {
   authorize(actor, 'crm_agent');
   const { rows } = await db.query(`SELECT sale.id, sale.snapshot->>'status' AS status,

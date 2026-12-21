@@ -2,11 +2,11 @@ import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatche
 import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
-import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
-import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket, listEligibleServiceSales,
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
@@ -264,7 +264,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { release };
   });
   const custodyIssuePath = '/api/stock/transferred-lots/issues';
-  app.get(custodyIssuePath, async request => listCustodyIssues(pool, requireActor(request)));
+  app.get(custodyIssuePath, async request => listCustodyIssues(pool, requireActor(request), { status: request.query.status }));
   app.post(custodyIssuePath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -703,6 +703,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/service-tickets/:id', async request => ({
     ticket: await getServiceTicket(pool, requireActor(request), request.params.id),
   }));
+  app.get('/api/crm/service-tickets/:id/history/export', async (request, reply) => {
+    const report = await exportServiceTicketHistory(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-atendimento.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/crm/service-tickets', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -1020,6 +1025,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/accounting/opening-balances', async request => ({
     batches: await listOpeningBalances(pool, requireActor(request)),
   }));
+  app.get('/api/accounting/opening-balances/export', async (request, reply) => {
+    const report = await exportOpeningBalances(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="saldos-contabeis-abertura.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/opening-balances/corrected-sources', async request => listCorrectedOpeningSources(pool, requireActor(request)));
   app.post('/api/accounting/opening-balances', async (request, reply) => {
     const actor = requireActor(request);

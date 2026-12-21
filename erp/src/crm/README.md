@@ -35,6 +35,8 @@ O agente pode abrir um atendimento para um cliente ativo e vincular opcionalment
 
 O agente inicia o atendimento e registra a resolução. A gerência encerra após conferir a resolução e pode reabrir o chamado para novo tratamento. O encerramento exige uma identidade diferente de quem abriu ou resolveu o protocolo. Cada mudança recebe a versão esperada e registra autor, estado, data e justificativa no histórico. Chamados abertos permanecem disponíveis para resolução após a desativação do cliente. O módulo registra o atendimento interno e preserva o estado do pedido comercial.
 
+`GET /api/crm/service-tickets/:id/history/export` baixa o histórico interno em JSON versionado com identificação do chamado, situação, eventos e indicador de truncamento. A consulta exporta até os 100 eventos mais recentes em ordem decrescente de versão e exige as mesmas permissões e o mesmo escopo de empresa e filial do detalhe. O arquivo inclui as justificativas dos eventos e limita os campos do chamado ao identificador e à situação.
+
 ### Nível de serviço
 
 A gerência publica uma meta de resolução por filial, em minutos corridos, com justificativa e versão esperada. A próxima abertura guarda a revisão vigente e calcula seu prazo a partir do horário registrado no banco. Fins de semana e feriados contam como tempo corrido. O cálculo usa instantes absolutos, e o fuso usado para mostrar a data pode ser escolhido pela interface.

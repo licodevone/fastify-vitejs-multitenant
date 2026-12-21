@@ -54,6 +54,10 @@ export async function listOpeningBalances(db, actor) {
   return rows;
 }
 
+export async function exportOpeningBalances(db, actor) {
+  return { schemaVersion: 1, batches: await listOpeningBalances(db, actor) };
+}
+
 export async function listCorrectedOpeningSources(db, actor) {
   requireRole(actor, ['controller', 'accounting_manager']);
   const limit = 100;

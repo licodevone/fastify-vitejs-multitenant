@@ -44,6 +44,8 @@ O armazém da filial de destino solicita a liberação para estoque genérico us
 
 O armazém também pode solicitar a baixa física de um lote em custódia pelo apontamento original, com quantidade, referência da conferência e justificativa. A aprovação independente revalida o saldo, a qualidade e o vencimento na filial de destino. A decisão aprovada baixa a posição física e o saldo protegido na mesma transação, com um movimento de estoque vinculado à solicitação e alocação por comprovante de recebimento. O dossiê distingue a baixa da liberação para estoque genérico. Reservas comerciais e vendas seguem fluxos próprios.
 
+`GET /api/stock/transferred-lots/issues` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. A consulta aplica o filtro antes do limite de 100 solicitações da filial e informa truncamento considerando o recorte solicitado. Sem filtro, a fila inclui todas as situações.
+
 Lotes com validade registrada ou com bloqueio de qualidade na origem permanecem protegidos. A aprovação confere novamente as restrições e o saldo. O registro conserva a solicitação, o parecer e as parcelas, e nunca altera os comprovantes originais. A liberação mantém a rastreabilidade da transição no histórico. As movimentações posteriores de unidades liberadas seguem o estoque genérico.
 
 ### Estorno de baixa com retorno físico conferido

@@ -4,6 +4,7 @@ import { moveStock } from '../platform/stock.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
+const issueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const records = `SELECT request.id, request.report_id AS "reportId", lot.sku, report.lot_code AS "lotCode",
     lot.branch_id AS "originBranchId", request.quantity::text, request.evidence_reference AS "evidenceReference",
     request.reason, COALESCE(review.status, 'PENDING') AS status, request.created_by AS "createdBy", request.created_at AS "createdAt",
@@ -71,9 +72,14 @@ async function lockEligibleCustody(client, params, reportId, quantity, purpose) 
   if (BigInt(state.available) < BigInt(quantity)) fail(409, 'Quantidade superior ao saldo em custódia.', 'CUSTODY_RELEASE_INSUFFICIENT');
 }
 
-async function listRequests(db, actor, purpose, key) {
-  const { rows } = await db.query(`${records} AND request.purpose = $3 ORDER BY request.created_at DESC, request.id DESC LIMIT $4`,
-    [...scope(actor, ['warehouse', 'controller']), purpose, pageSize + 1]);
+async function listRequests(db, actor, purpose, key, { status } = {}) {
+  const params = scope(actor, ['warehouse', 'controller']);
+  if (status !== undefined && !issueStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a baixa de custódia.', 'INVALID_CUSTODY_ISSUE_STATUS');
+  }
+  const { rows } = await db.query(`${records} AND request.purpose = $3
+    AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
+    ORDER BY request.created_at DESC, request.id DESC LIMIT $5`, [...params, purpose, status ?? null, pageSize + 1]);
   return { [key]: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
@@ -125,6 +131,6 @@ export const listCustodyReleases = (db, actor) => listRequests(db, actor, 'RELEA
 export const createCustodyRelease = (client, actor, input) => createRequest(client, actor, 'RELEASE', input);
 export const reviewCustodyRelease = (client, actor, id, input) => reviewRequest(client, actor, id, 'RELEASE', input);
 
-export const listCustodyIssues = (db, actor) => listRequests(db, actor, 'ISSUE', 'issues');
+export const listCustodyIssues = (db, actor, filters) => listRequests(db, actor, 'ISSUE', 'issues', filters);
 export const createCustodyIssue = (client, actor, input) => createRequest(client, actor, 'ISSUE', input);
 export const reviewCustodyIssue = (client, actor, id, input) => reviewRequest(client, actor, id, 'ISSUE', input);

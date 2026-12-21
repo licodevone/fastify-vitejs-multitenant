@@ -1,20 +1,27 @@
-export function renderCustodyIssues({ api, actor, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderCustodyIssues({ api, actor, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = '/api/stock/transferred-lots/issues';
   const panel = element('details', undefined, 'accounting-section');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar baixas', 'secondary');
+  submit.type = 'submit';
+  filters.append(field('status', 'Situação da baixa', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loaded = false;
   let loading = false;
 
   async function load() {
-    if (!panel.open || loaded || loading) return;
+    if (!panel.open || loading) return;
+    const status = new FormData(filters).get('status');
+    const query = status ? `?${new URLSearchParams({ status })}` : '';
     loading = true;
+    submit.disabled = true;
     output.textContent = 'Consultando baixas de custódia…';
     try {
       const [{ issues, truncated }, { lots, truncated: lotsTruncated }] = await Promise.all([
-        api(base), actor.role === 'warehouse' ? api('/api/stock/transferred-lots') : { lots: [] },
+        api(base + query), actor.role === 'warehouse' ? api('/api/stock/transferred-lots') : { lots: [] },
       ]);
       const candidates = lots.filter(lot => !lot.qualityHeld && !lot.expiredAtDestination);
       const tools = element('div', undefined, 'filter');
@@ -36,14 +43,21 @@ export function renderCustodyIssues({ api, actor, element, button, makeTable, op
           statuses[issue.status], activityDate(issue.reviewedAt ?? issue.createdAt), issue.reviewReason ?? issue.reason, actions];
       });
       output.replaceChildren(tools, rows.length ? makeTable(['SKU', 'Lote', 'Origem', 'Quantidade', 'Evidência', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
-        : element('p', 'Nenhuma baixa solicitada nesta filial.'));
+        : element('p', 'Nenhuma baixa encontrada neste recorte da filial.'));
       if (truncated || lotsTruncated) output.append(element('p', 'A lista exibe até 100 solicitações e até 100 lotes.'));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally {
+      submit.disabled = false;
+      loading = false;
+    }
   }
 
-  panel.append(element('summary', 'Baixas identificadas de lotes em custódia'), output);
-  panel.addEventListener('toggle', () => { void load(); });
+  panel.append(element('summary', 'Baixas identificadas de lotes em custódia'), filters, output);
+  panel.addEventListener('toggle', () => { if (!loaded) void load(); });
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    void load();
+  });
   return panel;
 }

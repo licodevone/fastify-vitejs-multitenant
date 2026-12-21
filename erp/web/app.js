@@ -551,7 +551,7 @@ function renderAlternate() {
     }), renderStockTransfers({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderTransferredLotTrace({ api, element, field, makeTable, activityDate }), renderCustodyIssues({
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderCustodyReconciliation({ api, element, field, makeTable }), renderCustodyIssueReversals({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }), renderStockLocationCoverage({ api, element, field, makeTable }), renderStockLocations({
@@ -2279,6 +2279,9 @@ function renderOpeningBalances(batches) {
   });
   section.append(header, rows.length ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], rows)
     : element("p", "Nenhum lote registrado nesta filial."));
+  const download = element("a", "Baixar saldos de abertura em JSON", "secondary");
+  download.href = `${base}/export`;
+  section.append(download);
   return section;
 }
 

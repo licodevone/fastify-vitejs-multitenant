@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { actOnOpeningBalance, createOpeningBalance, listOpeningBalances } from './index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listOpeningBalances } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -65,6 +65,16 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.equal(rejected.reason.code, 'ACCOUNTING_OPENING_ALREADY_APPLIED');
   const rejectedDraft = accepted.value.id === first.id ? second : first;
   assert.equal((await act(rejectedDraft, 'reject')).status, 'REJECTED');
+  const report = await exportOpeningBalances(pool, manager);
+  assert.deepEqual(report, { schemaVersion: 1, batches: await listOpeningBalances(pool, manager) });
+  const appliedBatch = report.batches.find(batch => batch.id === accepted.value.id);
+  assert.equal(appliedBatch.createdBy, controller.id);
+  assert.equal(appliedBatch.decidedBy, manager.id);
+  assert.equal(appliedBatch.status, 'APPLIED');
+  assert.deepEqual(appliedBatch.lines, draft.lines);
+  assert.equal(report.batches.find(batch => batch.id === rejectedDraft.id).status, 'REJECTED');
+  assert.deepEqual(await exportOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }), { schemaVersion: 1, batches: [] });
+  await assert.rejects(exportOpeningBalances(pool, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
   const { entries } = await ledger();
   assert.equal(entries.length, 1);
   assert.equal(entries[0].module, 'opening_balance');

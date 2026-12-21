@@ -272,6 +272,9 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
           activityDate(event.occurredAt), actionLabels[event.action] ?? event.action, labels[event.status], event.reason ?? "—",
         ])));
         if (current.historyTruncated) history.append(element("p", "Exibindo os eventos mais recentes."));
+        const download = element("a", "Baixar histórico do atendimento em JSON", "secondary");
+        download.href = `${path}/history/export`;
+        history.append(download);
         detail.dataset.loaded = "true";
       } catch (error) { history.textContent = error.message; }
       finally { delete detail.dataset.loading; }
