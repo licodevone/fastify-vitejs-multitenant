@@ -66,3 +66,8 @@ export async function listStockMovements(db, actor, { sku, from, to, cursor, lim
   return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
     nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };
 }
+
+export async function exportStockMovements(db, actor, filters) {
+  const report = await listStockMovements(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}

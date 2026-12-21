@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { listStockMovements } from './movements.mjs';
+import { exportStockMovements, listStockMovements } from './movements.mjs';
 
 const actor = { companyId: 'erp-test', branchId: 'warehouse', role: 'warehouse' };
 const filter = { sku: 'ABC-01', from: '2026-12-20', to: '2026-12-20' };
@@ -12,10 +12,13 @@ const testUrl = process.env.ERP_TEST_DATABASE_URL;
 test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta', async () => {
   const db = { query: () => assert.fail('consulta ao banco antes da validação') };
   await assert.rejects(listStockMovements(db, { ...actor, role: 'sales' }, filter), { code: 'STOCK_HISTORY_ACCESS_DENIED' });
+  await assert.rejects(exportStockMovements(db, { ...actor, role: 'sales' }, filter), { code: 'STOCK_HISTORY_ACCESS_DENIED' });
   for (const invalid of [{ sku: 'SKU inválido' }, { from: '2026-02-30' }, { to: '2026-12-19' }, { limit: '101' }]) {
     await assert.rejects(listStockMovements(db, actor, { ...filter, ...invalid }), { code: 'INVALID_STOCK_HISTORY_FILTERS' });
   }
   await assert.rejects(listStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
+    { code: 'INVALID_STOCK_HISTORY_CURSOR' });
+  await assert.rejects(exportStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
 });
 
@@ -73,11 +76,15 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.equal(nextPage.movements[0].sourceType, 'purchase');
   assert.equal(nextPage.movements[0].availableAfter, '12');
   assert.deepEqual(nextPage.summary, page.summary);
+  assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: '2' }), { schemaVersion: 1, ...page });
+  assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: 2, cursor: page.nextCursor }),
+    { schemaVersion: 1, ...nextPage });
   const exact = await listStockMovements(db, actor, { ...filter, sku: 'ABC-02', limit: 1 });
   assert.equal(exact.movements.length, 1);
   assert.deepEqual(exact.summary, { count: '2', onHandDelta: '9007199254741004', reservedDelta: '7', availableDelta: '9007199254740997', bySource: [
     { sourceType: 'production', count: '2', onHandDelta: '9007199254741004', reservedDelta: '7', availableDelta: '9007199254740997' },
   ] });
+  assert.deepEqual(await exportStockMovements(db, actor, { ...filter, sku: 'ABC-02', limit: 1 }), { schemaVersion: 1, ...exact });
   const empty = await listStockMovements(db, actor, { ...filter, from: '2026-12-22', to: '2026-12-22' });
   assert.deepEqual(empty.summary, { count: '0', onHandDelta: '0', reservedDelta: '0', availableDelta: '0', bySource: [] });
   const external = await listStockMovements(db, { ...actor, companyId: 'external' }, filter);

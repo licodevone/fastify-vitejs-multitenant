@@ -17,7 +17,7 @@ import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 import { createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
-  reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
+  compareMaintenancePartValuationScenario, reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const planner = { id: 'planner', companyId: 'a', branchId: 'sp', role: 'maintenance_planner' };
@@ -295,6 +295,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       actor, active.id, { draftId: id }), { consistentSnapshot: true });
     const exportReadiness = (id, actor = controller) => transaction(db, client => exportMaintenancePartPostingReadiness(client,
       actor, active.id, { draftId: id }), { consistentSnapshot: true });
+    const compareValuation = (draftId, valuation, actor = controller) => transaction(db, client =>
+      compareMaintenancePartValuationScenario(client, actor, active.id, { draftId, valuation }), { consistentSnapshot: true });
     await assert.rejects(proposeDraft(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
     await db.query("INSERT INTO erp_accounting_policy VALUES ('a', 'America/Sao_Paulo')");
@@ -311,6 +313,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal((await listMaintenancePartPostingDraftQueue(db, controller)).drafts[0].id, firstDraft.id);
     assert.equal((await lookup(firstDraft.id)).postingReadiness, undefined);
     await assert.rejects(exportReadiness(firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_APPROVED', statusCode: 409 });
+    await assert.rejects(compareValuation(firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_APPROVED', statusCode: 409 });
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' })).drafts, []);
     await assert.rejects(reviewDraft({ ...controller, id: planner.id }, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_SEGREGATION' });
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
@@ -346,6 +349,24 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await exportReadiness(draft.id, tech), { schemaVersion: 1, selectedDraft: readiness.selectedDraft,
       currentEvidence: readiness.currentEvidence, postingReadiness: readiness.postingReadiness });
     assert.equal((await exportReadiness(draft.id)).selectedDraft.snapshot.row.basis.costMinor, '27021597764222979');
+    const scenario = {
+      companyId: controller.companyId, branchId: controller.branchId, orderId: active.id, sku: item.sku,
+      currency: 'BRL', period: period.period, netQuantity: '3', costMinor: '27021597764222979',
+      basisEvidenceReference: evidenceReference, valuationReference: 'SIMULACAO-ESTOQUE-01', validFrom: period.date, validThrough: period.date,
+    };
+    const matchingValuation = await compareValuation(draft.id, scenario, tech);
+    assert.deepEqual(matchingValuation, { schemaVersion: 1, orderId: active.id, draftId: draft.id, status: 'MATCHED', differences: [],
+      valuationReference: scenario.valuationReference, postingReadiness: readiness.postingReadiness });
+    assert.deepEqual((await compareValuation(draft.id, { ...scenario, companyId: 'b', branchId: 'mg', orderId: randomUUID(),
+      sku: 'OTHER', currency: 'USD', period: '2000-01', netQuantity: '2', costMinor: '27021597764222980',
+      basisEvidenceReference: 'OUTRA-BASE', validFrom: '1900-01-01', validThrough: '1900-01-01' })).differences,
+    ['companyId', 'branchId', 'orderId', 'sku', 'currency', 'period', 'netQuantity', 'costMinor', 'basisEvidenceReference', 'validity']);
+    await assert.rejects(compareValuation(draft.id, { ...scenario, costMinor: Number(scenario.costMinor) }),
+      { code: 'MAINTENANCE_PART_VALUATION_SCENARIO_INVALID', statusCode: 400 });
+    await assert.rejects(compareValuation(draft.id, { ...scenario, validThrough: '1900-01-01' }),
+      { code: 'MAINTENANCE_PART_VALUATION_SCENARIO_INVALID', statusCode: 400 });
+    await assert.rejects(compareValuation(draft.id, scenario, { ...controller, branchId: 'mg' }),
+      { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     await assert.rejects(exportReadiness(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND', statusCode: 404 });
     await assert.rejects(exportReadiness(draft.id, { ...controller, role: 'warehouse' }), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
     await assert.rejects(exportReadiness(draft.id, { ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
@@ -355,6 +376,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(closedReadiness.currentEvidence.accountingPeriod.status, 'CLOSED');
     assert.deepEqual(closedReadiness.postingReadiness.blockers, ['PERIOD_NOT_OPEN', 'NO_INVENTORY_VALUATION_LINK']);
     assert.deepEqual((await exportReadiness(draft.id)).postingReadiness, closedReadiness.postingReadiness);
+    assert.deepEqual((await compareValuation(draft.id, scenario)).postingReadiness, closedReadiness.postingReadiness);
     await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_posting_draft WHERE id = $1', [draft.id]), { code: '55000' });
@@ -386,6 +408,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(confirmation.currentEvidence.row.netQuantity, '1');
     assert.equal(confirmation.currentEvidence.row.status, 'BASIS_STALE');
     assert.deepEqual(confirmation.postingReadiness.blockers, ['EVIDENCE_CHANGED', 'NO_INVENTORY_VALUATION_LINK']);
+    assert.deepEqual((await compareValuation(draft.id, scenario)).differences, ['currentEvidence']);
     await assert.rejects(lookup('inválido'), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND' });
     await assert.rejects(lookup(draft.id, { ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     const updatedBasis = await propose();

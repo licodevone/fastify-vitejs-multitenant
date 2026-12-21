@@ -77,6 +77,59 @@ function renderPostingReadiness(readiness, exportPath, element) {
   return section;
 }
 
+function renderValuationScenario(draft, options) {
+  const { actor, api, element } = options;
+  const { accountingPeriod, row } = draft.snapshot;
+  const panel = element('details');
+  const form = element('form');
+  const label = element('label', 'Cenário em JSON');
+  const input = element('textarea');
+  input.name = 'valuation';
+  input.required = true;
+  input.rows = 14;
+  input.maxLength = 5000;
+  input.value = JSON.stringify({
+    companyId: actor.companyId, branchId: actor.branchId, orderId: draft.orderId,
+    sku: draft.sku, currency: row.basis.currency, period: accountingPeriod.period,
+    netQuantity: row.netQuantity, costMinor: row.basis.costMinor, basisEvidenceReference: row.basis.evidenceReference,
+    valuationReference: 'EXEMPLO-SINTETICO', validFrom: accountingPeriod.date, validThrough: null,
+  }, null, 2);
+  label.append(input);
+  const submit = element('button', 'Comparar cenário', 'secondary');
+  submit.type = 'submit';
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  form.append(label, submit, output);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    let valuation;
+    try { valuation = JSON.parse(input.value); }
+    catch { output.textContent = 'Informe um cenário em JSON válido.'; return; }
+    submit.disabled = true;
+    input.disabled = true;
+    output.textContent = 'Comparando cenário…';
+    try {
+      const path = `${pathFor(draft.orderId)}/${encodeURIComponent(draft.id)}/valuation-comparison`;
+      const report = await api(path, { valuation });
+      output.replaceChildren(element('p', report.status === 'MATCHED' ? 'O cenário confere com a proposta.' : 'Há divergências no cenário.'));
+      if (report.differences.length) {
+        const fields = { companyId: 'Empresa', branchId: 'Filial', orderId: 'Ordem', sku: 'SKU da peça', currency: 'Moeda',
+          period: 'Competência', netQuantity: 'Consumo líquido', costMinor: 'Custo total', basisEvidenceReference: 'Referência da base',
+          validity: 'Vigência na data contábil', currentEvidence: 'Evidência vigente' };
+        const differences = element('ul');
+        differences.append(...report.differences.map(code => element('li', fields[code] ?? code)));
+        output.append(differences);
+      }
+    } catch (error) { output.textContent = error.message; }
+    finally { input.disabled = false; submit.disabled = false; }
+  });
+  input.addEventListener('input', () => output.replaceChildren());
+  panel.append(element('summary', 'Comparar cenário de valoração'),
+    element('p', 'Edite o exemplo ou cole um cenário de teste. O lançamento permanece bloqueado até existir vínculo com a valoração oficial.'), form);
+  return panel;
+}
+
 function renderOrderLookup(options) {
   const { api, element, makeTable } = options;
   const container = element('section');
@@ -108,7 +161,8 @@ function renderOrderLookup(options) {
         output.append(element('h4', 'Proposta consultada'),
           compareEvidence(selectedDraft.snapshot, currentEvidence, makeTable),
           renderDraftTable([selectedDraft], options));
-        if (postingReadiness) output.append(renderPostingReadiness(postingReadiness, `${pathFor(orderId)}/posting-readiness/export${query}`, element));
+        if (postingReadiness) output.append(renderPostingReadiness(postingReadiness, `${pathFor(orderId)}/posting-readiness/export${query}`, element),
+          renderValuationScenario(selectedDraft, options));
         output.append(element('h4', 'Demais propostas da ordem'));
       }
       output.append(renderDraftTable(drafts.filter(draft => draft.id !== selectedDraft?.id), { ...options, inspect }));

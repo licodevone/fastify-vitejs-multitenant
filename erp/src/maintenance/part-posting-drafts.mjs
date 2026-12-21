@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
 import { lockMaintenancePartMappings, validateMaintenancePartAccounts } from './part-account-mapping.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
+import { compareValuationScenario } from './valuation-scenario.mjs';
 
 const orderScope = 'company_id = $1 AND branch_id = $2 AND order_id = $3';
 const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
@@ -118,6 +119,11 @@ export async function exportMaintenancePartPostingReadiness(db, actor, orderId, 
     fail(409, 'A proposta contábil precisa estar aprovada.', 'MAINTENANCE_PART_POSTING_DRAFT_NOT_APPROVED');
   }
   return { schemaVersion: 1, ...evidence };
+}
+
+export async function compareMaintenancePartValuationScenario(db, actor, orderId, { draftId, valuation } = {}) {
+  const evidence = await exportMaintenancePartPostingReadiness(db, actor, orderId, { draftId });
+  return compareValuationScenario(actor, evidence, valuation);
 }
 
 export async function listMaintenancePartPostingDrafts(db, actor, orderId, { draftId } = {}) {

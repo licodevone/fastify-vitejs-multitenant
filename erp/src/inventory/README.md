@@ -13,6 +13,9 @@ O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quant
 Cada linha preserva a origem, a referência interna, a variação física e a variação da reserva. Os saldos após o movimento são calculados na ordem crescente dos identificadores, incluindo os registros anteriores ao recorte. Quantidades e identificadores são devolvidos como texto decimal para manter a precisão. A tela pode consultar até 100 linhas por página em ordem decrescente. Use `nextCursor` como `cursor` para continuar com os mesmos filtros.
 
 O objeto `summary` soma os movimentos da filial e do SKU em todas as datas consultadas, independentemente do cursor e do limite da lista. `bySource` separa as origens observadas. As contagens e as variações física, reservada e disponível são textos decimais. A variação disponível é a diferença entre a variação física e a reservada.
+
+`GET /api/stock/movements/export` usa os mesmos filtros, permissões e paginação. O arquivo JSON com `schemaVersion: 1` inclui o resumo integral do período, os detalhes da página e o próximo cursor. O painel oferece um download por página carregada e consulta o banco com os mesmos parâmetros no momento do download.
+
 # Transferências entre filiais
 
 Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência única na filial de origem. A expedição baixa o saldo disponível para movimentos genéricos na origem e torna a transferência visível ao destino. Outra pessoa na filial de destino registra o recebimento por SKU, em etapas ou de uma vez. Cada etapa credita apenas as unidades recebidas e grava um movimento vinculado à transferência na filial responsável.

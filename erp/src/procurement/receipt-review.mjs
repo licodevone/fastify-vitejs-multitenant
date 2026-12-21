@@ -55,3 +55,7 @@ export function summarizePurchaseReceipts(purchase) {
   });
   return { items, receipts, invoiceReview: summarizePurchaseInvoices(purchase, items) };
 }
+
+export function exportPurchaseReceiptReview(purchase) {
+  return { schemaVersion: 1, purchaseId: purchase.id, ...summarizePurchaseReceipts(purchase) };
+}

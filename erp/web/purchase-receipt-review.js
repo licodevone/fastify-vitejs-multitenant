@@ -3,6 +3,7 @@ const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', 
 
 export function renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }) {
   const section = element('details', undefined, 'accounting-section');
+  const path = `/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`;
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loading = false;
@@ -12,7 +13,7 @@ export function renderPurchaseReceiptReview(purchase, { api, element, makeTable,
     loading = true;
     output.textContent = 'Consultando recebimentos e notas…';
     try {
-      const { items, receipts, invoiceReview } = await api(`/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`);
+      const { items, receipts, invoiceReview } = await api(path);
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
       ])));
@@ -35,6 +36,10 @@ export function renderPurchaseReceiptReview(purchase, { api, element, makeTable,
         invoices.flatMap(invoice => invoice.items.map(({ sku, quantity }) => [invoice.id, sku, quantity,
           invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
           invoice.reversedAt ? activityDate(invoice.reversedAt) : '—']))));
+      const download = element('a', 'Baixar conferência em JSON', 'secondary');
+      download.href = `${path}/export`;
+      download.download = 'conferencia-recebimentos-compra.json';
+      output.append(download);
     } catch (error) {
       output.textContent = error.message;
     } finally {

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createPurchaseStore } from '../platform/store.mjs';
-import { summarizePurchaseReceipts } from './receipt-review.mjs';
+import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './receipt-review.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 
@@ -62,6 +62,8 @@ test('conferência de recebimentos e notas preserva quantidades exatas e evidên
   assert.deepEqual(review.invoiceReview.invoices[4], { id: 'N-5', status: 'REVERSED', occurredAt, reversedAt, items: [line('A', '5000000000000000')] });
   assert.deepEqual(summarizePurchaseReceipts({ items: [], receipts: [] }).invoiceReview,
     { summary: { active: '0', blocked: '0', reversed: '0' }, items: [], invoices: [] });
+  const exported = JSON.parse(JSON.stringify(exportPurchaseReceiptReview(snapshot)));
+  assert.deepEqual(exported, { schemaVersion: 1, purchaseId: id, ...review });
   assert.deepEqual(snapshot, purchase);
   assert.deepEqual(await purchases.get(actor, id), purchase);
   await assert.rejects(purchases.get({ ...actor, branchId: 'mg' }, id), { code: 'PURCHASE_NOT_FOUND' });

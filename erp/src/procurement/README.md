@@ -7,3 +7,5 @@ A fila pode ser filtrada por `supplierId` e `status` e aceita `limit` de 1 a 100
 `GET /api/purchases/:id/receipt-review` apresenta a quantidade pedida, recebida vigente, estornada e pendente de cada SKU. O cálculo usa os recebimentos do próprio pedido e mantém as quantidades em texto para preservar a precisão dos totais. O histórico inclui as linhas, o estado e as datas disponíveis de cada recebimento. A consulta usa o acesso e o recorte por empresa e filial do detalhe da compra.
 
 O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`), bloqueadas e estornadas. O recorte por SKU apresenta as quantidades de cada grupo e as diferenças entre o pedido, os recebimentos vigentes e o faturamento vigente. As diferenças mantêm o sinal da subtração. O histórico das notas preserva as linhas e as datas disponíveis de registro e estorno.
+
+`GET /api/purchases/:id/receipt-review/export` baixa a conferência vigente da compra em JSON. O arquivo inclui `schemaVersion: 1` e `purchaseId` junto dos dados da consulta, com as mesmas permissões e o mesmo recorte por empresa e filial.

@@ -10,7 +10,7 @@ import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEsc
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
-import { listStockMovements } from '../inventory/movements.mjs';
+import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
@@ -41,7 +41,7 @@ import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidenc
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
-import { createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
+import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
   listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
@@ -726,6 +726,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { sku, from, to, cursor, limit } = request.query;
     return listStockMovements(pool, requireActor(request), { sku, from, to, cursor, limit });
   });
+  app.get('/api/stock/movements/export', async (request, reply) => {
+    const { sku, from, to, cursor, limit } = request.query;
+    const report = await exportStockMovements(pool, requireActor(request), { sku, from, to, cursor, limit });
+    return reply.header('Content-Disposition', 'attachment; filename="historico-movimentos-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/planning/proposals', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -809,6 +815,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="prontidao-contabil-pecas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(`${partPostingDraftPath}/:draftId/valuation-comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, draftId } = request.params;
+    const { valuation } = bodyObject(request);
+    const report = await transaction(pool, client => compareMaintenancePartValuationScenario(client, actor, id, { draftId, valuation }),
+      { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(partPostingDraftPath, async (request, reply) => {
     const actor = requireActor(request);

@@ -92,7 +92,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
-  const blockedInvoiceReview = (await get(receiptReviewPath, accounts)).invoiceReview;
+  const blockedReceiptReview = await get(receiptReviewPath, accounts);
+  const blockedInvoiceReview = blockedReceiptReview.invoiceReview;
+  const receiptReviewExportPath = `${receiptReviewPath}/export`;
+  await get(receiptReviewExportPath, otherBranch, 404);
+  const receiptReviewDownload = await app.inject({ url: receiptReviewExportPath, headers: { cookie: accounts } });
+  assert.equal(receiptReviewDownload.statusCode, 200, receiptReviewDownload.payload);
+  assert.equal(receiptReviewDownload.headers['content-disposition'], 'attachment; filename="conferencia-recebimentos-compra.json"');
+  assert.equal(receiptReviewDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(receiptReviewDownload.json(), { schemaVersion: 1, purchaseId: id, ...blockedReceiptReview });
   assert.deepEqual(blockedInvoiceReview.summary, { active: '0', blocked: '1', reversed: '0' });
   const blockedInvoiceItem = blockedInvoiceReview.items.find(row => row.sku === 'CAIXA');
   assert.equal(blockedInvoiceItem.receivedQuantity, '80');
@@ -898,6 +906,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(maintenanceReadinessDownload.json(), {
     schemaVersion: 1, selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness,
   });
+  const valuationComparisonPath = `${partPostingDraftPath}/${draftPartPostingId}/valuation-comparison`;
+  const { row: approvedPartRow, accountingPeriod: approvedPartPeriod } = approvedPartPosting.snapshot;
+  const valuation = {
+    companyId: 'horizonte', branchId: 'horizonte-sp', orderId: approvedPartPosting.orderId, sku: 'CAIXA', currency: 'BRL',
+    period: approvedPartPeriod.period, netQuantity: approvedPartRow.netQuantity, costMinor: approvedPartRow.basis.costMinor,
+    basisEvidenceReference: approvedPartRow.basis.evidenceReference, valuationReference: 'CENARIO-VALORACAO-01', validFrom: approvedPartPeriod.date,
+  };
+  assert.equal((await post(requester, valuationComparisonPath, { valuation })).statusCode, 403);
+  const valuationComparison = await post(controller, valuationComparisonPath, { valuation });
+  assert.equal(valuationComparison.statusCode, 200, valuationComparison.payload);
+  assert.equal(valuationComparison.headers['cache-control'], 'private, no-store');
+  assert.equal(valuationComparison.json().status, 'MATCHED');
+  assert.deepEqual(valuationComparison.json().postingReadiness, approvedReadiness);
+  const divergentValuation = await post(controller, valuationComparisonPath, { valuation: { ...valuation, costMinor: '0' } });
+  assert.equal(divergentValuation.statusCode, 200, divergentValuation.payload);
+  assert.deepEqual(divergentValuation.json().differences, ['costMinor']);
   assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
@@ -2192,6 +2216,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const olderMovementPage = await get(stockHistory + '&cursor=' + movementPage.nextCursor, warehouse);
   assert.ok(BigInt(olderMovementPage.movements[0].id) < BigInt(movementPage.movements[0].id));
   assert.deepEqual(olderMovementPage.summary, movementPage.summary);
+  const stockMovementExport = stockHistory.replace('/movements?', '/movements/export?') + '&cursor=' + movementPage.nextCursor;
+  await get(stockMovementExport, requester, 403);
+  const movementDownload = await app.inject({ url: stockMovementExport, headers: { cookie: warehouse } });
+  assert.equal(movementDownload.statusCode, 200, movementDownload.payload);
+  assert.equal(movementDownload.headers['content-disposition'], 'attachment; filename="historico-movimentos-estoque.json"');
+  assert.equal(movementDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(movementDownload.json(), { schemaVersion: 1, ...olderMovementPage });
   assert.ok(BigInt(movementPage.summary.count) > 1n);
   assert.ok(movementPage.summary.bySource.some(row => row.sourceType === 'production_loss_reversal' && BigInt(row.onHandDelta) >= 1n));
   assert.equal(movementPage.summary.availableDelta,

@@ -54,6 +54,7 @@ export function renderReplenishmentPurchaseProposals(container, { proposals, tru
 }
 
 export function renderStockMovements({ api, element, field, button, makeTable, activityDate }) {
+  const path = "/api/stock/movements";
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -74,7 +75,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
     try {
       const params = new URLSearchParams(filters);
       if (append) params.set("cursor", cursor);
-      const registry = await api(`/api/stock/movements?${params}`);
+      const registry = await api(`${path}?${params}`);
       const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
         production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
         production_output_reversal: "Estorno da produção do lote",
@@ -99,8 +100,13 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       ]);
       const table = rows.length ? makeTable(["Data", "Origem", "Referência", "Variação física", "Variação reservada", "Saldo físico", "Reservado", "Físico menos reservado"], rows)
         : element("p", "Nenhum movimento para o SKU e o período selecionados.");
-      if (append) output.append(table);
-      else output.replaceChildren(table);
+      const download = element("a", "Baixar página em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      download.download = "historico-movimentos-estoque.json";
+      const page = element("div");
+      page.append(table, download);
+      if (append) output.append(page);
+      else output.replaceChildren(page);
       status.textContent = `Filtro de datas no fuso ${registry.timeZone}.`;
       cursor = registry.nextCursor;
       more.hidden = !cursor;

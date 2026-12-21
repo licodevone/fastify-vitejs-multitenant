@@ -46,7 +46,7 @@ import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectB
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
-import { summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
+import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -866,6 +866,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/purchases/:id', async request => ({ purchase: await purchases.get(requireActor(request), purchaseId(request)) }));
   app.get('/api/purchases/:id/receipt-review', async request => summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request))));
+  app.get('/api/purchases/:id/receipt-review/export', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    return reply.header('Content-Disposition', 'attachment; filename="conferencia-recebimentos-compra.json"')
+      .header('Cache-Control', 'private, no-store').send(exportPurchaseReceiptReview(purchase));
+  });
 
   app.post('/api/purchases', async (request, reply) => {
     const actor = requireActor(request);
