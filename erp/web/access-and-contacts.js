@@ -319,10 +319,39 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
       level ? `${activityDate(level.dueAt)} · ${deadlineLabels[level.status]}` : "—", detail, actions];
   }
   const columns = ["Assunto", "Cliente", "Venda", "Situação", "Prazo de resolução", "Detalhes", "Ações"];
-  const rows = registry.tickets.map(ticketRow);
-  section.append(header, renderSlaQueue(), rows.length ? makeTable(columns, rows)
-    : element("p", "Nenhum chamado nesta filial."));
-  if (registry.truncated) section.append(element("p", "Exibindo os chamados mais recentes."));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar chamados", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação do chamado", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const results = element("div");
+  function show({ tickets, truncated }, query = "") {
+    const rows = tickets.map(ticketRow);
+    results.replaceChildren(rows.length ? makeTable(columns, rows) : element("p", "Nenhum chamado neste recorte da filial."));
+    if (truncated) results.append(element("p", "Exibindo os chamados mais recentes."));
+    const download = element("a", "Baixar este recorte de chamados em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    results.append(download);
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(form).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando chamados…";
+    try {
+      show(await api(`${base}${query}`), query);
+      notice.textContent = "";
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  show(registry);
+  section.append(header, renderSlaQueue(), form, notice, results);
   return section;
 
   function renderEscalations(path) {

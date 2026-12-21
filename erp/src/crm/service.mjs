@@ -48,17 +48,27 @@ async function writeEvent(client, actor, ticket, action, reason = null) {
     [...scope(actor), ticket.id, ticket.version, action, ticket.status, actor.id, reason]);
 }
 
-export async function listServiceTickets(db, actor, { status, partnerId } = {}) {
+async function readServiceTicketRegistry(db, actor, { status, partnerId } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe um estado válido para filtrar os atendimentos.', 'CRM_SERVICE_INVALID_STATUS');
   }
-  const partner = partnerId === undefined ? null : identifier(partnerId);
+  const partner = partnerId === undefined ? null : identifier(partnerId).toLowerCase();
   const { rows } = await db.query(`SELECT ${fields}
     FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2
       AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR partner_id = $4)
     ORDER BY updated_at DESC, id DESC LIMIT $5`, [...scope(actor), status ?? null, partner, pageSize + 1]);
-  return { tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  return { filters: { status: status ?? null, partnerId: partner }, tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listServiceTickets(db, actor, selection) {
+  const { tickets, truncated } = await readServiceTicketRegistry(db, actor, selection);
+  return { tickets, truncated };
+}
+
+export async function exportServiceTicketRegistry(db, actor, selection) {
+  const registry = await readServiceTicketRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 const slaBuckets = ['OVERDUE', 'DUE_SOON', 'ON_TRACK', 'NO_SLA', 'RESOLVED_LATE'];

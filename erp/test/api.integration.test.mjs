@@ -597,6 +597,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(openCounts.counts.every(row => row.status === 'OPEN'));
   assert.equal((await get(`${countsUrl}?status=INVALID`, warehouse, 400)).code, 'INVALID_INVENTORY_COUNT_STATUS');
   await get(`${countsUrl}?status=APPROVED`, requester, 403);
+  const countExportPath = `${countsUrl}/export?status=APPROVED`;
+  await get(countExportPath, requester, 403);
+  const countDownload = await app.inject({ url: countExportPath, headers: { cookie: controller } });
+  assert.equal(countDownload.statusCode, 200, countDownload.payload);
+  assert.equal(countDownload.headers['content-disposition'], 'attachment; filename="contagens-ciclicas.json"');
+  assert.equal(countDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(countDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCounts, truncated: false });
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const adjustmentReviewPath = '/api/stock/inventory-adjustments?sku=CAIXA';
   await get(adjustmentReviewPath, warehouse, 403);
@@ -678,6 +685,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const activated = await post(productionManager, `${billUrl}/${materialStructure.id}/actions/activate`, { reason: 'Estrutura validada' });
   assert.equal(activated.statusCode, 200, activated.payload);
   assert.equal(activated.json().bill.status, 'ACTIVE');
+  const billsForKit = await get(`${billUrl}?sku=KIT`, planner);
+  const billExportPath = `${billUrl}/export?sku=KIT`;
+  await get(billExportPath, requester, 403);
+  const billDownload = await app.inject({ url: billExportPath, headers: { cookie: planner } });
+  assert.equal(billDownload.statusCode, 200, billDownload.payload);
+  assert.equal(billDownload.headers['content-disposition'], 'attachment; filename="estruturas-materiais.json"');
+  assert.equal(billDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(billsForKit.bills.some(bill => bill.id === materialStructure.id));
+  assert.deepEqual(billDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...billsForKit, truncated: false });
   const materialScenario = { asOf: '2026-12-20', demands: [
     { sku: 'KIT', quantity: 120, dueDate: '2026-12-25' },
   ] };
@@ -3250,6 +3266,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   let ticket = ticketCreated.json().ticket;
   assert.equal(ticket.serviceLevel.version, 1);
   assert.equal(ticket.serviceLevel.status, 'ON_TRACK');
+  const ticketFilters = new URLSearchParams({ status: ticket.status, partnerId: customerId });
+  const tickets = await get(`${ticketsUrl}?${ticketFilters}`, crmAgent);
+  const ticketExportPath = `${ticketsUrl}/export?${ticketFilters}`;
+  await get(ticketExportPath, requester, 403);
+  const ticketDownload = await app.inject({ url: ticketExportPath, headers: { cookie: crmAgent } });
+  assert.equal(ticketDownload.statusCode, 200, ticketDownload.payload);
+  assert.equal(ticketDownload.headers['content-disposition'], 'attachment; filename="chamados-atendimento.json"');
+  assert.equal(ticketDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(tickets.tickets.some(row => row.id === ticket.id));
+  assert.deepEqual(ticketDownload.json(), { schemaVersion: 1, filters: { status: ticket.status, partnerId: customerId }, ...tickets });
   const frozenDueAt = ticket.serviceLevel.dueAt;
   const revisedServicePolicy = await post(crmManager, '/api/crm/service-levels', {
     version: servicePolicy.json().policy.version, targetMinutes: 240, reason: 'Nova meta para chamados futuros',

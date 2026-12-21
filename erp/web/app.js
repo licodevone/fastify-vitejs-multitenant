@@ -634,16 +634,47 @@ function renderManufacturing(container) {
   heading.append(title);
   if (state.actor.role === "manufacturing_planner") heading.append(button("Criar revisão", () => openManufacturingCommand("draft")));
   const labels = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
-  const rows = state.bills.map(bill => {
+  const billRow = bill => {
     let control = "—";
     if (state.actor.role === "manufacturing_manager" && ["DRAFT", "ACTIVE"].includes(bill.status)) {
       const action = bill.status === "DRAFT" ? "activate" : "retire";
       control = button(action === "activate" ? "Ativar revisão" : "Retirar revisão", () => openManufacturingCommand(action, bill));
     }
     return [bill.sku, bill.revision, labels[bill.status], bill.components.map(line => `${line.sku} × ${line.quantity}`).join(" · "), control];
+  };
+  const base = "/api/manufacturing/boms";
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar estruturas", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU do produto", { optional: true, maxLength: 80 }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  function showBills(bills, query = "") {
+    const download = element("a", "Baixar este recorte de estruturas em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    results.replaceChildren(bills.length
+      ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], bills.map(billRow))
+      : element("p", "Nenhuma estrutura de produto neste recorte.", "empty"), download);
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const sku = new FormData(form).get("sku").trim();
+    const query = sku ? `?${new URLSearchParams({ sku })}` : "";
+    submit.disabled = true;
+    try {
+      const { bills } = await api(`${base}${query}`);
+      showBills(bills, query);
+      status.textContent = `Estruturas exibidas: ${bills.length}.`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
-    : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
+  showBills(state.bills);
+  container.replaceChildren(heading, form, status, results);
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }), renderDemandForecast({ api, element, field, makeTable }), renderDemandBacktest({ api, element, field, makeTable }), renderMaterialsPlanning(),
@@ -1701,10 +1732,12 @@ function renderInventoryCounts() {
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function show(counts) {
+  function show(counts, query = "") {
+    const download = element("a", "Baixar este recorte de contagens em JSON", "secondary");
+    download.href = `/api/inventory/counts/export${query}`;
     results.replaceChildren(counts.length
       ? makeTable(["SKU", "Situação", "Saldo na abertura", "Quantidade contada", "Justificativa", "Ações"], counts.map(countRow))
-      : element("p", "Nenhuma contagem neste recorte da filial.", "empty"));
+      : element("p", "Nenhuma contagem neste recorte da filial.", "empty"), download);
     status.textContent = counts.length === 100 ? "Exibindo até 100 contagens." : "";
   }
   form.addEventListener("submit", async event => {
@@ -1716,7 +1749,7 @@ function renderInventoryCounts() {
     status.textContent = "Consultando contagens…";
     try {
       const { counts } = await api(`/api/inventory/counts${query}`);
-      show(counts);
+      show(counts, query);
     } catch (error) {
       status.textContent = error.message;
     } finally {

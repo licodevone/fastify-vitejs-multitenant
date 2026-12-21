@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './index.mjs';
+import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry,
+  listActiveBillsOfMaterials, listBillsOfMaterials } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('estrutura versionada separa empresas e funções e bloqueia ciclos incrementais e concorrentes', { skip: !url }, async t => {
@@ -53,6 +54,14 @@ test('estrutura versionada separa empresas e funções e bloqueia ciclos increme
   const historical = await listBillsOfMaterials(db, planner, { sku: 'A' });
   assert.deepEqual(historical.map(record => record.status), ['ACTIVE', 'DRAFT', 'RETIRED']);
   assert.deepEqual(historical[2].components, first.components);
+  assert.deepEqual(await exportBillOfMaterialsRegistry(db, planner, { sku: 'A' }), {
+    schemaVersion: 1, filters: { sku: 'A' }, bills: historical, truncated: false,
+  });
+  assert.deepEqual(await exportBillOfMaterialsRegistry(db, external), {
+    schemaVersion: 1, filters: { sku: null }, bills: [], truncated: false,
+  });
+  await assert.rejects(exportBillOfMaterialsRegistry(db, { ...planner, role: 'requester' }), { code: 'MANUFACTURING_ACCESS_DENIED' });
+  await assert.rejects(exportBillOfMaterialsRegistry(db, planner, { sku: '' }), { code: 'INVALID_BOM_SKU' });
   await assert.rejects(decide(earlierDraft.id), { code: 'BOM_REVISION_SUPERSEDED' });
   await decide(active.id, 'retire');
   assert.equal((await listActiveBillsOfMaterials(db, manager)).some(record => record.sku === 'A'), false);
@@ -64,4 +73,14 @@ test('estrutura versionada separa empresas e funções e bloqueia ciclos increme
   const g = await draft('G', ['C']);
   await db.query(`UPDATE erp_product SET active = false WHERE company_id = 'company' AND sku = 'C'`);
   await assert.rejects(decide(g.id), { code: 'BOM_PRODUCT_UNAVAILABLE' });
+
+  await db.query(`INSERT INTO erp_bill_of_materials (id, company_id, sku, revision, status, created_by)
+    SELECT gen_random_uuid(), 'company', 'A', revision, 'DRAFT', 'planner'
+    FROM generate_series(4, 101) AS revision`);
+  const truncated = await exportBillOfMaterialsRegistry(db, planner, { sku: 'A' });
+  assert.equal(truncated.truncated, true);
+  assert.equal(truncated.bills.length, 100);
+  assert.equal(truncated.bills[0].revision, 101);
+  assert.equal(truncated.bills.at(-1).revision, 2);
+  assert.equal((await exportBillOfMaterialsRegistry(db, planner, { sku: 'B' })).truncated, false);
 });

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, getServiceTicket,
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket,
   listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from './service-levels.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
@@ -18,6 +18,9 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   const noDatabase = { query: async () => assert.fail('não deveria consultar o banco') };
   await assert.rejects(createServiceTicket(noDatabase, manager, {}), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(listServiceTickets(noDatabase, agent, { status: 'INVALIDO' }), { code: 'CRM_SERVICE_INVALID_STATUS' });
+  await assert.rejects(exportServiceTicketRegistry(noDatabase, agent, { status: 'INVALIDO' }), { code: 'CRM_SERVICE_INVALID_STATUS' });
+  await assert.rejects(exportServiceTicketRegistry(noDatabase, manager, { partnerId: 'invalid' }), { code: 'CRM_SERVICE_INVALID_ID' });
+  await assert.rejects(exportServiceTicketRegistry(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(listEligibleServiceSales(noDatabase, agent, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(actOnServiceTicket(noDatabase, agent, randomUUID(), 'start', { version: 0 }), { code: 'CRM_SERVICE_INVALID_INPUT' });
   await assert.rejects(listServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
@@ -90,6 +93,14 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
   assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
   assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'CRM_SERVICE_STATE_CONFLICT');
   assert.deepEqual((await listServiceTickets(db, manager, { partnerId, status: 'CLOSED' })).tickets.map(row => row.id), [ticket.id]);
+  const closedSelection = { partnerId, status: 'CLOSED' };
+  assert.deepEqual(await exportServiceTicketRegistry(db, manager, { ...closedSelection, partnerId: partnerId.toUpperCase() }), {
+    schemaVersion: 1, filters: closedSelection, ...await listServiceTickets(db, manager, closedSelection),
+  });
+  for (const actor of [{ ...agent, branchId: 'other' }, { ...manager, companyId: 'external' }]) {
+    assert.deepEqual((await exportServiceTicketRegistry(db, actor, closedSelection)).tickets, []);
+  }
+  assert.deepEqual((await exportServiceTicketRegistry(db, manager, { ...closedSelection, partnerId: otherPartner })).tickets, []);
   assert.equal((await act(manager, 'reopen', 4)).status, 'OPEN');
   const ticketDetail = await getServiceTicket(db, manager, ticket.id);
   assert.deepEqual(ticketDetail.history.map(event => event.action),
@@ -259,6 +270,11 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.equal(cappedSlaExport.tickets.length, 100);
     assert.equal(cappedSlaExport.truncated, true);
     assert.ok(cappedSlaExport.tickets.every(row => row.slaBucket === 'NO_SLA'));
+    const openSelection = { status: 'OPEN', partnerId };
+    const cappedRegistry = await exportServiceTicketRegistry(db, manager, openSelection);
+    assert.equal(cappedRegistry.tickets.length, 100);
+    assert.equal(cappedRegistry.truncated, true);
+    assert.deepEqual(cappedRegistry, { schemaVersion: 1, filters: openSelection, ...await listServiceTickets(db, manager, openSelection) });
     const capped = await listServiceEscalationQueue(db, manager, { status: 'ALL' });
     assert.equal(capped.escalations.length, 100);
     assert.equal(capped.truncated, true);

@@ -4,6 +4,8 @@ O planejador cria uma revisão como rascunho. Cada componente é um produto ativ
 
 Um gerente diferente do autor ativa a revisão e informa o motivo. A ativação preserva os dados da revisão substituída, encerra sua vigência e passa a disponibilizar a nova estrutura para planejamento. A gestão também pode desativar a revisão vigente. A verificação de ciclos inclui estruturas ativas em vários níveis e serializa ativações concorrentes da mesma empresa. Uma revisão anterior à última ativada não pode ser reativada.
 
+`GET /api/manufacturing/boms/export` baixa em JSON versionado as estruturas da empresa, com componentes, revisões, autoria e decisões. O download aceita o mesmo filtro opcional `sku` da consulta, preserva suas permissões e sinaliza quando o recorte ultrapassa 100 revisões.
+
 ## Roteiros de fabricação
 
 O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.

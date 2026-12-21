@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const idPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'controller', 'manufacturing_planner', 'manufacturing_manager'];
+const registryLimit = 100;
 const oldRevisionOrder = 'bill.sku, bill.revision DESC';
 const withComponents = `SELECT bill.*,
   ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
@@ -70,14 +71,24 @@ async function verifyAcyclic(client, actor, bill, components) {
   if (rowCount) fail(409, 'A estrutura formaria uma dependência circular entre produtos.', 'BOM_CYCLE');
 }
 
-export async function listBillsOfMaterials(db, actor, { sku } = {}) {
+async function readBillOfMaterialsRegistry(db, actor, { sku } = {}) {
   authorize(actor, readers);
-  if (sku !== undefined) parseSku(sku);
+  const skuFilter = sku === undefined ? null : parseSku(sku);
   const { rows } = await db.query(
     `${withComponents} WHERE bill.company_id = $1 AND ($2::text IS NULL OR bill.sku = $2)
-     ORDER BY ${oldRevisionOrder} LIMIT 100`, [actor.companyId, sku ?? null],
+     ORDER BY ${oldRevisionOrder} LIMIT $3`, [actor.companyId, skuFilter, registryLimit + 1],
   );
-  return rows.map(expose);
+  return { filters: { sku: skuFilter }, bills: rows.slice(0, registryLimit).map(expose), truncated: rows.length > registryLimit };
+}
+
+export async function listBillsOfMaterials(db, actor, selection) {
+  const { bills } = await readBillOfMaterialsRegistry(db, actor, selection);
+  return bills;
+}
+
+export async function exportBillOfMaterialsRegistry(db, actor, selection) {
+  const registry = await readBillOfMaterialsRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function listActiveBillsOfMaterials(db, actor) {

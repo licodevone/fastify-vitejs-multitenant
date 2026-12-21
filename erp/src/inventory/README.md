@@ -6,6 +6,8 @@ A aprovação exige a mesma posição e o mesmo último movimento observados na 
 
 `GET /api/inventory/counts` lista até 100 contagens recentes da filial e aceita `status` com `OPEN`, `COUNTED`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite e pode ser omitido para consultar todas as situações. A consulta é restrita a estoque e controle.
 
+`GET /api/inventory/counts/export` baixa esse mesmo recorte como JSON versionado, com o filtro aplicado, as contagens e `truncated` quando houver mais de 100 resultados no recorte.
+
 O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quantitativo, sem avaliação monetária ou lançamento no razão. Lotes, endereços, unidades fracionárias, custeio da diferença e contabilização dos ajustes de inventário ficam pendentes.
 
 ## Histórico de estoque

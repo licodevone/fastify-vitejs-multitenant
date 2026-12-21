@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { moveStock, listStock } from '../platform/stock.mjs';
-import { applyInventoryCountAction, listInventoryCounts, openInventoryCount } from './index.mjs';
+import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('contagem cíclica aplica ajuste atômico e protege segregação, posição, filial e movimentos', { skip: !url }, async t => {
@@ -77,4 +77,13 @@ test('contagem cíclica aplica ajuste atômico e protege segregação, posição
   assert.deepEqual(await listInventoryCounts(db, other, { status: 'APPROVED' }), []);
   await assert.rejects(listInventoryCounts(db, controller, { status: '' }), { code: 'INVALID_INVENTORY_COUNT_STATUS' });
   await assert.rejects(listInventoryCounts(db, { ...warehouse, role: 'buyer' }, { status: 'APPROVED' }), { code: 'INVENTORY_ACCESS_DENIED' });
+  const approved = await listInventoryCounts(db, controller, { status: 'APPROVED' });
+  assert.deepEqual(await exportInventoryCounts(db, controller, { status: 'APPROVED' }),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, counts: approved, truncated: false });
+  assert.deepEqual(await exportInventoryCounts(db, warehouse),
+    { schemaVersion: 1, filters: { status: null }, counts: latest, truncated: true });
+  assert.deepEqual(await exportInventoryCounts(db, other, { status: 'APPROVED' }),
+    { schemaVersion: 1, filters: { status: 'APPROVED' }, counts: [], truncated: false });
+  await assert.rejects(exportInventoryCounts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_INVENTORY_COUNT_STATUS' });
+  await assert.rejects(exportInventoryCounts(db, { ...warehouse, role: 'buyer' }), { code: 'INVENTORY_ACCESS_DENIED' });
 });

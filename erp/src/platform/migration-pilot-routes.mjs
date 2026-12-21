@@ -6,7 +6,7 @@ import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listC
 import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
-import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, getServiceTicket, listEligibleServiceSales,
+import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
@@ -724,6 +724,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/crm/service-tickets', async request => {
     const { status, partnerId } = request.query;
     return listServiceTickets(pool, requireActor(request), { status, partnerId });
+  });
+  app.get('/api/crm/service-tickets/export', async (request, reply) => {
+    const { status, partnerId } = request.query;
+    const report = await exportServiceTicketRegistry(pool, requireActor(request), { status, partnerId });
+    return reply.header('Content-Disposition', 'attachment; filename="chamados-atendimento.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/crm/service-levels', async request => listServiceLevelPolicies(pool, requireActor(request)));
   app.get('/api/crm/service-levels/export', async (request, reply) => {
