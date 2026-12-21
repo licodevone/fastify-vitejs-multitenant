@@ -1,15 +1,27 @@
 const labels = { NO_RECORDED_TIME: 'Sem apontamento de tempo', WITH_RECORDED_TIME: 'Com tempo apontado' };
+const lifecycleLabels = { NOT_STARTED: 'Sem início registrado', IN_PROGRESS: 'Em execução', FINISHED: 'Encerrada' };
 
-export function renderProductionRouteWorklist({ api, element, field, makeTable }) {
+export function renderProductionRouteWorklist({ actor, api, element, field, button, makeTable, openOperationalForm }) {
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar etapas', 'secondary');
   submit.type = 'submit';
   form.append(field('sku', 'SKU do produto', { optional: true, maxLength: 80 }),
-    field('status', 'Situação do apontamento', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }), submit);
+    field('status', 'Situação do apontamento', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
+    field('lifecycleStatus', 'Situação da etapa', { choices: [['', 'Todas'], ...Object.entries(lifecycleLabels)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
+
+  function stepAction(step) {
+    if (actor.role !== 'production_operator') return '—';
+    const action = step.canStart ? 'start' : step.lifecycleStatus === 'IN_PROGRESS' ? 'finish' : null;
+    if (!action) return '—';
+    const title = action === 'start' ? 'Iniciar etapa' : 'Encerrar etapa';
+    const path = `/api/production/orders/${encodeURIComponent(step.orderId)}/route-execution/steps/${step.stepSequence}/actions/${action}`;
+    return button(title, () => openOperationalForm(title, path,
+      [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }], `${step.sku} · Etapa ${step.stepSequence} · ${step.description}`));
+  }
 
   async function load() {
     if (submit.disabled) return;
@@ -20,9 +32,10 @@ export function renderProductionRouteWorklist({ api, element, field, makeTable }
       for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
       const { steps, truncated } = await api(`/api/production/route-execution/worklist?${params}`);
       output.replaceChildren(steps.length ? makeTable([
-        'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação',
+        'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação da etapa', 'Ação',
       ], steps.map(step => [step.orderId.slice(0, 8).toUpperCase(), step.sku, step.routingRevision,
-        `${step.stepSequence} · ${step.description}`, step.plannedMinutes, step.actualMinutes, step.entryCount, labels[step.status]]))
+        `${step.stepSequence} · ${step.description}`, step.plannedMinutes, step.actualMinutes, step.entryCount,
+        lifecycleLabels[step.lifecycleStatus], stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 50 etapas. Use os filtros para refinar a consulta.'));
       loaded = true;
@@ -32,6 +45,6 @@ export function renderProductionRouteWorklist({ api, element, field, makeTable }
 
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
-  section.append(element('summary', 'Apontamentos por etapa das ordens liberadas'), form, output);
+  section.append(element('summary', 'Etapas das ordens liberadas'), form, output);
   return section;
 }

@@ -72,6 +72,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - A ação `reverse-loss` exige o identificador do apontamento e justificativa da gerência de produção. O estorno devolve os insumos da perda e, se a ordem estiver concluída e ainda não tiver inspeção, reabre o saldo.
 - `/api/production/orders/:id/route-execution` registra minutos reais nas etapas do roteiro congelado durante a execução da ordem. A consulta apresenta totais por etapa e histórico paginado.
 - `/api/production/route-execution/worklist` lista etapas de ordens liberadas e permite filtrar as que já têm apontamento de tempo.
+- `/api/production/orders/:id/route-execution/steps/:sequence/actions/:action` registra o início ou encerramento da etapa, com autoria e justificativa. O início exige o encerramento da etapa anterior do roteiro congelado.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/quality/specifications` registra revisões de critérios por SKU e filial. O inspetor propõe amostra mínima e limite de unidades defeituosas, a gerência ativa a revisão e a inspeção preserva os critérios aplicados.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
@@ -180,6 +181,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - A fila de ações corretivas admite prazo informado na atribuição e filtros por situação do prazo conforme a data local da filial.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/procurement/supplier-delivery/worklist` lista os itens ainda pendentes após os recebimentos e classifica os pedidos pelo prazo de entrega local.
+- `/api/purchases/:id/receipt-review` confere por SKU as quantidades pedidas, recebidas, estornadas e pendentes, com as evidências do pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
 - `/api/ops/metrics/history` consulta contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx. `ERP_METRICS_RETENTION_DAYS` define a retenção do processo e o limite de consulta entre 1 e 30 dias, com padrão de 7 dias. Use o mesmo valor nos processos que compartilham o banco.

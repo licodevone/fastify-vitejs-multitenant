@@ -1,4 +1,5 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
+import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, listOpeningStockReconciliations, reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
@@ -29,7 +30,7 @@ import { listCustodyReconciliation } from '../inventory/custody-reconciliation.m
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
-import { getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
+import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
@@ -472,6 +473,16 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const entry = await mutate(request, actor, { module: 'production-route-execution', id, payload },
       client => recordRouteExecution(client, actor, id, payload));
     return reply.code(201).send({ entry });
+  });
+  app.post('/api/production/orders/:id/route-execution/steps/:sequence/actions/:action', async request => {
+    const actor = requireActor(request);
+    const { id, sequence, action } = request.params;
+    if (!/^[1-9]\d?$/.test(sequence)) fail(400, 'Informe uma etapa válida do roteiro.', 'INVALID_ROUTE_STEP');
+    const stepSequence = Number(sequence);
+    const payload = bodyObject(request);
+    const step = await mutate(request, actor, { module: 'production-route-step', id, stepSequence, action, payload },
+      client => actOnRouteStep(client, actor, id, stepSequence, action, payload));
+    return { step };
   });
 
   app.get('/api/manufacturing/routings', async request => ({

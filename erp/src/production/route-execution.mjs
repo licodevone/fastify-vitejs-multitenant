@@ -4,6 +4,7 @@ const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_o
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const worklistStatuses = new Set(['NO_RECORDED_TIME', 'WITH_RECORDED_TIME']);
+const lifecycleStatuses = new Set(['NOT_STARTED', 'IN_PROGRESS', 'FINISHED']);
 const pageSize = 50;
 const columns = `id::text AS id, step_sequence AS "stepSequence", actual_minutes AS "actualMinutes", reference, reason,
   recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
@@ -21,6 +22,18 @@ function scope(actor, orderId, roles) {
 function isText(value, max) {
   return typeof value === 'string' && value.trim().length >= 1 && value.trim().length <= max && !value.includes('\0');
 }
+
+function lifecycle(events, stepSequence) {
+  const start = events.find(event => event.stepSequence === stepSequence && event.action === 'start');
+  const finish = events.find(event => event.stepSequence === stepSequence && event.action === 'finish');
+  return {
+    lifecycleStatus: finish ? 'FINISHED' : start ? 'IN_PROGRESS' : 'NOT_STARTED',
+    startedAt: start ? new Date(start.occurredAt).toISOString() : null, startedBy: start?.actorId ?? null, startReason: start?.reason ?? null,
+    finishedAt: finish ? new Date(finish.occurredAt).toISOString() : null, finishedBy: finish?.actorId ?? null, finishReason: finish?.reason ?? null,
+  };
+}
+
+const lifecycleColumns = `step_sequence AS "stepSequence", action, actor_id AS "actorId", reason, occurred_at AS "occurredAt"`;
 
 export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
   const parameters = scope(actor, orderId, readers);
@@ -40,24 +53,28 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
      )
      SELECT order_row.routing_snapshot AS routing,
        coalesce((SELECT jsonb_agg(to_jsonb(totals)) FROM totals), '[]') AS totals,
-       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS entries
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS entries,
+       ARRAY(SELECT to_jsonb(step_event) FROM (
+         SELECT ${lifecycleColumns} FROM erp_production_route_step_event WHERE order_id = order_row.id
+       ) step_event) AS lifecycle_events
      FROM scoped_order order_row`, [...parameters, cursor ?? null, pageSize + 1],
   );
   if (!record) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
   const totals = new Map(record.totals.map(item => [item.sequence, item]));
   const steps = (record.routing?.steps ?? []).map(step => ({
-    ...step, actualMinutes: '0', entryCount: '0', ...totals.get(step.sequence),
+    ...step, actualMinutes: '0', entryCount: '0', ...totals.get(step.sequence), ...lifecycle(record.lifecycle_events, step.sequence),
   }));
   const entries = record.entries.slice(0, pageSize);
   return { routingRevision: record.routing?.revision ?? null, steps, entries,
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
 }
 
-export async function listRouteExecutionWorklist(db, actor, { sku, status, limit = pageSize } = {}) {
+export async function listRouteExecutionWorklist(db, actor, { sku, status, lifecycleStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
   if ((sku !== undefined && (typeof sku !== 'string' || !skuPattern.test(sku)))
       || (status !== undefined && !worklistStatuses.has(status))
+      || (lifecycleStatus !== undefined && !lifecycleStatuses.has(lifecycleStatus))
       || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe SKU, situação de apontamento e limite entre 1 e 50 válidos.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
   }
@@ -70,20 +87,66 @@ export async function listRouteExecutionWorklist(db, actor, { sku, status, limit
       SELECT event.order_id, event.step_sequence, sum(event.actual_minutes)::text AS minutes, count(*)::text AS entries
       FROM released JOIN erp_production_route_execution event ON event.order_id = released.id
       GROUP BY event.order_id, event.step_sequence
+    ), frozen_steps AS (
+      SELECT released.*, step.sequence, step.description, step."durationMinutes",
+        lag(step.sequence) OVER (PARTITION BY released.id ORDER BY step.sequence) AS predecessor
+      FROM released CROSS JOIN LATERAL jsonb_to_recordset(released.routing_snapshot->'steps')
+        AS step(sequence int, description text, "durationMinutes" int)
     ), candidates AS (
       SELECT released.id AS "orderId", released.sku, released.released_at,
         (released.routing_snapshot->>'revision')::int AS "routingRevision",
-        step.sequence AS "stepSequence", step.description, step."durationMinutes" AS "plannedMinutes",
+        released.sequence AS "stepSequence", released.description, released."durationMinutes" AS "plannedMinutes",
         coalesce(totals.minutes, '0') AS "actualMinutes", coalesce(totals.entries, '0') AS "entryCount",
-        CASE WHEN totals.entries IS NULL THEN 'NO_RECORDED_TIME' ELSE 'WITH_RECORDED_TIME' END AS status
-      FROM released CROSS JOIN LATERAL jsonb_to_recordset(released.routing_snapshot->'steps')
-        AS step(sequence int, description text, "durationMinutes" int)
-      LEFT JOIN totals ON totals.order_id = released.id AND totals.step_sequence = step.sequence
-    ) SELECT "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes", "actualMinutes", "entryCount", status
-    FROM candidates WHERE ($4::text IS NULL OR status = $4)
+        CASE WHEN totals.entries IS NULL THEN 'NO_RECORDED_TIME' ELSE 'WITH_RECORDED_TIME' END AS status,
+        CASE WHEN finished.order_id IS NOT NULL THEN 'FINISHED' WHEN started.order_id IS NOT NULL THEN 'IN_PROGRESS' ELSE 'NOT_STARTED' END AS "lifecycleStatus",
+        (started.order_id IS NULL AND finished.order_id IS NULL
+          AND (released.predecessor IS NULL OR previous.order_id IS NOT NULL)) AS "canStart"
+      FROM frozen_steps released
+      LEFT JOIN totals ON totals.order_id = released.id AND totals.step_sequence = released.sequence
+      LEFT JOIN erp_production_route_step_event started ON started.order_id = released.id AND started.step_sequence = released.sequence AND started.action = 'start'
+      LEFT JOIN erp_production_route_step_event finished ON finished.order_id = released.id AND finished.step_sequence = released.sequence AND finished.action = 'finish'
+      LEFT JOIN erp_production_route_step_event previous ON previous.order_id = released.id AND previous.step_sequence = released.predecessor AND previous.action = 'finish'
+    ) SELECT "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes", "actualMinutes", "entryCount", status, "lifecycleStatus", "canStart"
+    FROM candidates WHERE ($4::text IS NULL OR status = $4) AND ($6::text IS NULL OR "lifecycleStatus" = $6)
     ORDER BY released_at, "orderId", "stepSequence" LIMIT $5`,
-  [actor.companyId, actor.branchId, sku ?? null, status ?? null, size + 1]);
+  [actor.companyId, actor.branchId, sku ?? null, status ?? null, size + 1, lifecycleStatus ?? null]);
   return { steps: rows.slice(0, size), truncated: rows.length > size };
+}
+
+export async function actOnRouteStep(client, actor, orderId, stepSequence, action, { reason } = {}) {
+  const parameters = scope(actor, orderId, ['production_operator']);
+  if (!Number.isInteger(stepSequence) || stepSequence < 1 || stepSequence > 50
+      || !['start', 'finish'].includes(action) || !isText(reason, 400)) {
+    fail(400, 'Informe uma etapa, uma ação e uma justificativa válidas.', 'INVALID_ROUTE_STEP_ACTION');
+  }
+  const { rows: [order] } = await client.query(
+    `SELECT status, created_by, released_by, routing_snapshot FROM erp_production_order
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, parameters);
+  if (!order) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
+  if (order.status !== 'RELEASED') fail(409, 'A ordem precisa estar liberada para registrar o ciclo da etapa.', 'ROUTE_EXECUTION_ORDER_NOT_RELEASED');
+  if ([order.created_by, order.released_by].includes(actor.id)) {
+    fail(403, 'A etapa exige operador distinto do criador e de quem liberou a ordem.', 'PRODUCTION_SEGREGATION');
+  }
+  const steps = order.routing_snapshot?.steps ?? [];
+  const step = steps.find(candidate => candidate.sequence === stepSequence);
+  if (!step) fail(409, 'A etapa precisa constar no roteiro congelado da ordem.', 'ROUTE_EXECUTION_STEP_UNAVAILABLE');
+  const predecessor = steps.reduce((previous, candidate) =>
+    candidate.sequence < stepSequence ? Math.max(previous, candidate.sequence) : previous, 0);
+  const { rows: events } = await client.query(
+    `SELECT ${lifecycleColumns} FROM erp_production_route_step_event
+     WHERE order_id = $1 AND step_sequence IN ($2, $3)`, [orderId, stepSequence, predecessor]);
+  const current = lifecycle(events, stepSequence);
+  if (action === 'start' ? current.lifecycleStatus !== 'NOT_STARTED' : current.lifecycleStatus !== 'IN_PROGRESS') {
+    fail(409, 'A ação não está disponível na situação atual da etapa.', 'ROUTE_STEP_INVALID_TRANSITION');
+  }
+  if (action === 'start' && predecessor && lifecycle(events, predecessor).lifecycleStatus !== 'FINISHED') {
+    fail(409, 'Encerre a etapa anterior antes de iniciar a próxima.', 'ROUTE_STEP_PREDECESSOR_PENDING');
+  }
+  const { rows: [event] } = await client.query(`
+    INSERT INTO erp_production_route_step_event (order_id, step_sequence, action, actor_id, reason)
+    VALUES ($1, $2, $3, $4, $5) RETURNING ${lifecycleColumns}`,
+  [orderId, stepSequence, action, actor.id, reason.trim()]);
+  return { ...step, ...lifecycle([...events, event], stepSequence) };
 }
 
 export async function recordRouteExecution(client, actor, orderId, { stepSequence, actualMinutes, reference, reason } = {}) {

@@ -40,6 +40,7 @@ import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectB
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
 import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
+import { summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -79,6 +80,7 @@ const assets = {
   '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
   '/maintenance-plan-coverage.js': ['maintenance-plan-coverage.js', 'text/javascript; charset=utf-8'],
   '/supplier-delivery-worklist.js': ['supplier-delivery-worklist.js', 'text/javascript; charset=utf-8'],
+  '/purchase-receipt-review.js': ['purchase-receipt-review.js', 'text/javascript; charset=utf-8'],
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
   '/production-lot-stock-queue.js': ['production-lot-stock-queue.js', 'text/javascript; charset=utf-8'],
   '/production-route-worklist.js': ['production-route-worklist.js', 'text/javascript; charset=utf-8'],
@@ -764,6 +766,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/purchases/:id', async request => ({ purchase: await purchases.get(requireActor(request), purchaseId(request)) }));
+  app.get('/api/purchases/:id/receipt-review', async request => summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request))));
 
   app.post('/api/purchases', async (request, reply) => {
     const actor = requireActor(request);

@@ -15,7 +15,7 @@ import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
-import { getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
+import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
@@ -67,6 +67,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
   await db.query(await readFile(new URL('./048-production-loss-reversal.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('../manufacturing/050-manufacturing-routings.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./052-route-execution.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('./134-route-step-lifecycle.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./061-production-output-lots.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./062-production-lot-stock.sql', import.meta.url), 'utf8'));
   await db.query(await readFile(new URL('./065-sales-production-lots.sql', import.meta.url), 'utf8'));
@@ -267,17 +268,26 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const before = await count();
     const payload = { stepSequence: 1, actualMinutes: 21, reference: 'TEMPO-001', reason };
     const record = (actor, body) => transaction(db, client => recordRouteExecution(client, actor, order.id, body));
+    const stepAction = (actor, sequence, action) => transaction(db, client => actOnRouteStep(client, actor, order.id, sequence, action, { reason }));
     const worklist = options => listRouteExecutionWorklist(db, planner, { sku: 'AA', ...options });
     assert.ok(!(await worklist()).steps.some(step => step.orderId === order.id));
     await assert.rejects(listRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(worklist({ limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     await assert.rejects(worklist({ status: 'IN_PROGRESS' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     await assert.rejects(record(operator, payload), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
+    await assert.rejects(stepAction(operator, 1, 'start'), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
     await act(manager, order.id, 'release');
     const visible = (await worklist({ status: 'NO_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id);
     assert.deepEqual(visible.map(step => [step.stepSequence, step.description, step.plannedMinutes, step.actualMinutes, step.entryCount]),
       [[1, 'Montar', 20, '0', '0'], [2, 'Conferir', 10, '0', '0']]);
     assert.equal(visible[0].routingRevision, routing.revision);
+    assert.deepEqual(visible.map(({ lifecycleStatus, canStart }) => [lifecycleStatus, canStart]), [['NOT_STARTED', true], ['NOT_STARTED', false]]);
+    await assert.rejects(stepAction(manager, 1, 'start'), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
+    await assert.rejects(stepAction(other, 1, 'start'), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(stepAction({ ...operator, id: manager.id }, 1, 'start'), { code: 'PRODUCTION_SEGREGATION' });
+    await assert.rejects(stepAction(operator, 3, 'start'), { code: 'ROUTE_EXECUTION_STEP_UNAVAILABLE' });
+    await assert.rejects(stepAction(operator, 2, 'start'), { code: 'ROUTE_STEP_PREDECESSOR_PENDING' });
+    await assert.rejects(stepAction(operator, 1, 'finish'), { code: 'ROUTE_STEP_INVALID_TRANSITION' });
     const limited = await worklist({ status: 'NO_RECORDED_TIME', limit: '1' });
     assert.equal(limited.steps.length, 1);
     assert.equal(limited.truncated, true);
@@ -292,6 +302,27 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(duplicate.find(result => result.status === 'rejected').reason.code, 'DUPLICATE_ROUTE_EXECUTION_REFERENCE');
     const posted = (await worklist({ status: 'WITH_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id);
     assert.deepEqual(posted.map(step => [step.stepSequence, step.actualMinutes, step.entryCount]), [[1, '21', '1']]);
+    assert.equal(posted[0].lifecycleStatus, 'NOT_STARTED');
+    const starts = await Promise.allSettled([stepAction(operator, 1, 'start'), stepAction(operator, 1, 'start')]);
+    const started = starts.find(result => result.status === 'fulfilled').value;
+    assert.equal(starts.find(result => result.status === 'rejected').reason.code, 'ROUTE_STEP_INVALID_TRANSITION');
+    assert.equal(started.lifecycleStatus, 'IN_PROGRESS');
+    assert.equal(started.startedBy, operator.id);
+    assert.equal(started.startReason, reason);
+    assert.equal((await worklist({ lifecycleStatus: 'IN_PROGRESS' })).steps.find(step => step.orderId === order.id).stepSequence, 1);
+    assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, false);
+    const finished = await stepAction(operator, 1, 'finish');
+    assert.equal(finished.lifecycleStatus, 'FINISHED');
+    assert.equal(finished.startedAt, started.startedAt);
+    assert.ok(finished.finishedAt >= finished.startedAt);
+    assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
+    assert.equal((await stepAction(operator, 2, 'start')).lifecycleStatus, 'IN_PROGRESS');
+    const audited = await getRouteExecution(db, planner, order.id);
+    assert.equal(audited.steps[0].finishedBy, operator.id);
+    assert.equal(audited.steps[0].finishedAt, finished.finishedAt);
+    assert.equal(audited.steps[0].finishReason, reason);
+    await assert.rejects(db.query("UPDATE erp_production_route_step_event SET reason = 'alterado' WHERE order_id = $1", [order.id]));
+    await assert.rejects(db.query('DELETE FROM erp_production_route_step_event WHERE order_id = $1', [order.id]));
     assert.deepEqual((await worklist({ status: 'NO_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id)
       .map(step => step.stepSequence), [2]);
     await assert.rejects(db.query('UPDATE erp_production_route_execution SET actual_minutes = 99 WHERE id = $1', [first.id]));

@@ -40,7 +40,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
-    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js',
+    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js', 'purchase-receipt-review.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -66,6 +66,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const conflict = await post(requester, '/api/purchases', { ...input, supplier: 'Outro' }, creationKey);
   assert.equal(conflict.statusCode, 409, conflict.payload);
   const purchaseUrl = `/api/purchases/${id}`;
+  const receiptReviewPath = `${purchaseUrl}/receipt-review`;
   for (const cookie of [otherBranch, otherCompany]) {
     assert.equal((await app.inject({ url: purchaseUrl, headers: { cookie } })).statusCode, 404);
     const scoped = await app.inject({ url: '/api/purchases', headers: { cookie } });
@@ -77,6 +78,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await command(requester, 'approve')).statusCode, 403);
   await expectPurchase(command(approver, 'approve'));
   await expectPurchase(command(warehouse, 'receive', { receiptId: 'R-80', items: [{ sku: 'CAIXA', quantity: 80 }] }));
+  await get(receiptReviewPath, otherBranch, 404);
+  const receiptReview = await get(receiptReviewPath, warehouse);
+  assert.deepEqual(receiptReview.items.find(row => row.sku === 'CAIXA'), {
+    sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '0', pendingQuantity: '20',
+  });
   const supplierWorklistPath = '/api/procurement/supplier-delivery/worklist?status=UPCOMING';
   await get(supplierWorklistPath, requester, 403);
   const supplierWorklist = await get(supplierWorklistPath, controller);
@@ -110,6 +116,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await expectPurchase(command(controller, 'reverse', { type: 'payment', id: 'P-1', reason: 'Crédito identificado', reference: 'EXTRATO-EST-001' }));
   await expectPurchase(command(controller, 'reverse', { type: 'invoice', id: invoice.invoiceId, reason: 'Nota cancelada em simulação' }));
   await expectPurchase(command(controller, 'reverse', { type: 'receipt', id: receiptId, reason: 'Devolução integral do recebimento' }));
+  const reversedReceiptReview = await get(receiptReviewPath, controller);
+  assert.deepEqual(reversedReceiptReview.items.find(row => row.sku === 'CAIXA'), {
+    sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '20', pendingQuantity: '20',
+  });
+  assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).status, 'REVERSED');
   const [receivingInspector, receivingQualityManager] = await Promise.all(['horizonte-sp-quality_inspector', 'horizonte-sp-quality_manager'].map(login));
   const purchaseQuarantinePath = '/api/quality/purchase-quarantine';
   const quarantineCandidates = await get(`${purchaseQuarantinePath}/candidates`, receivingInspector);
@@ -629,6 +640,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(executionHistory.json().steps[0].actualMinutes, '14');
   const routeRecorded = await get(`${routeWorklist}&status=WITH_RECORDED_TIME`, planner);
   assert.ok(routeRecorded.steps.some(row => row.orderId === production.id && row.stepSequence === 1 && row.actualMinutes === '14'));
+  const stepActions = `${executionUrl}/steps/1/actions`;
+  const stepReason = { reason: 'Execução da etapa conferida pelo operador' };
+  assert.equal((await post(planner, `${stepActions}/start`, stepReason)).statusCode, 403);
+  assert.equal((await post(operator, `${stepActions}/finish`, stepReason)).statusCode, 409);
+  const stepStartKey = randomUUID();
+  const stepStarted = await post(operator, `${stepActions}/start`, stepReason, stepStartKey);
+  assert.equal(stepStarted.statusCode, 200, stepStarted.payload);
+  assert.equal(stepStarted.json().step.lifecycleStatus, 'IN_PROGRESS');
+  assert.deepEqual((await post(operator, `${stepActions}/start`, stepReason, stepStartKey)).json(), stepStarted.json());
+  const stepFinished = await post(operator, `${stepActions}/finish`, stepReason);
+  assert.equal(stepFinished.statusCode, 200, stepFinished.payload);
+  assert.equal(stepFinished.json().step.lifecycleStatus, 'FINISHED');
+  const updatedRouteExecution = await get(executionUrl, productionManager);
+  assert.equal(updatedRouteExecution.steps[0].actualMinutes, '14');
+  assert.equal(updatedRouteExecution.steps[0].finishReason, stepReason.reason);
   const capacityResult = await post(planner, '/api/planning/capacity', {
     orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }],
   });

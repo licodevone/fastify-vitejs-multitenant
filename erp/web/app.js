@@ -8,6 +8,7 @@ import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePlanCoverage } from './maintenance-plan-coverage.js';
 import { renderSupplierDeliveryWorklist } from './supplier-delivery-worklist.js';
+import { renderPurchaseReceiptReview } from './purchase-receipt-review.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
 import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
 import { renderMaintenancePartPostingPreview } from './maintenance-part-posting-preview.js';
@@ -620,7 +621,9 @@ function canPlanMaterials() {
 
 function renderManufacturing(container) {
   if (state.actor.role === "production_operator") {
-    container.replaceChildren(renderProductionOrders(), renderProductionRouteWorklist({ api, element, field, makeTable }));
+    container.replaceChildren(renderProductionOrders(), renderProductionRouteWorklist({
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
+    }));
     return;
   }
   const heading = element("div", undefined, "panel-head");
@@ -647,7 +650,7 @@ function renderManufacturing(container) {
   ), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
-  container.append(renderProductionRouteWorklist({ api, element, field, makeTable }), renderProductionOrders());
+  container.append(renderProductionRouteWorklist({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }), renderProductionOrders());
 }
 
 function renderMaterialsPlanning() {
@@ -2288,6 +2291,7 @@ function renderDetail(focus = false) {
     item.description ?? item.sku ?? item.id, item.quantity, item.receivedQuantity, money(item.unitPriceMinor),
   ])));
   appendOperationalRecords(records, purchase);
+  records.append(renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }));
   if (["accounts", "controller"].includes(state.actor?.role)) records.append(incomingNfeSection(purchase));
   body.append(records, renderTimeline(purchase));
 

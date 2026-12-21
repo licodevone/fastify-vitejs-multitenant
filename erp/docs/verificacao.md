@@ -95,3 +95,18 @@ O quarto argumento, exclusivo do cenário misto quando maior que um, aceita de 1
 A saída para várias rodadas registra a duração total da sequência, o número de rodadas executadas e, em cada rodada, latências, vazão, erros, tempo de conferência, pares idempotentes e contagens acumuladas de compras e auditoria por filial. As consultas entre escopos devem receber HTTP 404 a cada rodada. A primeira divergência encerra a sequência com código diferente de zero e preserva as métricas obtidas na saída. O esquema do ensaio é removido ao encerrar.
 
 Em 20 de dezembro de 2026, a verificação local com `node scripts/bench-purchases.mjs 48 8 mixed 3` executou 144 operações em 790,93 ms, após preparar as três filiais. Os 36 pares de criação foram idempotentes e as 36 consultas entre escopos foram bloqueadas. Cada filial terminou com 13 compras e 13 ações de criação auditadas, sem erros. O recorte confirma a execução em rodadas com dados sintéticos. A medição corporativa requer volumes, duração e metas definidos com a empresa piloto.
+
+### Sequência de 30 rodadas com dados acumulados
+
+Em 20 de dezembro de 2026, a revisão `06cc04e` executou `node scripts/bench-purchases.mjs 600 24 mixed 30`. O ambiente local tinha Windows x64, Intel Core i7-7700HQ com oito CPUs lógicas, Node.js 24.22.2 e PostgreSQL 17.12 em contêiner descartável, acessível apenas pelo loopback. O pool usou até oito conexões.
+
+| Operação | Requisições | Faixa do p95 por rodada | Faixa do p99 por rodada | Erros |
+| --- | ---: | ---: | ---: | ---: |
+| Fase mista | 18.000 | 47,06 a 332,75 ms | 55,79 a 404,81 ms | 0 |
+| Criar ou repetir compra | 9.000 | 50,16 a 367,77 ms | 59,15 a 412,53 ms | 0 |
+| Consultar pedido da própria filial | 4.500 | 30,12 a 239,48 ms | 36,45 a 304,31 ms | 0 |
+| Verificar bloqueio entre escopos | 4.500 | 31,03 a 245,94 ms | 36,08 a 309,98 ms | 0 |
+
+As faixas mostram os menores e maiores percentis observados entre as 30 rodadas. A sequência levou 72.835,68 ms após a preparação, incluindo a conferência de cada rodada. As 30 verificações passaram. Os 4.500 pares de criação foram idempotentes e as 4.500 consultas entre escopos receberam HTTP 404. Cada filial terminou com 1.501 compras e 1.501 ações de criação auditadas, já incluída a compra de preparação. Confirmei a remoção do esquema antes de descartar o contêiner.
+
+O teste usou requisições em processo e compras sintéticas de três filiais de duas empresas. A validação de longa duração, o tráfego HTTP real, as operações concorrentes de outros módulos e as metas de desempenho corporativas seguem pendentes.
