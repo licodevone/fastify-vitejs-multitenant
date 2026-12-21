@@ -481,6 +481,38 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
         if (actor.role === "controller" && !lot.expired) actions.push("release");
       }
       const controls = element("div", undefined, "filter");
+      const reversalEvidence = element("div");
+      reversalEvidence.setAttribute("aria-live", "polite");
+      const inspectReversal = button("Conferir evidências para estorno integral", async () => {
+        inspectReversal.disabled = true;
+        reversalEvidence.textContent = "Consultando evidências do lote…";
+        try {
+          const query = new URLSearchParams({ sku: lot.sku, lotCode: lot.lotCode });
+          const evidence = await api(`${path}/reversal-evidence?${query}`);
+          const blockers = {
+            UNVERIFIED_STOCK: "Saldo ainda sem contagem física",
+            RESERVED_QUANTITY: "Quantidade reservada no lote",
+            INSUFFICIENT_LOCAL_UNRESERVED: "Saldo local sem reserva abaixo da quantidade produzida",
+            PRODUCTION_CONSUMPTION_RECORDED: "Consumo do lote registrado em outra fabricação",
+            QUALITY_HOLD: "Lote com bloqueio de qualidade vigente",
+          };
+          reversalEvidence.replaceChildren(element("h4", "Evidências do lote para estorno integral"),
+            element("p", evidence.status === "BLOCKING_EVIDENCE" ? "Há impedimentos registrados neste recorte." : "O recorte ainda exige revisão do destino do lote."),
+            makeTable(["Produzido", "Saldo identificado", "Reservado", "Saldo sem reserva", "Consumo em fabricação", "Apontamentos de destino"], [[
+              evidence.producedQuantity, evidence.quantity ?? "Sem contagem", evidence.lotReserved ?? "—", evidence.unreservedQuantity ?? "—",
+              evidence.productionConsumption.quantity, evidence.productionConsumption.reportCount,
+            ]]));
+          if (evidence.blockers.length) {
+            const list = element("ul");
+            list.append(...evidence.blockers.map(code => element("li", blockers[code])));
+            reversalEvidence.append(list);
+          }
+          if (evidence.movements.length) reversalEvidence.append(makeTable(["Evento registrado", "Quantidade total", "Registros"],
+            evidence.movements.map(row => [labels[row.action] ?? row.action, row.quantity, row.count])));
+        } catch (error) { reversalEvidence.textContent = error.message; }
+        finally { inspectReversal.disabled = false; }
+      });
+      controls.append(inspectReversal);
       if (tracked && actor.role === "controller" && !lot.expiresOn) controls.append(button("Registrar validade", () => openOperationalForm(
         "Registrar validade do lote", `${path}/expiry`, [
           { name: "expiresOn", label: "Último dia de validade", options: { type: "date" } },
@@ -496,7 +528,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
           : lot.expired ? "Informe a justificativa do descarte físico do lote vencido." : "A baixa reduz o saldo do lote e o saldo físico do SKU.",
         { sku: lot.sku, lotCode: lot.lotCode, action })));
       }
-      result.append(controls);
+      result.append(controls, reversalEvidence);
       if (lot.events.length) result.append(makeTable(["Evento", "Quantidade", "Data", "Justificativa"], lot.events.map(item => [
         labels[item.action] ?? item.action, item.quantity, activityDate(item.occurredAt), item.reason,
       ])));

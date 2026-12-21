@@ -1,5 +1,9 @@
 # Manutenção
 
+## Fila de ordens abertas
+
+`GET /api/maintenance/orders/worklist` lista ordens solicitadas e em andamento da filial para planejamento e manutenção. A fila ordena primeiro as indisponibilidades ativas, depois as demais ordens em andamento e, por fim, as solicitadas. Em cada grupo, a solicitação mais antiga aparece primeiro. A consulta aceita os filtros `type` e `priority`, `limit` entre 1 e 100 e `cursor` retornado na página anterior. A data prevista exibida vem do cadastro da ordem.
+
 ## Planos preventivos
 
 O planejador cadastra um plano para um ativo da filial com resumo do serviço, primeira data e intervalo em dias corridos. Planejadores e técnicos da filial consultam planos e o histórico. A consulta de detalhe mostra até 100 eventos e indica quando há registros mais antigos.

@@ -5,7 +5,8 @@ import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, li
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
-import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
+import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
+  reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -15,7 +16,8 @@ import { listInventoryAdjustmentReview } from './inventory/adjustment-review.mjs
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, listActiveBillsOfMaterials, listBillsOfMaterials } from './manufacturing/index.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './maintenance/index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist,
+  listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
@@ -81,6 +83,8 @@ const assets = {
   '/demand-backtest.js': ['demand-backtest.js', 'text/javascript; charset=utf-8'],
   '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
   '/maintenance-plan-coverage.js': ['maintenance-plan-coverage.js', 'text/javascript; charset=utf-8'],
+  '/maintenance-order-worklist.js': ['maintenance-order-worklist.js', 'text/javascript; charset=utf-8'],
+  '/maintenance-order-worklist.js': ['maintenance-order-worklist.js', 'text/javascript; charset=utf-8'],
   '/supplier-delivery-worklist.js': ['supplier-delivery-worklist.js', 'text/javascript; charset=utf-8'],
   '/purchase-receipt-review.js': ['purchase-receipt-review.js', 'text/javascript; charset=utf-8'],
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
@@ -637,6 +641,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       client => postResultClosingProposal(client, actor, id, payload));
     return { posting };
   });
+  app.post(`${closingProposalsPath}/:id/reverse`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const reversal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'result-closing-proposal', action: 'reverse', id, payload },
+      client => reverseResultClosingPosting(client, actor, id, payload));
+    return { reversal };
+  });
   app.get('/api/accounting/trial-balance/by-type', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => summarizePeriodBalancesByType(client, actor, request.query), { consistentSnapshot: true });
@@ -762,6 +774,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
     { cursor: request.query.cursor, assetCode: request.query.assetCode }));
+  app.get('/api/maintenance/orders/worklist', async request => listMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query));
   app.get('/api/maintenance/orders/:id', async request => ({ order: await getWorkOrder(pool, requireActor(request), request.params.id) }));
   app.post('/api/maintenance/orders', async (request, reply) => {
     const actor = requireActor(request);

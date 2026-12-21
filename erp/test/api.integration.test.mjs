@@ -40,7 +40,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
-    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js', 'purchase-receipt-review.js', 'stock-location-coverage.js',
+    'maintenance-plan-coverage.js', 'maintenance-order-worklist.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js',
+    'purchase-receipt-review.js', 'stock-location-coverage.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -777,6 +778,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(sparePart.statusCode, 201, sparePart.payload);
   assert.equal((await stock()).reserved, 2);
   const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
+  const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME`;
+  await get(maintenanceWorklistPath, requester, 403);
+  assert.ok((await get(maintenanceWorklistPath, technician)).workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
   assert.equal(started.statusCode, 200, started.payload);
   const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
   assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
@@ -789,6 +793,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postingPreviewPath = `${workOrder}/part-posting-preview`;
   assert.equal((await get(postingPreviewPath, technician)).accountingPeriod.status, 'ORDER_NOT_COMPLETED');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
+  assert.ok(!(await get(maintenanceWorklistPath, technician)).workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder));
   assert.equal(finished.statusCode, 200, finished.payload);
   const partCostBasisPath = `${workOrder}/part-cost-basis`;
   const costBasisRequest = await post(maintenancePlanner, partCostBasisPath, { sku: 'CAIXA', currency: 'BRL', unitCostMinor: '1234',
@@ -1886,6 +1891,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
   const { periods: periodsAfterPosting } = await get('/api/accounting/periods', controller);
   assert.equal(periodsAfterPosting.find(row => row.period === '2027-01').status, 'OPEN');
+  const closingReversalPath = `${closingProposalsPath}/${closingDraftId}/reverse`;
+  const closingReversalReason = { reason: 'Estornar integralmente o encerramento para nova conferência' };
+  assert.equal((await post(controller, closingReversalPath, closingReversalReason)).statusCode, 403);
+  const postedReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
+  assert.equal(postedReversal.statusCode, 200, postedReversal.payload);
+  assert.equal(postedReversal.json().reversal.period, '2027-01');
+  const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
+  assert.equal(duplicateClosingReversal.statusCode, 409, duplicateClosingReversal.payload);
+  assert.equal(duplicateClosingReversal.json().code, 'RESULT_CLOSING_ALREADY_REVERSED');
+  const reversedTrialBalance = await get('/api/accounting/trial-balance?period=2027-01', controller);
+  assert.deepEqual(reversedTrialBalance.balances.map(({ account, currency, closingMinor }) => ({ account, currency, closingMinor })),
+    january.balances.map(({ account, currency, closingMinor }) => ({ account, currency, closingMinor })));
+  assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
   const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
@@ -2610,6 +2628,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { lot: inputStock } = await get(`${lotStockBase}?sku=KIT&lotCode=LOTE-INSUMO`, warehouse);
   assert.equal(inputStock.quantity, '0');
   assert.ok(inputStock.events.some(event => event.action === 'production_consume' && event.quantity === '1'));
+  const lotReversalEvidencePath = `${lotStockBase}/reversal-evidence?sku=KIT&lotCode=LOTE-INSUMO`;
+  await get(lotReversalEvidencePath, planner, 403);
+  const lotReversalEvidence = await get(lotReversalEvidencePath, warehouse);
+  assert.equal(lotReversalEvidence.status, 'BLOCKING_EVIDENCE');
+  assert.equal(lotReversalEvidence.quantity, '0');
+  assert.equal(lotReversalEvidence.productionConsumption.quantity, '1');
   const lotDossierPath = '/api/production/lots/export?sku=KIT&lotCode=LOTE-INSUMO';
   await get(lotDossierPath, requester, 403);
   assert.deepEqual(await get(lotDossierPath, planner), { schemaVersion: 1, lot: usedInput, stock: null });

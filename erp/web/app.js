@@ -7,6 +7,7 @@ import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollou
 import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
 import { renderMaintenancePlanCoverage } from './maintenance-plan-coverage.js';
+import { renderMaintenanceOrderWorklist } from './maintenance-order-worklist.js';
 import { renderSupplierDeliveryWorklist } from './supplier-delivery-worklist.js';
 import { renderPurchaseReceiptReview } from './purchase-receipt-review.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
@@ -1034,7 +1035,7 @@ function renderMaintenance(container) {
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
+  }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
   renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), work, history);
@@ -1745,8 +1746,15 @@ function renderResultClosingProposals(month) {
         }
         if (proposal.reviewedAt) evidence.append(element("p", `${proposal.reviewedBy} · ${activityDate(proposal.reviewedAt)} · ${proposal.reviewReason}`));
         if (proposal.posting) {
-          const { accountingDate, postedBy, postedAt, reason } = proposal.posting;
+          const { accountingDate, postedBy, postedAt, reason, reversal } = proposal.posting;
           evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
+          if (reversal) evidence.append(element("p", `Estorno em ${reversal.accountingDate} · ${reversal.reversedBy} · ${activityDate(reversal.reversedAt)} · ${reversal.reason}`));
+          else if (state.actor.role === "accounting_manager" && proposal.createdBy !== state.actor.id) {
+            actions.append(button("Estornar encerramento", () => openOperationalForm("Estornar encerramento do resultado",
+              `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/reverse`,
+              [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+              "O estorno registra as partidas inversas na mesma competência aberta.")));
+          }
         }
         if (state.actor.role === "accounting_manager" && proposal.status === "PENDING" && proposal.createdBy !== state.actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
@@ -1761,7 +1769,8 @@ function renderResultClosingProposals(month) {
             [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
             "O ERP reconfere as partidas aprovadas e registra o encerramento no razão da filial.")));
         }
-        return [proposal.equityAccount, proposal.posting ? "Contabilizada" : statuses[proposal.status], evidence, actions];
+        const status = proposal.posting?.reversal ? "Estornada" : proposal.posting ? "Contabilizada" : statuses[proposal.status];
+        return [proposal.equityAccount, status, evidence, actions];
       })) : element("p", "Nenhuma proposta nesta competência."));
       if (truncated) output.append(element("p", "Há mais propostas nesta competência."));
     } catch (error) { output.textContent = error.message; }

@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, postJournalDelta } from './index.mjs';
-import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal } from './result-closing-proposals.mjs';
+import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
+  reverseResultClosingPosting } from './result-closing-proposals.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
@@ -26,7 +27,8 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   }
   await db.query("INSERT INTO erp_company VALUES ('demo','Demo')");
   await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG')");
-  for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql', './136-result-closing-postings.sql']) {
+  for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql',
+    './136-result-closing-postings.sql', './137-result-closing-reversals.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
@@ -101,6 +103,36 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(balances.find(row => row.account === 'RESULT').closingMinor, `-${result}`);
   assert.equal((await db.query("SELECT status FROM erp_accounting_period WHERE company_id = 'demo' AND period = $1", [date])).rows[0].status, 'OPEN');
   const { proposals } = await listResultClosingProposals(db, manager, { period });
-  assert.equal(proposals.find(row => row.posting)?.posting.id, posting.id);
+  const postedProposal = proposals.find(row => row.posting);
+  assert.equal(postedProposal?.posting.id, posting.id);
+  assert.equal(postedProposal.posting.reversal, null);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_posting WHERE id = $1', [posting.id]), /history is append-only/);
+
+  const reverse = (actor = manager) => transaction(db, client => reverseResultClosingPosting(client, actor,
+    postedProposal.id, { reason: 'Revisar lançamentos de resultado' }));
+  await assert.rejects(reverse(controller), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  await assert.rejects(reverse({ ...manager, id: controller.id }), { code: 'RESULT_CLOSING_PROPOSAL_SEGREGATION' });
+  await assert.rejects(reverse({ ...manager, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'demo' AND period = $1", [date]);
+  await assert.rejects(reverse(), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
+  await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'demo' AND period = $1", [date]);
+  const reversals = await Promise.allSettled([reverse(), reverse()]);
+  const successes = reversals.filter(item => item.status === 'fulfilled');
+  assert.equal(successes.length, 1, reversals.map(item => item.reason?.stack).join('\n'));
+  const reversal = successes[0].value;
+  assert.equal(reversals.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_ALREADY_REVERSED');
+  assert.equal(reversal.accountingDate, posting.accountingDate);
+  assert.equal(reversal.reversedBy, manager.id);
+  const { rows: [originalLine, inverseLine] } = await db.query(`SELECT source_entry_id, reversal_of, debit_minor::text, credit_minor::text
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    WHERE document_id = $1 AND line_number = 1 ORDER BY reversal_of NULLS FIRST`, [posting.id]);
+  assert.equal(inverseLine.reversal_of, originalLine.source_entry_id);
+  assert.equal(inverseLine.credit_minor, originalLine.debit_minor);
+  assert.equal(inverseLine.debit_minor, originalLine.credit_minor);
+  const restored = await listPeriodBalances(db, controller, { period });
+  assert.equal(restored.balances.find(row => row.account === 'SALES').closingMinor, `-${result}`);
+  assert.equal(restored.balances.find(row => row.account === 'RESULT').closingMinor, '0');
+  const listed = await listResultClosingProposals(db, manager, { period });
+  assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
+  await assert.rejects(db.query('DELETE FROM erp_result_closing_reversal WHERE id = $1', [reversal.id]), /history is append-only/);
 });

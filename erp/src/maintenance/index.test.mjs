@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
   listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
@@ -34,6 +34,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { status: 'UNKNOWN' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
+  await assert.rejects(listMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { priority: 'COMPLETED' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
 });
 
 test('opera ordens com isolamento, segregação de funções, reserva exclusiva de indisponibilidade e histórico', { skip: !testUrl }, async t => {
@@ -81,6 +84,17 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.equal(simultaneous.find(result => result.status === 'rejected').reason.code, 'ASSET_DOWNTIME_CONFLICT');
   const parallel = await create();
   await act(tech, parallel.id, 'start', { downtime: false });
+  const firstWorklistPage = await listMaintenanceWorkOrderWorklist(db, tech, { limit: '1' });
+  assert.deepEqual(firstWorklistPage.workOrders.map(row => [row.id, row.priority]), [[running.id, 'ACTIVE_DOWNTIME']]);
+  const secondWorklistPage = await listMaintenanceWorkOrderWorklist(db, planner, { cursor: firstWorklistPage.nextCursor });
+  assert.deepEqual(secondWorklistPage.workOrders.map(row => [row.id, row.priority]), [[parallel.id, 'IN_PROGRESS'], [waiting.id, 'REQUESTED']]);
+  assert.equal(secondWorklistPage.nextCursor, null);
+  const correctiveWorklist = await listMaintenanceWorkOrderWorklist(db, tech, { type: 'corrective' });
+  assert.ok(correctiveWorklist.workOrders.every(row => row.type === 'corrective' && row.dueAt === null));
+  const preventiveWorklist = await listMaintenanceWorkOrderWorklist(db, tech, { type: 'preventive' });
+  assert.equal(preventiveWorklist.workOrders[0].dueAt.toISOString(), '2026-12-30T14:00:00.000Z');
+  assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, { ...tech, branchId: 'mg' }), { workOrders: [], nextCursor: null });
+  assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, { ...tech, companyId: 'b' }), { workOrders: [], nextCursor: null });
   const done = await act(tech, running.id, 'finish', { reason: 'Serviço validado' });
   assert.equal(done.status, 'COMPLETED');
   const next = await act(tech, waiting.id, 'start', { downtime: true });
@@ -95,6 +109,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.equal(detail.history[2].reason, 'Material indisponível');
   assert.ok(+detail.finishedAt >= +detail.startedAt);
   assert.equal((await listWorkOrders(db, tech, { assetCode: 'M-01' })).workOrders.length, 3);
+  assert.deepEqual((await listMaintenanceWorkOrderWorklist(db, tech)).workOrders.map(row => row.id), [parallel.id]);
   await assert.rejects(db.query('DELETE FROM erp_maintenance_order_history'), /append-only/);
 
   await t.test('gera uma ocorrência preventiva por data local e preserva histórico sob concorrência', async () => {

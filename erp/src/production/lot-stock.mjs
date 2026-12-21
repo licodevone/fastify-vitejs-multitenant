@@ -84,6 +84,33 @@ export async function getProductionLotStock(db, actor, filter = {}) {
   return snapshot(db, actor, sku, lotCode);
 }
 
+export async function getProductionLotReversalEvidence(db, actor, filter = {}) {
+  const lot = await getProductionLotStock(db, actor, filter);
+  const { rows: [evidence] } = await db.query(`WITH movements AS (
+      SELECT action, sum(quantity)::text AS quantity, count(*)::text AS count
+      FROM erp_production_lot_stock_event WHERE report_id = $1 GROUP BY action
+    ) SELECT (SELECT jsonb_build_object('quantity', coalesce(sum(quantity), 0)::text, 'reportCount', count(*)::text)
+      FROM erp_production_input_lot WHERE input_report_id = $1) AS "productionConsumption",
+      coalesce((SELECT jsonb_agg(to_jsonb(movements) ORDER BY action) FROM movements), '[]') AS movements`, [lot.reportId]);
+
+  const blockers = [];
+  let unreservedQuantity = null;
+  if (lot.status === 'UNVERIFIED') blockers.push('UNVERIFIED_STOCK');
+  else {
+    const reserved = BigInt(lot.lotReserved);
+    const unreserved = BigInt(lot.quantity) - reserved;
+    unreservedQuantity = unreserved.toString();
+    if (reserved > 0n) blockers.push('RESERVED_QUANTITY');
+    if (unreserved < BigInt(lot.producedQuantity)) blockers.push('INSUFFICIENT_LOCAL_UNRESERVED');
+  }
+  if (evidence.productionConsumption.quantity !== '0') blockers.push('PRODUCTION_CONSUMPTION_RECORDED');
+  if (lot.qualityHold) blockers.push('QUALITY_HOLD');
+
+  return { sku: lot.sku, lotCode: lot.lotCode, reportId: lot.reportId, producedQuantity: lot.producedQuantity,
+    lotStatus: lot.status, quantity: lot.quantity, lotReserved: lot.lotReserved, unreservedQuantity, ...evidence, blockers,
+    status: blockers.length ? 'BLOCKING_EVIDENCE' : 'REQUIRES_REVIEW' };
+}
+
 export async function listProductionLotStockQueue(db, actor, { sku, status, limit = pageSize } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';

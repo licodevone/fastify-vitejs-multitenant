@@ -13,6 +13,7 @@ const columns = `id, to_char(period, 'YYYY-MM') AS period, equity_account AS "eq
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const postingColumns = `id, to_char(period, 'YYYY-MM') AS period, to_char(accounting_date, 'YYYY-MM-DD') AS "accountingDate",
   posted_by AS "postedBy", posted_at AS "postedAt", reason`;
+const reversalColumns = `id, reversed_by AS "reversedBy", reversed_at AS "reversedAt", reason`;
 const maxLineAmount = BigInt(Number.MAX_SAFE_INTEGER);
 const maxPostingAmount = 9223372036854775807n;
 
@@ -62,7 +63,11 @@ export async function listResultClosingProposals(db, actor, { period } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
   const { rows } = await db.query(`SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
-      SELECT ${postingColumns} FROM erp_result_closing_posting WHERE proposal_id = proposal.id
+      SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
+        SELECT ${reversalColumns}, to_char(posting.period, 'YYYY-MM') AS period,
+          to_char(posting.accounting_date, 'YYYY-MM-DD') AS "accountingDate"
+        FROM erp_result_closing_reversal WHERE posting_id = posting.id
+      ) reversed) AS reversal FROM erp_result_closing_posting posting WHERE proposal_id = proposal.id
     ) posted) AS posting FROM erp_result_closing_proposal proposal
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
     ORDER BY period DESC, created_at DESC, id DESC LIMIT $4`, [...keys, date, pageSize + 1]);
@@ -170,4 +175,43 @@ export async function postResultClosingProposal(client, actor, id, { reason } = 
   if (!posting) fail(409, 'A filial já tem um encerramento efetivado nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
   await postJournalDelta(client, actor, { module: 'result_closing', documentId: posting.id, entries });
   return posting;
+}
+
+export async function reverseResultClosingPosting(client, actor, id, { reason } = {}) {
+  const keys = scope(actor, ['accounting_manager']);
+  if (typeof id !== 'string' || !uuid.test(id)) {
+    fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  const note = requiredReason(reason);
+  const { rows: [proposal] } = await client.query(`SELECT ${columns} FROM erp_result_closing_proposal
+    WHERE ${scopeSql} AND id = $3 FOR UPDATE`, [...keys, id]);
+  if (!proposal) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  if (proposal.createdBy === actor.id) fail(403, 'O estorno exige um responsável distinto do proponente.', 'RESULT_CLOSING_PROPOSAL_SEGREGATION');
+
+  await lockBranchLedger(client, actor, true);
+  const { rows: [posting] } = await client.query(`SELECT ${postingColumns}, journal FROM erp_result_closing_posting
+    WHERE ${scopeSql} AND proposal_id = $3`, [...keys, id]);
+  if (!posting) fail(409, 'Efetive o encerramento antes de solicitar o estorno.', 'RESULT_CLOSING_NOT_POSTED');
+  const { rowCount: alreadyReversed } = await client.query('SELECT 1 FROM erp_result_closing_reversal WHERE posting_id = $1', [posting.id]);
+  if (alreadyReversed) fail(409, 'Este encerramento já foi estornado.', 'RESULT_CLOSING_ALREADY_REVERSED');
+  await requireOpenPeriod(client, actor.companyId, dateFor(posting.period));
+
+  const { rows: [calendar] } = await client.query(`SELECT ($2::date + time '12:00') AT TIME ZONE time_zone AS "occurredAt"
+    FROM erp_accounting_policy WHERE company_id = $1 FOR SHARE`, [actor.companyId, posting.accountingDate]);
+  if (!calendar) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+
+  const reversalId = randomUUID();
+  const journal = posting.journal.map(entry => ({
+    id: `${reversalId}:${entry.currency}`, currency: entry.currency, occurredAt: calendar.occurredAt.toISOString(),
+    sourceType: 'result_closing_reversal', sourceId: posting.id, reversalOf: entry.id,
+    lines: entry.lines.map(({ account, debitMinor, creditMinor }) => ({ account, debitMinor: creditMinor, creditMinor: debitMinor })),
+  }));
+  const { rows: [reversal] } = await client.query(`INSERT INTO erp_result_closing_reversal
+    (id, posting_id, journal, reversed_by, reason) VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT (posting_id) DO NOTHING RETURNING ${reversalColumns}`,
+  [reversalId, posting.id, JSON.stringify(journal), actor.id, note]);
+  if (!reversal) fail(409, 'Este encerramento já foi estornado.', 'RESULT_CLOSING_ALREADY_REVERSED');
+  // The reversal keeps the ledger document ID so reversal_of references the original entry.
+  await postJournalDelta(client, actor, { module: 'result_closing', documentId: posting.id, entries: journal });
+  return { ...reversal, period: posting.period, accountingDate: posting.accountingDate };
 }

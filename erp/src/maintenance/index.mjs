@@ -8,6 +8,7 @@ const utcFormat = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const planner = 'maintenance_planner';
 const technician = 'maintenance_technician';
 const pageSize = 100;
+const workOrderPriorities = ['ACTIVE_DOWNTIME', 'IN_PROGRESS', 'REQUESTED'];
 const assets = 'code, name, description, created_by AS "createdBy", created_at AS "createdAt"';
 const orders = `id, asset_code AS "assetCode", type, summary, status, downtime, requested_at AS "requestedAt",
   due_at AS "dueAt", started_at AS "startedAt", finished_at AS "finishedAt", requested_by AS "requestedBy",
@@ -87,6 +88,45 @@ export async function listWorkOrders(db, actor, { assetCode = null, cursor = nul
       cursor === null ? null : orderId(cursor, 400), pageSize + 1],
   );
   return { workOrders: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+}
+
+function worklistCursor(cursor) {
+  if (cursor === undefined) return [null, null, null];
+  const [priority, requestedAt, id, extra] = typeof cursor === 'string' && cursor.length <= 72 ? cursor.split('~') : [];
+  const milliseconds = requestedAt ? `${requestedAt.slice(0, 23)}Z` : '';
+  const timestamp = new Date(milliseconds);
+  if (!/^[0-2]$/.test(priority ?? '') || !requestedAt || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(requestedAt)
+    || !Number.isFinite(+timestamp) || timestamp.toISOString() !== milliseconds || requestedAt.startsWith('0000-')
+    || !idFormat.test(id ?? '') || extra !== undefined) {
+    fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  }
+  return [Number(priority), requestedAt, id];
+}
+
+export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize } = {}) {
+  requireRole(actor, planner, technician);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((type !== undefined && !['corrective', 'preventive'].includes(type))
+    || (priority !== undefined && !workOrderPriorities.includes(priority)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe tipo, situação da fila e limite até 100 válidos.', 'INVALID_MAINTENANCE_WORKLIST_FILTER');
+  }
+  const position = worklistCursor(cursor);
+  const { rows } = await db.query(`WITH queue AS (
+    SELECT work.*, CASE WHEN status = 'REQUESTED' THEN 2 WHEN downtime THEN 0 ELSE 1 END AS rank
+    FROM erp_maintenance_order work
+    WHERE company_id = $1 AND branch_id = $2 AND status IN ('REQUESTED', 'IN_PROGRESS')
+      AND ($3::text IS NULL OR type = $3)
+  ) SELECT ${orders}, rank, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+    FROM queue WHERE ($4::int IS NULL OR rank = $4)
+      AND ($5::int IS NULL OR (rank, requested_at, id) > ($5, $6::timestamptz, $7::uuid))
+    ORDER BY rank, requested_at, id LIMIT $8`, [actor.companyId, actor.branchId, type ?? null,
+    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1]);
+  const page = rows.slice(0, size);
+  const last = page.at(-1);
+  return {
+    workOrders: page.map(({ rank, cursorAt: _cursorAt, ...order }) => ({ ...order, priority: workOrderPriorities[rank] })),
+    nextCursor: rows.length > size ? `${last.rank}~${last.cursorAt}~${last.id}` : null,
+  };
 }
 
 export async function getWorkOrder(db, actor, id) {

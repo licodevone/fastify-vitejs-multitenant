@@ -42,8 +42,9 @@ WITH bounds AS (
       'sourceType', 'asset_disposal', 'sourceId', asset_tag, 'lines', lines)))
   FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
   UNION ALL
-  SELECT id, 'result_closing' AS module, jsonb_build_object('journal', journal)
-  FROM erp_result_closing_posting WHERE company_id = $1 AND branch_id = $2
+  SELECT posting.id, 'result_closing' AS module, jsonb_build_object('journal', posting.journal || coalesce(reversal.journal, '[]'::jsonb))
+  FROM erp_result_closing_posting posting LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+  WHERE posting.company_id = $1 AND posting.branch_id = $2
 ), source AS MATERIALIZED (
   SELECT doc.id AS document_id, doc.module, journal.value->>'id' AS source_entry_id,
          bounds.period, (journal.value->>'occurredAt')::timestamptz AS occurred_at,

@@ -16,10 +16,14 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
 
 A migração `004-accounting.sql` projeta os lançamentos existentes com o instante histórico gravado pelos módulos. Ela verifica a presença de linhas e o equilíbrio entre créditos e débitos. Uma inconsistência interrompe a migração e precisa ser reconciliada antes da ativação. A abertura de nova empresa exige incluir sua política contábil.
 
-O piloto disponibiliza plano de contas versionado, reconciliação de fechamento, lotes de abertura e efetivação do encerramento das contas de resultado. Permanecem pendentes o estorno desse encerramento, a conferência de movimentos registrados após a efetivação na mesma competência, as demonstrações e a homologação pelo responsável contábil.
+O piloto disponibiliza plano de contas versionado, reconciliação de fechamento, lotes de abertura, efetivação do encerramento das contas de resultado e estorno integral. Permanecem pendentes a conferência de movimentos registrados após a efetivação na mesma competência, as demonstrações e a homologação pelo responsável contábil.
 
 ## Retificação interna de abertura
 
 A controladoria da filial pode propor a reversão integral de um lançamento de abertura aplicado e reconciliado. A proposta preserva o lançamento original e troca os valores de débito e crédito de cada conta. A competência do estorno deve ser igual ou posterior à original. A gestão contábil revisa a proposta com identidade independente e registra a decisão. A aprovação gera uma nova partida no primeiro dia da competência escolhida, observando o fuso contábil e o estado aberto no momento da gravação.
 
 Só existe uma proposta pendente ou aprovada por lançamento. A rejeição preserva a proposta e permite nova preparação. O balancete classifica a retificação como movimento da competência e a reconciliação confere a partida contra a proposta aprovada. A preparação e a decisão devem executar dentro de transações PostgreSQL. Compras e vendas continuam com seus fluxos de estorno de origem.
+
+## Estorno de encerramento
+
+A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas. A competência continua com um único registro de efetivação e um único estorno possível.
