@@ -9,13 +9,18 @@ const periodStates = { OPEN: 'Aberta', CLOSED: 'Fechada', UNREGISTERED: 'Sem cad
 const evidenceStates = { MAPPED: 'Conciliada e mapeada', DIVERGENT: 'Movimentos divergentes', BASIS_STALE: 'Base de custo defasada',
   NO_NET_CONSUMPTION: 'Sem consumo líquido', NO_COST_BASIS: 'Sem base de custo', ZERO_COST: 'Custo zero',
   MAPPING_REQUIRED: 'Sem mapeamento', MAPPING_INVALID: 'Mapeamento inválido' };
+const readinessBlockers = {
+  PERIOD_NOT_OPEN: 'A competência contábil precisa estar aberta.',
+  EVIDENCE_CHANGED: 'A competência ou a evidência da peça mudou desde a aprovação.',
+  NO_INVENTORY_VALUATION_LINK: 'A base de custo precisa de vínculo com a valoração oficial de estoque.',
+};
 
 function renderDraftTable(drafts, { actor, element, button, makeTable, openOperationalForm, activityDate, inspect }) {
   if (!drafts.length) return element('p', 'Nenhuma proposta contábil de peças neste recorte.');
   return makeTable(['Ordem', 'Peça', 'Data contábil', 'Partidas propostas', 'Histórico', 'Situação', 'Ações'], drafts.map(draft => {
     const { accountingPeriod, row } = draft.snapshot;
     const actions = element('div', undefined, 'filter');
-    if (inspect) {
+    if (inspect && draft.status !== 'REJECTED') {
       const link = button('Conferir proposta', () => inspect(draft.orderId, draft.id));
       link.setAttribute('aria-label', `Conferir proposta de ${draft.sku} na ordem ${draft.orderId}`);
       actions.append(link);
@@ -60,6 +65,15 @@ function compareEvidence(saved, current, makeTable) {
   ].map((label, index) => [label, savedFields[index], currentFields[index]]));
 }
 
+function renderPostingReadiness(readiness, element) {
+  const section = element('section');
+  const blockers = element('ul');
+  for (const code of readiness.blockers) blockers.append(element('li', readinessBlockers[code] ?? code));
+  section.append(element('h4', 'Prontidão para lançamento'),
+    element('p', `Lançamento bloqueado. Base manual · ${readiness.costSource.evidenceReference}`), blockers);
+  return section;
+}
+
 function renderOrderLookup(options) {
   const { api, element, makeTable } = options;
   const container = element('section');
@@ -82,7 +96,7 @@ function renderOrderLookup(options) {
     output.textContent = 'Consultando a ordem…';
     try {
       const query = draftId ? `?draftId=${encodeURIComponent(draftId)}` : '';
-      const { drafts, truncated, selectedDraft, currentEvidence } = await api(pathFor(orderId) + query);
+      const { drafts, truncated, selectedDraft, currentEvidence, postingReadiness } = await api(pathFor(orderId) + query);
       if (request !== version) return;
       const heading = element('h3', `Propostas da ordem ${orderId}`);
       heading.tabIndex = -1;
@@ -90,10 +104,11 @@ function renderOrderLookup(options) {
       if (selectedDraft) {
         output.append(element('h4', 'Proposta consultada'),
           compareEvidence(selectedDraft.snapshot, currentEvidence, makeTable),
-          renderDraftTable([selectedDraft], options),
-          element('h4', 'Demais propostas da ordem'));
+          renderDraftTable([selectedDraft], options));
+        if (postingReadiness) output.append(renderPostingReadiness(postingReadiness, element));
+        output.append(element('h4', 'Demais propostas da ordem'));
       }
-      output.append(renderDraftTable(drafts.filter(draft => draft.id !== selectedDraft?.id), options));
+      output.append(renderDraftTable(drafts.filter(draft => draft.id !== selectedDraft?.id), { ...options, inspect }));
       if (truncated) output.append(element('p', 'O histórico exibe até 100 propostas recentes e inclui a proposta selecionada.'));
       heading.focus();
     } catch (error) {

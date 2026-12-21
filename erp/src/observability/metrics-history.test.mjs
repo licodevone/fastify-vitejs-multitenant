@@ -80,8 +80,29 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   assert.equal(history.buckets[0].requestCount, '5');
   assert.equal(history.buckets[0].clientErrorCount, '1');
   assert.equal(history.buckets[0].serverErrorCount, '2');
-  assert.equal((await listOperationalMetricsHistory(db, other)).buckets[0].requestCount, '1');
-  assert.deepEqual((await listOperationalMetricsHistory(db, outside)).buckets, []);
+  const { coverage } = history;
+  const asOfBucket = new Date(Math.floor(history.asOf.getTime() / 300000) * 300000).toISOString();
+  const activeSampleIsPartial = new Date(history.buckets[0].windowStart).toISOString() === asOfBucket;
+  assert.deepEqual(coverage, {
+    intervalMinutes: 5, requestedIntervals: 12,
+    observedIntervals: activeSampleIsPartial ? 0 : 1, missingIntervals: activeSampleIsPartial ? 12 : 11,
+    partialInterval: { windowStart: asOfBucket, observed: activeSampleIsPartial },
+  });
+  const otherHistory = await listOperationalMetricsHistory(db, other);
+  assert.equal(otherHistory.buckets[0].requestCount, '1');
+  await db.query(`INSERT INTO erp_operational_metric_sample VALUES ('co','other',
+    date_bin(interval '5 minutes', now() - interval '15 minutes', '2000-01-01 UTC'::timestamptz), $1, 3, 0, 0)`, [randomUUID()]);
+  const historyWithGaps = await listOperationalMetricsHistory(db, controller, { hours: '1' });
+  assert.equal(historyWithGaps.buckets.length, 1);
+  const otherHistoryWithGaps = await listOperationalMetricsHistory(db, other, { hours: '1' });
+  assert.equal(otherHistoryWithGaps.buckets.length, 2);
+  assert.equal(otherHistoryWithGaps.coverage.observedIntervals, otherHistoryWithGaps.coverage.partialInterval.observed ? 1 : 2);
+  assert.equal(otherHistoryWithGaps.coverage.missingIntervals, 12 - otherHistoryWithGaps.coverage.observedIntervals);
+  const outsideHistory = await listOperationalMetricsHistory(db, outside);
+  assert.deepEqual(outsideHistory.buckets, []);
+  assert.equal(outsideHistory.coverage.observedIntervals, 0);
+  assert.equal(outsideHistory.coverage.missingIntervals, 288);
+  assert.equal(outsideHistory.coverage.partialInterval.observed, false);
   assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [old])).rows[0].remaining, 0);
   await assert.rejects(listOperationalMetricsHistory(db, actor), { code: 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED' });
   await assert.rejects(listOperationalMetricsHistory(db, controller, { hours: '169' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });

@@ -1,7 +1,22 @@
 [CmdletBinding()]
-param()
+param(
+    [ValidateNotNullOrEmpty()]
+    [string] $ReportPath
+)
 
 $ErrorActionPreference = 'Stop'
+if ($ReportPath) {
+    $reportFullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ReportPath)
+    $reportDirectory = [IO.Path]::GetDirectoryName($reportFullPath)
+    if (-not [IO.Directory]::Exists($reportDirectory)) {
+        throw 'O diretório do relatório de recuperação deve existir.'
+    }
+    if (Test-Path -LiteralPath $reportFullPath) {
+        throw 'O caminho do relatório de recuperação já existe.'
+    }
+}
+$startedAt = [DateTimeOffset]::UtcNow
+$stopwatch = [Diagnostics.Stopwatch]::StartNew()
 $erpRoot = Split-Path -Parent $PSScriptRoot
 $migrationFiles = Get-ChildItem -LiteralPath (Join-Path $erpRoot 'src') -Recurse -File -Filter '*.sql' |
     Where-Object Name -Match '^\d{3}-.*\.sql$' | Sort-Object Name
@@ -114,21 +129,62 @@ try {
     }
     $nextAuditId = Invoke-Database $target "SELECT nextval(pg_get_serial_sequence('erp_purchase_action', 'id'));"
     if ($nextAuditId -ne '2') { throw 'A sequência da auditoria não foi recuperada no valor esperado.' }
-
-    [pscustomobject]@{
-        Estado = 'Recuperado e conferido'
-        Compras = $state.purchases.Count
-        AcoesAuditadas = $state.audit.Count
-        RegistrosIdempotencia = $state.requests.Count
-        Estoque = $state.stock[0].on_hand
-        Reservado = $state.stock[0].reserved
-        Periodo = $state.periods[0].status
-        Lancamentos = $state.ledger.Count
-        DumpMs = [math]::Round($dumpDuration.TotalMilliseconds, 1)
-        RestoreMs = [math]::Round($restoreDuration.TotalMilliseconds, 1)
-    }
 } finally {
     if ($containerId -match '^[a-f0-9]{64}$') {
         Invoke-Docker -Arguments @('stop', $containerId) | Out-Null
     }
+}
+$stopwatch.Stop()
+
+$dumpMs = [math]::Round($dumpDuration.TotalMilliseconds, 1)
+$restoreMs = [math]::Round($restoreDuration.TotalMilliseconds, 1)
+if ($ReportPath) {
+    $report = [ordered]@{
+        schemaVersion = 1
+        outcome = 'verified'
+        startedAtUtc = $startedAt.ToString('o')
+        durationMs = $stopwatch.ElapsedMilliseconds
+        migrationCount = $migrationFiles.Count
+        dumpMs = $dumpMs
+        restoreMs = $restoreMs
+        restored = [ordered]@{
+            purchaseCount = $state.purchases.Count
+            purchaseAuditCount = $state.audit.Count
+            idempotencyRecordCount = $state.requests.Count
+            nextPurchaseAuditId = [int]$nextAuditId
+            unitsOnHand = $state.stock[0].on_hand
+            unitsReserved = $state.stock[0].reserved
+            stockMovementCount = $state.stockMovements.Count
+            accountingPeriodStatus = $state.periods[0].status
+            ledgerEntryCount = $state.ledger.Count
+            ledgerLineCount = $state.ledgerLines.Count
+            unbalancedEntryCount = $state.unbalancedEntries
+        }
+    }
+    $pendingPath = Join-Path $reportDirectory ('.erp-recovery-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)
+    try {
+        try {
+            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+            $pendingStream.Write($reportBytes, 0, $reportBytes.Length)
+        } finally {
+            $pendingStream.Dispose()
+        }
+        [IO.File]::Move($pendingPath, $reportFullPath, $false)
+    } finally {
+        if ([IO.File]::Exists($pendingPath)) { [IO.File]::Delete($pendingPath) }
+    }
+}
+
+[pscustomobject]@{
+    Estado = 'Recuperado e conferido'
+    Compras = $state.purchases.Count
+    AcoesAuditadas = $state.audit.Count
+    RegistrosIdempotencia = $state.requests.Count
+    Estoque = $state.stock[0].on_hand
+    Reservado = $state.stock[0].reserved
+    Periodo = $state.periods[0].status
+    Lancamentos = $state.ledger.Count
+    DumpMs = $dumpMs
+    RestoreMs = $restoreMs
 }

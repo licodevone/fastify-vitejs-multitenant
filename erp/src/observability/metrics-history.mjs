@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
 
-const bucketMs = 5 * 60 * 1000;
+const bucketMinutes = 5;
+const bucketMs = bucketMinutes * 60 * 1000;
 const flushMs = 15 * 1000;
 const cleanupMs = 60 * 60 * 1000;
 const cleanupLimit = 4096;
@@ -101,8 +102,23 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
       AND window_start >= date_bin(interval '5 minutes', now() - ($3::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
       AND window_start <= now()
     GROUP BY window_start
-  ) SELECT now() AS "asOf", COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', "requestCount",
-    'clientErrorCount', "clientErrorCount", 'serverErrorCount', "serverErrorCount") ORDER BY window_start), '[]'::jsonb) AS buckets FROM samples`,
+  ), current_window AS (
+    SELECT date_bin(interval '5 minutes', now(), '2000-01-01 UTC'::timestamptz) AS start
+  ) SELECT now() AS "asOf", current_window.start AS "partialStart",
+    COUNT(samples.window_start) FILTER (WHERE samples.window_start < current_window.start)::int AS "observedIntervals",
+    COALESCE(bool_or(samples.window_start = current_window.start), false) AS "partialObserved",
+    COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', "requestCount",
+      'clientErrorCount', "clientErrorCount", 'serverErrorCount', "serverErrorCount") ORDER BY window_start)
+      FILTER (WHERE samples.window_start IS NOT NULL), '[]'::jsonb) AS buckets
+    FROM current_window LEFT JOIN samples ON true GROUP BY current_window.start`,
   [actor.companyId, actor.branchId, hours]);
-  return { hours, maxHours, ...report };
+  const { asOf, buckets, partialStart, observedIntervals, partialObserved } = report;
+  const requestedIntervals = hours * 60 / bucketMinutes;
+  return { hours, maxHours, asOf, buckets, coverage: {
+    intervalMinutes: bucketMinutes,
+    requestedIntervals,
+    observedIntervals,
+    missingIntervals: requestedIntervals - observedIntervals,
+    partialInterval: { windowStart: partialStart.toISOString(), observed: partialObserved },
+  } };
 }

@@ -759,6 +759,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedPartPosting.statusCode, 200, confirmedPartPosting.payload);
   assert.equal(confirmedPartPosting.json().draft.status, 'APPROVED');
+  const { postingReadiness: approvedReadiness } = await get(selectedPartPostingPath, controller);
+  assert.equal(approvedReadiness.status, 'BLOCKED');
+  assert.equal(approvedReadiness.costSource.inventoryValuationId, null);
+  assert.deepEqual(approvedReadiness.blockers, ['NO_INVENTORY_VALUATION_LINK']);
   assert.equal(await maintenanceLedgerCount(), ledgerBeforeMaintenanceDraft);
   const maintenanceHistory = await app.inject({ url: workOrder, headers: { cookie: maintenancePlanner } });
   assert.equal(maintenanceHistory.statusCode, 200, maintenanceHistory.payload);
@@ -2264,10 +2268,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const obsoletePartPosting = (await get(partPostingDraftPath, technician)).drafts.find(row => row.id === draftPartPostingId);
   assert.equal(obsoletePartPosting.status, 'APPROVED');
   assert.equal(obsoletePartPosting.current, false);
-  const { selectedDraft: outdatedPartPosting } = await get(selectedPartPostingPath, controller);
+  const { selectedDraft: outdatedPartPosting, postingReadiness: outdatedReadiness } = await get(selectedPartPostingPath, controller);
   assert.equal(outdatedPartPosting.id, draftPartPostingId);
   assert.equal(outdatedPartPosting.status, 'APPROVED');
   assert.equal(outdatedPartPosting.current, false);
+  assert.ok(outdatedReadiness.blockers.includes('EVIDENCE_CHANGED'));
   assert.equal((await stock()).onHand, originBefore - 1);
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);
@@ -2282,6 +2287,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(metricsHistory.hours, 1);
   assert.equal(metricsHistory.maxHours, 336);
   assert.ok(Array.isArray(metricsHistory.buckets));
+  const { coverage } = metricsHistory;
+  assert.equal(coverage.intervalMinutes, 5);
+  assert.equal(coverage.requestedIntervals, 12);
+  assert.equal(coverage.observedIntervals + coverage.missingIntervals, 12);
+  const partialStart = Date.parse(coverage.partialInterval.windowStart);
+  assert.equal(partialStart, Math.floor(Date.parse(metricsHistory.asOf) / 300_000) * 300_000);
+  assert.equal(coverage.partialInterval.observed, metricsHistory.buckets.some(row => Date.parse(row.windowStart) === partialStart));
   assert.equal((await get('/api/ops/metrics/history?hours=336', technicalActor)).hours, 336);
   await get('/api/ops/metrics/history?hours=337', technicalActor, 400);
   await get(metricsHistoryPath, requester, 403);

@@ -38,13 +38,27 @@ async function lockOrder(client, keys) {
 }
 
 function snapshotFor(preview, row) {
-  if (preview.accountingPeriod.status !== 'OPEN' || row?.status !== 'MAPPED') return null;
+  if (row?.status !== 'MAPPED') return null;
   const { basis } = row;
   return { accountingPeriod: preview.accountingPeriod, row: { ...row, basis: { ...basis, reviewedAt: basis.reviewedAt.toISOString() } } };
 }
 
 function currentDraft(draft, preview, row) {
   return { ...draft, current: isDeepStrictEqual(draft.snapshot, snapshotFor(preview, row)) };
+}
+
+function postingReadiness(draft, preview, row) {
+  const period = preview.accountingPeriod;
+  const comparablePeriod = { ...period, status: draft.snapshot.accountingPeriod.status };
+  const blockers = [];
+  if (period.status !== 'OPEN') blockers.push('PERIOD_NOT_OPEN');
+  if (!isDeepStrictEqual(comparablePeriod, draft.snapshot.accountingPeriod)
+      || !isDeepStrictEqual(draft.snapshot.row, snapshotFor(preview, row)?.row)) {
+    blockers.push('EVIDENCE_CHANGED');
+  }
+  blockers.push('NO_INVENTORY_VALUATION_LINK');
+  const { id: basisId, evidenceReference } = draft.snapshot.row.basis;
+  return { status: 'BLOCKED', costSource: { type: 'MANUAL', basisId, evidenceReference, inventoryValuationId: null }, blockers };
 }
 
 async function lockSnapshot(client, actor, keys, sku) {
@@ -63,7 +77,7 @@ async function lockSnapshot(client, actor, keys, sku) {
   }
   await lockMaintenancePartMappings(client, actor, { shared: true });
   const preview = await getMaintenancePartPostingPreview(client, actor, keys[2]);
-  const snapshot = snapshotFor(preview, preview.rows.find(row => row.sku === sku));
+  const snapshot = preview.accountingPeriod.status === 'OPEN' ? snapshotFor(preview, preview.rows.find(row => row.sku === sku)) : null;
   if (!snapshot) {
     fail(409, 'A peça precisa de consumo conciliado, base de custo vigente e mapeamento contábil válido.', 'MAINTENANCE_PART_POSTING_DRAFT_INELIGIBLE');
   }
@@ -93,6 +107,7 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
       selectedDraft: currentDraft(draft, preview, row),
       currentEvidence: { accountingPeriod: preview.accountingPeriod, row: row ?? null },
     };
+    if (draft.status === 'APPROVED') selected.postingReadiness = postingReadiness(draft, preview, row);
   }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
     WHERE ${orderScope} ORDER BY created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);

@@ -260,6 +260,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const reviewDraft = (actor, id, decision = 'approve') => transaction(db, client => reviewMaintenancePartPostingDraft(client, actor,
       active.id, id, { decision, reason: 'Parecer sobre as partidas propostas' }));
     const drafts = () => transaction(db, client => listMaintenancePartPostingDrafts(client, tech, active.id), { consistentSnapshot: true });
+    const lookup = (id, actor = controller) => transaction(db, client => listMaintenancePartPostingDrafts(client,
+      actor, active.id, { draftId: id }), { consistentSnapshot: true });
     await assert.rejects(proposeDraft(tech), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_PERIOD_NOT_OPEN' });
     await db.query("INSERT INTO erp_accounting_policy VALUES ('a', 'America/Sao_Paulo')");
@@ -274,6 +276,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(firstDraft.snapshot.row.candidateLines, mapped.candidateLines);
     assert.equal(firstDraft.snapshot.row.netQuantity, '3');
     assert.equal((await listMaintenancePartPostingDraftQueue(db, controller)).drafts[0].id, firstDraft.id);
+    assert.equal((await lookup(firstDraft.id)).postingReadiness, undefined);
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' })).drafts, []);
     await assert.rejects(reviewDraft({ ...controller, id: planner.id }, firstDraft.id), { code: 'MAINTENANCE_PART_POSTING_DRAFT_SEGREGATION' });
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
@@ -300,6 +303,18 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(reviewRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_POSTING_DRAFT_REVIEWED');
     assert.equal(approvedDraft.status, 'APPROVED');
     assert.deepEqual(approvedDraft.snapshot, draft.snapshot);
+    const readiness = await lookup(draft.id);
+    const { id: basisId, evidenceReference } = draft.snapshot.row.basis;
+    assert.equal(readiness.selectedDraft.current, true);
+    assert.deepEqual(readiness.postingReadiness, { status: 'BLOCKED',
+      costSource: { type: 'MANUAL', basisId, evidenceReference, inventoryValuationId: null },
+      blockers: ['NO_INVENTORY_VALUATION_LINK'] });
+    await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'a'");
+    const closedReadiness = await lookup(draft.id);
+    assert.equal(closedReadiness.selectedDraft.current, false);
+    assert.equal(closedReadiness.currentEvidence.accountingPeriod.status, 'CLOSED');
+    assert.deepEqual(closedReadiness.postingReadiness.blockers, ['PERIOD_NOT_OPEN', 'NO_INVENTORY_VALUATION_LINK']);
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'a'");
     await assert.rejects(proposeDraft(), { code: 'MAINTENANCE_PART_POSTING_DRAFT_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_maintenance_part_posting_draft WHERE id = $1', [draft.id]), { code: '55000' });
     await assert.rejects(db.query("UPDATE erp_maintenance_part_posting_draft SET reason = 'Alteração' WHERE id = $1", [draft.id]), { code: '55000' });
@@ -325,12 +340,11 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(staleDraft.status, 'APPROVED');
     assert.equal(staleDraft.current, false);
     assert.deepEqual(staleDraft.snapshot, draft.snapshot);
-    const lookup = (id, actor = controller) => transaction(db, client => listMaintenancePartPostingDrafts(client,
-      actor, active.id, { draftId: id }), { consistentSnapshot: true });
     const confirmation = await lookup(draft.id);
     assert.deepEqual(confirmation.selectedDraft, staleDraft);
     assert.equal(confirmation.currentEvidence.row.netQuantity, '1');
     assert.equal(confirmation.currentEvidence.row.status, 'BASIS_STALE');
+    assert.deepEqual(confirmation.postingReadiness.blockers, ['EVIDENCE_CHANGED', 'NO_INVENTORY_VALUATION_LINK']);
     await assert.rejects(lookup('inválido'), { code: 'MAINTENANCE_PART_POSTING_DRAFT_NOT_FOUND' });
     await assert.rejects(lookup(draft.id, { ...controller, branchId: 'mg' }), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     const updatedBasis = await propose();

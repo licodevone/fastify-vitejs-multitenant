@@ -1601,11 +1601,15 @@ function renderOperationalMetricsHistory() {
     submit.disabled = true;
     output.textContent = "Consultando métricas…";
     try {
-      const { asOf, buckets, maxHours } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
+      const { asOf, buckets, maxHours, coverage } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
+      const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       form.elements.namedItem("hours").max = maxHours;
-      output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de cinco minutos · até ${maxHours} horas disponíveis para consulta.`),
+      output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de ${intervalMinutes} minutos · até ${maxHours} horas disponíveis para consulta.`),
+        element("p", `${observedIntervals} dos ${requestedIntervals} intervalos completos têm amostras. Faltam amostras em ${missingIntervals} intervalos.`),
+        element("p", `Intervalo em curso desde ${activityDate(partialInterval.windowStart)} ${partialInterval.observed ? 'com amostras parciais' : 'sem amostras até a consulta'}.`),
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
-          activityDate(row.windowStart), row.requestCount, row.clientErrorCount, row.serverErrorCount,
+          Date.parse(row.windowStart) === Date.parse(partialInterval.windowStart) ? `${activityDate(row.windowStart)} · Em curso` : activityDate(row.windowStart),
+          row.requestCount, row.clientErrorCount, row.serverErrorCount,
         ])) : element("p", "Nenhuma métrica gravada neste período."));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

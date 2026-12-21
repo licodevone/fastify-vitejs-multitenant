@@ -14,6 +14,14 @@ Em 20/12/2026, o ensaio local recuperou uma compra, uma ação de auditoria, uma
 
 O PostgreSQL produz um backup lógico consistente de um banco com `pg_dump`. A recuperação usa o formato customizado e `pg_restore` com interrupção em caso de erro. [Documentação de pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) · [Documentação de pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
 
+Para guardar a evidência do ensaio lógico, informe um arquivo novo em um diretório já existente.
+
+```powershell
+pwsh -NoProfile -File ./scripts/rehearse-recovery.ps1 -ReportPath ./recuperacao-logica.json
+```
+
+O JSON versionado é publicado após a conferência e a remoção do contêiner. Ele registra a duração total, os tempos do backup e da restauração, a quantidade de migrações e os resultados conferidos no banco restaurado. O arquivo de backup e os dados sintéticos continuam restritos ao contêiner descartável.
+
 ## Recuperação a um ponto escolhido no WAL
 
 ```powershell
