@@ -6,6 +6,7 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]{0,59}$/;
 const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
+const scheduleStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const overdueStatuses = ['AWAITING_TEST', 'IN_REVIEW', 'REWORK'];
 const projection = `SELECT schedule.id, schedule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
     risk.reviewer_id AS "reviewerId", schedule.control_code AS "controlCode", to_char(schedule.period, 'YYYY-MM') AS period,
@@ -57,17 +58,23 @@ async function findSchedule(db, keys, id) {
   return schedule;
 }
 
-export async function listControlTestSchedules(db, actor, { period } = {}) {
+export async function listControlTestSchedules(db, actor, { period, status } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
+  if (status !== undefined && !scheduleStatuses.includes(status)) {
+    fail(400, 'Informe uma situação válida da programação.', 'CONTROL_TEST_SCHEDULE_INVALID_STATUS');
+  }
   const { rows } = await db.query(`${projection} AND ($3::date IS NULL OR schedule.period = $3)
-    ORDER BY schedule.period DESC, schedule.created_at DESC, schedule.id DESC LIMIT $4`, [...keys, date, pageSize + 1]);
+    AND ($4::text IS NULL OR schedule.status = $4)
+    ORDER BY schedule.period DESC, schedule.created_at DESC, schedule.id DESC LIMIT $5`, [...keys, date, status ?? null, pageSize + 1]);
   return { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportControlTestSchedules(db, actor, { period } = {}) {
-  const report = await listControlTestSchedules(db, actor, { period });
-  return { schemaVersion: 1, filters: { period: period ?? null }, ...report };
+export async function exportControlTestSchedules(db, actor, { period, status } = {}) {
+  const report = await listControlTestSchedules(db, actor, { period, status });
+  const filters = { period: period ?? null };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function listOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {

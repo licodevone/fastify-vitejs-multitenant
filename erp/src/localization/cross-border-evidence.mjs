@@ -41,10 +41,16 @@ async function getScopedRecord(db, keys) {
   return record;
 }
 
-export async function listCrossBorderEvidence(db, actor) {
+export async function listCrossBorderEvidence(db, actor, { status } = {}) {
+  const keys = scope(actor);
+  if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${evidenceFields} ${scopedRecords}
-     ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`, scope(actor),
+     AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
+     ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`,
+    [...keys, status ?? null],
   );
   return { records: rows.slice(0, 100), truncated: rows.length > 100 };
 }

@@ -282,6 +282,17 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       ...await listControlTestSchedules(db, reviewer, scheduleFilter) });
     assert.deepEqual(exported.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.status).sort(), ['APPROVED', 'REJECTED']);
     assert.equal(exported.schedules.find(row => row.id === requested.id).reviewNote, 'Planejamento conferido.');
+    const reviewedFilter = { period: input.period, status: 'APPROVED' };
+    const reviewed = await listControlTestSchedules(db, reviewer, reviewedFilter);
+    assert.deepEqual(reviewed.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.id), [requested.id]);
+    assert.deepEqual(await exportControlTestSchedules(db, reviewer, reviewedFilter),
+      { schemaVersion: 1, filters: reviewedFilter, ...reviewed });
+    assert.ok((await listControlTestSchedules(db, reviewer, { ...reviewedFilter, status: 'REJECTED' }))
+      .schedules.some(row => row.id === first.id));
+    assert.deepEqual((await listControlTestSchedules(db, reviewer, { ...reviewedFilter, period: '2026-12' })).schedules, []);
+    assert.deepEqual((await exportControlTestSchedules(db, outsider, reviewedFilter)).schedules, []);
+    await assert.rejects(exportControlTestSchedules(db, reviewer, { ...reviewedFilter, status: 'INVALID' }),
+      { code: 'CONTROL_TEST_SCHEDULE_INVALID_STATUS' });
     assert.deepEqual((await exportControlTestSchedules(db, outsider, scheduleFilter)).schedules, []);
     assert.deepEqual((await exportControlTestSchedules(db, { ...reviewer, companyId: 'b' }, scheduleFilter)).schedules, []);
     await assert.rejects(exportControlTestSchedules(db, { ...reviewer, role: 'requester' }, scheduleFilter), { code: 'CONTROL_TEST_SCHEDULE_ACCESS_DENIED' });

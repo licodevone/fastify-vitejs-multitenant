@@ -193,7 +193,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.post('/api/localization/cross-border/preflight', async request => ({
     preflight: await buildCrossBorderPreflight(pool, requireActor(request), bodyObject(request)),
   }));
-  app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request)));
+  app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request), {
+    status: request.query.status,
+  }));
   app.get('/api/localization/cross-border/evidence/:id', async request => ({
     record: await getCrossBorderEvidence(pool, requireActor(request), request.params.id),
   }));
@@ -669,11 +671,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/transport/loads/:id/freight-estimates', async request => listFreightEstimates(
-    pool, requireActor(request), request.params.id,
+    pool, requireActor(request), request.params.id, { status: request.query.status },
   ));
   app.get('/api/transport/loads/:id/freight-estimates/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportFreightEstimates(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportFreightEstimates(client, actor, request.params.id, { status: request.query.status }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="estimativas-frete.json"')
       .header('Cache-Control', 'private, no-store').send(report);

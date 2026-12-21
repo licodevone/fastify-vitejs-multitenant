@@ -228,6 +228,13 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });
     assert.equal(next.revision, 2);
     assert.equal(next.loadSnapshot.status, 'RELEASED');
+    const approvedPage = await listFreightEstimates(db, receiver, load.id, { status: 'APPROVED' });
+    assert.deepEqual(approvedPage.estimates.map(row => row.id), [draft.id]);
+    assert.deepEqual((await listFreightEstimates(db, receiver, load.id, { status: 'DRAFT' })).estimates.map(row => row.id), [next.id]);
+    assert.deepEqual(await exportFreightEstimates(db, receiver, load.id, { status: 'APPROVED' }),
+      { schemaVersion: 1, loadId: load.id, filters: { status: 'APPROVED' }, ...approvedPage });
+    await assert.rejects(listFreightEstimates(db, receiver, load.id, { status: 'PENDING' }), { code: 'INVALID_TRANSPORT_FREIGHT_STATUS' });
+    await assert.rejects(exportFreightEstimates(db, other, load.id, { status: 'APPROVED' }), { code: 'TRANSPORT_LOAD_NOT_FOUND' });
     await transaction(db, client => actOnTransportLoad(client, dispatchShift, load.id, 'cancel', { reason: 'Carga retirada do planejamento' }));
     await assert.rejects(review(receiver, next.id), { code: 'TRANSPORT_FREIGHT_LOAD_CANCELLED' });
     assert.equal((await review(receiver, next.id, 'reject')).status, 'REJECTED');

@@ -189,7 +189,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
     controls.append(historyControl(element, api, path, "load", value => makeTable(["Evento", "Data", "Justificativa"], value.history.map(event => [
       labels[event.action] ?? event.action, activityDate(event.occurredAt), event.reason,
     ]))));
-    controls.append(renderFreightEstimates(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }));
+    controls.append(renderFreightEstimates(load, path, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney }));
     controls.append(renderFreightContracts(load, path, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney, activityDate }));
     if (dispatcher && load.status !== "CANCELLED") {
       const actions = load.status === "DRAFT" ? [["release", "Liberar carga"], ["cancel", "Cancelar carga"]] : [["cancel", "Cancelar carga"]];
@@ -232,18 +232,28 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
   return section;
 }
 
-function renderFreightEstimates(load, loadPath, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }) {
+function renderFreightEstimates(load, loadPath, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney }) {
   const details = element("details");
   const result = element("div");
   const path = `${loadPath}/freight-estimates`;
-  details.append(element("summary", "Estimativas de frete"), result);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  const labels = { DRAFT: "Aguardando revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const dispatcher = actor.role === "transport_dispatcher" && load.status !== "CANCELLED";
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar estimativas", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da estimativa", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  result.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Estimativas de frete"), form, result);
+  async function refresh(status = "") {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     result.textContent = "Carregando estimativas…";
     try {
-      const { estimates, truncated } = await api(path);
-      const labels = { DRAFT: "Aguardando revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+      const [{ estimates, truncated }, drafts] = await Promise.all([
+        api(`${path}${query}`),
+        dispatcher && status && status !== "DRAFT" ? api(`${path}?status=DRAFT`) : null,
+      ]);
       const rows = estimates.map(estimate => {
         const controls = element("div", undefined, "filter");
         if (actor.role === "transport_receiver" && estimate.status === "DRAFT") {
@@ -264,9 +274,9 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, button, m
         : element("p", "Nenhuma estimativa nesta carga."));
       if (truncated) result.append(element("p", "Exibindo as revisões mais recentes."));
       const download = element("a", "Baixar estimativas de frete em JSON", "secondary");
-      download.href = `${path}/export`;
+      download.href = `${path}/export${query}`;
       result.append(download);
-      if (actor.role === "transport_dispatcher" && load.status !== "CANCELLED" && !estimates.some(item => item.status === "DRAFT")) {
+      if (dispatcher && !(drafts?.estimates ?? estimates).some(item => item.status === "DRAFT")) {
         const moneyField = (name, label) => ({ name, label, minor: true, options: { inputMode: "decimal", value: "0,00" } });
         result.prepend(button("Criar estimativa", () => openOperationalForm("Estimar frete da carga", path, [
           { name: "currency", label: "Moeda (código de três letras)", options: { value: "BRL", maxLength: 3 } },
@@ -278,8 +288,13 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, button, m
       }
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void refresh(new FormData(form).get("status"));
   });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });
   return details;
 }
 

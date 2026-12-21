@@ -445,14 +445,19 @@ export function renderCrossBorderPreflight(container, registry, context) {
   if (registry.truncated) container.append(element('p', 'Exibindo os documentos mais recentes.'));
 }
 
-function renderCrossBorderEvidence({ records, truncated }, { actor, api, element, button, makeTable, openOperationalForm, purchaseNumber, activityDate }) {
+function renderCrossBorderEvidence(registry, { actor, api, element, field, button, makeTable, openOperationalForm, purchaseNumber, activityDate }) {
   const base = '/api/localization/cross-border/evidence';
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h3', 'Conferências registradas'));
   const status = { DRAFT: 'Em revisão', APPROVED: 'Aprovada internamente', RETURNED: 'Devolvida' };
   const alerts = element('p');
   alerts.setAttribute('role', 'status');
-  const rows = records.map(record => {
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar evidências', 'secondary');
+  submit.type = 'submit';
+  form.append(field('status', 'Situação da evidência', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }), submit);
+  const output = element('div');
+  const evidenceRow = record => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
     if (actor.role === 'accounting_manager' && record.status === 'DRAFT') {
@@ -474,9 +479,30 @@ function renderCrossBorderEvidence({ records, truncated }, { actor, api, element
     return [purchaseNumber(snapshot.source), snapshot.businessDate, activityDate(record.createdAt),
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
+  };
+  function show({ records, truncated }) {
+    output.replaceChildren(records.length ? makeTable(
+      ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
+    ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
+    if (truncated) output.append(element('p', 'Exibindo o primeiro conjunto de conferências deste recorte.'));
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(form).get('status');
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : '';
+    submit.disabled = true;
+    alerts.textContent = 'Consultando evidências…';
+    try {
+      show(await api(`${base}${query}`));
+      alerts.textContent = '';
+    } catch (error) {
+      alerts.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  section.append(rows.length ? makeTable(['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], rows)
-    : element('p', 'Nenhuma evidência registrada nesta filial.'), alerts);
-  if (truncated) section.append(element('p', 'Exibindo as conferências mais recentes.'));
+  show(registry);
+  section.append(form, output, alerts);
   return section;
 }

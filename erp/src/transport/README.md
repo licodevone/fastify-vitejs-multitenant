@@ -30,7 +30,7 @@ Cada estimativa registra a situação da carga, a transportadora e as expediçõ
 
 `/api/transport/loads/:id/freight-estimates` lista até 100 revisões ou registra a próxima estimativa. `/api/transport/loads/:id/freight-estimates/:estimateId/review` registra a decisão. A aprovação confirma uma estimativa interna. Emissão fiscal, contabilização e pagamento seguem seus fluxos próprios.
 
-`GET /api/transport/loads/:id/freight-estimates/export` baixa o mesmo recorte em JSON com `schemaVersion: 1`, `loadId`, `estimates` e `truncated`. O arquivo mantém as revisões, a composição do valor em unidades monetárias mínimas, o retrato da carga, a autoria e a decisão da revisão, com os mesmos perfis e escopo da consulta.
+`GET /api/transport/loads/:id/freight-estimates` aceita `status=DRAFT|APPROVED|REJECTED` antes do limite da lista. `GET /api/transport/loads/:id/freight-estimates/export` baixa o mesmo recorte em JSON com `schemaVersion: 1`, `loadId`, `estimates` e `truncated`, incluindo `filters.status` quando informado. O arquivo mantém as revisões, a composição do valor em unidades monetárias mínimas, o retrato da carga, a autoria e a decisão da revisão, com os mesmos perfis e escopo da consulta.
 
 ## Contratação interna de frete
 

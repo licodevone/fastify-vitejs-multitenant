@@ -117,6 +117,26 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     await assert.rejects(review(reviewer, stale.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_STALE' });
     assert.deepEqual(await exportCrossBorderEvidence(db, creator, record.id), exported);
     await db.query('UPDATE erp_partner SET version = 1 WHERE id = $1', [portuguesePartner]);
+    await db.query(`INSERT INTO erp_cross_border_evidence
+      (id, company_id, branch_id, snapshot, created_by, reason)
+      SELECT gen_random_uuid(), $1, $2, $3, $4, 'Carga sintética para confirmar o limite da consulta'
+      FROM generate_series(1, 101)`, [creator.companyId, creator.branchId, record.snapshot, creator.id]);
+    const unfiltered = await listCrossBorderEvidence(db, reviewer);
+    assert.equal(unfiltered.truncated, true);
+    assert.ok(!unfiltered.records.some(row => row.id === record.id));
+    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { status: 'APPROVED' }), { records: [exported.record], truncated: false });
+    const returned = await listCrossBorderEvidence(db, reviewer, { status: 'RETURNED' });
+    assert.deepEqual(returned.records.map(row => row.id), [incomplete.id]);
+    assert.equal(returned.truncated, false);
+    const drafts = await listCrossBorderEvidence(db, reviewer, { status: 'DRAFT' });
+    assert.equal(drafts.records.length, 100);
+    assert.equal(drafts.truncated, true);
+    assert.ok(drafts.records.every(row => row.status === 'DRAFT'));
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, { status: 'APPROVED' }),
+      { records: [], truncated: false });
+    await assert.rejects(listCrossBorderEvidence(db, reviewer, { status: 'PENDING' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_STATUS' });
+    await assert.rejects(listCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
+      { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
   });
 
   const saved = await db.query('SELECT snapshot, updated_at FROM erp_sales_order WHERE id = $1', [payload.sourceId]);

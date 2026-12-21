@@ -5,12 +5,13 @@ import { getTransportLoad } from './loads.mjs';
 const pageSize = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const unsignedAmount = /^(?:0|[1-9][0-9]{0,17})$/;
+const estimateStatus = "coalesce(review.status, 'DRAFT')";
 const selectEstimates = `SELECT estimate.id, estimate.load_id AS "loadId", estimate.revision, estimate.currency,
   estimate.base_minor::text AS "baseMinor", estimate.distance_km AS "distanceKm", estimate.per_km_minor::text AS "perKmMinor",
   estimate.distance_minor::text AS "distanceMinor", estimate.tolls_minor::text AS "tollsMinor",
   estimate.surcharge_minor::text AS "surchargeMinor", estimate.total_minor::text AS "totalMinor",
   estimate.load_snapshot AS "loadSnapshot", estimate.created_by AS "createdBy", estimate.created_at AS "createdAt", estimate.reason,
-  coalesce(review.status, 'DRAFT') AS status, review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt",
+  ${estimateStatus} AS status, review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt",
   review.reason AS "reviewReason"
   FROM erp_transport_freight_estimate estimate
   LEFT JOIN erp_transport_freight_review review ON review.estimate_id = estimate.id`;
@@ -63,19 +64,23 @@ async function findEstimate(db, scope, loadId, estimateId) {
   return estimate;
 }
 
-export async function listFreightEstimates(db, actor, loadId) {
+export async function listFreightEstimates(db, actor, loadId, { status } = {}) {
   const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
   await loadRow(db, scope, loadId);
+  if (status !== undefined && !['DRAFT', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as estimativas.', 'INVALID_TRANSPORT_FREIGHT_STATUS');
+  }
   const { rows } = await db.query(
     `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
-      ORDER BY estimate.revision DESC LIMIT $4`, [...scope, loadId, pageSize + 1],
+      AND ($4::text IS NULL OR ${estimateStatus} = $4)
+      ORDER BY estimate.revision DESC LIMIT $5`, [...scope, loadId, status ?? null, pageSize + 1],
   );
   return { estimates: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportFreightEstimates(db, actor, loadId) {
-  const report = await listFreightEstimates(db, actor, loadId);
-  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...report };
+export async function exportFreightEstimates(db, actor, loadId, { status } = {}) {
+  const report = await listFreightEstimates(db, actor, loadId, { status });
+  return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...report };
 }
 
 export async function createFreightEstimate(client, actor, loadId, payload = {}) {

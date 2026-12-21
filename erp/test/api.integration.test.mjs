@@ -1732,6 +1732,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scheduleRegistryDownload.headers['content-disposition'], 'attachment; filename="programacao-testes-controle.json"');
   assert.equal(scheduleRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(scheduleRegistryDownload.json(), { schemaVersion: 1, filters: { period: '2026-12' }, ...plannedScheduleRegistry });
+  const approvedSchedules = await get(`${controlSchedulesPath}&status=APPROVED`, controller);
+  assert.ok(approvedSchedules.schedules.some(row => row.id === plannedTestId));
+  assert.ok(approvedSchedules.schedules.every(row => row.status === 'APPROVED'));
+  assert.deepEqual(await get(`${scheduleRegistryExportPath}&status=APPROVED`, controller),
+    { schemaVersion: 1, filters: { period: '2026-12', status: 'APPROVED' }, ...approvedSchedules });
+  assert.equal((await get(`${controlSchedulesPath}&status=INVALID`, controller, 400)).code, 'CONTROL_TEST_SCHEDULE_INVALID_STATUS');
   const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
   assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
   const overdueSchedulesPath = '/api/governance/control-test-schedules/overdue';
@@ -3334,6 +3340,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(freightEstimateDownload.headers['content-disposition'], 'attachment; filename="estimativas-frete.json"');
   assert.equal(freightEstimateDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(freightEstimateDownload.json(), { schemaVersion: 1, loadId: stagedLoad.json().load.id, ...freightEstimateRegistry });
+  const approvedEstimates = await get(`${freightPath}?status=APPROVED`, dispatcher);
+  assert.deepEqual(approvedEstimates.estimates.map(row => row.id), [approvedFreight.json().estimate.id]);
+  assert.deepEqual((await get(`${freightPath}?status=DRAFT`, dispatcher)).estimates, []);
+  assert.deepEqual(await get(`${freightEstimateExportPath}?status=APPROVED`, deliveryReceiver),
+    { schemaVersion: 1, loadId: stagedLoad.json().load.id, filters: { status: 'APPROVED' }, ...approvedEstimates });
+  assert.equal((await get(`${freightPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_TRANSPORT_FREIGHT_STATUS');
   const contractsPath = loadUrl + '/freight-contracts';
   const requestedContract = await post(dispatcher, contractsPath, {
     estimateId: freightDraft.json().estimate.id, reference: 'FRETE-PILOTO', reason: 'Contratação interna para carga conferida',
@@ -3517,6 +3529,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reviewedExchange = await post(localAccountingManager, savedEvidencePath + '/review', { decision: 'approve', reason: 'Cadastro e operação conferidos' });
   assert.equal(reviewedExchange.statusCode, 200, reviewedExchange.payload);
   assert.equal(reviewedExchange.json().record.status, 'APPROVED');
+  const approvedExchange = await get(`${evidenceBase}?status=APPROVED`, controller);
+  assert.ok(approvedExchange.records.some(row => row.id === capturedExchange.json().record.id));
+  assert.ok(approvedExchange.records.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));
+  assert.equal((await get(`${evidenceBase}?status=INVALID`, controller, 400)).code, 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
+  await get(`${evidenceBase}?status=APPROVED`, requester, 403);
   const exportedExchange = await get(savedEvidencePath + '/export', controller);
   assert.equal(exportedExchange.kind, 'INTERNAL_BR_PT_REVIEW_EVIDENCE');
   assert.equal(exportedExchange.record.snapshot.source.id, saleForLoad.id);

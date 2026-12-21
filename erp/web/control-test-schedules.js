@@ -44,8 +44,9 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
   output.setAttribute('aria-live', 'polite');
   const search = element('button', 'Consultar programação', 'secondary');
   search.type = 'submit';
-  form.append(field('period', 'Competência', { type: 'month', optional: true }), search);
   const status = { PENDING: 'Em revisão', APPROVED: 'Programado', REJECTED: 'Rejeitado' };
+  form.append(field('period', 'Competência', { type: 'month', optional: true }),
+    field('status', 'Situação da programação', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }), search);
   const fulfillment = { NOT_ACTIVE: '—', AWAITING_TEST: 'Aguardando teste', IN_REVIEW: 'Em revisão', REWORK: 'Ajustes solicitados', TEST_REVIEWED: 'Teste revisado' };
   const base = riskId => `/api/governance/risks/${encodeURIComponent(riskId)}/control-test-schedules`;
   const owned = (data.risks ?? []).filter(risk => risk.ownerId === actor.id);
@@ -74,7 +75,7 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
       });
       output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Programação', 'Teste vigente', 'Evidência', 'Ações'], rows)
         : element('p', 'Nenhuma programação registrada no recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as programações mais recentes. Refine a competência para consultar as demais.'));
+      if (truncated) output.append(element('p', 'Exibindo as programações mais recentes. Refine os filtros para consultar as demais.'));
       const download = element('a', 'Baixar programação de testes em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       output.append(download);

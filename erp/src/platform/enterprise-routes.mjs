@@ -101,7 +101,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   });
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules/export', async (request, reply) => {
-    const report = await exportControlTestSchedules(pool, requireActor(request), { period: request.query.period });
+    const report = await exportControlTestSchedules(pool, requireActor(request), { period: request.query.period, status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="programacao-testes-controle.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
