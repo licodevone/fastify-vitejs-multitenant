@@ -8,11 +8,15 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar ações', 'secondary');
   submit.type = 'submit';
-  filters.append(field('deadline', 'Situação do prazo', { choices: [['ALL', 'Todas'], ...Object.entries(deadlines)] }), submit);
-  panel.append(element('summary', 'Ações corretivas de fornecedores'), filters, result);
   const people = new Map(personas.map(person => [person.id, person.name]));
   const actors = personas.filter(person => person.companyId === actor.companyId && person.branchId === actor.branchId
     && person.role === 'quality_operator').map(person => [person.id, person.name]);
+  filters.append(field('deadline', 'Situação do prazo', { choices: [['ALL', 'Todas'], ...Object.entries(deadlines)] }));
+  if (actor.role !== 'quality_operator' && actors.length) {
+    filters.append(field('assigneeId', 'Responsável', { choices: [['', 'Todos'], ...actors], optional: true }));
+  }
+  filters.append(submit);
+  panel.append(element('summary', 'Ações corretivas de fornecedores'), filters, result);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loading = false;
 
@@ -22,7 +26,9 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
     submit.disabled = true;
     result.textContent = 'Consultando ações corretivas…';
     try {
-      const { actions, eligibleSamples, businessDate, truncated } = await api(`${path}?${new URLSearchParams(new FormData(filters))}`);
+      const params = new URLSearchParams(new FormData(filters));
+      if (!params.get('assigneeId')) params.delete('assigneeId');
+      const { actions, eligibleSamples, businessDate, truncated } = await api(`${path}?${params}`);
       result.replaceChildren(element('p', `Data local da filial: ${businessDate}`));
       if (actor.role === 'quality_manager' && actors.length && eligibleSamples.length) {
         result.append(button('Atribuir ação corretiva', () => openOperationalForm('Atribuir ação corretiva', path, [

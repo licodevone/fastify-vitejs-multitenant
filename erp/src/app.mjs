@@ -24,7 +24,7 @@ import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { planMaterialRequirements } from './planning/index.mjs';
 import { resolveMaterialPolicies } from './planning/policies.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
-import { previewProductionInputCost } from './production/input-cost-preview.mjs';
+import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, getInspection, listInspectableOrders, listInspections, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -734,6 +734,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const scenario = bodyObject(request);
     return transaction(pool, client => previewProductionInputCost(client, actor, request.params.id, scenario), { consistentSnapshot: true });
+  });
+  app.post('/api/production/orders/:id/input-cost-preview/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const scenario = bodyObject(request);
+    const report = await transaction(pool, client => exportProductionInputCostPreview(client, actor, request.params.id, scenario),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="previa-custo-insumos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/production/lots', async request => ({
     lot: await findProductionLot(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),

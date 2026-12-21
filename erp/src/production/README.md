@@ -42,6 +42,8 @@ A resposta apresenta `consumedQuantity`, `unitCostMinor` e `costMinor` como text
 
 O objeto `comparison` informa `processedQuantity`, que soma as unidades boas e as perdas líquidas de estornos, e uma lista de insumos. A referência por SKU é proporcional às unidades processadas sobre a quantidade total da ordem e usa a estrutura congelada. Cada item contém `expectedQuantity`, `consumedQuantity` e `varianceQuantity` como inteiros em texto. O desvio é o consumo líquido menos a referência. A lista inclui os componentes congelados com consumo zero e registra referência zero se houver consumo de um SKU fora da estrutura.
 
+`POST /api/production/orders/:id/input-cost-preview/export` recebe as mesmas premissas da prévia e aplica os mesmos controles de acesso por perfil e filial. O JSON registra `schemaVersion: 1`, a prévia em `preview` e, em `assumptions`, a moeda normalizada e os custos unitários dos insumos com consumo líquido que entraram no cálculo. Uma premissa de preço zero aparece como `"0"`. Insumos sem preço aparecem em `preview.inputs` com `unitCostMinor: null`. O download usa as premissas da última consulta do painel e recalcula o relatório com o consumo e os estornos vigentes, em uma operação de leitura.
+
 ## Saldo reconciliado por lote
 
 O apontamento identifica a fabricação original. O saldo do lote começa desconhecido, pois o histórico anterior pode conter saídas sem identificação. O controlador pode reconciliar uma contagem física com `initialize`, inclusive zero. A quantidade é limitada à produção do lote e ao saldo livre da posição principal que ainda não foi atribuído a outro lote.

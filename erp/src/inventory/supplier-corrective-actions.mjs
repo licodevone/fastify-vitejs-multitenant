@@ -76,13 +76,18 @@ async function lockAction(client, keys, id) {
   return getAction(client, keys, id);
 }
 
-export async function listSupplierCorrectiveActions(db, actor, { deadline = 'ALL' } = {}) {
+export async function listSupplierCorrectiveActions(db, actor, { deadline = 'ALL', assigneeId } = {}) {
   const keys = scope(actor);
   if (deadline !== 'ALL' && !deadlines.includes(deadline)) fail(400, 'Informe um filtro de prazo válido.', 'SUPPLIER_CORRECTIVE_INVALID_DEADLINE');
-  const { rows } = await db.query(`SELECT * FROM (${backlogRows('($3::text IS NULL OR action.assignee_id = $3)')}) backlog
-    WHERE $4 = 'ALL' OR backlog.deadline = $4
-    ORDER BY array_position($5::text[], backlog.deadline), "dueOn" ASC NULLS LAST, "createdAt" DESC, id DESC
-    LIMIT $6`, [...keys, actor.role === 'quality_operator' ? actor.id : null, deadline, deadlines, pageSize + 1]);
+  if (assigneeId !== undefined && (typeof assigneeId !== 'string' || !assigneeId.trim() || assigneeId.length > 160 || assigneeId.includes('\0'))) {
+    fail(400, 'Informe um identificador de responsável com até 160 caracteres.', 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE');
+  }
+  const { rows } = await db.query(`SELECT * FROM (${backlogRows(
+    '($3::text IS NULL OR action.assignee_id = $3) AND ($4::text IS NULL OR action.assignee_id = $4)',
+  )}) backlog
+    WHERE $5 = 'ALL' OR backlog.deadline = $5
+    ORDER BY array_position($6::text[], backlog.deadline), "dueOn" ASC NULLS LAST, "createdAt" DESC, id DESC
+    LIMIT $7`, [...keys, actor.role === 'quality_operator' ? actor.id : null, assigneeId?.trim() ?? null, deadline, deadlines, pageSize + 1]);
   const { rows: [{ businessDate }] } = await db.query(`SELECT to_char(erp_lot_business_date($1, $2), 'YYYY-MM-DD') AS "businessDate"`, keys);
   const { rows: candidates } = actor.role === 'quality_manager' ? await db.query(`SELECT ${sourceFields},
     purchase.snapshot->>'supplier' AS "supplierName" FROM ${sources}

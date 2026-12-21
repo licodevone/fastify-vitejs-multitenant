@@ -11,3 +11,7 @@ O registro da inspeção aplica a especificação vigente do SKU e grava uma có
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.
 
 O bloqueio impede baixa, expedição, novas reservas e remoção do saldo do controle de lotes. Reservas de venda existentes podem ser desfeitas e devoluções podem retornar ao lote, que permanece bloqueado. O bloqueio não altera contagens ou reservas e o histórico preserva os motivos, horários e participantes de cada decisão.
+
+## Ações corretivas de fornecedores
+
+`GET /api/quality/supplier-corrective-actions` aceita `assigneeId`, o identificador textual do responsável, em conjunto com `deadline`. O painel carrega os responsáveis elegíveis da filial. A consulta aplica ambos os filtros antes do limite de 100 ações. Operadores de qualidade continuam consultando apenas as próprias ações, e a gerência continua consultando as amostras elegíveis para atribuição na filial.

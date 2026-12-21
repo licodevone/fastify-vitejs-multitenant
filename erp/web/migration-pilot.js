@@ -243,7 +243,7 @@ function renderFiscalLoadPacket(registry, { api, element, field, button, makeTab
   return section;
 }
 
-function downloadJson(element, document, filename) {
+export function downloadJson(element, document, filename) {
   const link = element('a');
   const url = URL.createObjectURL(new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' }));
   link.href = url;

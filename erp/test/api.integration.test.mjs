@@ -177,6 +177,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const supplierDueToday = (await get(`${supplierActionsPath}?deadline=DUE_TODAY`, supplierOperator)).actions.find(row => row.id === supplierActionId);
   assert.equal(supplierDueToday.dueOn, correctiveDueOn);
   assert.equal(supplierDueToday.deadline, 'DUE_TODAY');
+  const assignedToday = await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=${supplierOperatorId}`, receivingQualityManager);
+  assert.ok(assignedToday.actions.some(row => row.id === supplierActionId));
+  assert.deepEqual((await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=horizonte-mg-quality_operator`, receivingQualityManager)).actions, []);
+  assert.deepEqual((await get(`${supplierActionsPath}?assigneeId=horizonte-sp-quality_manager`, supplierOperator)).actions, []);
   const treatedSupplierAction = await post(supplierOperator, `${supplierActionsPath}/${supplierActionId}/treat`, {
     description: 'Unidade reinspecionada com procedimento e evidência registrados', evidenceReference: 'ACAO-FORNECEDOR-01',
   });
@@ -767,12 +771,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const incompleteInputCost = await post(planner, inputCostPath, { currency: 'BRL' });
   assert.equal(incompleteInputCost.statusCode, 200, incompleteInputCost.payload);
   assert.equal(incompleteInputCost.json().totalMinor, null);
-  const inputCost = await post(productionManager, inputCostPath, { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }] });
+  const inputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }] };
+  const inputCost = await post(productionManager, inputCostPath, inputCostScenario);
   assert.equal(inputCost.statusCode, 200, inputCost.payload);
   assert.equal(inputCost.json().totalMinor, '375');
   assert.deepEqual(inputCost.json().comparison, { processedQuantity: '3',
     inputs: [{ sku: 'CAIXA', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' }],
   });
+  const inputCostExportPath = `${inputCostPath}/export`;
+  assert.equal((await post(operator, inputCostExportPath, inputCostScenario)).statusCode, 403);
+  const inputCostDownload = await post(productionManager, inputCostExportPath, inputCostScenario);
+  assert.equal(inputCostDownload.statusCode, 200, inputCostDownload.payload);
+  assert.equal(inputCostDownload.headers['content-disposition'], 'attachment; filename="previa-custo-insumos.json"');
+  assert.equal(inputCostDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(inputCostDownload.json(), { schemaVersion: 1, assumptions: inputCostScenario, preview: inputCost.json() });
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
   assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
 
@@ -2178,6 +2190,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(statementOnly.lines.every(line => line.source === 'STATEMENT' && line.ageDays <= 7));
   assert.deepEqual(statementOnly.agingBuckets, worklist.agingBuckets.filter(row => row.source === 'STATEMENT'));
   await get(`${worklistUrl}&source=UNKNOWN`, controller, 400);
+  const bankExportPath = worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?')
+    + '&source=STATEMENT&ageBucket=DAYS_0_7';
+  await get(bankExportPath, planner, 403);
+  const bankWorklistDownload = await app.inject({ url: bankExportPath, headers: { cookie: controller } });
+  assert.equal(bankWorklistDownload.statusCode, 200, bankWorklistDownload.payload);
+  assert.equal(bankWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-conciliacao-bancaria.json"');
+  assert.equal(bankWorklistDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(bankWorklistDownload.json(), { schemaVersion: 1, ...statementOnly,
+    filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7', limit: 50 },
+  });
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),

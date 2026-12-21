@@ -12,4 +12,6 @@ O controle e a tesouraria podem filtrar por moeda, direção, origem e faixa de 
 
 O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. Ele considera data, moeda, direção e origem e preserva o total de cada faixa com pendências quando a seleção de idade restringe a lista e os totais do recorte.
 
+`GET /api/bank/reconciliation-worklist/export` disponibiliza o mesmo relatório em JSON versionado (`schemaVersion: 1`), com filtros efetivos em `filters`. O download aplica as permissões da consulta e recalcula as pendências vigentes no momento em que é solicitado. O arquivo preserva o limite de linhas, o indicador de truncamento e os totais exatos de todo o recorte.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

@@ -1,5 +1,5 @@
 import { importBankStatement, listBankStatementEntries } from '../bank/index.mjs';
-import { listBankReconciliationWorklist } from '../bank/worklist.mjs';
+import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
@@ -38,6 +38,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/bank/reconciliation-worklist', async request => {
     const { asOf, currency, direction, source, ageBucket, limit } = request.query;
     return listBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, ageBucket, limit });
+  });
+  app.get('/api/bank/reconciliation-worklist/export', async (request, reply) => {
+    const { asOf, currency, direction, source, ageBucket, limit } = request.query;
+    const report = await exportBankReconciliationWorklist(pool, requireActor(request), { asOf, currency, direction, source, ageBucket, limit });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-conciliacao-bancaria.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/bank/statements', async (request, reply) => {
     const actor = requireActor(request);

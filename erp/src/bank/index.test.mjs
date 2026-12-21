@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 import { importBankStatement, listBankStatementEntries, matchBankStatementEntry } from './index.mjs';
-import { listBankReconciliationWorklist } from './worklist.mjs';
+import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 async function bankFixture(t) {
@@ -209,6 +209,14 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(statements.lines.map(line => line.reference), ['D-01']);
   assert.deepEqual(statements.summary, [summary[0]]);
   assert.deepEqual(statements.agingBuckets, [agingBuckets[0]]);
+  const statementFilters = { asOf, currency: 'BRL', direction: 'DEBIT', source: 'STATEMENT', ageBucket: 'DAYS_0_7' };
+  const evidence = await exportBankReconciliationWorklist(db, treasury, { ...statementFilters, limit: '1' });
+  assert.deepEqual(JSON.parse(JSON.stringify(evidence)), { schemaVersion: 1, ...statements, filters: { ...statementFilters, limit: 1 } });
+  const remoteEvidence = await exportBankReconciliationWorklist(db, remote, { asOf });
+  assert.deepEqual(remoteEvidence.lines.map(line => line.reference), ['OUTRA-FILIAL']);
+  assert.deepEqual(remoteEvidence.filters, { asOf, currency: null, direction: null, source: null, ageBucket: null, limit: 50 });
+  await assert.rejects(exportBankReconciliationWorklist(db, { ...treasury, role: 'requester' }, { asOf }),
+    { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   const olderPayments = await listBankReconciliationWorklist(db, treasury, { asOf, source: 'SUPPLIER_PAYMENT', ageBucket: 'DAYS_8_30' });
   assert.deepEqual(olderPayments.lines, []);
   assert.deepEqual(olderPayments.summary, []);

@@ -98,3 +98,10 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null,
     complete, comparison };
 }
+
+export async function exportProductionInputCostPreview(db, actor, orderId, input) {
+  const preview = await previewProductionInputCost(db, actor, orderId, input);
+  const unitCosts = preview.inputs.filter(row => row.unitCostMinor !== null)
+    .map(({ sku, unitCostMinor }) => ({ sku, unitCostMinor }));
+  return { schemaVersion: 1, assumptions: { currency: preview.currency, unitCosts }, preview };
+}

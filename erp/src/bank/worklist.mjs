@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const ageBuckets = new Set(['DAYS_0_7', 'DAYS_8_30', 'DAYS_31_60', 'DAYS_61_PLUS']);
 const sources = new Set(['STATEMENT', 'SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND']);
+const defaultLimit = 50;
 
 const worklist = `
 WITH source_rows AS (
@@ -72,7 +73,7 @@ SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
-export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit = 50 } = {}) {
+export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit = defaultLimit } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
@@ -86,4 +87,11 @@ export async function listBankReconciliationWorklist(db, actor, { asOf, currency
   const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, ageBucket ?? null, pageSize + 1]);
   return { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
+}
+
+export async function exportBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit = defaultLimit } = {}) {
+  const report = await listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, ageBucket, limit });
+  return { schemaVersion: 1, ...report,
+    filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
+      ageBucket: ageBucket ?? null, limit: Number(limit) } };
 }

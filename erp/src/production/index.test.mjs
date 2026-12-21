@@ -14,7 +14,7 @@ import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
-import { previewProductionInputCost } from './input-cost-preview.mjs';
+import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
 import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -135,12 +135,33 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
       { sku: 'CC', expectedQuantity: '4', consumedQuantity: '4', varianceQuantity: '0' },
     ] },
   });
-  assert.deepEqual(await costPreview({ ...manager, role: 'controller' }, {
+  const exportCostPreview = (actor, input) => transaction(db, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return exportProductionInputCostPreview(client, actor, original.id, input);
+  });
+  assert.deepEqual(await exportCostPreview(planner, costAssumptions), {
+    schemaVersion: 1, assumptions: { currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }] }, preview,
+  });
+  const costWithZero = {
     ...costAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'CC', unitCostMinor: '0' }],
-  }), {
+  };
+  const expectedWithZero = {
     ...preview, inputs: [preview.inputs[0], { ...preview.inputs[1], unitCostMinor: '0', costMinor: '0' }],
     totalMinor: '36028797018963972', complete: true,
+  };
+  const controller = { ...manager, role: 'controller' };
+  assert.deepEqual(await costPreview(controller, costWithZero), expectedWithZero);
+  const exportedWithZero = await exportCostPreview(controller, {
+    currency: ' brl ', unitCosts: [...costWithZero.unitCosts, { sku: 'AA', unitCostMinor: '999' }],
   });
+  assert.deepEqual(JSON.parse(JSON.stringify(exportedWithZero)), {
+    schemaVersion: 1,
+    assumptions: { currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }, { sku: 'CC', unitCostMinor: '0' }] },
+    preview: expectedWithZero,
+  });
+  await assert.rejects(exportCostPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });
+  await assert.rejects(exportCostPreview({ ...manager, branchId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+  await assert.rejects(exportCostPreview(planner, { currency: 'BR' }), { code: 'INVALID_PRODUCTION_INPUT_COST' });
   const rollbackComparison = new Error('Descartar movimentos sintéticos de divergência');
   await assert.rejects(transaction(db, async client => {
     await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)

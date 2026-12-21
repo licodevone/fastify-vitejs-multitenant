@@ -39,7 +39,7 @@ import { renderProjectFinancialOverview } from './project-financial-overview.js'
 import { renderProjectBudgetRevisions } from './project-budget-revisions.js';
 import { renderCustodyReconciliation } from './custody-reconciliation.js';
 import { renderSalesReturnsReview } from './sales-returns-review.js';
-import { renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
+import { downloadJson, renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
   renderPurchaseQuarantine, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
@@ -905,6 +905,22 @@ function renderProductionInputCost(order, path) {
               cost ? format(cost.unitCostMinor) : "—", cost ? format(cost.costMinor) : "—"];
           })));
       }
+      const exportStatus = element("p", "O download usa os preços desta consulta e recalcula com o consumo vigente.");
+      exportStatus.setAttribute("role", "status");
+      const download = button("Baixar prévia em JSON", async () => {
+        download.disabled = true;
+        exportStatus.textContent = "Preparando arquivo.";
+        try {
+          const report = await api(`${path}/export`, scenario);
+          downloadJson(element, report, "previa-custo-insumos.json");
+          exportStatus.textContent = "Arquivo preparado.";
+        } catch (error) {
+          exportStatus.textContent = error.message;
+        } finally {
+          download.disabled = false;
+        }
+      });
+      result.append(download, exportStatus);
     } catch (error) {
       message.textContent = error.message;
     } finally {

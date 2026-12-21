@@ -59,6 +59,7 @@ export function renderBank(container, context) {
 }
 
 function renderBankWorklist({ api, element, field, makeTable, accountingMoney }) {
+  const path = "/api/bank/reconciliation-worklist";
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
@@ -76,6 +77,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando pendências…";
     const fields = new FormData(form);
@@ -86,8 +88,11 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
     try {
-      const data = await api(`/api/bank/reconciliation-worklist?${params}`);
-      output.replaceChildren();
+      const data = await api(`${path}?${params}`);
+      const download = element("a", "Baixar pendências em JSON", "secondary");
+      download.href = `${path}/export?${params}`;
+      download.download = "fila-conciliacao-bancaria.json";
+      output.replaceChildren(download);
       if (data.agingBuckets.length) {
         output.append(element("h4", "Pendências em todas as faixas de idade"),
           makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
