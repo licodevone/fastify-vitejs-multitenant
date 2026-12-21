@@ -63,6 +63,11 @@ export async function listAccountingCorrections(db, actor) {
   return { corrections: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
+export async function exportAccountingCorrections(db, actor) {
+  const report = await listAccountingCorrections(db, actor);
+  return { schemaVersion: 1, ...report };
+}
+
 export async function createAccountingCorrection(client, actor, { entryId, period, reason } = {}) {
   const params = scope(actor, ['controller']);
   if (typeof entryId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(entryId) || BigInt(entryId) > 9223372036854775807n

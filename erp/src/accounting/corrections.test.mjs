@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources } from '../accounting-opening/index.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from './corrections.mjs';
+import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
+  reviewAccountingCorrection } from './corrections.mjs';
 import { changePeriod, listLedger, listPeriodBalances } from './index.mjs';
 import { reconcileLedger } from './reconcile.mjs';
 
@@ -81,6 +82,18 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   assert.ok(balances.balances.every(line => line.closingMinor === '0' && line.openingAdjustmentMinor === '0'));
   assert.deepEqual((await listCorrectionSources(db, controller)).sources, []);
   assert.deepEqual((await listAccountingCorrections(db, foreign)).corrections, []);
+  const report = await exportAccountingCorrections(db, manager);
+  assert.deepEqual(report, { schemaVersion: 1, ...await listAccountingCorrections(db, controller) });
+  const approvedCorrection = report.corrections.find(row => row.id === draft.id);
+  assert.equal(approvedCorrection.status, 'APPROVED');
+  assert.equal(approvedCorrection.createdBy, controller.id);
+  assert.equal(approvedCorrection.reviewedBy, manager.id);
+  assert.equal(approvedCorrection.entryId, entryId);
+  assert.equal(approvedCorrection.postedEntryId, postedEntry.id);
+  assert.equal(approvedCorrection.lines[0].creditMinor, '9007199254740991');
+  assert.equal(report.corrections.find(row => row.id === dismissed.id).status, 'REJECTED');
+  assert.deepEqual(await exportAccountingCorrections(db, foreign), { schemaVersion: 1, corrections: [], truncated: false });
+  await assert.rejects(exportAccountingCorrections(db, { ...controller, role: 'requester' }), { code: 'ACCOUNTING_CORRECTION_ACCESS_DENIED' });
   await assert.rejects(db.query('UPDATE erp_accounting_correction SET reason = $2 WHERE id = $1', [draft.id, 'alteração']), /immutable/);
 
   assert.deepEqual((await listCorrectedOpeningSources(db, foreign)).sources, []);

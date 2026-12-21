@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 import { moveStock } from '../platform/stock.mjs';
 
 const identifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const countStatuses = new Set(['OPEN', 'COUNTED', 'APPROVED', 'REJECTED']);
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de inventário.', 'INVENTORY_ACCESS_DENIED');
@@ -32,11 +33,16 @@ async function readLockedPosition(client, actor, sku) {
   return { ...position, movementId: movement?.id ?? null };
 }
 
-export async function listInventoryCounts(db, actor) {
+export async function listInventoryCounts(db, actor, { status } = {}) {
   authorize(actor, ['warehouse', 'controller']);
+  if (status !== undefined && !countStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para filtrar as contagens.', 'INVALID_INVENTORY_COUNT_STATUS');
+  }
   const { rows } = await db.query(
-    'SELECT * FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2 ORDER BY opened_at DESC, id DESC LIMIT 100',
-    [actor.companyId, actor.branchId],
+    `SELECT * FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2
+      AND ($3::text IS NULL OR status = $3)
+      ORDER BY opened_at DESC, id DESC LIMIT 100`,
+    [actor.companyId, actor.branchId, status ?? null],
   );
   return rows.map(expose);
 }

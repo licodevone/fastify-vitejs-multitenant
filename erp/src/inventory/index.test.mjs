@@ -37,6 +37,7 @@ test('contagem cíclica aplica ajuste atômico e protege segregação, posição
   const opened = await open();
   assert.equal(opened.expectedOnHand, 10);
   assert.equal(opened.expectedReserved, 2);
+  assert.deepEqual((await listInventoryCounts(db, warehouse, { status: 'OPEN' })).map(row => row.id), [opened.id]);
   await assert.rejects(open(), { code: 'INVENTORY_COUNT_ACTIVE' });
   await assert.rejects(action(other, opened.id, 'approve', { reason: 'Escopo indevido' }), { code: 'INVENTORY_COUNT_NOT_FOUND' });
   assert.deepEqual(await listInventoryCounts(db, other), []);
@@ -63,4 +64,17 @@ test('contagem cíclica aplica ajuste atômico e protege segregação, posição
   await move(-1, 0);
   await assert.rejects(action(controller, stale.id, 'approve', { reason: 'Houve movimento' }), { code: 'INVENTORY_STALE_COUNT' });
   assert.deepEqual(await listStock(db, warehouse), [{ sku, onHand: 7, reserved: 2 }]);
+  await db.query(`INSERT INTO erp_inventory_count
+      (id, company_id, branch_id, sku, expected_on_hand, expected_reserved, status, opened_by, opened_at, decided_by, decided_at, reason)
+    SELECT id, 'group-a', 'main', $1, 7, 2, 'REJECTED', 'warehouse', clock_timestamp(),
+      'controller', clock_timestamp(), 'Recontar após revisão'
+    FROM unnest($2::uuid[]) AS batch(id)`, [sku, Array.from({ length: 100 }, () => randomUUID())]);
+  const latest = await listInventoryCounts(db, warehouse);
+  assert.equal(latest.length, 100);
+  assert.ok(latest.every(row => row.status === 'REJECTED'));
+  assert.deepEqual((await listInventoryCounts(db, controller, { status: 'APPROVED' })).map(row => row.id), [opened.id]);
+  assert.deepEqual((await listInventoryCounts(db, controller, { status: 'COUNTED' })).map(row => row.id), [stale.id]);
+  assert.deepEqual(await listInventoryCounts(db, other, { status: 'APPROVED' }), []);
+  await assert.rejects(listInventoryCounts(db, controller, { status: '' }), { code: 'INVALID_INVENTORY_COUNT_STATUS' });
+  await assert.rejects(listInventoryCounts(db, { ...warehouse, role: 'buyer' }, { status: 'APPROVED' }), { code: 'INVENTORY_ACCESS_DENIED' });
 });

@@ -33,6 +33,8 @@ A controladoria da filial pode propor a reversão integral de um lançamento de 
 
 Só existe uma proposta pendente ou aprovada por lançamento. A rejeição preserva a proposta e permite nova preparação. O balancete classifica a retificação como movimento da competência e a reconciliação confere a partida contra a proposta aprovada. A preparação e a decisão devem executar dentro de transações PostgreSQL. Compras e vendas continuam com seus fluxos de estorno de origem.
 
+`GET /api/accounting/corrections/export` baixa as retificações da filial em JSON com `schemaVersion: 1`. O arquivo preserva autoria, revisão, justificativas, valores em unidades monetárias mínimas como texto e referências aos lançamentos original e de estorno. A exportação usa as permissões da consulta e informa se há registros além dos 100 mais recentes.
+
 ## Estorno de encerramento
 
 A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas.

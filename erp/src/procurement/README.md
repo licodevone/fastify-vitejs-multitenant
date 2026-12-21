@@ -13,3 +13,5 @@ A fila pode ser filtrada por `supplierId` e `status` e aceita `limit` de 1 a 100
 O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`), bloqueadas e estornadas. O recorte por SKU apresenta as quantidades de cada grupo e as diferenças entre o pedido, os recebimentos vigentes e o faturamento vigente. As diferenças mantêm o sinal da subtração. O histórico das notas preserva as linhas e as datas disponíveis de registro e estorno.
 
 `GET /api/purchases/:id/receipt-review/export` baixa a conferência vigente da compra em JSON. O arquivo inclui `schemaVersion: 1` e `purchaseId` junto dos dados da consulta, com as mesmas permissões e o mesmo recorte por empresa e filial.
+
+`GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.

@@ -388,6 +388,9 @@ export function renderAccountingCorrections({ actor, month, api, element, button
       output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação registrada."));
       if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      const download = element("a", "Baixar retificações em JSON", "secondary");
+      download.href = `${path}/export`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

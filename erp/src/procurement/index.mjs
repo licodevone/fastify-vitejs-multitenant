@@ -428,3 +428,7 @@ export function applyPurchaseAction(purchase, action, payload, actor) {
   recordTimeline(next, action, actor, occurredAt, details);
   return next;
 }
+
+export function exportPurchaseTimeline(purchase) {
+  return { schemaVersion: 1, purchaseId: purchase.id, status: purchase.status, timeline: purchase.timeline ?? [] };
+}

@@ -109,6 +109,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(receiptReviewDownload.headers['content-disposition'], 'attachment; filename="conferencia-recebimentos-compra.json"');
   assert.equal(receiptReviewDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(receiptReviewDownload.json(), { schemaVersion: 1, purchaseId: id, ...blockedReceiptReview });
+  const purchaseTimelinePath = `${purchaseUrl}/timeline/export`;
+  await get(purchaseTimelinePath, otherBranch, 404);
+  await get(purchaseTimelinePath, otherCompany, 404);
+  const { purchase: purchaseWithTimeline } = await get(purchaseUrl, accounts);
+  const purchaseTimelineDownload = await app.inject({ url: purchaseTimelinePath, headers: { cookie: accounts } });
+  assert.equal(purchaseTimelineDownload.statusCode, 200, purchaseTimelineDownload.payload);
+  assert.equal(purchaseTimelineDownload.headers['content-disposition'], 'attachment; filename="historico-compra.json"');
+  assert.equal(purchaseTimelineDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(purchaseWithTimeline.timeline.some(event => event.action === 'approve' && event.actorId));
+  assert.deepEqual(purchaseTimelineDownload.json(), {
+    schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, timeline: purchaseWithTimeline.timeline,
+  });
   assert.deepEqual(blockedInvoiceReview.summary, { active: '0', blocked: '1', reversed: '0' });
   const blockedInvoiceItem = blockedInvoiceReview.items.find(row => row.sku === 'CAIXA');
   assert.equal(blockedInvoiceItem.receivedQuantity, '80');
@@ -538,6 +550,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const adjusted = await post(controller, `${countAction}/approve`, { reason: 'Recontagem validada' });
   assert.equal(adjusted.statusCode, 200, adjusted.payload);
   assert.equal(adjusted.json().count.status, 'APPROVED');
+  const approvedCounts = await get(`${countsUrl}?status=APPROVED`, controller);
+  assert.ok(approvedCounts.counts.some(row => row.id === count.id));
+  assert.ok(approvedCounts.counts.every(row => row.status === 'APPROVED'));
+  const openCounts = await get(`${countsUrl}?status=OPEN`, warehouse);
+  assert.ok(openCounts.counts.every(row => row.status === 'OPEN'));
+  assert.equal((await get(`${countsUrl}?status=INVALID`, warehouse, 400)).code, 'INVALID_INVENTORY_COUNT_STATUS');
+  await get(`${countsUrl}?status=APPROVED`, requester, 403);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const adjustmentReviewPath = '/api/stock/inventory-adjustments?sku=CAIXA';
   await get(adjustmentReviewPath, warehouse, 403);
@@ -2358,6 +2377,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(correctionReview.statusCode, 200, correctionReview.payload);
   assert.equal(correctionReview.json().correction.status, 'APPROVED');
+  const correctionRegistry = await get(correctionPath, controller);
+  await get(`${correctionPath}/export`, warehouse, 403);
+  const correctionDownload = await app.inject({ url: `${correctionPath}/export`, headers: { cookie: controller } });
+  assert.equal(correctionDownload.statusCode, 200, correctionDownload.payload);
+  assert.equal(correctionDownload.headers['content-disposition'], 'attachment; filename="retificacoes-contabeis.json"');
+  assert.equal(correctionDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(correctionRegistry.corrections.some(row => row.id === correctionReview.json().correction.id));
+  assert.deepEqual(correctionDownload.json(), { schemaVersion: 1, ...correctionRegistry });
   const correctionLedger = await get('/api/accounting/ledger?period=2027-03', controller);
   assert.equal(correctionLedger.entries.find(entry => entry.module === 'correction').lines.find(line => line.account === 'INVENTORY').creditMinor, '2000');
   assert.equal((await get('/api/accounting/reconciliation?period=2027-03', controller)).balanced, true);

@@ -1580,7 +1580,7 @@ function renderInventoryCounts() {
     heading.append(button(countLabels.open, () => openInventoryCommand("open")));
   }
   const labels = { OPEN: "Aguardando contagem", COUNTED: "Aguardando decisão", APPROVED: "Ajuste aprovado", REJECTED: "Rejeitada" };
-  const rows = state.inventoryCounts.map(count => {
+  const countRow = count => {
     const controls = element("div", undefined, "filter");
     const actions = [];
     if (state.actor.role === "warehouse" && count.status === "OPEN") actions.push("submit");
@@ -1588,10 +1588,38 @@ function renderInventoryCounts() {
     if (state.actor.role === "controller" && ["OPEN", "COUNTED"].includes(count.status)) actions.push("reject");
     for (const action of actions) controls.append(button(countLabels[action], () => openInventoryCommand(action, count)));
     return [count.sku, labels[count.status], count.expectedOnHand, count.countedQuantity ?? "—", count.reason ?? "—", controls];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar contagens", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da contagem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div");
+  function show(counts) {
+    results.replaceChildren(counts.length
+      ? makeTable(["SKU", "Situação", "Saldo na abertura", "Quantidade contada", "Justificativa", "Ações"], counts.map(countRow))
+      : element("p", "Nenhuma contagem neste recorte da filial.", "empty"));
+    status.textContent = counts.length === 100 ? "Exibindo até 100 contagens." : "";
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(form).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
+    status.textContent = "Consultando contagens…";
+    try {
+      const { counts } = await api(`/api/inventory/counts${query}`);
+      show(counts);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  section.append(heading, element("p", "O ajuste altera somente as quantidades da posição principal."),
-    rows.length ? makeTable(["SKU", "Situação", "Saldo na abertura", "Quantidade contada", "Justificativa", "Ações"], rows) :
-      element("p", "Nenhuma contagem nesta filial.", "empty"));
+  show(state.inventoryCounts);
+  section.append(heading, element("p", "O ajuste altera somente as quantidades da posição principal."), form, status, results);
   return section;
 }
 
@@ -2731,7 +2759,11 @@ function renderDetail(focus = false) {
   appendOperationalRecords(records, purchase);
   records.append(renderPurchaseReceiptReview(purchase, { api, element, makeTable, activityDate }));
   if (["accounts", "controller"].includes(state.actor?.role)) records.append(incomingNfeSection(purchase));
-  body.append(records, renderTimeline(purchase));
+  const timeline = renderTimeline(purchase);
+  const download = element("a", "Baixar histórico da compra em JSON", "secondary");
+  download.href = `/api/purchases/${encodeURIComponent(purchase.id)}/timeline/export`;
+  timeline.append(download);
+  body.append(records, timeline);
 
   const actions = element("div", undefined, "actions");
   actions.append(...availableActions(purchase).map((action) =>

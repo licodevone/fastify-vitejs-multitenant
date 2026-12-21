@@ -48,6 +48,7 @@ import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/return
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
+import { exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -571,7 +572,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request), { includeLotStock: true }) }));
 
-  app.get('/api/inventory/counts', async request => ({ counts: await listInventoryCounts(pool, requireActor(request)) }));
+  app.get('/api/inventory/counts', async request => ({
+    counts: await listInventoryCounts(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/stock/inventory-adjustments', async request => listInventoryAdjustmentReview(pool, requireActor(request), request.query));
   app.get('/api/stock/inventory-adjustments/export', async (request, reply) => {
     const report = await exportInventoryAdjustmentReview(pool, requireActor(request), request.query);
@@ -923,6 +926,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/purchases/:id', async request => ({ purchase: await purchases.get(requireActor(request), purchaseId(request)) }));
+  app.get('/api/purchases/:id/timeline/export', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    return reply.header('Content-Disposition', 'attachment; filename="historico-compra.json"')
+      .header('Cache-Control', 'private, no-store').send(exportPurchaseTimeline(purchase));
+  });
   app.get('/api/purchases/:id/receipt-review', async request => summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request))));
   app.get('/api/purchases/:id/receipt-review/export', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));

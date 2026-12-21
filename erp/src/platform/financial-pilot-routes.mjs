@@ -2,7 +2,8 @@ import { actOnAsset, createAsset, exportAssetSchedule, getAsset, getAssetSchedul
 import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
-import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
+import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
+  reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
@@ -55,6 +56,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const correctionPath = '/api/accounting/corrections';
   app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request)));
+  app.get(`${correctionPath}/export`, async (request, reply) => {
+    const report = await exportAccountingCorrections(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="retificacoes-contabeis.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${correctionPath}/sources`, async request => listCorrectionSources(pool, requireActor(request)));
   app.post(correctionPath, async (request, reply) => {
     const actor = requireActor(request);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyPurchaseAction } from './index.mjs';
+import { applyPurchaseAction, exportPurchaseTimeline } from './index.mjs';
 
 const branch = { companyId: 'company-1', branchId: 'branch-1' };
 const actor = (role, scope = branch) => ({ id: role, role, ...scope });
@@ -37,6 +37,19 @@ function netAccounts(purchase) {
   }
   return amounts;
 }
+
+test('exporta o histórico da compra em ordem de registro com autoria e justificativa', () => {
+  const reason = 'Preço acima do orçamento';
+  const rejected = apply(submitted(), 'reject', 'approver', { reason });
+  const report = JSON.parse(JSON.stringify(exportPurchaseTimeline(rejected)));
+  assert.deepEqual(report, { schemaVersion: 1, purchaseId: rejected.id, status: 'REJECTED', timeline: rejected.timeline });
+  assert.deepEqual(report.timeline.map(({ id, action, actorId, role }) => [id, action, actorId, role]), [
+    ['T-1', 'create', 'requester', 'requester'], ['T-2', 'submit', 'requester', 'requester'],
+    ['T-3', 'reject', 'approver', 'approver'],
+  ]);
+  assert.equal(report.timeline.at(-1).reason, reason);
+  assert.deepEqual(exportPurchaseTimeline({ id: 'PO-LEGADO', status: 'DRAFT' }).timeline, []);
+});
 
 test('concilia recebimento parcial, divergência justificada, pagamentos e estornos', () => {
   let purchase = receipt(approved(), 'REC-80', 80);

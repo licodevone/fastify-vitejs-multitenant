@@ -4,6 +4,8 @@ O estoquista abre uma contagem para um SKU com posição existente na filial e i
 
 A aprovação exige a mesma posição e o mesmo último movimento observados na abertura. Uma sequência de movimentações que termine no mesmo saldo também exige nova contagem. Uma contagem obsoleta ou cujo saldo ficaria abaixo da reserva pode ser rejeitada para liberar outra contagem.
 
+`GET /api/inventory/counts` lista até 100 contagens recentes da filial e aceita `status` com `OPEN`, `COUNTED`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite e pode ser omitido para consultar todas as situações. A consulta é restrita a estoque e controle.
+
 O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quantitativo, sem avaliação monetária ou lançamento no razão. Lotes, endereços, unidades fracionárias, custeio da diferença e contabilização dos ajustes de inventário ficam pendentes.
 
 ## Histórico de estoque
