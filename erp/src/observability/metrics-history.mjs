@@ -6,9 +6,15 @@ const flushMs = 15 * 1000;
 const cleanupMs = 60 * 60 * 1000;
 const cleanupLimit = 4096;
 const maxBufferedBuckets = 2048;
-const maxHours = 168;
+const defaultRetentionDays = 7;
+const maxRetentionDays = 30;
 
-export function createOperationalMetricsHistory(pool, { now = Date.now } = {}) {
+export function createOperationalMetricsHistory(pool, { now = Date.now, retentionDays = defaultRetentionDays } = {}) {
+  if (typeof retentionDays === 'string' && /^[1-9]\d?$/.test(retentionDays)) retentionDays = Number(retentionDays);
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > maxRetentionDays) {
+    throw new Error(`ERP_METRICS_RETENTION_DAYS deve ser um inteiro entre 1 e ${maxRetentionDays}.`);
+  }
+  const maxHours = retentionDays * 24;
   const source = randomUUID();
   const samples = new Map();
   let inFlight;
@@ -34,9 +40,9 @@ export function createOperationalMetricsHistory(pool, { now = Date.now } = {}) {
   async function persist() {
     const instant = now();
     const closedBefore = Math.floor(instant / bucketMs) * bucketMs;
-    const expired = instant - maxHours * cleanupMs;
+    const firstRetained = closedBefore - maxHours * cleanupMs;
     for (const [key, sample] of samples) {
-      if (sample.start < expired || sample.start < closedBefore && sample.requests === sample.persisted) samples.delete(key);
+      if (sample.start < firstRetained || sample.start < closedBefore && sample.requests === sample.persisted) samples.delete(key);
     }
     const observations = [...samples.values()].filter(sample => sample.requests !== sample.persisted)
       .map(sample => ({ sample, payload: { company: sample.company, branch: sample.branch, start: new Date(sample.start).toISOString(),
@@ -52,12 +58,12 @@ export function createOperationalMetricsHistory(pool, { now = Date.now } = {}) {
       for (const { sample, payload } of observations) sample.persisted = payload.requests;
     }
     if (instant >= nextCleanup) {
-      nextCleanup = instant + cleanupMs;
       const { rowCount } = await pool.query(`WITH expired AS (
-        SELECT ctid FROM erp_operational_metric_sample WHERE window_start < now() - interval '7 days'
+        SELECT ctid FROM erp_operational_metric_sample
+        WHERE window_start < date_bin(interval '5 minutes', now() - ($2::integer * interval '1 hour'), '2000-01-01 UTC'::timestamptz)
         ORDER BY window_start LIMIT $1 FOR UPDATE SKIP LOCKED
-      ) DELETE FROM erp_operational_metric_sample sample USING expired WHERE sample.ctid = expired.ctid`, [cleanupLimit]);
-      if (rowCount === cleanupLimit) nextCleanup = instant + flushMs;
+      ) DELETE FROM erp_operational_metric_sample sample USING expired WHERE sample.ctid = expired.ctid`, [cleanupLimit, maxHours]);
+      nextCleanup = instant + (rowCount === cleanupLimit ? flushMs : cleanupMs);
     }
   }
 
@@ -77,16 +83,16 @@ export function createOperationalMetricsHistory(pool, { now = Date.now } = {}) {
     await inFlight;
     await flush();
   }
-  return { observe, close, flush };
+  return { observe, close, flush, list: (actor, query) => listOperationalMetricsHistory(pool, actor, query, maxHours) };
 }
 
-export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}) {
+export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
   }
   if (typeof hours === 'string' && /^[1-9]\d{0,2}$/.test(hours)) hours = Number(hours);
   if (!Number.isInteger(hours) || hours < 1 || hours > maxHours) {
-    fail(400, 'Informe entre 1 e 168 horas para consultar o histórico.', 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
+    fail(400, `Informe entre 1 e ${maxHours} horas para consultar o histórico.`, 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW');
   }
   const { rows: [report] } = await db.query(`WITH samples AS (
     SELECT window_start, SUM(request_count)::text AS "requestCount", SUM(client_error_count)::text AS "clientErrorCount",
@@ -98,5 +104,5 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   ) SELECT now() AS "asOf", COALESCE(jsonb_agg(jsonb_build_object('windowStart', window_start, 'requestCount', "requestCount",
     'clientErrorCount', "clientErrorCount", 'serverErrorCount', "serverErrorCount") ORDER BY window_start), '[]'::jsonb) AS buckets FROM samples`,
   [actor.companyId, actor.branchId, hours]);
-  return { hours, ...report };
+  return { hours, maxHours, ...report };
 }

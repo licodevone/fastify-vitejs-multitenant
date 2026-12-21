@@ -17,7 +17,7 @@ if (!['127.0.0.1', 'localhost', '[::1]'].includes(databaseUrl.hostname) || datab
 }
 
 const pool = new pg.Pool({ connectionString, connectionTimeoutMillis: 5000 });
-const app = buildApp({ pool, logger: true });
+const app = buildApp({ pool, logger: true, operationalMetricsRetentionDays: process.env.ERP_METRICS_RETENTION_DAYS });
 app.addHook('onClose', () => pool.end());
 
 try {

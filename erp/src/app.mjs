@@ -30,7 +30,7 @@ import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
-import { createOperationalMetricsHistory, listOperationalMetricsHistory } from './observability/metrics-history.mjs';
+import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, listProjectContracts, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
@@ -147,7 +147,7 @@ async function calculateMaterialPlan(client, actor, scenario) {
   return { ...plan, policyVersions: resolved.policyVersions };
 }
 
-export function buildApp({ pool, logger = false }) {
+export function buildApp({ pool, logger = false, operationalMetricsRetentionDays }) {
   const app = Fastify({ logger, bodyLimit: 65_536, requestTimeout: 15_000 });
   const purchases = createPurchaseStore(pool);
   const sales = createSalesStore(pool);
@@ -156,7 +156,7 @@ export function buildApp({ pool, logger = false }) {
   const metrics = createMetrics();
   const operationalErrorDetector = createOperationalErrorDetector(pool);
   const integrationAlertMonitor = createIntegrationAlertMonitor(pool);
-  const operationalMetricsHistory = createOperationalMetricsHistory(pool);
+  const operationalMetricsHistory = createOperationalMetricsHistory(pool, { retentionDays: operationalMetricsRetentionDays });
 
   function readSession(request) {
     const token = /(?:^|;\s*)erp_demo=([0-9a-f-]+)/.exec(request.headers.cookie ?? '')?.[1];
@@ -244,7 +244,7 @@ export function buildApp({ pool, logger = false }) {
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), { status: request.query.status }));
-  app.get('/api/ops/metrics/history', async request => listOperationalMetricsHistory(pool, alertActor(request), { hours: request.query.hours }));
+  app.get('/api/ops/metrics/history', async request => operationalMetricsHistory.list(alertActor(request), { hours: request.query.hours }));
   app.post(alertPath, async (request, reply) => {
     const actor = requireActor(request, { operations: true });
     const payload = bodyObject(request);

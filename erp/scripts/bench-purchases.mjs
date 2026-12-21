@@ -21,8 +21,12 @@ function integer(value, option, maximum) {
 const requests = integer(process.argv[2] ?? '100', 'Quantidade por fase', 1000);
 const concurrency = integer(process.argv[3] ?? '8', 'Concorrência', 32);
 const scenario = process.argv[4] ?? 'reference';
+const rounds = integer(process.argv[5] ?? '1', 'Quantidade de rodadas', 100);
 if (!['reference', 'mixed'].includes(scenario) || (scenario === 'mixed' && (requests < 12 || requests % 4))) {
   throw new Error('Use reference ou mixed. No modo mixed, informe pelo menos 12 operações em múltiplos de quatro.');
+}
+if (scenario === 'reference' && rounds !== 1) {
+  throw new Error('O ensaio com várias rodadas requer o modo mixed.');
 }
 const poolSize = 8;
 const schema = `erp_bench_${randomUUID().replaceAll('-', '')}`;
@@ -84,15 +88,7 @@ async function readPurchase(cookie, id, expectedStatus) {
   return {};
 }
 
-async function mixedScenario(environment) {
-  const branches = await Promise.all([
-    ['horizonte', 'horizonte-sp'], ['horizonte', 'horizonte-mg'], ['vertice', 'vertice-pr'],
-  ].map(async ([companyId, branchId]) => {
-    const cookie = await requesterCookie(`${branchId}-requester`);
-    const seed = await createPurchase(cookie, 'benchmark-seed');
-    if (!seed.id) throw new Error(`Massa inicial indisponível para ${branchId} (${seed.error}).`);
-    return { companyId, branchId, cookie, seedId: seed.id, expectedPurchases: 1 };
-  }));
+async function mixedRound(branches, createdIds, round) {
   const groupSize = 4;
   const groups = requests / groupSize;
   const operations = ['create', 'create', 'read', 'crossScope'];
@@ -101,13 +97,13 @@ async function mixedScenario(environment) {
     const branchIndex = group % branches.length;
     const branch = branches[branchIndex];
     const operation = operations[index % groupSize];
-    if (operation === 'create') return createPurchase(branch.cookie, `benchmark-mixed-${Math.floor(group / branches.length)}`);
+    if (operation === 'create') return createPurchase(branch.cookie, `benchmark-mixed-${round}-${Math.floor(group / branches.length)}`);
     if (operation === 'read') return readPurchase(branch.cookie, branch.seedId, 200);
     const peerOffset = 1 + Math.floor(group / branches.length) % (branches.length - 1);
     return readPurchase(branch.cookie, branches[(branchIndex + peerOffset) % branches.length].seedId, 404);
   });
 
-  const createdIds = new Set(branches.map(branch => branch.seedId));
+  const verificationStart = performance.now();
   let checkedPairs = 0;
   let invalidPairs = 0;
   for (let group = 0; group < groups; group++) {
@@ -135,14 +131,45 @@ async function mixedScenario(environment) {
     results: benchmark.results.filter((_, index) => operations[index % groupSize] === operation),
     elapsedMs: benchmark.elapsedMs,
   })]));
-  const result = {
-    scenario, environment, mixed: metrics(benchmark), byOperation, seededPurchases: branches.length,
-    idempotency: { checkedPairs, invalidPairs }, branches: branchResults,
+  const mixed = metrics(benchmark);
+  const verified = !mixed.errors && !invalidPairs && rows.length === branches.length && branchResults.every(branch =>
+    branch.purchases === branch.expectedPurchases && branch.auditCreateActions === branch.expectedPurchases
+    && branch.ordersWithIncorrectAudit === 0);
+  const result = { mixed, byOperation, idempotency: { checkedPairs, invalidPairs }, branches: branchResults };
+  return { result, verified, verificationMs: Number((performance.now() - verificationStart).toFixed(2)) };
+}
+
+async function mixedScenario(environment) {
+  const branches = await Promise.all([
+    ['horizonte', 'horizonte-sp'], ['horizonte', 'horizonte-mg'], ['vertice', 'vertice-pr'],
+  ].map(async ([companyId, branchId]) => {
+    const cookie = await requesterCookie(`${branchId}-requester`);
+    const seed = await createPurchase(cookie, 'benchmark-seed');
+    if (!seed.id) throw new Error(`Massa inicial indisponível para ${branchId} (${seed.error}).`);
+    return { companyId, branchId, cookie, seedId: seed.id, expectedPurchases: 1 };
+  }));
+  const createdIds = new Set(branches.map(branch => branch.seedId));
+  const elapsedStart = performance.now();
+  const history = [];
+  for (let round = 1; round <= rounds; round++) {
+    const { result, verified, verificationMs } = await mixedRound(branches, createdIds, round);
+    history.push({ round, ...result, verified, verificationMs });
+    if (!verified) {
+      process.exitCode = 1;
+      break;
+    }
+  }
+  const seededPurchases = branches.length;
+  const { mixed, byOperation, idempotency, branches: branchResults } = history[0];
+  const report = rounds === 1 ? { scenario, environment, mixed, byOperation, seededPurchases, idempotency, branches: branchResults } : {
+    scenario, environment, seededPurchases,
+    requestedRounds: rounds,
+    completedRounds: history.length,
+    elapsedMs: Number((performance.now() - elapsedStart).toFixed(2)),
+    verified: history.length === rounds && history.every(round => round.verified),
+    rounds: history,
   };
-  console.log(JSON.stringify(result, null, 2));
-  if (result.mixed.errors || invalidPairs || rows.length !== branches.length || branchResults.some(branch =>
-    branch.purchases !== branch.expectedPurchases || branch.auditCreateActions !== branch.expectedPurchases
-    || branch.ordersWithIncorrectAudit !== 0)) process.exitCode = 1;
+  console.log(JSON.stringify(report, null, 2));
 }
 
 async function referenceScenario(environment) {

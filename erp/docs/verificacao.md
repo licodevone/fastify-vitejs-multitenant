@@ -83,3 +83,15 @@ Resultado de 20 de dezembro de 2026 no mesmo ambiente local, com concorrência 2
 | Verificar bloqueio de consulta entre escopos | 150 | 21,12 ms | 26,76 ms | 52,35 ms | 196,65 | 0 |
 
 Os 150 pares de criação devolveram um único identificador por chave e escopo. As 150 sondas entre escopos receberam o HTTP 404 esperado. Cada filial terminou com 51 compras e 51 ações de criação auditadas, contando o pedido de preparação de cada filial. A amostra local mede o fluxo em processo em um esquema recém-migrado. Capacidade corporativa ainda exige duração e volumes representativos, tráfego de rede e fluxos concorrentes além de compras.
+
+### Ensaio misto em rodadas
+
+```powershell
+node scripts/bench-purchases.mjs 600 24 mixed 30
+```
+
+O quarto argumento, exclusivo do cenário misto quando maior que um, aceita de 1 a 100 rodadas. O script aplica as migrações uma vez, abre uma sessão por filial e executa as rodadas no mesmo esquema descartável. Os registros se acumulam entre rodadas com chaves de criação específicas de cada rodada. Uma rodada mantém o formato de saída anterior.
+
+A saída para várias rodadas registra a duração total da sequência, o número de rodadas executadas e, em cada rodada, latências, vazão, erros, tempo de conferência, pares idempotentes e contagens acumuladas de compras e auditoria por filial. As consultas entre escopos devem receber HTTP 404 a cada rodada. A primeira divergência encerra a sequência com código diferente de zero e preserva as métricas obtidas na saída. O esquema do ensaio é removido ao encerrar.
+
+Em 20 de dezembro de 2026, a verificação local com `node scripts/bench-purchases.mjs 48 8 mixed 3` executou 144 operações em 790,93 ms, após preparar as três filiais. Os 36 pares de criação foram idempotentes e as 36 consultas entre escopos foram bloqueadas. Cada filial terminou com 13 compras e 13 ações de criação auditadas, sem erros. O recorte confirma a execução em rodadas com dados sintéticos. A medição corporativa requer volumes, duração e metas definidos com a empresa piloto.

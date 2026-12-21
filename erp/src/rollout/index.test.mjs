@@ -11,8 +11,8 @@ import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, listRolloutSupport } from './support.mjs';
 import { createRolloutException, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
-import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
-  listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
+import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, getEvidenceAttestation,
+  listEvidenceAttestations, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('onda exige evidências, mantém escopo e separa decisões do planejamento', { skip: !url }, async t => {
@@ -123,6 +123,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(tail.scannedCount, 2);
     assert.equal(tail.nextCursor, null);
     assert.deepEqual(tail.entries.map(row => row.status), ['OUTDATED', 'NO_CONFIRMED_ATTESTATION']);
+    const exportPage = (params, actor = planner) => transaction(db, client =>
+      exportEvidenceAttestationWorklist(client, actor, params), { consistentSnapshot: true });
+    assert.deepEqual(await exportPage(), { schemaVersion: 1, ...page });
+    assert.deepEqual(await exportPage({ cursor: page.nextCursor }, approver), { schemaVersion: 1, ...tail });
+    assert.deepEqual(await exportPage({ cursor: remote.id }, other), {
+      schemaVersion: 1, entries: [], scannedCount: 0, nextCursor: null,
+    });
+    await assert.rejects(exportPage({ cursor: remote.id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(exportPage({}, { ...planner, role: 'requester' }), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
     assert.deepEqual((await worklist({}, other)).entries.map(row => row.waveId), [remote.id]);
     await assert.rejects(worklist({ cursor: remote.id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(worklist({ cursor: 'inválido' }), { code: 'INVALID_EVIDENCE_ATTESTATION_CURSOR' });

@@ -7,6 +7,12 @@ import { createOperationalMetricsHistory, listOperationalMetricsHistory } from '
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
+test('rejeita retenções fora de 1 a 30 dias antes de iniciar a coleta', () => {
+  for (const retentionDays of [0, -1, 31, 1.5, '', '7.5', ' 7', '07', '7e0', 'infinito', null]) {
+    assert.throws(() => createOperationalMetricsHistory(null, { retentionDays }), /ERP_METRICS_RETENTION_DAYS/);
+  }
+});
+
 test('histórico de métricas soma instâncias sem duplicar tentativas e isola a filial', { skip: !url }, async t => {
   const schema = `erp_ops_metric_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: url });
@@ -23,13 +29,24 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'),
       ('outside','main','Outra matriz','BR-SP');`);
-  const old = new Date(Math.floor((Date.now() - 8 * 86400000) / 300000) * 300000).toISOString();
-  await db.query(`INSERT INTO erp_operational_metric_sample VALUES ('co','main',$1,$2,100,0,0)`, [old, randomUUID()]);
+  const bucketDaysAgo = days => new Date(Math.floor((Date.now() - days * 86400000) / 300000) * 300000).toISOString();
+  const old = bucketDaysAgo(8);
+  const expired = bucketDaysAgo(31);
+  await db.query(`INSERT INTO erp_operational_metric_sample VALUES
+    ('co','main',$1,$3,100,0,0), ('co','main',$2,$3,200,0,0), ('co','other',$1,$3,400,0,0)`, [old, expired, randomUUID()]);
 
   const actor = { companyId: 'co', branchId: 'main', role: 'requester' };
   const controller = { ...actor, role: 'controller' };
   const other = { ...controller, branchId: 'other' };
   const outside = { ...controller, companyId: 'outside' };
+  const extended = createOperationalMetricsHistory(db, { retentionDays: '30' });
+  await extended.close();
+  const extendedHistory = await extended.list(controller, { hours: '720' });
+  assert.equal(extendedHistory.maxHours, 720);
+  assert.deepEqual(extendedHistory.buckets.map(bucket => bucket.requestCount), ['100']);
+  await assert.rejects(extended.list(controller, { hours: '721' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });
+  assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [expired])).rows[0].remaining, 0);
+
   const cutoff = Date.now();
   let uncertainWrite = true;
   const flaky = { async query(sql, values) {
@@ -58,6 +75,7 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
 
   const history = await listOperationalMetricsHistory(db, controller, { hours: '1' });
   assert.equal(history.hours, 1);
+  assert.equal(history.maxHours, 168);
   assert.equal(history.buckets.length, 1);
   assert.equal(history.buckets[0].requestCount, '5');
   assert.equal(history.buckets[0].clientErrorCount, '1');

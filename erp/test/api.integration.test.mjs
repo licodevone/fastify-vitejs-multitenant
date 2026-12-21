@@ -18,7 +18,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     await admin.end();
   });
   await Promise.all([migrate(pool), migrate(pool)]);
-  const app = buildApp({ pool });
+  const app = buildApp({ pool, operationalMetricsRetentionDays: '14' });
   t.after(() => app.close());
 
   async function login(personaId) {
@@ -1562,9 +1562,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(comparison.resolvedGaps.includes('SEVERE_ISSUES_OPEN'));
   const driftWorklistPath = '/api/rollout/evidence-attestation-worklist';
   await get(driftWorklistPath, requester, 403);
-  const driftEntry = (await get(driftWorklistPath, rolloutPlanner)).entries.find(row => row.waveId === wave.json().wave.id);
+  const driftWorklist = await get(driftWorklistPath, rolloutPlanner);
+  const driftEntry = driftWorklist.entries.find(row => row.waveId === wave.json().wave.id);
   assert.equal(driftEntry.status, 'OUTDATED');
   assert.equal(driftEntry.attestationId, attestationId);
+  const driftExportPath = `${driftWorklistPath}/export`;
+  await get(driftExportPath, requester, 403);
+  const driftDownload = await app.inject({ url: driftExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(driftDownload.statusCode, 200, driftDownload.payload);
+  assert.equal(driftDownload.headers['content-disposition'], 'attachment; filename="fila-conferencia-corte.json"');
+  assert.equal(driftDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(driftDownload.json(), { schemaVersion: 1, ...driftWorklist });
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -2272,7 +2280,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);
+  assert.equal(metricsHistory.maxHours, 336);
   assert.ok(Array.isArray(metricsHistory.buckets));
+  assert.equal((await get('/api/ops/metrics/history?hours=336', technicalActor)).hours, 336);
+  await get('/api/ops/metrics/history?hours=337', technicalActor, 400);
   await get(metricsHistoryPath, requester, 403);
   await get('/api/purchases', technicalActor, 403);
   await get(operationalAlertsPath, requester, 403);

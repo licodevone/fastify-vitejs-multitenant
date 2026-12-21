@@ -1,5 +1,6 @@
 import { sectionLabels } from './rollout-evidence-attestations.js';
 
+const worklistPath = '/api/rollout/evidence-attestation-worklist';
 const statusLabels = {
   OUTDATED: 'Evidências alteradas', INDETERMINATE: 'Comparação parcial', NO_CONFIRMED_ATTESTATION: 'Sem conferência confirmada',
 };
@@ -23,8 +24,8 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, button,
     loading = true;
     progress.textContent = 'Verificando conferências da filial…';
     try {
-      const path = `/api/rollout/evidence-attestation-worklist${cursor ? `?${new URLSearchParams({ cursor })}` : ''}`;
-      const page = await api(path);
+      const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+      const page = await api(worklistPath + query);
       scanned += page.scannedCount;
       cursor = page.nextCursor;
       loaded = true;
@@ -47,7 +48,13 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, button,
       }
       output.replaceChildren(rows.length ? makeTable(['Onda', 'Situação', 'Conferência', 'Evidências', 'Ações'], rows)
         : element('p', 'Nenhuma pendência entre as ondas verificadas.'));
-      if (cursor) output.append(button('Verificar próximas ondas', load));
+      const pageActions = element('div', undefined, 'filter');
+      const exportPage = element('a', 'Baixar última página consultada em JSON', 'secondary');
+      exportPage.href = `${worklistPath}/export${query}`;
+      exportPage.download = 'fila-conferencia-corte.json';
+      pageActions.append(exportPage);
+      if (cursor) pageActions.append(button('Verificar próximas ondas', load));
+      output.append(pageActions);
       progress.textContent = `${scanned} ondas verificadas.${cursor ? ' Há mais ondas para verificar.' : ''}`;
     } catch (error) { progress.textContent = error.message; }
     finally { loading = false; }

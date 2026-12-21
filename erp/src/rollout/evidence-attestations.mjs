@@ -119,6 +119,11 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor } 
   return { entries, scannedCount: page.length, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null };
 }
 
+export async function exportEvidenceAttestationWorklist(client, actor, filters) {
+  const page = await listEvidenceAttestationWorklist(client, actor, filters);
+  return { schemaVersion: 1, ...page };
+}
+
 // The caller opens a repeatable-read transaction before freezing the bundle.
 export async function createEvidenceAttestation(client, actor, waveId, { reason } = {}) {
   const keys = scope(actor, waveId, ['rollout_planner']);

@@ -139,6 +139,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/rollout/waves/:id/evidence-attestations` congela o dossiê de uma onda para conferência independente e preserva suas lacunas e a decisão no histórico interno.
 - `/api/rollout/waves/:id/evidence-attestations/:attestationId/comparison` compara o dossiê conferido com o estado atual e indica mudanças, lacunas e seções cujo histórico é parcial.
 - `/api/rollout/evidence-attestation-worklist` lista, por filial, ondas sem conferência confirmada e conferências desatualizadas ou inconclusivas.
+- `/api/rollout/evidence-attestation-worklist/export` exporta uma página dessa fila em JSON versionado e aceita o mesmo cursor de consulta.
 - `/api/crm/service-tickets/sla-queue` reúne chamados vencidos, próximos do vencimento, dentro do prazo, sem meta e resolvidos com atraso. O prazo vem da meta fixada na abertura de cada chamado.
 - `/api/crm/service-tickets/:id/escalations` registra um escalonamento interno por ciclo de chamado vencido, com evidência, prazo original e ciência independente da gerência.
 - `/api/crm/service-tickets/escalation-queue` reúne escalonamentos por situação da ciência e identificação do responsável. A fila mantém as pendências de chamados encerrados.
@@ -163,7 +164,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
-- `/api/ops/metrics/history` consulta até sete dias de contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx.
+- `/api/ops/metrics/history` consulta contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx. `ERP_METRICS_RETENTION_DAYS` define a retenção do processo e o limite de consulta entre 1 e 30 dias, com padrão de 7 dias. Use o mesmo valor nos processos que compartilham o banco.
 - `/api/catalog/imports/batches` mostra contagens, linhas de origem e versões registradas nos novos lotes de importação. A controladoria registra a decisão de conferência com evidência.
 - `/api/stock/opening-batches/:id/reconciliations` compara a origem de um lote de estoque aplicado com seus movimentos de abertura. A decisão independente fica vinculada à evidência por SKU.
 - `/api/maintenance/orders/:id/part-reversals` registra retorno parcial ou integral de peças consumidas. A aprovação repõe estoque na mesma filial, com limite no consumo original e preservação do histórico.

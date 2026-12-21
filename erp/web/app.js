@@ -1594,15 +1594,16 @@ function renderOperationalMetricsHistory() {
   submit.type = "submit";
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 168, value: 24 }), submit);
+  form.append(field("hours", "Últimas horas", { type: "number", min: 1, max: 720, value: 24 }), submit);
   section.append(element("h3", "Histórico de respostas HTTP da filial"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
     output.textContent = "Consultando métricas…";
     try {
-      const { asOf, buckets } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
-      output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de cinco minutos.`),
+      const { asOf, buckets, maxHours } = await api(`/api/ops/metrics/history?${new URLSearchParams(new FormData(form))}`);
+      form.elements.namedItem("hours").max = maxHours;
+      output.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · intervalos de cinco minutos · até ${maxHours} horas disponíveis para consulta.`),
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
           activityDate(row.windowStart), row.requestCount, row.clientErrorCount, row.serverErrorCount,
         ])) : element("p", "Nenhuma métrica gravada neste período."));
