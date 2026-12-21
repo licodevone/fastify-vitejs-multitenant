@@ -54,6 +54,11 @@ export async function listProjectLaborCosts(db, actor, projectId, { status } = {
   return { costs: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportProjectLaborCosts(db, actor, projectId, { status } = {}) {
+  const report = await listProjectLaborCosts(db, actor, projectId, { status });
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters: { status: status ?? null }, ...report };
+}
+
 export async function createProjectLaborCost(client, actor, projectId, { period, hourlyRateMinor, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   if (typeof period !== 'string' || !month.test(period)) {

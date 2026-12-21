@@ -1047,6 +1047,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
   assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
   assert.equal(consumedPart.json().part.status, 'CONSUMED');
+  const maintenancePartsRegistry = await get(partsUrl, technician);
+  const maintenancePartsExportPath = `${partsUrl}/export`;
+  await get(maintenancePartsExportPath, requester, 403);
+  const maintenancePartsDownload = await app.inject({ url: maintenancePartsExportPath, headers: { cookie: technician } });
+  assert.equal(maintenancePartsDownload.statusCode, 200, maintenancePartsDownload.payload);
+  assert.equal(maintenancePartsDownload.headers['content-disposition'], 'attachment; filename="historico-pecas-manutencao.json"');
+  assert.equal(maintenancePartsDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(maintenancePartsRegistry.parts.some(row => row.id === consumedPart.json().part.id && row.status === 'CONSUMED'));
+  assert.deepEqual(maintenancePartsDownload.json(), { schemaVersion: 1, orderId: requested.json().order.id, ...maintenancePartsRegistry });
   const maintenanceCostPath = `${workOrder}/part-cost-evidence`;
   await get(maintenanceCostPath, requester, 403);
   const chargedPiece = (await get(maintenanceCostPath, maintenancePlanner)).rows.find(row => row.sku === 'CAIXA');
@@ -1207,6 +1216,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedLaborCosts = await get(`${laborCostPath}?status=APPROVED`, projectManager);
   assert.ok(approvedLaborCosts.costs.some(row => row.id === requestedCost.json().cost.id));
   assert.ok(approvedLaborCosts.costs.every(row => row.status === 'APPROVED'));
+  const laborCostExportPath = `${laborCostPath}/export?status=APPROVED`;
+  await get(laborCostExportPath, projectMember, 403);
+  const laborCostDownload = await app.inject({ url: laborCostExportPath, headers: { cookie: projectManager } });
+  assert.equal(laborCostDownload.statusCode, 200, laborCostDownload.payload);
+  assert.equal(laborCostDownload.headers['content-disposition'], 'attachment; filename="apuracoes-mao-de-obra-projeto.json"');
+  assert.equal(laborCostDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(laborCostDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id,
+    filters: { status: 'APPROVED' }, ...approvedLaborCosts,
+  });
   assert.deepEqual((await get(`${laborCostPath}?status=PENDING`, controller)).costs, []);
   assert.equal((await get(`${laborCostPath}?status=INVALID`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_STATUS');
   await get(`${laborCostPath}?status=APPROVED`, projectMember, 403);
@@ -3525,7 +3543,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Identificação e saída verificadas pelo revisor',
   });
   assert.equal(issueReviewed.statusCode, 200, issueReviewed.payload);
-  assert.equal((await get(issueRegistry, warehouse)).issues[0].status, 'APPROVED');
+  const serialIssueRegistry = await get(issueRegistry, warehouse);
+  assert.equal(serialIssueRegistry.issues[0].status, 'APPROVED');
+  const serialIssueExportPath = `${issueRegistry}/export`;
+  await get(serialIssueExportPath, requester, 403);
+  const serialIssueDownload = await app.inject({ url: serialIssueExportPath, headers: { cookie: warehouse } });
+  assert.equal(serialIssueDownload.statusCode, 200, serialIssueDownload.payload);
+  assert.equal(serialIssueDownload.headers['content-disposition'], 'attachment; filename="saidas-numero-serie.json"');
+  assert.equal(serialIssueDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(serialIssueDownload.json(), { schemaVersion: 1, serialId: physicalSerial.json().serial.id, ...serialIssueRegistry });
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
   assert.equal((await stock()).onHand, originBefore - 3);
   const serialReturnsPath = `${serialPath}/${physicalSerial.json().serial.id}/returns`;

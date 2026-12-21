@@ -17,6 +17,8 @@ O gestor informa a competência e o custo por hora na moeda do projeto, em unida
 A controladoria aprova ou rejeita a solicitação com justificativa e identidade distinta. Uma rejeição permite nova apuração, e o histórico preserva as fontes e decisões anteriores. Apontamentos aprovados após a abertura ficam fora daquele recorte. O valor serve ao acompanhamento interno do projeto.
 
 `GET /api/projects/:id/labor-costs` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. A consulta filtra antes do limite de 100 apurações do projeto, respeita as permissões da filial e sinaliza quando o recorte tem mais registros.
+
+`GET /api/projects/:id/labor-costs/export` baixa a mesma consulta em JSON versionado. O arquivo registra o identificador do projeto, a situação aplicada ou `null` quando omitida, e o indicador de truncamento. As quantidades e os valores monetários em unidades mínimas são preservados como texto. A exportação mantém o escopo do projeto na filial e o acesso da gestão de projetos e da controladoria.
 ## Contrato interno e medição de entregas
 
 Cada projeto admite um contrato interno com referência, valor acordado e moeda herdada do projeto. A gestão registra medições com referência própria, marco do mesmo projeto, data até o prazo do projeto, valor exato em unidades monetárias mínimas e evidência da entrega. A controladoria aprova ou rejeita cada medição com justificativa e identidade distinta.

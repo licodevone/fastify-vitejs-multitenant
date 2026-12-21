@@ -21,7 +21,7 @@ import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, lis
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
@@ -38,7 +38,7 @@ import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLot
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
-import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
+import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
@@ -326,6 +326,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const serialIssuePath = `${stockSerialPath}/:id/issues`;
   app.get(serialIssuePath, async request => listStockSerialIssues(pool, requireActor(request), request.params.id));
+  app.get(`${serialIssuePath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportStockSerialIssues(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="saidas-numero-serie.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(serialIssuePath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -937,6 +944,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
+  app.get('/api/maintenance/orders/:id/parts/export', async (request, reply) => {
+    const report = await exportMaintenanceParts(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-pecas-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/orders/:id/part-cost-evidence', async request => getMaintenancePartCostEvidence(pool, requireActor(request), request.params.id));
   app.get('/api/maintenance/orders/:id/part-posting-preview', async request => {
     const actor = requireActor(request);

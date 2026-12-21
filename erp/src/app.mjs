@@ -51,7 +51,7 @@ import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getS
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
-import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
+import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -425,6 +425,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const laborCostPath = '/api/projects/:id/labor-costs';
   app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, { status: request.query.status }));
+  app.get(`${laborCostPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { status } = request.query;
+    const report = await transaction(pool, client => exportProjectLaborCosts(client, actor, request.params.id, { status }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="apuracoes-mao-de-obra-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(laborCostPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

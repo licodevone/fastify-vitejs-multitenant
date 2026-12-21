@@ -312,6 +312,9 @@ export function renderMaintenanceParts(order, { actor, api, element, button, mak
       if (reversalRegistry.reversals.length) output.append(element("h4", "Estornos de consumo"),
         maintenanceReversalTable(reversalRegistry.reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }));
       if (reversalRegistry.truncated) output.append(element("p", "Exibindo as solicitações de estorno mais recentes."));
+      const download = element("a", "Baixar histórico de peças em JSON", "secondary");
+      download.href = `${path}/export`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
   });
@@ -1084,6 +1087,9 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
         body.append(rows.length ? makeTable(["Data", "Evidência física", "Situação", "Justificativa", "Ações"], rows)
           : element("p", "Nenhuma saída física solicitada."));
         if (truncated) body.append(element("p", "Exibindo as solicitações mais recentes."));
+        const download = element("a", "Baixar histórico de saídas em JSON", "secondary");
+        download.href = `${issuePath}/export`;
+        body.append(download);
         const issued = issues.find(issue => issue.status === "APPROVED");
         if (issued || returnRegistry.returns.length) {
           body.append(element("h4", "Retorno da unidade"));

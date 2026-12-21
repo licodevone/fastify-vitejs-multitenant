@@ -54,6 +54,11 @@ export async function listMaintenanceParts(db, actor, orderId) {
   return { parts: order.parts.slice(0, 100), truncated: order.parts.length > 100 };
 }
 
+export async function exportMaintenanceParts(db, actor, orderId) {
+  const report = await listMaintenanceParts(db, actor, orderId);
+  return { schemaVersion: 1, orderId: orderId.toLowerCase(), ...report };
+}
+
 export async function reserveMaintenancePart(client, actor, orderId, input = {}) {
   authorize(actor, [planner]);
   const key = scope(actor, orderId);

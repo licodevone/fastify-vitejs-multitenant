@@ -1371,6 +1371,9 @@ function renderProjectLaborCosts(project) {
       output.append(rows.length ? makeTable(["Competência", "Apontamentos", "Minutos aprovados", "Custo por hora", "Custo apurado", "Situação", "Parecer", "Ações"], rows)
         : element("p", "Nenhuma apuração neste recorte do projeto."));
       if (truncated) output.append(element("p", "Exibindo as apurações mais recentes."));
+      const download = element("a", "Baixar apurações de mão de obra em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

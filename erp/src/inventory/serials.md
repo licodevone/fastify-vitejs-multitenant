@@ -10,6 +10,8 @@ O painel baixa o recorte consultado em JSON versionado por `GET /api/stock/seria
 
 O almoxarifado registra uma solicitação por série ativa e informa a evidência de que a unidade conferida pertence ao saldo livre da filial. A solicitação aguarda avaliação da controladoria. A revisão deve partir de uma identidade diferente de quem cadastrou a série e de quem solicitou a saída. A aprovação movimenta uma unidade pelo controle de estoque existente e encerra o registro da série na mesma transação. O saldo reservado e os lotes protegidos permanecem indisponíveis para essa saída. O motivo e a evidência ficam no histórico da série. Uma rejeição permite uma nova solicitação. O encerramento cadastral por si só segue como outra ação e aguarda a decisão quando há uma saída física em análise.
 
+`GET /api/stock/serials/:id/issues/export` baixa o histórico de saídas físicas da série em JSON versionado. O arquivo inclui `schemaVersion`, `serialId`, evidências, autoria, pareceres e `truncated`. A exportação usa as mesmas permissões por filial e o limite de 100 solicitações da consulta.
+
 ## Retorno físico ao estoque
 
 O almoxarifado vincula a conferência da unidade recebida à saída física aprovada da mesma série e filial. A controladoria independente decide a solicitação. A aprovação repõe uma unidade no estoque genérico, registra o movimento vinculado ao retorno e conserva a série encerrada como evidência do ciclo físico. Uma saída admite apenas um retorno aprovado, e solicitações rejeitadas permitem nova conferência. O retorno de uma unidade envolve o estoque operacional da filial.

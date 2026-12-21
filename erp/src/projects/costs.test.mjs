@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { addProjectMilestone, createProject, reviewProjectTime, submitProjectTime } from './index.mjs';
-import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './costs.mjs';
+import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './costs.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('apuração de trabalho congela horas aprovadas e exige revisão independente com total exato', { skip: !url }, async t => {
@@ -80,6 +80,16 @@ test('apuração de trabalho congela horas aprovadas e exige revisão independen
   assert.deepEqual(approved.costs.map(row => row.id), [replacement.id]);
   assert.equal(approved.truncated, false);
   assert.equal((await listProjectLaborCosts(db, reviewer, project.id, { status: 'REJECTED' })).truncated, true);
+  const rejected = await listProjectLaborCosts(db, reviewer, project.id, { status: 'REJECTED' });
+  const exported = await exportProjectLaborCosts(db, reviewer, project.id.toUpperCase(), { status: 'REJECTED' });
+  assert.deepEqual(exported, { schemaVersion: 1, projectId: project.id, filters: { status: 'REJECTED' }, ...rejected });
+  assert.equal(exported.costs[0].costMinor, '18314638484640015');
+  assert.equal(exported.costs[0].approvedMinutes, '122');
+  assert.equal(exported.costs[0].reviewedBy, reviewer.id);
+  assert.deepEqual(await exportProjectLaborCosts(db, manager, project.id), { schemaVersion: 1, projectId: project.id, filters: { status: null }, ...latest });
+  await assert.rejects(exportProjectLaborCosts(db, reviewer, project.id, { status: '' }), { code: 'PROJECT_LABOR_COST_INVALID_STATUS' });
+  await assert.rejects(exportProjectLaborCosts(db, member, project.id), { code: 'PROJECT_LABOR_COST_ACCESS_DENIED' });
+  await assert.rejects(exportProjectLaborCosts(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
   const stored = await db.query('SELECT entry_ids FROM erp_project_labor_cost WHERE id = $1', [cost.id]);
   assert.deepEqual(stored.rows[0].entry_ids, [firstTime.id, lastTime.id]);
   await assert.rejects(db.query('UPDATE erp_project_labor_cost SET reason = $2 WHERE id = $1', [cost.id, 'Alterado']), { code: '55000' });

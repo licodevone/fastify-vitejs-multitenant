@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from './serials.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -97,6 +97,18 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     const serial = (await listStockSerials(db, controller, { serial: 'SN-002' })).serials[0];
     assert.equal(serial.status, 'RETIRED');
     assert.equal(serial.retirementReference, evidence.evidenceReference);
+    const issueRegistry = await listStockSerialIssues(db, controller, active.id);
+    assert.deepEqual(await exportStockSerialIssues(db, warehouse, active.id.toUpperCase()), {
+      schemaVersion: 1, serialId: active.id, ...issueRegistry,
+    });
+    assert.deepEqual(issueRegistry.issues.map(row => row.status).sort(), ['APPROVED', 'REJECTED']);
+    const exportedIssue = issueRegistry.issues.find(row => row.id === issue.id);
+    assert.equal(exportedIssue.evidenceReference, evidence.evidenceReference);
+    assert.equal(exportedIssue.requestedBy, warehouse.id);
+    assert.equal(exportedIssue.reviewReason, 'Conferência independente da saída física');
+    await assert.rejects(exportStockSerialIssues(db, target, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
+    await assert.rejects(exportStockSerialIssues(db, outside, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
+    await assert.rejects(exportStockSerialIssues(db, { ...warehouse, role: 'requester' }, active.id), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
     assert.deepEqual((await db.query(`SELECT source_type AS "sourceType", source_id AS id, on_hand_delta::text AS delta
       FROM erp_stock_movement`)).rows, [{ sourceType: 'stock_serial_issue', id: issue.id, delta: '-1' }]);
     assert.equal((await db.query('SELECT on_hand::text AS quantity FROM erp_stock_position')).rows[0].quantity, '6');

@@ -138,6 +138,11 @@ export async function listStockSerialIssues(db, actor, serialId) {
   return { issues: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportStockSerialIssues(db, actor, serialId) {
+  const report = await listStockSerialIssues(db, actor, serialId);
+  return { schemaVersion: 1, serialId: serialId.toLowerCase(), ...report };
+}
+
 async function getIssue(client, params, serialId, id) {
   const { rows: [issue] } = await client.query(`${issuesQuery} AND request.id = $4`, [...params, serialId, id]);
   if (!issue) fail(404, 'Solicitação de saída não encontrada para esta série.', 'STOCK_SERIAL_ISSUE_NOT_FOUND');

@@ -9,7 +9,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWo
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
-import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
+import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
@@ -227,9 +227,15 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 1 }]);
     await act(planner, waiting.id, 'cancel', { reason: 'Trabalho cancelado' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
-    const finishedParts = (await listMaintenanceParts(db, planner, active.id)).parts;
+    const finishedPartRegistry = await listMaintenanceParts(db, planner, active.id);
+    const finishedParts = finishedPartRegistry.parts;
     assert.equal(finishedParts.find(row => row.id === unused.id).decisionReason, 'Equipamento pronto');
     assert.equal(finishedParts.find(row => row.id === part.id).status, 'CONSUMED');
+    const exportedParts = await exportMaintenanceParts(db, tech, active.id.toUpperCase());
+    assert.deepEqual(exportedParts, { schemaVersion: 1, orderId: active.id, ...finishedPartRegistry });
+    assert.equal(exportedParts.parts.find(row => row.id === part.id).decidedBy, tech.id);
+    await assert.rejects(exportMaintenanceParts(db, { ...tech, branchId: 'mg' }, active.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(exportMaintenanceParts(db, { ...tech, role: 'requester' }, active.id), { code: 'MAINTENANCE_PART_ACCESS_DENIED' });
     const cancelledParts = (await listMaintenanceParts(db, planner, waiting.id)).parts;
     assert.equal(cancelledParts.find(row => row.id === cancelled.id).status, 'RELEASED');
     assert.equal(cancelledParts.find(row => row.id === cancelled.id).decisionReason, 'Trabalho cancelado');
