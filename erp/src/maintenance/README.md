@@ -56,6 +56,8 @@ Após concluir a ordem, o planejador pode propor uma base de custo unitário doc
 
 O histórico distingue a base vigente de uma quantidade alterada por estorno ou de movimentos divergentes. A apuração é interna, preserva a base original e dispensa lançamentos contábeis. Um SKU com nova quantidade líquida conciliada pode receber outra proposta.
 
+A controladoria pode filtrar `GET /api/maintenance/part-cost-basis` por `status=PENDING`, `APPROVED`, `REJECTED` ou `ALL`. Sem filtro, a fila mostra as propostas pendentes. A consulta aplica a situação antes do limite de 100 registros e mantém a ordem de criação e o escopo da filial.
+
 ## Prévia contábil de peças
 
 `GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas.

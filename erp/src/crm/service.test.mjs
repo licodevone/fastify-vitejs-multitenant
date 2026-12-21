@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket,
   listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
-import { createServiceLevelPolicy, listServiceLevelPolicies } from './service-levels.mjs';
+import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from './service-levels.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from './service-escalations.mjs';
 
@@ -113,7 +113,13 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const secondTicket = await open();
     assert.equal(secondTicket.serviceLevel.targetMinutes, 20);
     assert.equal((await getServiceTicket(db, manager, firstTicket.id)).serviceLevel.targetMinutes, 10);
-    assert.deepEqual((await listServiceLevelPolicies(db, agent)).policies.map(policy => policy.version), [2, 1]);
+    const policyRegistry = await listServiceLevelPolicies(db, agent);
+    assert.deepEqual(policyRegistry.policies.map(policy => policy.version), [2, 1]);
+    assert.deepEqual(await exportServiceLevelPolicies(db, manager), { schemaVersion: 1, ...policyRegistry });
+    assert.deepEqual(await exportServiceLevelPolicies(db, { ...agent, branchId: 'other' }), {
+      schemaVersion: 1, policies: [], truncated: false,
+    });
+    await assert.rejects(exportServiceLevelPolicies(db, { ...agent, role: 'warehouse' }), { code: 'CRM_SERVICE_LEVEL_ACCESS_DENIED' });
     assert.deepEqual((await listServiceLevelPolicies(db, { ...agent, branchId: 'other' })).policies, []);
     assert.equal((await getServiceTicket(db, manager, ticket.id)).serviceLevel, null);
     await assert.rejects(db.query('DELETE FROM erp_crm_service_level_policy WHERE id = $1', [first.id]), { code: 'P0001' });

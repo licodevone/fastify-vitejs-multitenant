@@ -52,7 +52,7 @@ import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procur
 import { exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
+import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -555,6 +555,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const masterImportBatchPath = '/api/catalog/imports/batches';
   app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request)));
   app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
+  app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
+    const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-importacao-cadastral.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
     const actor = requireActor(request);
     const { id } = request.params;

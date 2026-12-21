@@ -46,6 +46,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(exportMaintenanceWorkOrderWorklist(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
+  await assert.rejects(listMaintenancePartCostBasisQueue(null, planner, { status: 'ALL' }), { code: 'MAINTENANCE_PART_BASIS_DENIED' });
+  await assert.rejects(listMaintenancePartCostBasisQueue(null, { ...planner, role: 'controller' }, { status: 'OPEN' }),
+    { code: 'MAINTENANCE_PART_BASIS_INVALID_STATUS' });
 });
 
 test('opera ordens com isolamento, segregação de funções, reserva exclusiva de indisponibilidade e histórico', { skip: !testUrl }, async t => {
@@ -427,6 +430,14 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await review(controller, last.id, 'approve');
     await assert.rejects(reviewBasis(controller, updatedBasis.id, 'approve'), { code: 'MAINTENANCE_PART_BASIS_STALE' });
     assert.equal((await reviewBasis(controller, updatedBasis.id, 'reject')).status, 'REJECTED');
+    const listQueue = status => listMaintenancePartCostBasisQueue(db, controller, { status });
+    assert.deepEqual((await listQueue()).entries, []);
+    const approved = await listQueue('APPROVED');
+    assert.deepEqual(approved.entries.map(row => [row.id, row.costMinor]), [[basis.id, '27021597764222979']]);
+    assert.deepEqual((await listQueue('REJECTED')).entries.map(row => row.id), [updatedBasis.id]);
+    assert.deepEqual((await listQueue('ALL')).entries.map(row => row.id), [basis.id, updatedBasis.id]);
+    assert.deepEqual(await listMaintenancePartCostBasisQueue(db, { ...controller, branchId: 'mg' }, { status: 'ALL' }),
+      { entries: [], truncated: false });
     await assert.rejects(request(1), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 5, reserved: 0 }]);
     await assert.rejects(db.query("UPDATE erp_maintenance_part_reversal_review SET reason = 'Alteração' WHERE reversal_id = $1", [last.id]), /cannot be rewritten/);

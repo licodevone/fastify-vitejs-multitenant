@@ -11,7 +11,7 @@ import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServ
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
-import { createServiceLevelPolicy, listServiceLevelPolicies } from '../crm/service-levels.mjs';
+import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
@@ -643,6 +643,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return listServiceTickets(pool, requireActor(request), { status, partnerId });
   });
   app.get('/api/crm/service-levels', async request => listServiceLevelPolicies(pool, requireActor(request)));
+  app.get('/api/crm/service-levels/export', async (request, reply) => {
+    const report = await exportServiceLevelPolicies(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="politicas-prazo-atendimento.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/crm/service-levels', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -917,7 +922,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { mapping };
   });
   const partCostBasisPath = '/api/maintenance/orders/:id/part-cost-basis';
-  app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request)));
+  app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request), { status: request.query.status }));
   app.get(partCostBasisPath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listMaintenancePartCostBasis(client, actor, request.params.id), { consistentSnapshot: true });

@@ -563,7 +563,7 @@ function renderAlternate() {
       renderSupplierCorrectiveActionSummary({ api, element, field, makeTable }));
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
-    }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }),
+    }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
     renderMaintenancePartPostingDraftQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
@@ -2466,6 +2466,9 @@ function renderMasterImportBatches() {
             lines.replaceChildren(makeTable(["Cadastro", "Linha", "Identificador", "Versão gravada"], record.rows.map(row => [
               catalogTypes[row.collection]?.label ?? row.collection, row.row, row.entityId, row.recordVersion,
             ])));
+            const download = element("a", "Baixar dossiê da importação em JSON", "secondary");
+            download.href = `${batchPath}/export`;
+            lines.append(download);
             audit.dataset.loaded = "true";
           } catch (error) { lines.textContent = error.message; }
           finally { delete audit.dataset.loading; }

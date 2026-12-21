@@ -28,16 +28,18 @@ function renderPanel(order, options) {
   const panel = element('details', undefined, 'accounting-section');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  panel.append(element('summary', order ? 'Base interna de custo de peças' : 'Bases de custo de peças pendentes'), output);
+  panel.append(element('summary', order ? 'Base interna de custo de peças' : 'Fila de bases de custo de peças'));
+  const path = order ? pathFor(order.id) : '/api/maintenance/part-cost-basis';
   let loading = false;
+  let status = 'PENDING';
 
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open || loading) return;
+  async function load() {
+    if (loading) return;
     loading = true;
     output.textContent = 'Consultando bases de custo…';
     try {
-      const path = order ? pathFor(order.id) : '/api/maintenance/part-cost-basis';
-      const { entries, truncated, eligibleRows = [] } = await api(path);
+      const query = order ? '' : `?${new URLSearchParams({ status })}`;
+      const { entries, truncated, eligibleRows = [] } = await api(path + query);
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) output.append(button('Propor base de custo', () => openOperationalForm(
         'Propor base de custo de peças', path, [
@@ -51,6 +53,24 @@ function renderPanel(order, options) {
       if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
+  }
+  if (!order) {
+    const filters = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar bases', 'secondary');
+    submit.type = 'submit';
+    filters.append(options.field('status', 'Situação da base de custo', { choices: [...Object.entries(states), ['ALL', 'Todas']] }), submit);
+    filters.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (loading) return;
+      status = new FormData(filters).get('status');
+      submit.disabled = true;
+      try { await load(); } finally { submit.disabled = false; }
+    });
+    panel.append(filters);
+  }
+  panel.append(output);
+  panel.addEventListener('toggle', () => {
+    if (panel.open) void load();
   });
   return panel;
 }

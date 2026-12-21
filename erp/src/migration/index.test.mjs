@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './reconciliation.mjs';
+import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -127,6 +127,8 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
     partners: [supplier], products: [product('MOTOR-01')],
   }));
   const detail = await getMasterImportBatch(db, reviewer, batchId);
+  assert.deepEqual(await exportMasterImportBatch(db, actor, batchId), { schemaVersion: 1, batch: detail });
+  assert.equal(detail.status, 'PENDING');
   assert.equal(detail.total, 2);
   assert.equal(detail.partnerCount, 1);
   assert.equal(detail.productCount, 1);
@@ -138,7 +140,10 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.deepEqual(await listMasterImportBatches(db, foreignBranch), { batches: [], truncated: false });
   for (const outsider of [foreignBranch, { ...reviewer, companyId: 'b' }]) {
     await assert.rejects(getMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+    await assert.rejects(exportMasterImportBatch(db, outsider, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
   }
+  await assert.rejects(exportMasterImportBatch(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
+  await assert.rejects(exportMasterImportBatch(db, reviewer, 'invalid'), { code: 'INVALID_MASTER_IMPORT_BATCH' });
   const payload = { decision: 'approve', reason: 'ConferÃªncia com fonte aprovada', evidenceReference: 'LISTA-REV-1' };
   await assert.rejects(withTransaction(db, client => reviewMasterImportBatch(client, { ...reviewer, id: actor.id }, batchId, payload)),
     { code: 'MASTER_IMPORT_RECONCILIATION_SEGREGATION' });
@@ -147,6 +152,9 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   const confirmed = reviews.find(result => result.status === 'fulfilled');
   assert.equal(confirmed.value.status, 'APPROVED');
   assert.equal(confirmed.value.evidenceReference, 'LISTA-REV-1');
+  const dossier = await exportMasterImportBatch(db, reviewer, batchId);
+  assert.deepEqual(dossier, { schemaVersion: 1, batch: confirmed.value });
+  assert.deepEqual(dossier.batch.rows, detail.rows);
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'MASTER_IMPORT_RECONCILIATION_REVIEWED');
   await assert.rejects(db.query('UPDATE erp_master_import_batch SET created_at = now() WHERE id = $1', [batchId]), /evidence is immutable/);
   await assert.rejects(db.query('DELETE FROM erp_master_import_review WHERE batch_id = $1', [batchId]), /evidence is immutable/);

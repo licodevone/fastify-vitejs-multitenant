@@ -5,6 +5,7 @@ import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
+const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
 const columns = `id, order_id AS "orderId", sku, currency, net_quantity::text AS "netQuantity",
   unit_cost_minor::text AS "unitCostMinor", cost_minor::text AS "costMinor",
   evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
@@ -67,10 +68,14 @@ export async function listMaintenancePartCostBasis(db, actor, orderId) {
     truncated: rows.length > pageSize, eligibleRows };
 }
 
-export async function listMaintenancePartCostBasisQueue(db, actor) {
+export async function listMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING' } = {}) {
   const keys = scope(actor, ['controller']);
+  if (!queueStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a fila de bases de custo.', 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
+  }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_cost_basis
-    WHERE company_id = $1 AND branch_id = $2 AND status = 'PENDING' ORDER BY created_at, id LIMIT $3`, [...keys, pageSize + 1]);
+    WHERE company_id = $1 AND branch_id = $2 AND ($3 = 'ALL' OR status = $3)
+    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1]);
   return { entries: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

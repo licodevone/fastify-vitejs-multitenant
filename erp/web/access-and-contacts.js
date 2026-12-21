@@ -351,6 +351,9 @@ export function renderServiceLevelPolicies({ policies, truncated }, { actor, ele
     policy.version, policy.targetMinutes, activityDate(policy.createdAt), policy.reason,
   ])) : element("p", "Nenhuma meta de resolução cadastrada nesta filial."));
   if (truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
+  const download = element("a", "Baixar políticas de atendimento em JSON", "secondary");
+  download.href = "/api/crm/service-levels/export";
+  section.append(download);
   return section;
 }
 

@@ -55,6 +55,11 @@ export async function getMasterImportBatch(db, actor, id) {
   return readBatch(db, scope(actor), id);
 }
 
+export async function exportMasterImportBatch(db, actor, id) {
+  const batch = await getMasterImportBatch(db, actor, id);
+  return { schemaVersion: 1, batch };
+}
+
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
   const keys = scope(actor, ['controller']);
   if (!['approve', 'reject'].includes(decision)) fail(400, 'Informe aprovação ou rejeição.', 'MASTER_IMPORT_RECONCILIATION_INVALID');

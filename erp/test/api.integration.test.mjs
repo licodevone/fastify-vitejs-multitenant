@@ -394,6 +394,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedImport.statusCode, 200, reviewedImport.payload);
   assert.equal(reviewedImport.json().batch.status, 'APPROVED');
+  const importExportPath = `${importBatchPath}/export`;
+  await get(importExportPath, requester, 403);
+  const importDownload = await app.inject({ url: importExportPath, headers: { cookie: masterData } });
+  assert.equal(importDownload.statusCode, 200, importDownload.payload);
+  assert.equal(importDownload.headers['content-disposition'], 'attachment; filename="dossie-importacao-cadastral.json"');
+  assert.equal(importDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(importDownload.json(), { schemaVersion: 1, ...await get(importBatchPath, controller) });
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -1004,6 +1011,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedPartCost.statusCode, 200, approvedPartCost.payload);
   assert.equal(approvedPartCost.json().entry.costMinor, '1234');
+  assert.ok(!(await get(costQueuePath, controller)).entries.some(row => row.id === costBasisId));
+  const approvedBasisQueue = await get(`${costQueuePath}?status=APPROVED`, controller);
+  assert.ok(approvedBasisQueue.entries.some(row => row.id === costBasisId));
+  assert.ok(approvedBasisQueue.entries.every(row => row.status === 'APPROVED'));
+  assert.equal((await get(`${costQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
+  await get(`${costQueuePath}?status=ALL`, warehouse, 403);
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
   await get(postingPreviewPath, requester, 403);
   const postingPreview = await get(postingPreviewPath, controller);
@@ -2787,6 +2800,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     version: servicePolicy.json().policy.version, targetMinutes: 240, reason: 'Nova meta para chamados futuros',
   });
   assert.equal(revisedServicePolicy.statusCode, 201, revisedServicePolicy.payload);
+  const servicePolicyRegistry = await get('/api/crm/service-levels', crmAgent);
+  const policyExportUrl = '/api/crm/service-levels/export';
+  await get(policyExportUrl, requester, 403);
+  const servicePolicyDownload = await app.inject({ url: policyExportUrl, headers: { cookie: crmAgent } });
+  assert.equal(servicePolicyDownload.statusCode, 200, servicePolicyDownload.payload);
+  assert.equal(servicePolicyDownload.headers['content-disposition'], 'attachment; filename="politicas-prazo-atendimento.json"');
+  assert.equal(servicePolicyDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(servicePolicyRegistry.policies.slice(0, 2).map(row => row.targetMinutes), [240, 120]);
+  assert.deepEqual(servicePolicyDownload.json(), { schemaVersion: 1, ...servicePolicyRegistry });
   const slaQueuePath = `${ticketsUrl}/sla-queue?bucket=DUE_SOON&soonMinutes=1440`;
   const slaQueue = await get(slaQueuePath, crmAgent);
   const queuedTicket = slaQueue.tickets.find(item => item.id === ticket.id);

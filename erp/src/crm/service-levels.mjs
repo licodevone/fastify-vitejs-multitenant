@@ -20,6 +20,11 @@ export async function listServiceLevelPolicies(db, actor) {
   return { policies: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
+export async function exportServiceLevelPolicies(db, actor) {
+  const registry = await listServiceLevelPolicies(db, actor);
+  return { schemaVersion: 1, ...registry };
+}
+
 export async function createServiceLevelPolicy(client, actor, payload) {
   const scope = authorize(actor, true);
   const { version, targetMinutes, reason } = payload;

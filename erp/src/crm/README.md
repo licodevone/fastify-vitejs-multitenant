@@ -41,6 +41,8 @@ A gerência publica uma meta de resolução por filial, em minutos corridos, com
 
 O chamado indica prazo em curso, atraso, meta cumprida ou meta descumprida. A resolução interrompe a medição, e a reabertura volta a usar o prazo original. A revisão da política vale para aberturas futuras. Chamados anteriores à primeira política permanecem sem meta.
 
+`GET /api/crm/service-levels/export` baixa as políticas da filial atual em JSON com `schemaVersion: 1`. O arquivo mantém versão, prazo, autoria, data e justificativa, ordenados da revisão mais recente para a mais antiga. Agentes e gerentes podem baixar até 100 revisões e o arquivo sinaliza quando há revisões adicionais.
+
 A fila interna para agente e gerência usa o instante da consulta no banco para separar chamados vencidos, próximos do prazo, dentro da meta e sem meta. O horizonte de vencimento próximo é configurável entre 1 minuto e 7 dias, com padrão de 24 horas. A fila inclui chamados resolvidos ou encerrados cuja resolução registrada excedeu o prazo original. Um chamado reaberto volta à fila de atendimento pelo prazo original.
 
 A consulta prioriza os chamados vencidos pelo prazo mais antigo, seguidos pelos próximos do prazo, dentro da meta, sem meta e resolvidos fora do prazo. Os totais representam toda a filial, inclusive quando a tabela foi filtrada e limitada às primeiras 100 linhas.

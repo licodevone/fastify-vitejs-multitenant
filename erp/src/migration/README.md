@@ -23,4 +23,6 @@ Cada nova importação grava o identificador do lote, as contagens por coleção
 
 A controladoria pode aprovar ou rejeitar o lote da própria filial, com justificativa e referência de evidência. A aprovação verifica a correspondência de todas as referências com a trilha de inserção do cadastro. Revisões posteriores do cadastro não alteram a evidência de origem do lote. A decisão registra o resultado da conferência, e correções cadastrais seguem o fluxo de dados mestres.
 
+`GET /api/catalog/imports/batches/:id/export` baixa o dossiê JSON com `schemaVersion: 1` e o detalhe do lote. O arquivo reúne as contagens, a autoria, as referências por linha e a decisão de conferência quando disponível. Os perfis de dados mestres e controladoria podem baixar lotes da própria filial.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.
