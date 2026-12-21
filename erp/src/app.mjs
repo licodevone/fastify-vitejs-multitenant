@@ -355,7 +355,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const billingPath = '/api/projects/:id/billing';
   app.get(billingPath, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listProjectBilling(client, actor, request.params.id), { consistentSnapshot: true });
+    const { status } = request.query;
+    return transaction(pool, client => listProjectBilling(client, actor, request.params.id, { status }), { consistentSnapshot: true });
   });
   app.post(billingPath, async (request, reply) => {
     const actor = requireActor(request);
@@ -628,8 +629,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
 
   app.get('/api/accounting/ledger', async request => {
-    const { period, module } = request.query;
-    return listLedger(pool, requireActor(request), { period, module });
+    const { period, module, sourceReference } = request.query;
+    return listLedger(pool, requireActor(request), { period, module, sourceReference });
   });
   app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/result-closing-preview', async request => {

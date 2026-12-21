@@ -7,8 +7,8 @@ import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanDeadlines, getMaintenancePlan, getMaintenancePlanCoverage,
-  listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines,
+  getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
@@ -37,6 +37,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { status: 'UNKNOWN' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
+  await assert.rejects(exportMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenancePlanCoverage(null, planner, { status: 'UNKNOWN' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
+  await assert.rejects(exportMaintenancePlanCoverage(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { cursor: 'bad' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(listMaintenanceWorkOrderWorklist(null, planner, { priority: 'COMPLETED' }), { code: 'INVALID_MAINTENANCE_WORKLIST_FILTER' });
@@ -500,6 +503,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(coverage.summary, { total: '3', activePlan: '1', pausedOnly: '1', noPlan: '1' });
     assert.equal(coverage.truncated, true);
     assert.equal(coverage.assets.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(await exportMaintenancePlanCoverage(db, tech, { limit: '1' }))),
+      { schemaVersion: 1, ...coverage, filters: { status: null, limit: 1 } });
     const [coveredAsset] = coverage.assets;
     const current = (await listMaintenancePlans(db, planner)).plans.filter(row => row.assetCode === asset.code);
     assert.deepEqual(coveredAsset, {
@@ -511,10 +516,14 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const filtered = await getMaintenancePlanCoverage(db, planner, { status: 'PAUSED_ONLY', limit: 1 });
     assert.deepEqual(filtered, { ...coverage, assets: [{ assetCode: pausedAsset.code, assetName: pausedAsset.name, status: 'PAUSED_ONLY',
       activePlans: '0', pausedPlans: '1', nextDueOn: null, hasDueActivePlan: false }], truncated: false });
+    assert.deepEqual(await exportMaintenancePlanCoverage(db, planner, { status: 'PAUSED_ONLY', limit: '1' }),
+      { schemaVersion: 1, ...filtered, filters: { status: 'PAUSED_ONLY', limit: 1 } });
     const noPlan = await getMaintenancePlanCoverage(db, tech, { status: 'NO_PLAN' });
     assert.deepEqual(noPlan.assets.map(row => row.assetCode), [uncovered.code]);
     const otherBranch = await getMaintenancePlanCoverage(db, { ...tech, branchId: 'mg' });
     assert.deepEqual(otherBranch.summary, { total: '1', activePlan: '1', pausedOnly: '0', noPlan: '0' });
+    assert.deepEqual(await exportMaintenancePlanCoverage(db, { ...tech, branchId: 'mg' }),
+      { schemaVersion: 1, ...otherBranch, filters: { status: null, limit: 100 } });
     assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
       { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, assets: [], truncated: false });
   });

@@ -42,6 +42,8 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   await assert.rejects(prepare('FAT-00'), { code: 'PROJECT_BILLING_MEASUREMENT_NOT_APPROVED' });
   await assert.rejects(prepare('FAT-00', reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
   await assert.rejects(listProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(listProjectBilling(null, reviewer, project.id, { status: 'INVALID' }), { code: 'PROJECT_BILLING_INVALID_STATUS' });
+  await assert.rejects(listProjectBilling(db, { ...reviewer, branchId: 'other' }, project.id, { status: 'PENDING' }), { code: 'PROJECT_NOT_FOUND' });
   await transaction(db, client => reviewProjectMeasurement(client, reviewer, project.id, measurement.id, { decision: 'approve', reason: 'Aceite conferido' }));
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).eligibleMeasurements,
     [{ id: measurement.id, reference: measurement.reference, currency: 'EUR', amountMinor }]);
@@ -52,8 +54,14 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(pending.status, 'PENDING');
   assert.equal(pending.amountMinor, amountMinor);
   assert.deepEqual((await listProjectBilling(db, manager, project.id)).eligibleMeasurements, []);
+  assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'PENDING' })).drafts.map(row => row.id), [pending.id]);
+  assert.deepEqual(await listProjectBilling(db, manager, project.id, { status: 'APPROVED' }), {
+    drafts: [], eligibleMeasurements: [], truncated: false,
+  });
   await assert.rejects(decide(pending, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_BILLING_SEGREGATION' });
   assert.equal((await decide(pending, 'reject')).status, 'REJECTED');
+  assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'APPROVED' })).eligibleMeasurements,
+    [{ id: measurement.id, reference: measurement.reference, currency: 'EUR', amountMinor }]);
   await assert.rejects(prepare(pending.reference.toLowerCase()), { code: 'PROJECT_BILLING_CONFLICT' });
 
   const replacement = await prepare('FAT-03');
@@ -62,6 +70,8 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_ALREADY_REVIEWED');
   await assert.rejects(prepare('FAT-04'), { code: 'PROJECT_BILLING_CONFLICT' });
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).drafts.map(row => row.status), ['APPROVED', 'REJECTED']);
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'APPROVED' })).drafts.map(row => row.id), [replacement.id]);
+  assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'REJECTED' })).drafts.map(row => row.id), [pending.id]);
   await assert.rejects(db.query('UPDATE erp_project_billing SET reference = $1 WHERE id = $2', ['OUTRA', replacement.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_billing WHERE id = $1', [pending.id]), { code: '55000' });
 });

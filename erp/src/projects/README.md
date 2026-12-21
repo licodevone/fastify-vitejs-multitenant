@@ -23,6 +23,8 @@ Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição liber
 
 A gestão pode preparar um registro comercial a partir de uma medição aprovada. A preparação conserva o valor integral e a moeda do contrato, além do vínculo com a medição e a referência comercial. A controladoria revisa a preparação com justificativa e identidade distinta. Cada medição admite uma única preparação pendente ou aprovada. Uma rejeição permite uma nova proposta com outra referência e preserva o histórico anterior. O registro serve à preparação interna de cobrança. A emissão, o faturamento e a contabilização seguem pendentes.
 
+`GET /api/projects/:id/billing` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica à lista de preparações antes do limite de 100 registros e preserva a seleção de medições elegíveis.
+
 ## Custos indiretos documentados
 
 A gestão registra a competência, a moeda declarada, o valor inteiro em unidades monetárias mínimas, a justificativa e a referência do documento ou da linha de evidência. Uma referência admite um custo pendente ou aprovado por projeto, inclusive entre competências. A controladoria revisa o custo com identidade distinta e registra a justificativa. A rejeição permite reapresentar a mesma referência e preserva o registro anterior.

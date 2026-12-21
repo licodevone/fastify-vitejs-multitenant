@@ -22,6 +22,8 @@ O painel oferece o download em `GET /api/maintenance/plans/deadlines/export` com
 
 `GET /api/maintenance/plans/coverage` conta ativos cadastrados na filial que têm plano ativo, que só têm planos pausados ou que ainda não têm plano. `status` filtra a lista de ativos, com `ACTIVE_PLAN`, `PAUSED_ONLY` ou `NO_PLAN`. O filtro e o `limit` opcional de 1 a 100 preservam os totais da filial. A menor data persistida vem dos planos ativos e pode estar vencida. A indicação de prazo usa o fuso de cada plano e cobre somente as próximas ocorrências preventivas ainda a gerar.
 
+O painel baixa essa cobertura em `GET /api/maintenance/plans/coverage/export`. O JSON versionado inclui os filtros efetivos, os totais exatos da filial e o indicador de truncamento. O download consulta os dados vigentes com os filtros da última consulta do painel e aplica as mesmas permissões.
+
 ## Peças de manutenção
 
 O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.

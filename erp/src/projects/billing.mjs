@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
+const billingStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
     measurement.reference AS "measurementReference", draft.reference, contract.currency, measurement.amount_minor::text AS "amountMinor",
     draft.reason, draft.status, draft.created_by AS "createdBy", draft.created_at AS "createdAt",
@@ -34,12 +35,16 @@ async function findDraft(db, keys, id, lock = false) {
   return draft;
 }
 
-export async function listProjectBilling(db, actor, projectId) {
+export async function listProjectBilling(db, actor, projectId, { status } = {}) {
   const keys = scope(actor, projectId);
+  if (status !== undefined && !billingStatuses.includes(status)) {
+    fail(400, 'Informe uma situação válida para a preparação comercial.', 'PROJECT_BILLING_INVALID_STATUS');
+  }
   const { rowCount } = await db.query(`SELECT 1 FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3`, keys);
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   const [drafts, measurements] = await Promise.all([
-    db.query(`${draftsQuery} ORDER BY draft.created_at DESC, draft.id DESC LIMIT $4`, [...keys, pageSize + 1]),
+    db.query(`${draftsQuery} AND ($4::text IS NULL OR draft.status = $4)
+      ORDER BY draft.created_at DESC, draft.id DESC LIMIT $5`, [...keys, status ?? null, pageSize + 1]),
     db.query(`SELECT measurement.id, measurement.reference, measurement.amount_minor::text AS "amountMinor", contract.currency
       FROM erp_project_measurement measurement JOIN erp_project_contract contract ON contract.id = measurement.contract_id
       WHERE measurement.company_id = $1 AND measurement.branch_id = $2 AND measurement.project_id = $3 AND measurement.status = 'APPROVED'

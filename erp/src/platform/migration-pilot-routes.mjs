@@ -36,8 +36,8 @@ import { actOnManufacturingRouting, createManufacturingRouting, listManufacturin
 import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
-  exportMaintenancePlanDeadlines, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines,
+  getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
@@ -805,6 +805,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/maintenance/plans/coverage', async request => getMaintenancePlanCoverage(pool, requireActor(request), request.query));
+  app.get('/api/maintenance/plans/coverage/export', async (request, reply) => {
+    const report = await exportMaintenancePlanCoverage(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="cobertura-planos-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/plans/:id', async request => ({ plan: await getMaintenancePlan(pool, requireActor(request), request.params.id) }));
   app.post('/api/maintenance/plans', async (request, reply) => {
     const actor = requireActor(request);

@@ -140,17 +140,22 @@ export async function listPeriods(pool, actor) {
   return rows;
 }
 
-export async function listLedger(pool, actor, { period, module } = {}) {
+export async function listLedger(pool, actor, { period, module, sourceReference } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
     fail(400, 'Informe um módulo válido para consultar o razão.', 'INVALID_ACCOUNTING_LEDGER_MODULE');
+  }
+  const reference = typeof sourceReference === 'string' ? sourceReference.trim() : '';
+  if (sourceReference !== undefined && (!reference || reference.length > 200 || reference.includes('\0'))) {
+    fail(400, 'Informe até 200 caracteres da referência de origem.', 'INVALID_ACCOUNTING_LEDGER_REFERENCE');
   }
   const { rows: [result] } = await pool.query(
     `WITH scoped AS (
        SELECT entry.* FROM erp_ledger_entry entry
        WHERE company_id = $1 AND branch_id = $2 AND period = $3
          AND ($4::text IS NULL OR entry.module = $4)
+         AND ($5::text IS NULL OR strpos(entry.source_reference COLLATE "C", $5) > 0)
      ), details AS (
        SELECT entry.id, entry.occurred_at, jsonb_build_object(
          'id', entry.id::text, 'module', entry.module, 'documentId', entry.document_id, 'sourceEntryId', entry.source_entry_id,
@@ -170,7 +175,7 @@ export async function listLedger(pool, actor, { period, module } = {}) {
      )
      SELECT coalesce((SELECT jsonb_agg(data ORDER BY occurred_at, id) FROM details), '[]') AS entries,
             coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances`,
-    [actor.companyId, actor.branchId, date, module ?? null],
+    [actor.companyId, actor.branchId, date, module ?? null, reference || null],
   );
   return result;
 }

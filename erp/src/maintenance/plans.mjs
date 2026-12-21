@@ -135,6 +135,11 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
   return { summary: report.summary, assets: report.assets.slice(0, size), truncated: report.assets.length > size };
 }
 
+export async function exportMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {
+  const report = await getMaintenancePlanCoverage(db, actor, { status, limit });
+  return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: Number(limit) } };
+}
+
 export async function getMaintenancePlan(db, actor, id) {
   allow(actor);
   checkPlanId(id);

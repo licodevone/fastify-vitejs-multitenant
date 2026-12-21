@@ -1,4 +1,5 @@
 const labels = { ACTIVE_PLAN: 'Com plano ativo', PAUSED_ONLY: 'Apenas planos pausados', NO_PLAN: 'Sem plano' };
+const path = '/api/maintenance/plans/coverage';
 
 export function renderMaintenancePlanCoverage({ api, element, field, makeTable }) {
   const section = element('details', undefined, 'accounting-section');
@@ -19,13 +20,17 @@ export function renderMaintenancePlanCoverage({ api, element, field, makeTable }
     try {
       const status = new FormData(form).get('status');
       const query = status ? '?' + new URLSearchParams({ status }) : '';
-      const { summary, assets, truncated } = await api('/api/maintenance/plans/coverage' + query);
+      const { summary, assets, truncated } = await api(path + query);
       output.replaceChildren(element('p', `${summary.total} ativos cadastrados na filial · ${summary.activePlan} com plano ativo · ${summary.pausedOnly} apenas com planos pausados · ${summary.noPlan} sem plano`));
       output.append(assets.length ? makeTable(['Ativo', 'Cobertura', 'Planos ativos', 'Planos pausados', 'Primeiro prazo ativo'], assets.map(row => [
         `${row.assetCode} · ${row.assetName}`, labels[row.status], row.activePlans, row.pausedPlans,
         row.nextDueOn ? `${row.nextDueOn}${row.hasDueActivePlan ? ' · Ordem a gerar' : ''}` : '—',
       ])) : element('p', 'Nenhum ativo na situação consultada.'));
       if (truncated) output.append(element('p', 'Exibindo os primeiros 100 ativos. Use o filtro para refinar a consulta.'));
+      const download = element('a', 'Baixar cobertura em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      download.download = 'cobertura-planos-manutencao.json';
+      output.append(download);
       loaded = true;
     } catch (error) {
       output.textContent = error.message;

@@ -427,6 +427,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const purchaseOnlyLedger = await get(`${ledgerUrl}&module=purchase`, controller);
   assert.deepEqual(purchaseOnlyLedger.entries, ledger.json().entries.filter(row => row.module === 'purchase'));
   assert.ok(purchaseOnlyLedger.balances.length);
+  const purchaseReference = purchaseOnlyLedger.entries.find(row => row.sourceReference).sourceReference;
+  const ledgerReferenceQuery = new URLSearchParams({ module: 'purchase', sourceReference: purchaseReference });
+  const ledgerByReference = await get(`${ledgerUrl}&${ledgerReferenceQuery}`, controller);
+  assert.deepEqual(ledgerByReference.entries, purchaseOnlyLedger.entries.filter(row => row.sourceReference?.includes(purchaseReference)));
+  assert.ok(ledgerByReference.balances.length);
+  await get(`${ledgerUrl}&sourceReference=%20`, controller, 400);
   await get(`${ledgerUrl}&module=INVALID`, controller, 400);
   await get(`${ledgerUrl}&module=purchase`, warehouse, 403);
   assert.deepEqual((await app.inject({ url: ledgerUrl, headers: { cookie: externalController } })).json().balances, []);
@@ -1130,10 +1136,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(preparedBilling.statusCode, 201, preparedBilling.payload);
   assert.equal(preparedBilling.json().draft.amountMinor, '12500');
+  const pendingBilling = await get(`${projectBillingPath}?status=PENDING`, projectManager);
+  assert.deepEqual(pendingBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
   const reviewedProjectBilling = await post(controller, `${projectBillingPath}/${preparedBilling.json().draft.id}/review`, {
     decision: 'approve', reason: 'Medição e valor comercial verificados',
   });
   assert.equal(reviewedProjectBilling.statusCode, 200, reviewedProjectBilling.payload);
+  const approvedBilling = await get(`${projectBillingPath}?status=APPROVED`, controller);
+  assert.deepEqual(approvedBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
+  assert.deepEqual((await get(`${projectBillingPath}?status=PENDING`, controller)).drafts, []);
+  await get(`${projectBillingPath}?status=INVALID`, projectManager, 400);
   assert.equal((await get(projectBillingPath, projectManager)).eligibleMeasurements.length, 0);
   const financialOverviewPath = `${projectUrl}/financial-overview`;
   await get(financialOverviewPath, projectMember, 403);
@@ -2315,6 +2327,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assetCoverage.status, 'ACTIVE_PLAN');
   assert.equal(assetCoverage.nextDueOn, '2025-12-01');
   assert.equal(assetCoverage.activePlans, '1');
+  const coverageExportPath = `${plansUrl}/coverage/export?status=ACTIVE_PLAN`;
+  await get(coverageExportPath, warehouse, 403);
+  const coverageDownload = await app.inject({ url: coverageExportPath, headers: { cookie: technician } });
+  assert.equal(coverageDownload.statusCode, 200, coverageDownload.payload);
+  assert.equal(coverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-planos-manutencao.json"');
+  assert.equal(coverageDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(coverageDownload.json(), { schemaVersion: 1, ...planCoverage, filters: { status: 'ACTIVE_PLAN', limit: 100 } });
   const generateUrl = plansUrl + '/' + maintenancePlan.id + '/actions/generate';
   const generated = await post(maintenancePlanner, generateUrl, { version: maintenancePlan.version, reason: 'Ocorrência conferida' });
   assert.equal(generated.statusCode, 200, generated.payload);

@@ -1271,16 +1271,23 @@ function renderProjectBilling(project) {
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Preparação de cobrança"), output);
   const statuses = { PENDING: "Em revisão", APPROVED: "Preparação aprovada", REJECTED: "Rejeitada" };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar preparações", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da preparação", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), submit);
+  details.append(element("summary", "Preparação de cobrança"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   const actor = state.actor;
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     output.textContent = "Consultando preparações…";
     try {
-      const { drafts, eligibleMeasurements, truncated } = await api(path);
+      const { drafts, eligibleMeasurements, truncated } = await api(path + query);
       output.replaceChildren();
       if (actor.role === "project_manager" && eligibleMeasurements.length) output.append(button("Preparar cobrança", () => openOperationalForm(
         "Preparar cobrança interna", path, [
@@ -1298,11 +1305,18 @@ function renderProjectBilling(project) {
           row.reviewReason ?? row.reason, controls];
       });
       output.append(rows.length ? makeTable(["Referência", "Medição", "Valor", "Situação", "Justificativa", "Ações"], rows)
-        : element("p", "Nenhuma preparação de cobrança registrada."));
-      if (truncated) output.append(element("p", "Exibindo as preparações mais recentes."));
-      details.dataset.loaded = "true";
+        : element("p", "Nenhuma preparação de cobrança neste recorte."));
+      if (truncated) output.append(element("p", "Há registros adicionais neste recorte."));
+      loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !loaded) void load();
   });
   return details;
 }
@@ -2030,7 +2044,8 @@ function renderLedgerEntries(month, entries) {
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar lançamentos", "secondary");
   submit.type = "submit";
-  form.append(field("module", "Origem dos lançamentos", { choices: [["", "Todas"], ...Object.entries(modules)], optional: true }), submit);
+  form.append(field("module", "Origem dos lançamentos", { choices: [["", "Todas"], ...Object.entries(modules)], optional: true }),
+    field("sourceReference", "Trecho da referência de origem", { optional: true, maxLength: 200 }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   function renderEntries(rows) {
@@ -2044,16 +2059,19 @@ function renderLedgerEntries(month, entries) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const module = new FormData(form).get("module");
+    const filters = new FormData(form);
+    const module = filters.get("module");
+    const sourceReference = filters.get("sourceReference").trim();
     const query = new URLSearchParams({ period: month });
     if (module) query.set("module", module);
+    if (sourceReference) query.set("sourceReference", sourceReference);
     submit.disabled = true;
     output.textContent = "Consultando lançamentos.";
     try {
       const ledger = await api(`/api/accounting/ledger?${query}`);
       output.replaceChildren(renderEntries(ledger.entries));
-      if (module && ledger.balances.length) {
-        output.append(element("h4", `Totais de ${modules[module]} na competência`),
+      if ((module || sourceReference) && ledger.balances.length) {
+        output.append(element("h4", "Totais dos lançamentos filtrados"),
           makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
             row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
           ])));
