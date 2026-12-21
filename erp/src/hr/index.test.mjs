@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from './index.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary, getHrStaffingSummary,
+  listHrRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
@@ -103,5 +104,18 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     assert.deepEqual(await getHrStaffingSummary(db, external, { teamId: operations.id }), emptySummary);
     assert.deepEqual((await getHrStaffingSummary(db, remote)).totals, counts(1, 1, 0, 1));
     assert.deepEqual(await getHrStaffingSummary(db, external), emptySummary);
+    const branchExport = await exportHrStaffingSummary(db, reader);
+    assert.deepEqual(JSON.parse(JSON.stringify(branchExport)), { schemaVersion: 1, ...branchSummary, filters: { teamId: null } });
+    assert.deepEqual(await exportHrStaffingSummary(db, reader, { teamId: operations.id.toUpperCase() }), {
+      schemaVersion: 1, ...branchSummary, teams: [branchSummary.teams[1]], filters: { teamId: operations.id },
+    });
+    assert.deepEqual(await exportHrStaffingSummary(db, reader, { teamId: remoteTeam.id }), {
+      schemaVersion: 1, ...emptySummary, filters: { teamId: remoteTeam.id },
+    });
+    assert.deepEqual(await exportHrStaffingSummary(db, external, { teamId: operations.id }), {
+      schemaVersion: 1, ...emptySummary, filters: { teamId: operations.id },
+    });
+    await assert.rejects(exportHrStaffingSummary(null, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
+    await assert.rejects(exportHrStaffingSummary(null, reader, { teamId: 'equipe-invalida' }), { code: 'INVALID_HR_STAFFING_TEAM' });
   });
 });

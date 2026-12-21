@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from './index.mjs';
+import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('orçamento mantém a reserva e o compromisso por revisão e serializa concorrência pelo saldo', { skip: !url }, async t => {
@@ -97,6 +97,8 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     paidMinor: '15', blockedInvoiceMinor: '30', openPayableMinor: '25',
     varianceMinor: String(40 - winner.totalMinor), allocationCount: 1, mismatchCount: 0 });
   assert.equal(usage.allocations[0].sourceMatches, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(await exportBudgetUsage(db, approver, draft.id))),
+    JSON.parse(JSON.stringify({ schemaVersion: 1, ...usage })));
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, { ...billedSnapshot, revision: 2 }]);
   const mismatch = await getBudgetUsage(db, manager, draft.id);
   assert.equal(mismatch.totals.mismatchCount, 1);
@@ -137,4 +139,9 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(paged.totals.allocationCount, 101);
   assert.equal(paged.allocations.length, 100);
   assert.equal(paged.truncated, true);
+  const exported = await exportBudgetUsage(db, manager, largeBudget.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(exported)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...paged })));
+  await assert.rejects(exportBudgetUsage(db, requester, largeBudget.id), { code: 'BUDGET_ACCESS_DENIED' });
+  await assert.rejects(exportBudgetUsage(db, remote, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });
+  await assert.rejects(exportBudgetUsage(db, external, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });
 });

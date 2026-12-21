@@ -44,7 +44,8 @@ import { exportProjectFinancialOverview, projectFinancialOverview } from './proj
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
-import { exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
+import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
+  listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
@@ -281,6 +282,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/procurement/supplier-delivery', async request => ({
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
+  app.get('/api/procurement/supplier-delivery/export', async (request, reply) => {
+    const report = await exportSupplierDeliveryPerformance(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="desempenho-entregas-fornecedores.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/procurement/supplier-delivery/worklist', async request => listSupplierDeliveryWorklist(pool, requireActor(request), request.query));
   app.get('/api/procurement/supplier-delivery/worklist/export', async (request, reply) => {
     const report = await exportSupplierDeliveryWorklist(pool, requireActor(request), request.query);

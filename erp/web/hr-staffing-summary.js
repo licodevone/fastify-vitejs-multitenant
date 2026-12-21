@@ -30,6 +30,10 @@ export function renderHrStaffingSummary({ api, element, field, makeTable }) {
         'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente', 'Colaboradores atribuídos',
       ], rows)
         : element('p', teamId ? 'Nenhuma equipe encontrada neste recorte.' : 'Nenhuma equipe cadastrada nesta filial.'));
+      const download = element('a', 'Baixar atribuições em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      download.download = 'atribuicoes-por-equipe.json';
+      content.append(download);
     } catch (error) {
       content.replaceChildren(element('p', error.message));
       status.textContent = 'A consulta de atribuições falhou.';

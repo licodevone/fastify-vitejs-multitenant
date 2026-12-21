@@ -5,7 +5,8 @@ import { createControlTestRecurrence, generateBranchRecurringControlTests, gener
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from '../governance/index.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary,
+  getHrStaffingSummary, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, getTransportRecord, listEligibleShipments, listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
 import { exportCarrierPerformance, getCarrierPerformance } from '../transport/carrier-performance.mjs';
 import { exportTransportLoadDeadlines, listTransportLoadDeadlines } from '../transport/load-deadlines.mjs';
@@ -18,6 +19,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request)));
   app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId }));
+  app.get('/api/hr/staffing-summary/export', async (request, reply) => {
+    const report = await exportHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId });
+    return reply.header('Content-Disposition', 'attachment; filename="atribuicoes-por-equipe.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [segment, field, create] of [
     ['teams', 'team', createHrTeam], ['positions', 'position', createHrPosition], ['collaborators', 'collaborator', createHrCollaborator],
   ]) {

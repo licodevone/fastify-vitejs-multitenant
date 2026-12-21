@@ -135,6 +135,13 @@ export async function getSupplierDeliveryPerformance(db, actor, { from, to, supp
     truncated: report.orders.length > pageSize };
 }
 
+export async function exportSupplierDeliveryPerformance(db, actor, { from, to, supplierId } = {}) {
+  const report = await getSupplierDeliveryPerformance(db, actor, { from, to, supplierId });
+  return { schemaVersion: 1, ...report, filters: {
+    from: report.from, to: report.to, supplierId: supplierId?.toLowerCase() ?? null, limit: pageSize,
+  } };
+}
+
 export async function listSupplierDeliveryWorklist(db, actor, { supplierId, status, limit = pageSize } = {}) {
   authorize(actor);
   validateSupplier(supplierId);

@@ -3,7 +3,7 @@ import { createAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } 
 import { createAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, listAccountingCorrections, listCorrectionSources, reviewAccountingCorrection } from '../accounting/corrections.mjs';
-import { approveBudget, createBudget, createCostCenter, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
+import { approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
@@ -106,6 +106,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
   app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id));
+  app.get('/api/budget/allocations/:id/usage/export', async (request, reply) => {
+    const report = await exportBudgetUsage(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="execucao-orcamentaria.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [path, key, create] of [['/api/budget/centers', 'center', createCostCenter], ['/api/budget/allocations', 'budget', createBudget]]) {
     app.post(path, async (request, reply) => {
       const actor = requireActor(request);

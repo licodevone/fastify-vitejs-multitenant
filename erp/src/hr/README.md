@@ -9,3 +9,5 @@ O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhist
 O resumo `/api/hr/staffing-summary` informa, por equipe e para toda a filial, quantas posições estão cadastradas, quantas têm atribuição vigente e quantos colaboradores distintos estão atribuídos. O início da atribuição é inclusivo e o fim é exclusivo. Uma posição sem atribuição vigente pode ter atribuições futuras e o cadastro não define capacidade ou vagas. A resposta não expõe nomes nem códigos de colaboradores.
 
 O filtro opcional `teamId` seleciona uma equipe da filial por UUID. O total usa o recorte escolhido e continua contando colaboradores distintos. Uma equipe inexistente ou fora do escopo retorna um recorte vazio.
+
+`GET /api/hr/staffing-summary/export` retorna o resumo em JSON versionado e registra o filtro efetivo em `filters.teamId`. O painel baixa o último recorte consultado com as contagens vigentes no momento do download. O arquivo mantém as mesmas permissões da consulta e inclui identificadores e nomes de equipes, contagens agregadas, data de referência e filtro.

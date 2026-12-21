@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate } from '../platform/store.mjs';
 import { applyPurchaseAction } from './index.mjs';
-import { exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './supplier-delivery.mjs';
+import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
+  listSupplierDeliveryWorklist } from './supplier-delivery.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controller', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -27,6 +28,9 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(getSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { from: '2025-01-01', to: '2026-01-03' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
+  await assert.rejects(exportSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
+  await assert.rejects(exportSupplierDeliveryPerformance(null, actor, { ...window, to: '2025-12-30' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
+  await assert.rejects(exportSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
   await assert.rejects(listSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { status: 'OPEN' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
@@ -81,7 +85,16 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.equal(orders.get(incomplete).items[1].receivedQuantity, '0');
   assert.equal(orders.get(undated).deliveryStatus, 'NO_TARGET');
   assert.equal(orders.get(undated).firstReceiptMinutes, null);
-  assert.equal((await getSupplierDeliveryPerformance(db, actor, { ...window, supplierId })).orders.length, 3);
+  const bySupplier = await getSupplierDeliveryPerformance(db, actor, { ...window, supplierId });
+  assert.equal(bySupplier.orders.length, 3);
+  const exported = await exportSupplierDeliveryPerformance(db, actor, { ...window, supplierId: supplierId.toUpperCase() });
+  assert.deepEqual(JSON.parse(JSON.stringify(exported)), {
+    schemaVersion: 1, ...bySupplier, filters: { ...window, supplierId, limit: 100 },
+  });
+  assert.deepEqual((await exportSupplierDeliveryPerformance(db, actor, window)).filters, { ...window, supplierId: null, limit: 100 });
+  const otherBranch = await exportSupplierDeliveryPerformance(db, { ...actor, branchId: 'horizonte-mg' }, window);
+  assert.equal(otherBranch.orders.length, 1);
+  assert.ok(otherBranch.orders.every(order => !orders.has(order.id)));
 
   const { rows: [clock] } = await db.query(`SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today,
     ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text AS tomorrow`);
@@ -115,4 +128,17 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 },
   });
   assert.deepEqual((await exportSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { status: 'DUE_TODAY' })).orders, []);
+
+  const capacitySupplier = randomUUID();
+  const received = 2 ** 52;
+  await Promise.all(Array.from({ length: 101 }, () => insert({
+    supplierPartner: { id: capacitySupplier },
+    items: [item('A', Number.MAX_SAFE_INTEGER)],
+    receipts: [receipt('2026-01-01T03:00:00.000Z', [item('A', received)]),
+      receipt('2026-01-02T03:00:00.000Z', [item('A', received + 1)])],
+  })));
+  const capacityExport = await exportSupplierDeliveryPerformance(db, actor, { ...window, supplierId: capacitySupplier });
+  assert.equal(capacityExport.truncated, true);
+  assert.equal(capacityExport.orders.length, 100);
+  assert.ok(capacityExport.orders.every(order => order.items[0].receivedQuantity === '9007199254740993'));
 });

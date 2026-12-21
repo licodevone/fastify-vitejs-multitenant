@@ -26,8 +26,9 @@ export function renderBudgets(container, { data, actor, api, element, button, ma
       const version = ++usageVersion;
       usageOutput.textContent = "Conferindo uso do orçamento…";
       try {
-        const usage = await api(`${base}/allocations/${encodeURIComponent(budget.id)}/usage`);
-        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { element, makeTable, accountingMoney });
+        const path = `${base}/allocations/${encodeURIComponent(budget.id)}/usage`;
+        const usage = await api(path);
+        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { element, makeTable, accountingMoney }, path);
       } catch (error) { if (version === usageVersion) usageOutput.textContent = error.message; }
     });
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
@@ -42,7 +43,7 @@ export function renderBudgets(container, { data, actor, api, element, button, ma
   }
 }
 
-function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { element, makeTable, accountingMoney }) {
+function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { element, makeTable, accountingMoney }, path) {
   const display = value => accountingMoney(value, budget.currency);
   const columns = [["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"], ["Faturado", "invoicedMinor"], ["Pago", "paidMinor"],
     ["Em aberto", "openPayableMinor"], ["Fatura bloqueada", "blockedInvoiceMinor"], ["Diferença faturado − comprometido", "varianceMinor"]];
@@ -55,6 +56,10 @@ function renderBudgetUsage(output, { budget, totals, allocations, truncated }, {
     allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
       ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), row.sourceMatches ? "Sim" : "Não"])));
   if (truncated) output.append(element("p", "Os totais incluem todas as alocações. A tabela detalha as primeiras 100."));
+  const download = element("a", "Baixar execução orçamentária em JSON", "secondary");
+  download.href = `${path}/export`;
+  download.download = "execucao-orcamentaria.json";
+  output.append(download);
 }
 
 export function renderFixedAssets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm, initialMonth }) {

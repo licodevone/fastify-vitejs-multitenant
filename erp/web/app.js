@@ -1618,6 +1618,7 @@ function renderAnalytics(container) {
 }
 
 function renderSupplierDelivery(container) {
+  const path = "/api/procurement/supplier-delivery";
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar entregas", "secondary");
   submit.type = "submit";
@@ -1632,10 +1633,12 @@ function renderSupplierDelivery(container) {
   const elapsed = minutes => minutes == null ? "—" : `${minutes} min`;
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = "Consultando entregas…";
     try {
-      const { report } = await api(`/api/procurement/supplier-delivery?${new URLSearchParams(new FormData(form))}`);
+      const query = new URLSearchParams(new FormData(form));
+      const { report } = await api(`${path}?${query}`);
       const rows = report.orders.map(order => {
         const items = element("details");
         items.append(element("summary", "Ver quantidades"), makeTable(["SKU", "Pedido", "Recebido"],
@@ -1647,6 +1650,10 @@ function renderSupplierDelivery(container) {
         rows.length ? makeTable(["Pedido", "Fornecedor", "Aprovado em", "Entrega prevista", "Situação", "Até o primeiro recebimento",
           "Até completar o recebimento", "Itens"], rows) : element("p", "Nenhum pedido aprovado neste recorte."));
       if (report.truncated) output.append(element("p", "Exibindo um recorte dos pedidos. Reduza o período para consultar outros registros."));
+      const download = element("a", "Baixar desempenho em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
+      download.download = "desempenho-entregas-fornecedores.json";
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

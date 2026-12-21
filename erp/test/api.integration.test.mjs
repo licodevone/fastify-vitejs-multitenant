@@ -130,6 +130,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(completedDelivery.deliveryStatus, 'ON_TIME');
   assert.deepEqual(completedDelivery.items[0], { sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '100' });
   assert.ok(BigInt(completedDelivery.completeReceiptMinutes) >= BigInt(completedDelivery.firstReceiptMinutes));
+  const supplierPerformanceExportPath = `/api/procurement/supplier-delivery/export?${deliveryScope}`;
+  await get(supplierPerformanceExportPath, requester, 403);
+  const supplierPerformanceDownload = await app.inject({ url: supplierPerformanceExportPath, headers: { cookie: controller } });
+  assert.equal(supplierPerformanceDownload.statusCode, 200, supplierPerformanceDownload.payload);
+  assert.equal(supplierPerformanceDownload.headers['content-disposition'], 'attachment; filename="desempenho-entregas-fornecedores.json"');
+  assert.equal(supplierPerformanceDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(supplierPerformanceDownload.json(), { schemaVersion: 1, ...deliveryReport, filters: {
+    from: deliveryScope.get('from'), to: deliveryScope.get('to'), supplierId: null, limit: 100,
+  } });
   assert.ok(!(await get(supplierWorklistPath, controller)).orders.some(order => order.id === id));
 
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
@@ -1252,6 +1261,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(teamStaffing.teams, [staffingForTeam]);
   assert.equal(teamStaffing.totals.positionCount, 2);
   assert.equal(teamStaffing.totals.assignedCollaborators, assignedCount);
+  const staffingExportPath = `${hrStaffingPath}/export?teamId=${teamId}`;
+  await get(staffingExportPath, controller, 403);
+  const staffingDownload = await app.inject({ url: staffingExportPath, headers: { cookie: hrReader } });
+  assert.equal(staffingDownload.statusCode, 200, staffingDownload.payload);
+  assert.equal(staffingDownload.headers['content-disposition'], 'attachment; filename="atribuicoes-por-equipe.json"');
+  assert.equal(staffingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(staffingDownload.json(), { schemaVersion: 1, ...teamStaffing, filters: { teamId } });
   const missingTeamStaffing = await get(`${hrStaffingPath}?teamId=${randomUUID()}`, hrReader);
   assert.deepEqual(missingTeamStaffing.teams, []);
   assert.equal(missingTeamStaffing.totals.positionCount, 0);
@@ -1442,6 +1458,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetUsage.totals.invoicedMinor, '0');
   assert.equal(budgetUsage.totals.paidMinor, '0');
   assert.equal(budgetUsage.allocations.find(row => row.status === 'COMMITTED').sourceMatches, true);
+  const budgetUsageExportPath = `${budgetUsagePath}/export`;
+  await get(budgetUsageExportPath, requester, 403);
+  const budgetUsageDownload = await app.inject({ url: budgetUsageExportPath, headers: { cookie: budgetApprover } });
+  assert.equal(budgetUsageDownload.statusCode, 200, budgetUsageDownload.payload);
+  assert.equal(budgetUsageDownload.headers['content-disposition'], 'attachment; filename="execucao-orcamentaria.json"');
+  assert.equal(budgetUsageDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(budgetUsageDownload.json(), { schemaVersion: 1, ...budgetUsage });
 
   const acquired = await post(registrar, '/api/assets', {
     assetTag: 'EQ-019', name: 'Equipamento de teste', acquisitionDate: '2026-10-01', acquisitionAmountMinor: 10001,

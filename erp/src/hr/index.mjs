@@ -113,6 +113,11 @@ export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId }
   return { asOf, teams: rows, totals };
 }
 
+export async function exportHrStaffingSummary(db, actor, { teamId } = {}) {
+  const report = await getHrStaffingSummary(db, actor, { teamId });
+  return { schemaVersion: 1, ...report, filters: { teamId: teamId?.toLowerCase() ?? null } };
+}
+
 export async function createHrTeam(client, actor, payload) {
   authorize(actor, true);
   allowFields(payload, ['name']);

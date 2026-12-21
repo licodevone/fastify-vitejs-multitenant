@@ -158,6 +158,11 @@ export async function getBudgetUsage(db, actor, budgetId) {
   return { budget, totals, allocations, truncated };
 }
 
+export async function exportBudgetUsage(db, actor, budgetId) {
+  const usage = await getBudgetUsage(db, actor, budgetId);
+  return { schemaVersion: 1, ...usage };
+}
+
 export async function createCostCenter(client, actor, { code, name }) {
   authorize(actor, ['budget_manager']);
   if (typeof code !== 'string' || !codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');
