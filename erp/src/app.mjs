@@ -50,7 +50,7 @@ import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getS
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { exportPurchaseTimeline } from './procurement/index.mjs';
-import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
+import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
@@ -443,6 +443,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const staffingPath = '/api/projects/:id/staffing';
   app.get(staffingPath, async request => listProjectStaffing(pool, requireActor(request), request.params.id));
+  app.get(`${staffingPath}/summary/export`, async (request, reply) => {
+    const report = await exportProjectStaffingSummary(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="resumo-alocacoes-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${staffingPath}/candidates`, async request => listProjectStaffingCandidates(pool, requireActor(request), request.params.id, request.query));
   app.post(staffingPath, async (request, reply) => {
     const actor = requireActor(request);

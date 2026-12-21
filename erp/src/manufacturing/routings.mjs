@@ -48,6 +48,11 @@ export async function listManufacturingRoutings(db, actor, { sku } = {}) {
   return rows;
 }
 
+export async function exportManufacturingRoutings(db, actor, { sku } = {}) {
+  const routings = await listManufacturingRoutings(db, actor, { sku });
+  return { schemaVersion: 1, filters: { sku: sku ?? null }, routings };
+}
+
 export async function getActiveManufacturingRouting(db, companyId, sku) {
   const { rows: [routing] } = await db.query(
     "SELECT id, revision, steps FROM erp_manufacturing_routing WHERE company_id = $1 AND sku = $2 AND status = 'ACTIVE'", [companyId, sku],

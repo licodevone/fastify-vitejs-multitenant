@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
-import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
+import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
@@ -399,7 +399,14 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(decide(manager, obsoleteDraft.id), { code: 'ROUTING_REVISION_SUPERSEDED' });
     const next = await open(1);
     assert.equal(next.routing.id, secondRouting.id);
-    assert.equal((await listManufacturingRoutings(db, planner, { sku: 'AA' })).find(row => row.id === firstRouting.id).status, 'RETIRED');
+    const routingRegistry = await listManufacturingRoutings(db, planner, { sku: 'AA' });
+    assert.equal(routingRegistry.find(row => row.id === firstRouting.id).status, 'RETIRED');
+    assert.deepEqual(await exportManufacturingRoutings(db, planner, { sku: 'AA' }), {
+      schemaVersion: 1, filters: { sku: 'AA' }, routings: routingRegistry,
+    });
+    assert.deepEqual((await exportManufacturingRoutings(db, { ...planner, companyId: 'external' }, { sku: 'AA' })).routings, []);
+    await assert.rejects(exportManufacturingRoutings(db, operator), { code: 'ROUTING_ACCESS_DENIED' });
+    await assert.rejects(exportManufacturingRoutings(db, planner, { sku: '' }), { code: 'INVALID_ROUTING_SKU' });
     assert.deepEqual((await listProductionOrders(db, planner)).find(row => row.id === frozen.id).routing, frozen.routing);
     await assert.rejects(db.query("UPDATE erp_production_order SET routing_snapshot = NULL WHERE id = $1", [frozen.id]));
     await assert.rejects(db.query("UPDATE erp_manufacturing_routing SET steps = '[{}]' WHERE id = $1", [secondRouting.id]));

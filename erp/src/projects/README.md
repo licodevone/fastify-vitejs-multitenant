@@ -8,6 +8,8 @@ O gerente também pode alocar um colaborador da filial cujo vínculo de RH cubra
 
 A alocação planeja a disponibilidade. Faturamento, contratos de serviço e conciliação contábil seguem pendentes.
 
+`GET /api/projects/:id/staffing/summary/export` baixa um resumo JSON versionado do histórico completo de alocações do projeto. Agrupa pelo título da posição do vínculo de RH registrado na alocação e informa as contagens de alocações sem liberação e liberadas, além da soma das cargas semanais declaradas das alocações sem liberação. O resumo não usa data-base e a soma inclui intervalos distintos, portanto não representa capacidade simultânea nem horas apontadas. O arquivo preserva números inteiros em texto e inclui somente dados agregados, com o mesmo acesso da gerência e da controladoria por empresa e filial.
+
 ## Apuração interna de custo de trabalho
 
 O gestor informa a competência e o custo por hora na moeda do projeto, em unidades monetárias mínimas. A solicitação congela os identificadores e a soma dos minutos dos apontamentos aprovados na competência. A apuração usa a data de trabalho e soma até 10.000 apontamentos. Valores e quantidades são devolvidos como inteiros em formato decimal. O valor final resulta da multiplicação da tarifa pelos minutos dividida por 60, com arredondamento único de metade para cima.

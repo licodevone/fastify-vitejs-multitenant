@@ -32,7 +32,7 @@ import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
-import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
+import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
@@ -572,6 +572,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/manufacturing/routings', async request => ({
     routings: await listManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku }),
   }));
+  app.get('/api/manufacturing/routings/export', async (request, reply) => {
+    const report = await exportManufacturingRoutings(pool, requireActor(request), { sku: request.query.sku });
+    return reply.header('Content-Disposition', 'attachment; filename="roteiros-fabricacao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/manufacturing/routings', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -967,7 +972,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { draft };
   });
   const partAccountMappingPath = '/api/maintenance/part-account-mappings';
-  app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request)));
+  app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request), { status: request.query.status }));
   app.post(partAccountMappingPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

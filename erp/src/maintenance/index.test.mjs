@@ -291,6 +291,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(proposeMapping({ ...mappingInput, debitAccount: 'INVENTORY', creditAccount: 'MAINTENANCE_EXPENSE' }),
       { code: 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS' });
     const mapping = await proposeMapping();
+    assert.deepEqual((await listMaintenancePartAccountMappings(db, controller, { status: 'PENDING' })).mappings.map(row => row.id), [mapping.id]);
     assert.equal((await postingPreview()).status, 'MAPPING_REQUIRED');
     await assert.rejects(proposeMapping(), { code: 'MAINTENANCE_PART_MAPPING_PENDING' });
     await assert.rejects(reviewMapping({ ...controller, id: accountingManager.id }, mapping.id), { code: 'MAINTENANCE_PART_MAPPING_SEGREGATION' });
@@ -299,6 +300,35 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(reviewMapping(controller, mapping.id), { code: 'MAINTENANCE_PART_MAPPING_INVALID_ACCOUNTS' });
     await db.query("UPDATE erp_chart_account SET postable = true WHERE company_id = 'a' AND code = 'MAINTENANCE_EXPENSE'");
     assert.equal((await reviewMapping(controller, mapping.id)).status, 'APPROVED');
+    const probeMappings = await db.connect();
+    try {
+      await probeMappings.query('BEGIN');
+      await probeMappings.query(`INSERT INTO erp_maintenance_part_account_mapping
+        (id, company_id, branch_id, currency, debit_account, credit_account, reason, created_by)
+        SELECT drafts.id, 'a', 'sp', 'X' || chr(65 + ((ord - 1) / 26)::integer) || chr(65 + ((ord - 1) % 26)::integer),
+          'MAINTENANCE_EXPENSE', 'INVENTORY', 'Propostas recentes para conferir o limite', $1
+        FROM unnest($2::uuid[]) WITH ORDINALITY drafts(id, ord)`,
+      [accountingManager.id, Array.from({ length: 101 }, () => randomUUID())]);
+      const allMappings = await listMaintenancePartAccountMappings(probeMappings, controller);
+      assert.equal(allMappings.truncated, true);
+      assert.ok(!allMappings.mappings.some(row => row.id === mapping.id));
+      const approvedMappings = await listMaintenancePartAccountMappings(probeMappings, accountingManager, { status: 'APPROVED' });
+      assert.deepEqual(approvedMappings.mappings.map(row => row.id), [mapping.id]);
+      assert.equal(approvedMappings.truncated, false);
+      const pendingMappings = await listMaintenancePartAccountMappings(probeMappings, controller, { status: 'PENDING' });
+      assert.equal(pendingMappings.truncated, true);
+      assert.equal(pendingMappings.mappings.length, 100);
+      assert.ok(pendingMappings.mappings.every(row => row.status === 'PENDING'));
+      assert.deepEqual(await listMaintenancePartAccountMappings(probeMappings, { ...controller, branchId: 'mg' }, { status: 'APPROVED' }),
+        { mappings: [], truncated: false });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, tech, { status: 'APPROVED' }),
+        { code: 'MAINTENANCE_PART_MAPPING_DENIED', statusCode: 403 });
+      await assert.rejects(listMaintenancePartAccountMappings(probeMappings, controller, { status: '' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_STATUS', statusCode: 400 });
+    } finally {
+      await probeMappings.query('ROLLBACK');
+      probeMappings.release();
+    }
     const mapped = await postingPreview();
     assert.equal(mapped.status, 'MAPPED');
     assert.equal(mapped.mapping.id, mapping.id);

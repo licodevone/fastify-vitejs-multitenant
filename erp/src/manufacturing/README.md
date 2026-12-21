@@ -9,3 +9,5 @@ Um gerente diferente do autor ativa a revisão e informa o motivo. A ativação 
 O planejador cadastra uma revisão por SKU e empresa com até 50 etapas. A ordem informada define a sequência. Cada duração é registrada em minutos e representa uma estimativa de referência. Outro usuário, no papel de gerência, pode ativar ou retirar uma revisão com justificativa. A ativação de uma nova revisão substitui a anterior e preserva suas etapas.
 
 A criação da ordem copia o roteiro vigente no momento em que registra a estrutura de materiais. Ordens anteriores conservam sua revisão ou a ausência de roteiro. O cadastro do roteiro ainda não agenda capacidade, exige apontamentos por etapa ou calcula tempos e custos reais.
+
+`GET /api/manufacturing/routings/export` baixa em JSON versionado o cadastro de roteiros da empresa, com etapas, versões, autoria e decisões. O download preserva o SKU opcional da consulta, as permissões e o limite de 100 revisões. O painel baixa o recorte da última consulta concluída.

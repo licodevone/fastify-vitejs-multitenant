@@ -8,6 +8,7 @@ const columns = `id, currency, debit_account AS "debitAccount", credit_account A
 const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
+const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 
 function scope(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -39,10 +40,14 @@ export async function lockMaintenancePartMappings(client, actor, { shared = fals
   await client.query(`SELECT ${lock}(115180, hashtext($1))`, [key]);
 }
 
-export async function listMaintenancePartAccountMappings(db, actor) {
+export async function listMaintenancePartAccountMappings(db, actor, { status } = {}) {
   const keys = scope(actor, ['accounting_manager', 'controller']);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para o mapeamento.', 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
+  }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_account_mapping
-    WHERE ${scopeSql} ORDER BY sequence DESC LIMIT $3`, [...keys, pageSize + 1]);
+    WHERE ${scopeSql} AND ($3::text IS NULL OR status = $3) ORDER BY sequence DESC LIMIT $4`,
+  [...keys, status ?? null, pageSize + 1]);
   return { mappings: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

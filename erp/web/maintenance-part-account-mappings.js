@@ -1,4 +1,4 @@
-export function renderMaintenancePartAccountMappings({ api, actor, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderMaintenancePartAccountMappings({ api, actor, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = '/api/maintenance/part-account-mappings';
   const details = element('details', undefined, 'accounting-section');
   const output = element('div');
@@ -6,15 +6,21 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, butt
   const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loaded = false;
-  let loading = false;
-  details.append(element('summary', 'Mapeamento contábil de peças de manutenção'), output);
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar mapeamentos', 'secondary');
+  submit.type = 'submit';
+  const statusField = field('status', 'Situação do mapeamento', { choices: [['', 'Todos'], ...Object.entries(labels)], optional: true });
+  filters.append(statusField, submit);
+  details.append(element('summary', 'Mapeamento contábil de peças de manutenção'), filters, output);
 
-  details.addEventListener('toggle', async () => {
-    if (!details.open || loaded || loading) return;
-    loading = true;
+  async function load() {
+    if (submit.disabled) return;
+    const status = new FormData(filters).get('status');
+    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    submit.disabled = true;
     output.textContent = 'Consultando mapeamentos…';
     try {
-      const { mappings, truncated } = await api(path);
+      const { mappings, truncated } = await api(path + query);
       output.replaceChildren();
       if (actor.role === 'accounting_manager') output.append(button('Propor mapeamento', () => openOperationalForm(
         'Propor mapeamento de peças', path, [
@@ -34,11 +40,18 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, butt
           activityDate(mapping.reviewedAt ?? mapping.createdAt), mapping.reviewReason ?? mapping.reason, controls];
       });
       output.append(rows.length ? makeTable(['Moeda', 'Débito', 'Crédito', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
-        : element('p', 'Nenhum mapeamento registrado nesta filial.'));
+        : element('p', 'Nenhum mapeamento neste recorte da filial.'));
       if (truncated) output.append(element('p', 'Exibindo os mapeamentos mais recentes.'));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener('toggle', () => {
+    if (details.open && !loaded) void load();
   });
   return details;
 }

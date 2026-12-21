@@ -645,7 +645,7 @@ function renderManufacturing(container) {
   container.replaceChildren(heading, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Componentes", "Ação"], rows)
     : element("p", "Nenhuma estrutura de produto cadastrada.", "empty"));
   if (canPlanMaterials()) container.append(renderManufacturingRoutings(state.manufacturingRoutings, {
-    actor: state.actor, element, button, makeTable, openOperationalForm,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }), renderDemandForecast({ api, element, field, makeTable }), renderDemandBacktest({ api, element, field, makeTable }), renderMaterialsPlanning(),
   renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
     state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
@@ -1408,6 +1408,9 @@ function renderProjectStaffing(project) {
       result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
         : element("p", "Nenhuma alocação neste projeto."));
       if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
+      const download = element("a", "Baixar resumo de alocações por posição em JSON", "secondary");
+      download.href = `${path}/summary/export`;
+      result.append(download);
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
     finally { delete details.dataset.loading; }
@@ -2245,7 +2248,7 @@ function renderAccounting(container) {
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   if (state.actor.role === "accounting_manager") check.after(renderCompanyResultClosingReadiness(month));
-  container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+  container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, button, makeTable, accountingMoney, openOperationalForm,

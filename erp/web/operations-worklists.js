@@ -395,7 +395,7 @@ export function renderQualitySpecifications(registry, { actor, element, button, 
   return section;
 }
 
-export function renderManufacturingRoutings(routings, { actor, element, button, makeTable, openOperationalForm }) {
+export function renderManufacturingRoutings(routings, { actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/manufacturing/routings";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -406,7 +406,7 @@ export function renderManufacturingRoutings(routings, { actor, element, button, 
       placeholder: '[{"description":"Preparar a linha","durationMinutes":30}]' } },
   ], "Informe a descrição e a duração em minutos de cada etapa. A sequência segue a ordem da lista.")));
   const statuses = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
-  const rows = routings.map(routing => {
+  const renderRow = routing => {
     const details = element("details");
     details.append(element("summary", `${routing.steps.length} etapa(s)`), makeTable(["Sequência", "Descrição", "Minutos"],
       routing.steps.map(step => [step.sequence, step.description, step.durationMinutes])));
@@ -417,9 +417,38 @@ export function renderManufacturingRoutings(routings, { actor, element, button, 
         [{ name: "reason", label: "Justificativa" }]));
     }
     return [routing.sku, routing.revision, statuses[routing.status], details, control];
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar roteiros", "secondary");
+  submit.type = "submit";
+  filters.append(field("sku", "SKU para consulta", { optional: true, maxLength: 80 }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  function show(results, query = "") {
+    const table = results.length
+      ? makeTable(["Produto", "Revisão", "Situação", "Etapas", "Ação"], results.map(renderRow))
+      : element("p", "Nenhum roteiro neste recorte.");
+    const download = element("a", "Baixar roteiros em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    output.replaceChildren(table, download);
+    status.textContent = results.length === 100 ? "Exibindo até 100 revisões." : "";
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const sku = new FormData(filters).get("sku").trim().toUpperCase();
+    const query = sku ? `?${new URLSearchParams({ sku })}` : "";
+    submit.disabled = true;
+    status.textContent = "Consultando roteiros…";
+    try {
+      const result = await api(base + query);
+      show(result.routings, query);
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
-  section.append(header, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Etapas", "Ação"], rows)
-    : element("p", "Nenhum roteiro cadastrado."));
+  show(routings);
+  section.append(header, filters, status, output);
   return section;
 }
 

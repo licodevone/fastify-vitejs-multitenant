@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProject } from './index.mjs';
-import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './staffing.mjs';
+import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './staffing.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -52,6 +52,12 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   await assert.rejects(assign(otherBranch, projects[0].id), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(listProjectStaffing(db, otherCompany, projects[0].id), { code: 'PROJECT_NOT_FOUND' });
   await assert.rejects(listProjectStaffing(db, member, projects[0].id), { code: 'PROJECT_STAFFING_ACCESS_DENIED' });
+  await assert.rejects(exportProjectStaffingSummary(db, otherBranch, projects[0].id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportProjectStaffingSummary(db, otherCompany, projects[0].id), { code: 'PROJECT_NOT_FOUND' });
+  await assert.rejects(exportProjectStaffingSummary(db, member, projects[0].id), { code: 'PROJECT_STAFFING_ACCESS_DENIED' });
+  assert.deepEqual(await exportProjectStaffingSummary(db, controller, projects[0].id.toUpperCase()), {
+    schemaVersion: 1, projectId: projects[0].id, byPosition: [],
+  });
   await assert.rejects(assign(controller, projects[0].id), { code: 'PROJECT_STAFFING_ACCESS_DENIED' });
   await assert.rejects(assign(manager, projects[0].id, { ...input, collaboratorId: inactive }), { code: 'PROJECT_STAFFING_INACTIVE_COLLABORATOR' });
   await assert.rejects(assign(manager, projects[0].id, { ...input, collaboratorId: foreign }), { code: 'PROJECT_STAFFING_COLLABORATOR_NOT_FOUND' });
@@ -67,6 +73,10 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   assert.equal(allocation.weeklyMinutes, 1800);
   assert.equal(allocation.collaboratorName, 'Ana');
   assert.equal((await listProjectStaffing(db, controller, allocation.projectId)).allocations[0].status, 'ALLOCATED');
+  assert.deepEqual(await exportProjectStaffingSummary(db, controller, allocation.projectId), {
+    schemaVersion: 1, projectId: allocation.projectId,
+    byPosition: [{ positionTitle: 'Analista', allocatedCount: '1', releasedCount: '0', allocatedWeeklyMinutes: '1800' }],
+  });
   const alternate = projects.find(project => project.id !== allocation.projectId);
   await assert.rejects(assign(manager, alternate.id, { ...input, startsOn: '2027-05-15', endsOn: '2027-05-16' }), { code: 'PROJECT_STAFFING_OVERLAP' });
   assert.deepEqual((await listProjectStaffingCandidates(db, manager, alternate.id, input)).collaborators, []);
@@ -76,6 +86,12 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   assert.equal(releaseAttempts.find(outcome => outcome.status === 'fulfilled').value.status, 'RELEASED');
   assert.equal(releaseAttempts.find(outcome => outcome.status === 'rejected').reason.code, 'PROJECT_STAFFING_ALREADY_RELEASED');
   assert.equal((await assign(manager, alternate.id)).status, 'ALLOCATED');
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId)).byPosition, [
+    { positionTitle: 'Analista', allocatedCount: '0', releasedCount: '1', allocatedWeeklyMinutes: '0' },
+  ]);
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, alternate.id)).byPosition, [
+    { positionTitle: 'Analista', allocatedCount: '2', releasedCount: '0', allocatedWeeklyMinutes: '3600' },
+  ]);
   await assert.rejects(db.query('UPDATE erp_project_staffing SET weekly_minutes = 1 WHERE id = $1', [allocation.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_staffing_release WHERE staffing_id = $1', [allocation.id]), { code: '55000' });
 });

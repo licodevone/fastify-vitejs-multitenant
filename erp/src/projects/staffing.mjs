@@ -59,6 +59,28 @@ export async function listProjectStaffing(db, actor, projectId) {
   return { allocations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
+export async function exportProjectStaffingSummary(db, actor, projectId) {
+  const keys = scoped(actor, projectId);
+  const { rows: [result] } = await db.query(`WITH positions AS (
+      SELECT position.title AS "positionTitle",
+        (count(*) FILTER (WHERE release.staffing_id IS NULL))::text AS "allocatedCount",
+        (count(*) FILTER (WHERE release.staffing_id IS NOT NULL))::text AS "releasedCount",
+        coalesce(sum(staffing.weekly_minutes) FILTER (WHERE release.staffing_id IS NULL), 0)::text AS "allocatedWeeklyMinutes"
+      FROM erp_project_staffing staffing
+      JOIN erp_hr_assignment assignment ON assignment.id = staffing.assignment_id
+        AND assignment.company_id = staffing.company_id AND assignment.branch_id = staffing.branch_id
+      JOIN erp_hr_position position ON position.id = assignment.position_id
+        AND position.company_id = assignment.company_id AND position.branch_id = assignment.branch_id
+      LEFT JOIN erp_project_staffing_release release ON release.staffing_id = staffing.id
+      WHERE staffing.company_id = $1 AND staffing.branch_id = $2 AND staffing.project_id = $3
+      GROUP BY position.title
+    )
+    SELECT project.id AS "projectId", coalesce((SELECT jsonb_agg(positions ORDER BY "positionTitle") FROM positions), '[]') AS "byPosition"
+    FROM erp_project project WHERE project.company_id = $1 AND project.branch_id = $2 AND project.id = $3`, keys);
+  if (!result) fail(404, 'Projeto não encontrado.', 'PROJECT_NOT_FOUND');
+  return { schemaVersion: 1, ...result };
+}
+
 const availablePerson = `NOT EXISTS (SELECT 1 FROM erp_project_staffing staffing
   LEFT JOIN erp_project_staffing_release release ON release.staffing_id = staffing.id
   WHERE staffing.company_id = collaborator.company_id AND staffing.branch_id = collaborator.branch_id

@@ -732,6 +732,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const routing = routingDraft.json().routing;
   const routingActivation = await post(productionManager, `${routingsUrl}/${routing.id}/actions/activate`, { reason: 'Roteiro validado' });
   assert.equal(routingActivation.statusCode, 200, routingActivation.payload);
+  const routingRegistry = await get(`${routingsUrl}?sku=KIT`, planner);
+  const routingExportPath = `${routingsUrl}/export?sku=KIT`;
+  await get(routingExportPath, requester, 403);
+  const routingDownload = await app.inject({ url: routingExportPath, headers: { cookie: planner } });
+  assert.equal(routingDownload.statusCode, 200, routingDownload.payload);
+  assert.equal(routingDownload.headers['content-disposition'], 'attachment; filename="roteiros-fabricacao.json"');
+  assert.equal(routingDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(routingRegistry.routings.some(row => row.id === routing.id && row.status === 'ACTIVE'));
+  assert.deepEqual(routingDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...routingRegistry });
   const createdOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 3 });
   assert.equal(createdOrder.statusCode, 201, createdOrder.payload);
   const production = createdOrder.json().order;
@@ -1088,6 +1097,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const mappingId = proposedMapping.json().mapping.id;
   const confirmedMapping = await post(controller, `${mappingPath}/${mappingId}/review`, { decision: 'approve', reason: 'Contas vigentes conferidas' });
   assert.equal(confirmedMapping.statusCode, 200, confirmedMapping.payload);
+  const approvedPartMappings = await get(`${mappingPath}?status=APPROVED`, controller);
+  assert.ok(approvedPartMappings.mappings.some(row => row.id === mappingId));
+  assert.ok(approvedPartMappings.mappings.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${mappingPath}?status=PENDING`, localAccountingManager)).mappings.some(row => row.id === mappingId));
+  assert.equal((await get(`${mappingPath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
+  await get(`${mappingPath}?status=APPROVED`, warehouse, 403);
   const mappedPosting = (await get(postingPreviewPath, controller)).rows.find(row => row.sku === 'CAIXA');
   assert.equal(mappedPosting.status, 'MAPPED');
   assert.deepEqual(mappedPosting.candidateLines.map(({ side, account }) => [side, account]),
@@ -1484,6 +1499,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const staffingRelease = await post(projectManager, `${staffingPath}/${staffed.id}/release`, { reason: 'Alocação replanejada' });
   assert.equal(staffingRelease.statusCode, 200, staffingRelease.payload);
   assert.equal(staffingRelease.json().allocation.status, 'RELEASED');
+  const projectStaffingExportPath = `${staffingPath}/summary/export`;
+  await get(projectStaffingExportPath, projectMember, 403);
+  const projectStaffingDownload = await app.inject({ url: projectStaffingExportPath, headers: { cookie: projectManager } });
+  assert.equal(projectStaffingDownload.statusCode, 200, projectStaffingDownload.payload);
+  assert.equal(projectStaffingDownload.headers['content-disposition'], 'attachment; filename="resumo-alocacoes-projeto.json"');
+  assert.equal(projectStaffingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(projectStaffingDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id,
+    byPosition: [{ positionTitle: supervisor.json().position.title, allocatedCount: '0', releasedCount: '1', allocatedWeeklyMinutes: '0' }],
+  });
 
   const transport = '/api/transport';
   const carriers = await app.inject({ url: `${transport}/carriers?search=Fornecedor`, headers: { cookie: dispatcher } });
