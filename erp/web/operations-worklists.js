@@ -212,19 +212,25 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
     return rows.length ? makeTable(["Ativo", "Serviço", "Intervalo em dias", "Próximo vencimento", "Situação", "Ações"], rows)
       : element("p", "Nenhum plano cadastrado nesta filial.");
   }
+  function appendPage(plans, query = "") {
+    const download = element("a", "Baixar esta página de planos em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    output.append(render(plans), download);
+  }
   let cursor = registry.nextCursor;
   const more = button("Carregar mais planos", async () => {
     more.disabled = true;
     try {
-      const page = await api(`${base}?cursor=${encodeURIComponent(cursor)}`);
-      output.append(render(page.plans));
+      const query = `?cursor=${encodeURIComponent(cursor)}`;
+      const page = await api(`${base}${query}`);
+      appendPage(page.plans, query);
       cursor = page.nextCursor;
       more.hidden = !cursor;
     } catch (error) { history.textContent = error.message; }
     finally { more.disabled = false; }
   });
   more.hidden = !cursor;
-  output.append(render(registry.plans));
+  appendPage(registry.plans);
   section.append(header, output, more, history);
   return section;
 }

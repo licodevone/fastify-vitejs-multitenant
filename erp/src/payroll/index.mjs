@@ -104,6 +104,11 @@ export async function listPayrollCategories(db, actor) {
   return { categories: rows };
 }
 
+export async function exportPayrollCategories(db, actor) {
+  const { categories } = await listPayrollCategories(db, actor);
+  return { schemaVersion: 1, categories: categories.map(({ code, name, unit }) => ({ code, name, unit })) };
+}
+
 export async function createPayrollCategory(client, actor, input) {
   if (actor.role !== officer) fail(403, 'Somente a revisão de folha pode cadastrar categorias.', 'PAYROLL_ACCESS_DENIED');
   shape(input, ['code', 'name', 'unit']);

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput,
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, getPayrollInput,
   listPayrollAssignments, listPayrollInputs, previewPayrollMonth } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -70,6 +70,12 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(initial.quantity, '2.5001');
   assert.equal(initial.categoryName, category.name);
   assert.equal(initial.collaboratorCode, 'FUNC-01');
+  const configExport = { schemaVersion: 1, categories: [category] };
+  assert.deepEqual(await exportPayrollCategories(db, officer), configExport);
+  assert.deepEqual(await exportPayrollCategories(db, preparer), configExport);
+  assert.deepEqual((await exportPayrollCategories(db, { ...officer, branchId: 'mg' })).categories, []);
+  assert.deepEqual((await exportPayrollCategories(db, { ...officer, companyId: 'b' })).categories, []);
+  await assert.rejects(exportPayrollCategories(db, { ...officer, role: 'requester' }), { code: 'PAYROLL_ACCESS_DENIED' });
   await assert.rejects(create(draft), { code: 'DUPLICATE_PAYROLL_INPUT' });
   const actions = (actor, action, input) => transaction(db, client => applyPayrollAction(client, actor, initial.id, action, input));
   await assert.rejects(actions(officer, 'review', { version: 1, decision: 'approve', reason: 'Antes do envio' }), { code: 'PAYROLL_INVALID_STATE' });

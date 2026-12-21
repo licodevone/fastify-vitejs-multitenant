@@ -105,7 +105,7 @@ export function renderFiscalOutbound(container, { data, actor, element, button, 
     rows.length ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], rows) : element("p", "Nenhum documento de saída preparado."));
 }
 
-export function renderPrivacy(container, { data, actor, api, element, button, makeTable, openOperationalForm }) {
+export function renderPrivacy(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/privacy/requests";
   const header = element("div", undefined, "panel-head");
   const types = { ACCESS: "Acesso", RECTIFICATION: "Correção", ERASURE: "Eliminação", RESTRICTION: "Restrição", PORTABILITY: "Portabilidade",
@@ -118,7 +118,7 @@ export function renderPrivacy(container, { data, actor, api, element, button, ma
   const statuses = { RECEIVED: "Recebida", VERIFIED: "Verificação registrada", VERIFICATION_FAILED: "Falha na verificação", DECIDED: "Decisão registrada", CLOSED: "Encerrada" };
   const decisions = { APPROVED: "Aprovada", PARTIALLY_APPROVED: "Aprovada em parte", DENIED: "Indeferida" };
   const names = { verify: "Registrar verificação", decide: "Registrar decisão", close: "Encerrar solicitação" };
-  const rows = data.requests.map(request => {
+  const renderRow = request => {
     const path = `${base}/${encodeURIComponent(request.id)}`;
     const tools = element("div", undefined, "filter");
     const history = element("details");
@@ -149,8 +149,34 @@ export function renderPrivacy(container, { data, actor, api, element, button, ma
     }
     return [request.externalReference, types[request.requestType], request.receivedDate, request.targetDate ?? "—",
       statuses[request.status], decisions[request.decision] ?? "—", tools];
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar solicitações", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da solicitação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const output = element("div");
+  function show(requests) {
+    output.replaceChildren(requests.length
+      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação", "Decisão", "Ações"], requests.map(renderRow))
+      : element("p", "Nenhuma solicitação neste recorte da filial."));
+    feedback.textContent = requests.length === 100 ? "Exibindo até 100 solicitações." : "";
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    feedback.textContent = "Consultando solicitações…";
+    try {
+      const { requests } = await api(base + query);
+      show(requests);
+    } catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
+  show(data.requests);
   container.replaceChildren(header, element("p", "A trilha interna registra decisões. A resposta e eventuais ações sobre dados ocorrem pelo processo autorizado."),
-    rows.length ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação", "Decisão", "Ações"], rows)
-      : element("p", "Nenhuma solicitação registrada na filial."));
+    filters, feedback, output);
 }

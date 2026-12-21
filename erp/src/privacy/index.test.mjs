@@ -73,4 +73,18 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.equal(finished.targetDate, '2027-02-15');
   assert.equal(finished.closureDate, '2027-02-16');
   assert.equal(finished.status, 'CLOSED');
+
+  await db.query(`INSERT INTO erp_privacy_request (id, company_id, branch_id, external_reference, request_type,
+    status, received_date, created_by, updated_at)
+    SELECT id, 'co', 'main', id, 'ACCESS', 'RECEIVED', '2027-02-07', 'intake', now() + interval '1 day'
+    FROM unnest($1::uuid[]) AS inserted(id)`, [Array.from({ length: 101 }, () => randomUUID())]);
+  const unfiltered = await listPrivacyRequests(db, closer);
+  assert.equal(unfiltered.length, 100);
+  assert.ok(unfiltered.every(row => row.status === 'RECEIVED'));
+  const closedRequests = await listPrivacyRequests(db, closer, { status: 'CLOSED' });
+  assert.deepEqual(closedRequests.map(row => row.id).sort(), [closed.id, finished.id].sort());
+  assert.deepEqual(await listPrivacyRequests(db, other, { status: 'CLOSED' }), []);
+  assert.deepEqual(await listPrivacyRequests(db, external, { status: 'CLOSED' }), []);
+  await assert.rejects(listPrivacyRequests(db, closer, { status: 'INVALID' }), { code: 'INVALID_PRIVACY_STATUS' });
+  await assert.rejects(listPrivacyRequests(db, { ...closer, role: 'controller' }, { status: 'CLOSED' }), { code: 'PRIVACY_ACCESS_DENIED' });
 });

@@ -36,7 +36,7 @@ import { actOnManufacturingRouting, createManufacturingRouting, listManufacturin
 import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines,
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
@@ -49,7 +49,7 @@ import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
@@ -829,6 +829,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/maintenance/plans/export', async (request, reply) => {
+    const report = await exportMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="planos-preventivos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/plans/deadlines', async request => listMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days }));
   app.get('/api/maintenance/plans/deadlines/export', async (request, reply) => {
     const report = await exportMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days });
@@ -1098,6 +1103,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/payroll/categories', async request => listPayrollCategories(pool, requireActor(request, { payroll: true })));
+  app.get('/api/payroll/categories/export', async (request, reply) => {
+    const report = await exportPayrollCategories(pool, requireActor(request, { payroll: true }));
+    return reply.header('Content-Disposition', 'attachment; filename="categorias-folha.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
   app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
   app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));

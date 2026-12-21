@@ -56,6 +56,11 @@ export async function listMaintenancePlans(db, actor, { cursor = null } = {}) {
   return { plans, nextCursor: rows.length > pageSize ? plans.at(-1).id : null };
 }
 
+export async function exportMaintenancePlans(db, actor, { cursor = null } = {}) {
+  const page = await listMaintenancePlans(db, actor, { cursor });
+  return { schemaVersion: 1, filters: { cursor }, ...page };
+}
+
 export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}) {
   allow(actor);
   const window = typeof days === 'string' && /^[0-9]{1,2}$/.test(days) ? Number(days) : days;

@@ -9,3 +9,5 @@ Ao preencher referências opacas, use os identificadores de um processo externo 
 O registro interno não executa divulgações, exclusões ou notificações. A decisão e suas consequências são tratadas fora deste módulo pelos responsáveis identificados. Nenhum estado é evidência isolada de cumprimento de prazo ou de obrigação legal.
 
 `createPrivacyRequest` e `actOnPrivacyRequest` devem receber um cliente PostgreSQL vinculado a uma transação. `getPrivacyRequest` inclui a trilha e `listPrivacyRequests` apresenta os últimos 100 registros da filial. A migração `027-privacy-requests.sql` depende de empresas e filiais.
+
+`GET /api/privacy/requests` aceita o filtro opcional `status` com `RECEIVED`, `VERIFIED`, `VERIFICATION_FAILED`, `DECIDED` ou `CLOSED`. O filtro é aplicado antes do limite de 100 registros da filial. Quando omitido, a consulta inclui todas as situações.

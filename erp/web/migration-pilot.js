@@ -140,6 +140,9 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       const [{ categories }, { assignments }, { preview }] = await Promise.all([api(`${base}/categories`), api(`${base}/assignments${query}`), api(`${base}/preview${query}`)]);
       const controls = element('div', undefined, 'panel-head');
       controls.append(element('h3', `Competência ${period}`));
+      const download = element('a', 'Baixar categorias de folha em JSON', 'secondary');
+      download.href = `${base}/categories/export`;
+      controls.append(download);
       if (actor.role === 'payroll_officer') controls.append(button('Cadastrar categoria', () => openOperationalForm('Cadastrar categoria interna', `${base}/categories`, [
         { name: 'code', label: 'Código' }, { name: 'name', label: 'Nome' },
         { name: 'unit', label: 'Unidade', options: { choices: [['hours', 'Horas'], ['days', 'Dias'], ['units', 'Unidades']] } },

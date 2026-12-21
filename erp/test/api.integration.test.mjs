@@ -2001,6 +2001,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   }
   const closure = await app.inject({ url: requestPath, headers: { cookie: privacyCloser } });
   assert.equal(closure.json().request.status, 'CLOSED');
+  const closedPrivacyRequests = await get(`${privacyUrl}?status=CLOSED`, privacyCloser);
+  assert.ok(closedPrivacyRequests.requests.some(row => row.id === recordedRequest.json().request.id));
+  assert.ok(closedPrivacyRequests.requests.every(row => row.status === 'CLOSED'));
+  assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
+  assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
+  await get(`${privacyUrl}?status=CLOSED`, controller, 403);
   assert.equal((await app.inject({ url: requestPath, headers: { cookie: controller } })).statusCode, 403);
   assert.equal((await app.inject({ url: '/api/purchases', headers: { cookie: privacyCloser } })).statusCode, 403);
 
@@ -2231,6 +2237,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get('/api/purchases', payrollPreparer, 403);
   const category = await post(payrollOfficer, payrollUrl + '/categories', { code: 'H01', name: 'Horas de piloto', unit: 'hours' });
   assert.equal(category.statusCode, 201, category.payload);
+  const categoryRegistry = await get(`${payrollUrl}/categories`, payrollPreparer);
+  const categoryExportPath = `${payrollUrl}/categories/export`;
+  await get(categoryExportPath, controller, 403);
+  const categoryDownload = await app.inject({ url: categoryExportPath, headers: { cookie: payrollPreparer } });
+  assert.equal(categoryDownload.statusCode, 200, categoryDownload.payload);
+  assert.equal(categoryDownload.headers['content-disposition'], 'attachment; filename="categorias-folha.json"');
+  assert.equal(categoryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(categoryDownload.json(), {
+    schemaVersion: 1, categories: categoryRegistry.categories.map(({ code, name, unit }) => ({ code, name, unit })),
+  });
   const { assignments } = await get(payrollUrl + '/assignments?period=2026-12', payrollPreparer);
   const assignment = assignments.find(row => row.collaboratorId === hire.json().collaborator.id && row.startsOn === '2026-12-19');
   assert.ok(assignment);
@@ -2517,6 +2533,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(createdPlan.statusCode, 201, createdPlan.payload);
   const maintenancePlan = createdPlan.json().plan;
+  const preventivePlanRegistry = await get(plansUrl, technician);
+  assert.ok(preventivePlanRegistry.plans.some(row => row.id === maintenancePlan.id));
+  const preventivePlanExportPath = `${plansUrl}/export`;
+  await get(preventivePlanExportPath, warehouse, 403);
+  const preventivePlanDownload = await app.inject({ url: preventivePlanExportPath, headers: { cookie: technician } });
+  assert.equal(preventivePlanDownload.statusCode, 200, preventivePlanDownload.payload);
+  assert.equal(preventivePlanDownload.headers['content-disposition'], 'attachment; filename="planos-preventivos.json"');
+  assert.equal(preventivePlanDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(preventivePlanDownload.json(), { schemaVersion: 1, filters: { cursor: null }, ...preventivePlanRegistry });
   const coveragePath = `${plansUrl}/coverage?status=ACTIVE_PLAN`;
   await get(coveragePath, warehouse, 403);
   const planCoverage = await get(coveragePath, technician);

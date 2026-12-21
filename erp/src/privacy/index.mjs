@@ -6,6 +6,7 @@ const roles = new Set(['privacy_intake', 'privacy_officer', 'privacy_decider', '
 const requestTypes = new Set(['ACCESS', 'RECTIFICATION', 'ERASURE', 'RESTRICTION', 'PORTABILITY', 'OBJECTION', 'CONSENT_WITHDRAWAL', 'OTHER']);
 const outcomes = new Set(['VERIFIED', 'VERIFICATION_FAILED']);
 const decisions = new Set(['APPROVED', 'PARTIALLY_APPROVED', 'DENIED']);
+const statuses = new Set(['RECEIVED', ...outcomes, 'DECIDED', 'CLOSED']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
   ['verify', { role: 'privacy_officer', from: ['RECEIVED'], field: 'received_iso' }],
@@ -53,11 +54,15 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-export async function listPrivacyRequests(db, actor) {
+export async function listPrivacyRequests(db, actor, { status } = {}) {
   authorize(actor);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+     AND ($3::text IS NULL OR status = $3)
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
   );
   return rows.map(serialize);
 }

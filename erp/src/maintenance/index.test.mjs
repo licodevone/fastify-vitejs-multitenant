@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines,
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
@@ -146,7 +146,18 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(scheduled.timeZone, 'America/Sao_Paulo');
     assert.equal(scheduled.due, true);
     assert.deepEqual(await listMaintenancePlans(db, { ...tech, branchId: 'mg' }), { plans: [], nextCursor: null });
-    assert.equal((await listMaintenancePlans(db, tech)).plans.length, 2);
+    const page = await listMaintenancePlans(db, tech);
+    assert.equal(page.plans.length, 2);
+    assert.deepEqual(await exportMaintenancePlans(db, tech), { schemaVersion: 1, filters: { cursor: null }, ...page });
+    const cursor = page.plans[0].id;
+    assert.deepEqual(await exportMaintenancePlans(db, tech, { cursor }), {
+      schemaVersion: 1, filters: { cursor }, plans: [page.plans[1]], nextCursor: null,
+    });
+    assert.deepEqual(await exportMaintenancePlans(db, { ...tech, branchId: 'mg' }, { cursor }), {
+      schemaVersion: 1, filters: { cursor }, plans: [], nextCursor: null,
+    });
+    await assert.rejects(exportMaintenancePlans(db, tech, { cursor: 'invalid' }), { code: 'INVALID_CURSOR' });
+    await assert.rejects(exportMaintenancePlans(db, { ...tech, role: 'warehouse' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
     await assert.rejects(getMaintenancePlan(db, { ...tech, branchId: 'mg' }, scheduled.id), { code: 'MAINTENANCE_PLAN_NOT_FOUND' });
     await assert.rejects(actPlan(tech, scheduled.id, 'generate', scheduled.version), { code: 'MAINTENANCE_ACCESS_DENIED' });
     assert.equal((await listWorkOrders(db, tech)).workOrders.length, 3);
