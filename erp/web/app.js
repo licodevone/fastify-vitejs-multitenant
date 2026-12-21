@@ -2182,7 +2182,10 @@ function renderTreasury(container) {
       search.disabled = false;
     }
   });
-  header.append(title, filter);
+  const download = element("a", "Baixar previsão da carteira em JSON", "secondary");
+  download.href = `/api/treasury/forecast/export?${new URLSearchParams({ asOf })}`;
+  download.download = "previsao-carteira.json";
+  header.append(title, filter, download);
   container.replaceChildren(header, element("p", "A projeção usa os saldos atuais de documentos em aberto. A data organiza os vencimentos. Os valores bloqueados ficam fora da projeção líquida.", "forecast-note"));
   const fields = Object.keys(forecastAmounts);
   for (const group of currencies) {

@@ -117,3 +117,8 @@ export async function getCashForecast(pool, actor, { asOf } = {}) {
     sales: result.rows.filter(row => row.source === 'sales'),
   });
 }
+
+export async function exportCashForecast(pool, actor, filters) {
+  const forecast = await getCashForecast(pool, actor, filters);
+  return { schemaVersion: 1, ...forecast };
+}

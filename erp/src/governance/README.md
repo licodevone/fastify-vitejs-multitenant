@@ -24,6 +24,8 @@ As situações de acompanhamento distinguem espera por teste, revisão, ajustes 
 
 `GET /api/governance/control-test-schedules/overdue` consulta programações aprovadas com pendências na filial. O prazo é o último dia da competência, calculado com a data local da filial. A consulta considera a revisão mais recente do teste e aceita `period` (`AAAA-MM`), `status` (`AWAITING_TEST`, `IN_REVIEW` ou `REWORK`) e `limit` de 1 a 100. O resultado informa `dueOn` e `daysOverdue` e ordena os atrasos mais antigos primeiro.
 
+O painel oferece o download da fila em `GET /api/governance/control-test-schedules/overdue/export` com os filtros da última consulta. O JSON versionado inclui a data local, os filtros efetivos, a fila ordenada no momento do download e o indicador de truncamento. O download usa as mesmas permissões e o mesmo escopo da consulta.
+
 ### Recorrência de testes
 
 Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.

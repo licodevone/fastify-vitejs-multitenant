@@ -45,7 +45,7 @@ import { exportProjectFinancialOverview, projectFinancialOverview } from './proj
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
-import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
+import { exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
@@ -54,7 +54,7 @@ import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
 import { createSalesStore } from './platform/sales-store.mjs';
-import { getCashForecast } from './treasury/index.mjs';
+import { exportCashForecast, getCashForecast } from './treasury/index.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const keyPattern = /^[a-zA-Z0-9._:-]{1,128}$/;
@@ -313,6 +313,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
   app.get('/api/procurement/supplier-delivery/worklist', async request => listSupplierDeliveryWorklist(pool, requireActor(request), request.query));
+  app.get('/api/procurement/supplier-delivery/worklist/export', async (request, reply) => {
+    const report = await exportSupplierDeliveryWorklist(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-entregas-fornecedores.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
@@ -590,6 +595,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/treasury/forecast', async request => ({
     forecast: await getCashForecast(pool, requireActor(request), { asOf: request.query.asOf }),
   }));
+  app.get('/api/treasury/forecast/export', async (request, reply) => {
+    const report = await exportCashForecast(pool, requireActor(request), { asOf: request.query.asOf });
+    return reply.header('Content-Disposition', 'attachment; filename="previsao-carteira.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
 
   app.get('/api/sales', async request => ({ orders: await sales.list(requireActor(request)) }));
   app.get('/api/sales/returns-review', async request => listSalesReturnsReview(pool, requireActor(request), request.query));

@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
-import { createControlTestSchedule, listControlTestSchedules, listOverdueControlTestSchedules, reviewControlTestSchedule } from './control-test-schedules.mjs';
+import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
+  reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   generateBranchRecurringControlTests, previewBranchRecurringControlTests,
   previewRecurringControlTestBatch, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
@@ -34,6 +35,10 @@ test('valida papéis, limites, atribuição e dados de entrada antes de consulta
     { code: 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_FILTER' });
   await assert.rejects(listOverdueControlTestSchedules(noQueries, owner, { limit: '101' }),
     { code: 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_FILTER' });
+  await assert.rejects(exportOverdueControlTestSchedules(noQueries, { ...owner, role: 'requester' }),
+    { code: 'CONTROL_TEST_SCHEDULE_ACCESS_DENIED' });
+  await assert.rejects(exportOverdueControlTestSchedules(noQueries, owner, { period: '2020-13' }),
+    { code: 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD' });
 });
 
 test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir revisão concorrente', { skip: !testUrl }, async t => {
@@ -289,9 +294,20 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
       { decision, note: 'Evidência analisada.' }));
     const first = await record();
     assert.deepEqual((await overdue({ ...query, status: 'IN_REVIEW' })).schedules.map(item => item.checkId), [first.id]);
-    assert.equal((await overdue({ ...query, limit: '1' })).truncated, true);
+    const limitedOptions = { ...query, limit: '1' };
+    const limited = await overdue(limitedOptions);
+    assert.equal(limited.truncated, true);
+    assert.deepEqual(JSON.parse(JSON.stringify(await exportOverdueControlTestSchedules(db, reviewer, limitedOptions))), {
+      schemaVersion: 1, ...limited, filters: { period, status: null, limit: 1 },
+    });
     await decide(first.id, 'changes_requested');
     assert.deepEqual((await overdue({ ...query, status: 'REWORK' })).schedules.map(item => item.checkId), [first.id]);
+    const reworkFilters = { ...query, status: 'REWORK' };
+    assert.deepEqual(await exportOverdueControlTestSchedules(db, reviewer, reworkFilters), {
+      schemaVersion: 1, ...await overdue(reworkFilters), filters: { ...reworkFilters, limit: 100 },
+    });
+    assert.deepEqual((await exportOverdueControlTestSchedules(db, outsider, reworkFilters)).schedules, []);
+    assert.deepEqual((await exportOverdueControlTestSchedules(db, { ...reviewer, companyId: 'b' }, reworkFilters)).schedules, []);
     const current = await record();
     assert.deepEqual((await overdue({ ...query, status: 'IN_REVIEW' })).schedules.map(item => item.checkId), [current.id]);
     await decide(current.id, 'approve');

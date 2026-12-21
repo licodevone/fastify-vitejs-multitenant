@@ -89,6 +89,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const supplierWorklist = await get(supplierWorklistPath, controller);
   const pendingDelivery = supplierWorklist.orders.find(order => order.id === id);
   assert.deepEqual(pendingDelivery.items, [{ sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', pendingQuantity: '20' }]);
+  const supplierDeliveryExportPath = '/api/procurement/supplier-delivery/worklist/export?status=UPCOMING';
+  await get(supplierDeliveryExportPath, requester, 403);
+  const supplierDeliveryDownload = await app.inject({ url: supplierDeliveryExportPath, headers: { cookie: controller } });
+  assert.equal(supplierDeliveryDownload.statusCode, 200, supplierDeliveryDownload.payload);
+  assert.equal(supplierDeliveryDownload.headers['content-disposition'], 'attachment; filename="fila-entregas-fornecedores.json"');
+  assert.equal(supplierDeliveryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(supplierDeliveryDownload.json(), { schemaVersion: 1, ...supplierWorklist,
+    filters: { supplierId: null, status: 'UPCOMING', limit: 100 } });
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
@@ -432,6 +440,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(report.json().forecast.currencies[0].payableMinor, '6000');
   assert.equal(report.json().forecast.currencies[0].netProjectedMinor, '-6000');
   assert.equal((await app.inject({ url: forecastUrl, headers: { cookie: requester } })).statusCode, 403);
+  const cashForecastExportPath = '/api/treasury/forecast/export?asOf=2026-12-20';
+  await get(cashForecastExportPath, requester, 403);
+  const cashForecastDownload = await app.inject({ url: cashForecastExportPath, headers: { cookie: treasury } });
+  assert.equal(cashForecastDownload.statusCode, 200, cashForecastDownload.payload);
+  assert.equal(cashForecastDownload.headers['content-disposition'], 'attachment; filename="previsao-carteira.json"');
+  assert.equal(cashForecastDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(cashForecastDownload.json(), { schemaVersion: 1, ...report.json().forecast });
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
@@ -1281,6 +1296,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const overdueSchedule = overdueSchedules.schedules.find(row => row.id === historicalScheduleId);
   assert.equal(overdueSchedule.dueOn, '2025-01-31');
   assert.equal(overdueSchedule.fulfillment, 'AWAITING_TEST');
+  const overdueControlsExportPath = `${overdueSchedulesPath}/export?period=2025-01&status=AWAITING_TEST`;
+  await get(overdueControlsExportPath, warehouse, 403);
+  const overdueControlsDownload = await app.inject({ url: overdueControlsExportPath, headers: { cookie: controller } });
+  assert.equal(overdueControlsDownload.statusCode, 200, overdueControlsDownload.payload);
+  assert.equal(overdueControlsDownload.headers['content-disposition'], 'attachment; filename="fila-testes-controles-atrasados.json"');
+  assert.equal(overdueControlsDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(overdueControlsDownload.json(), { schemaVersion: 1, ...overdueSchedules,
+    filters: { period: '2025-01', status: 'AWAITING_TEST', limit: 100 } });
   const controlRecurrencePath = `${riskPath}/control-test-recurrences`;
   const recurrence = await post(riskOwner, controlRecurrencePath, { scheduleId: plannedTestId, intervalMonths: 1,
     endsIn: '2027-03', reason: 'Programar conferências mensais adicionais' });

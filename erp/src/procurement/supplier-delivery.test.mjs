@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate } from '../platform/store.mjs';
 import { applyPurchaseAction } from './index.mjs';
-import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './supplier-delivery.mjs';
+import { exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './supplier-delivery.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controller', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -30,6 +30,8 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(listSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { status: 'OPEN' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
+  await assert.rejects(exportSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
+  await assert.rejects(exportSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
 });
 
 test('coorte local por filial calcula tempos, atendimento por SKU e data pactuada a partir dos recebimentos ativos', { skip: !testUrl }, async t => {
@@ -103,4 +105,14 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   const dueToday = await listSupplierDeliveryWorklist(db, actor, { status: 'DUE_TODAY' });
   assert.deepEqual(dueToday.orders, [worklist.orders[1]]);
   assert.equal(dueToday.truncated, false);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, {
+    supplierId: supplierId.toUpperCase(), limit: '1',
+  }), {
+    schemaVersion: 1, ...bounded, filters: { supplierId, status: null, limit: 1 },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(await exportSupplierDeliveryWorklist(db, actor, { status: 'UPCOMING' }))), {
+    schemaVersion: 1, ...worklist, orders: [worklist.orders[2]],
+    filters: { supplierId: null, status: 'UPCOMING', limit: 100 },
+  });
+  assert.deepEqual((await exportSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { status: 'DUE_TODAY' })).orders, []);
 });

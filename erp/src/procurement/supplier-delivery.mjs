@@ -148,3 +148,10 @@ export async function listSupplierDeliveryWorklist(db, actor, { supplierId, stat
   const { orders, ...scope } = report;
   return { ...scope, orders: orders.slice(0, size), truncated: orders.length > size };
 }
+
+export async function exportSupplierDeliveryWorklist(db, actor, { supplierId, status, limit = pageSize } = {}) {
+  const report = await listSupplierDeliveryWorklist(db, actor, { supplierId, status, limit });
+  return { schemaVersion: 1, ...report, filters: {
+    supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: Number(limit),
+  } };
+}

@@ -100,6 +100,11 @@ export async function listOverdueControlTestSchedules(db, actor, { period, statu
   return { ...clock, schedules: schedules.slice(0, size), truncated: schedules.length > size };
 }
 
+export async function exportOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {
+  const report = await listOverdueControlTestSchedules(db, actor, { period, status, limit });
+  return { schemaVersion: 1, ...report, filters: { period: period ?? null, status: status ?? null, limit: Number(limit) } };
+}
+
 export async function createControlTestSchedule(client, actor, riskId, input = {}) {
   const keys = riskScope(actor, riskId, 'risk_owner');
   const date = periodDate(input.period);

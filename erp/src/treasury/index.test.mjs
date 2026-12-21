@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { buildCashForecast, getCashForecast } from './index.mjs';
+import { buildCashForecast, exportCashForecast, getCashForecast } from './index.mjs';
 
 const asOf = '2026-12-20';
 
@@ -62,7 +62,7 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     await pool.query(await readFile(new URL('../platform/002-stock-and-sales.sql', import.meta.url), 'utf8'));
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
     const payable = { currency: 'BRL', invoices: [{ id: 'P', status: 'OPEN', paidMinor: 0, totalMinor: 100, dueDate: asOf }] };
-    const receivable = { currency: 'USD', invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: 50, refundableMinor: 0 }] };
+    const receivable = { currency: 'USD', invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: '9007199254740993', refundableMinor: 0 }] };
     const purchaseId = randomUUID();
     const saleId = randomUUID();
     await pool.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$4),($2,'comp1','mg',$4),($3,'comp2','sp',$4)",
@@ -71,9 +71,14 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
       [saleId, randomUUID(), receivable]);
     const forecast = await getCashForecast(pool, treasury, { asOf });
     assert.deepEqual(forecast.documents.map(doc => doc.documentId), [purchaseId, saleId]);
-    assert.deepEqual(forecast.currencies.map(row => row.netProjectedMinor), ['-100', '50']);
+    assert.deepEqual(forecast.currencies.map(row => row.netProjectedMinor), ['-100', '9007199254740993']);
     assert.deepEqual(await getCashForecast(pool, { ...treasury, role: 'accounting_manager' }, { asOf }), forecast);
     await assert.rejects(getCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
+    const exported = await exportCashForecast(pool, treasury, { asOf });
+    assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...forecast });
+    assert.deepEqual((await exportCashForecast(pool, { ...treasury, branchId: 'mg' }, { asOf })).documents.map(doc => doc.field), ['payableMinor']);
+    await assert.rejects(exportCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
+    await assert.rejects(exportCashForecast(pool, treasury, { asOf: '2026-02-29' }), { code: 'INVALID_FORECAST_DATE' });
   } finally {
     await pool.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

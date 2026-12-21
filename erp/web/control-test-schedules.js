@@ -1,4 +1,5 @@
 function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment) {
+  const path = '/api/governance/control-test-schedules/overdue';
   const details = element('details');
   const form = element('form', undefined, 'filter');
   const output = element('div');
@@ -15,12 +16,16 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment)
     output.textContent = 'Consultando atrasos…';
     try {
       const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { asOf, timeZone, schedules, truncated } = await api(`/api/governance/control-test-schedules/overdue?${params}`);
+      const { asOf, timeZone, schedules, truncated } = await api(`${path}?${params}`);
       const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue, fulfillment[row.fulfillment]]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
         ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente'], rows)
         : element('p', 'Nenhuma programação em atraso no recorte.'));
       if (truncated) output.append(element('p', 'Exibindo os atrasos mais antigos. Refine os filtros para consultar os demais.'));
+      const download = element('a', 'Baixar fila de testes em atraso em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      download.download = 'fila-testes-controles-atrasados.json';
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { search.disabled = false; }

@@ -6,6 +6,8 @@ O cálculo deduz pagamentos das contas a pagar e usa os saldos de fatura de vend
 
 Todos os valores retornam em unidades monetárias mínimas como texto decimal. Cada código de moeda tem seu próprio total. Documentos antigos sem moeda válida são exibidos separadamente com `currency: null`. A projeção usa compromissos internos e ainda depende de saldos bancários conciliados, câmbio, parcelas, autorizações e retornos dos bancos para compor uma posição de caixa efetiva.
 
+O painel exporta a previsão da carteira em `GET /api/treasury/forecast/export?asOf=AAAA-MM-DD`. O JSON versionado mantém a data de referência da última consulta, as permissões, os totais e os documentos do mesmo cálculo. Os saldos usados são os vigentes no momento do download.
+
 ## Orçamento de liquidez
 
 A tesouraria cadastra o saldo inicial de um cenário, sua moeda e o saldo mínimo diário desejado. A data inicial e a final são inclusivas e o horizonte é de até 366 dias. Um controlador distinto aprova ou rejeita as premissas. O registro e o parecer são imutáveis. Valores inteiros exatos são recebidos preferencialmente como strings em unidades monetárias mínimas.
