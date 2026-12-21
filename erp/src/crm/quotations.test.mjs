@@ -17,6 +17,7 @@ const reference = { reason: 'Cotação comercial de teste' };
 test('valida cotação e perfil antes da persistência', async () => {
   const offline = { query: async () => assert.fail('Cotação inválida não deveria acessar o banco') };
   await assert.rejects(listQuotations(offline, { ...agent, role: 'sales' }), { code: 'QUOTATION_ACCESS_DENIED' });
+  await assert.rejects(listQuotations(offline, agent, { status: '' }), { code: 'CRM_QUOTATION_INVALID_STATUS' });
   await assert.rejects(createQuotation(offline, manager, {}), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(createQuotation(offline, agent, { ...reference, lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 0.5 }] }), { code: 'QUOTATION_INVALID_PRICE' });
   await assert.rejects(actOnQuotation(offline, manager, randomUUID(), 'approve', { ...reference, version: 1, lines: [] }), { code: 'QUOTATION_INVALID_VERSION' });
@@ -130,5 +131,23 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
     const { rows } = await db.query(`SELECT (SELECT count(*)::int FROM erp_sales_order) AS orders,
       (SELECT count(*)::int FROM erp_stock_movement) AS movements, (SELECT count(*)::int FROM erp_ledger_entry) AS entries`);
     assert.deepEqual(rows[0], { orders: 1, movements: 0, entries: 0 });
+  });
+
+  await t.test('filtra situação antes do limite, com oportunidade da filial', async () => {
+    await transaction(db, async client => {
+      for (let index = 0; index < 101; index++) {
+        const recentOpportunity = await createOpportunity(client, agent, { partnerId, title: `Cotação recente ${index}` });
+        await createQuotation(client, agent, { ...reference, opportunityId: recentOpportunity.id, lines });
+      }
+    });
+    const all = await listQuotations(db, manager);
+    assert.equal(all.truncated, true);
+    assert.ok(!all.quotations.some(row => row.id === quote.id));
+    const filtered = await listQuotations(db, manager, { status: 'REJECTED' });
+    assert.equal(filtered.truncated, false);
+    assert.deepEqual(filtered.quotations.map(row => row.id), [quote.id]);
+    assert.deepEqual(await listQuotations(db, manager, { status: 'REJECTED', opportunityId: opportunity.id }), filtered);
+    assert.deepEqual((await listQuotations(db, manager, { status: 'DRAFT', opportunityId: opportunity.id })).quotations, []);
+    assert.deepEqual((await listQuotations(db, { ...manager, branchId: 'other' }, { status: 'REJECTED' })).quotations, []);
   });
 });

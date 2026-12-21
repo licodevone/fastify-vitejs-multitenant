@@ -593,7 +593,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { routing };
   });
 
-  app.get('/api/crm/quotations', async request => listQuotations(pool, requireActor(request), { opportunityId: request.query.opportunityId }));
+  app.get('/api/crm/quotations', async request => listQuotations(pool, requireActor(request), {
+    opportunityId: request.query.opportunityId, status: request.query.status,
+  }));
   app.get('/api/crm/quotations/eligible-for-sale', async request => listQuotationsForSale(pool, requireActor(request)));
   app.post('/api/crm/quotations/:id/sales-orders', async (request, reply) => {
     const actor = requireActor(request);
@@ -1079,10 +1081,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/accounting/opening-balances', async request => ({
-    batches: await listOpeningBalances(pool, requireActor(request)),
+    batches: await listOpeningBalances(pool, requireActor(request), { status: request.query.status }),
   }));
   app.get('/api/accounting/opening-balances/export', async (request, reply) => {
-    const report = await exportOpeningBalances(pool, requireActor(request));
+    const report = await exportOpeningBalances(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="saldos-contabeis-abertura.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

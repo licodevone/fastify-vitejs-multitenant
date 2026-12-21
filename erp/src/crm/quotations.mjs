@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const productCode = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const maxMinor = BigInt(Number.MAX_SAFE_INTEGER);
+const quotationStatuses = new Set(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED']);
 const transitions = new Map([
   ['revise', { role: 'crm_agent', from: ['DRAFT', 'APPROVED', 'REJECTED'], to: 'DRAFT' }],
   ['submit', { role: 'crm_agent', from: ['DRAFT'], to: 'SUBMITTED' }],
@@ -105,11 +106,15 @@ async function addEvent(client, actor, id, { revision, version, status }, action
     VALUES ($1,$2,$3,$4,$5,$6,$7)`, [id, revision, version, action, status, actor.id, reason]);
 }
 
-export async function listQuotations(db, actor, { opportunityId } = {}) {
+export async function listQuotations(db, actor, { opportunityId, status } = {}) {
   authorize(actor);
+  if (status !== undefined && !quotationStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a cotação.', 'CRM_QUOTATION_INVALID_STATUS');
+  }
   const { rows } = await db.query(`SELECT ${fields} ${fromRecords}
     WHERE q.company_id = $1 AND q.branch_id = $2 AND ($3::uuid IS NULL OR q.opportunity_id = $3)
-    ORDER BY q.updated_at DESC, q.id LIMIT 101`, [...scope(actor), opportunityId === undefined ? null : recordId(opportunityId)]);
+      AND ($4::text IS NULL OR q.status = $4)
+    ORDER BY q.updated_at DESC, q.id LIMIT 101`, [...scope(actor), opportunityId === undefined ? null : recordId(opportunityId), status ?? null]);
   return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 

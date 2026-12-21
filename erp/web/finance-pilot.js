@@ -251,6 +251,7 @@ export function renderConsolidation(container, options) {
 
 function renderEliminationPreview(base, period, { actor, api, element, field, makeTable, accountingMoney }, refreshReconciliations) {
   const path = `${base}/elimination-preview`;
+  const query = new URLSearchParams({ period });
   const details = element("details", undefined, "accounting-section");
   const body = element("div");
   details.append(element("summary", "Prévia de eliminação entre empresas"), body);
@@ -259,7 +260,9 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
     details.dataset.loading = "true";
     body.textContent = "Consultando lançamentos do grupo…";
     try {
-      const { lines, truncated } = await api(`${path}?period=${encodeURIComponent(period)}`);
+      const { lines, truncated } = await api(`${path}?${query}`);
+      const download = element("a", "Baixar lançamentos para eliminação em JSON", "secondary");
+      download.href = `${path}/export?${query}`;
       const identifier = line => JSON.stringify({ entryId: line.entryId, lineNumber: line.lineNumber });
       const label = line => {
         const debit = BigInt(line.debitMinor) > 0n;
@@ -268,7 +271,8 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
       const debits = lines.filter(line => BigInt(line.debitMinor) > 0n);
       const credits = lines.filter(line => BigInt(line.creditMinor) > 0n);
       if (!debits.length || !credits.length) {
-        body.textContent = "O recorte não tem débitos e créditos mapeados para esta conferência.";
+        body.replaceChildren(element("p", "O recorte não tem débitos e créditos mapeados para esta conferência."), download);
+        if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
         details.dataset.loaded = "true";
         return;
       }
@@ -322,7 +326,7 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
         finally { submit.disabled = false; }
       });
       body.replaceChildren(element("p", "Selecione lançamentos de empresas diferentes referentes à mesma operação. A consulta calcula as contrapartidas para revisão."),
-        form, output);
+        form, output, download);
       if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
       details.dataset.loaded = "true";
     } catch (error) { body.textContent = error.message; }

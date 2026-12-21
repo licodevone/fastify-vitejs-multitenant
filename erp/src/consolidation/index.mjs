@@ -136,6 +136,10 @@ export async function listEliminationLines(db, actor, { groupId, period } = {}) 
   return { group: snapshot.group, period, lines: snapshot.lines.slice(0, 100), truncated: snapshot.lines.length > 100 };
 }
 
+export async function exportEliminationLines(db, actor, filters) {
+  return { schemaVersion: 1, ...await listEliminationLines(db, actor, filters) };
+}
+
 export async function previewElimination(db, actor, { groupId, period, lines } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (!Array.isArray(lines) || lines.length !== 2 || lines.some(line =>

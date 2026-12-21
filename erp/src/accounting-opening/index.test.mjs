@@ -86,4 +86,21 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   await assert.rejects(act(accepted.value, 'apply'), { code: 'ACCOUNTING_OPENING_INVALID_STATE' });
   await assert.rejects(pool.query('UPDATE erp_accounting_opening SET reference = $1 WHERE id = $2',
     ['PERDA-DA-REFERENCIA', accepted.value.id]), /snapshot is immutable/);
+
+  await pool.query(`INSERT INTO erp_accounting_opening (id, company_id, branch_id, reference, period, currency, lines, created_by)
+    SELECT id, $1, $2, 'NOVO-' || ordinal, $3, $4, $5, $6
+    FROM unnest($7::uuid[]) WITH ORDINALITY AS drafts(id, ordinal)`,
+  [controller.companyId, controller.branchId, `${draft.period}-01`, draft.currency, JSON.stringify(draft.lines), controller.id,
+    Array.from({ length: 101 }, () => randomUUID())]);
+  const latestBatches = await listOpeningBalances(pool, manager);
+  assert.equal(latestBatches.length, 100);
+  assert.ok(latestBatches.every(batch => batch.status === 'DRAFT'));
+  assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'DRAFT' }), latestBatches);
+  assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'APPLIED' }), [appliedBatch]);
+  assert.deepEqual(await exportOpeningBalances(pool, manager, { status: 'REJECTED' }), {
+    schemaVersion: 1, batches: report.batches.filter(batch => batch.status === 'REJECTED'),
+  });
+  assert.deepEqual(await exportOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }, { status: 'APPLIED' }),
+    { schemaVersion: 1, batches: [] });
+  await assert.rejects(listOpeningBalances(pool, manager, { status: '' }), { code: 'INVALID_ACCOUNTING_OPENING_STATUS' });
 });

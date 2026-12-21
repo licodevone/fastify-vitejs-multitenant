@@ -159,7 +159,7 @@ export function renderCommercialContacts(registry, { actor, api, element, button
   return section;
 }
 
-export function renderCommercialQuotations(registry, opportunities, { actor, api, element, button, makeTable, openOperationalForm, accountingMoney }) {
+export function renderCommercialQuotations(registry, opportunities, { actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney }) {
   const base = "/api/crm/quotations";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -178,7 +178,7 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
     { name: "opportunityId", label: "Oportunidade", options: { choices: available.map(item => [item.id, `${item.title} · ${item.partnerName}`]) } },
     linesField(), reason,
   ], "Informe SKU, quantidade inteira e preço unitário em unidades monetárias mínimas para cada item.")));
-  const rows = registry.quotations.map(quote => {
+  const renderRow = quote => {
     const workspace = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(quote.id)}`;
     const opportunity = opportunities.find(item => item.id === quote.opportunityId);
@@ -220,10 +220,35 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
       `${path}/actions/${action}`, action === "revise" ? [linesField(quote), reason] : [reason], "", { version: quote.version })));
     return [opportunity?.title ?? quote.opportunityId, quote.partnerName, quote.revision, status[quote.status],
       accountingMoney(quote.totalMinor, quote.currency), details, workspace];
+  };
+  const output = element("div");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  function show({ quotations, truncated }) {
+    output.replaceChildren(quotations.length
+      ? makeTable(["Oportunidade", "Cliente", "Revisão", "Situação", "Total", "Detalhes", "Ações"], quotations.map(renderRow))
+      : element("p", "Nenhuma cotação neste recorte da filial."));
+    if (truncated) output.append(element("p", "Exibindo as cotações mais recentes."));
+  }
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar cotações", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da cotação", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(form).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
+    notice.textContent = "Consultando cotações…";
+    try {
+      show(await api(base + query));
+      notice.textContent = "";
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
-  section.append(header, rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Situação", "Total", "Detalhes", "Ações"], rows)
-    : element("p", "Nenhuma cotação registrada nesta filial."));
-  if (registry.truncated) section.append(element("p", "Exibindo as cotações mais recentes."));
+  show(registry);
+  section.append(header, form, notice, output);
   return section;
 }
 

@@ -5,7 +5,7 @@ import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation
 import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
-import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
+import { exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanScenario, listLiquidityPlans,
@@ -85,6 +85,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/consolidation/groups/:id/elimination-preview', async request => listEliminationLines(
     pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period },
   ));
+  app.get('/api/consolidation/groups/:id/elimination-preview/export', async (request, reply) => {
+    const report = await exportEliminationLines(pool, requireActor(request, { group: true }), {
+      groupId: request.params.id, period: request.query.period,
+    });
+    return reply.header('Content-Disposition', 'attachment; filename="lancamentos-eliminacao-intercompanhia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/consolidation/groups/:id/elimination-preview', async request => {
     const actor = requireActor(request, { group: true });
     const { period, lines } = bodyObject(request);

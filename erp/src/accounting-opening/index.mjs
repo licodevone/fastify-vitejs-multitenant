@@ -45,17 +45,21 @@ function parseBatch({ reference, period, currency, lines }) {
   return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
 }
 
-export async function listOpeningBalances(db, actor) {
+export async function listOpeningBalances(db, actor, { status } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
+  if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para os saldos de abertura.', 'INVALID_ACCOUNTING_OPENING_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2
-     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+       AND ($3::text IS NULL OR status = $3)
+     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
   );
   return rows;
 }
 
-export async function exportOpeningBalances(db, actor) {
-  return { schemaVersion: 1, batches: await listOpeningBalances(db, actor) };
+export async function exportOpeningBalances(db, actor, filters) {
+  return { schemaVersion: 1, batches: await listOpeningBalances(db, actor, filters) };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

@@ -1416,6 +1416,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedQuote.statusCode, 200, approvedQuote.payload);
   assert.equal(approvedQuote.json().quotation.status, 'APPROVED');
+  const quotationRegistryPath = '/api/crm/quotations';
+  const approvedQuotes = await get(`${quotationRegistryPath}?status=APPROVED&opportunityId=${createdOpportunity.json().opportunity.id}`, crmManager);
+  assert.ok(approvedQuotes.quotations.some(row => row.id === approvedQuote.json().quotation.id));
+  assert.ok(approvedQuotes.quotations.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${quotationRegistryPath}?status=DRAFT`, crmAgent)).quotations.some(row => row.id === approvedQuote.json().quotation.id));
+  assert.equal((await get(`${quotationRegistryPath}?status=INVALID`, crmAgent, 400)).code, 'CRM_QUOTATION_INVALID_STATUS');
+  await get(`${quotationRegistryPath}?status=APPROVED`, requester, 403);
   for (const action of ['qualify', 'propose']) {
     const advanced = await post(crmAgent, `${opportunity}/actions/${action}`, { reason: 'Registro comercial' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
@@ -1883,6 +1890,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const eliminationUrl = `${groupUrl}/${groupId}/elimination-preview`;
   const groupLines = await app.inject({ url: `${eliminationUrl}?period=${date}`, headers: { cookie: groupController } });
   assert.equal(groupLines.statusCode, 200, groupLines.payload);
+  const eliminationExportPath = `${eliminationUrl}/export?period=${date}`;
+  await get(eliminationExportPath, controller, 403);
+  const eliminationDownload = await app.inject({ url: eliminationExportPath, headers: { cookie: groupController } });
+  assert.equal(eliminationDownload.statusCode, 200, eliminationDownload.payload);
+  assert.equal(eliminationDownload.headers['content-disposition'], 'attachment; filename="lancamentos-eliminacao-intercompanhia.json"');
+  assert.equal(eliminationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(eliminationDownload.json(), { schemaVersion: 1, ...groupLines.json() });
   const twoLocalLines = groupLines.json().lines.filter(line => line.companyId === 'horizonte').slice(0, 2);
   assert.equal(twoLocalLines.length, 2);
   const invalidElimination = await post(groupController, eliminationUrl, {
@@ -2535,6 +2549,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingBalanceDownload.headers['cache-control'], 'private, no-store');
   assert.ok(openingBalanceRegistry.batches.some(row => row.id === appliedOpening.json().batch.id && row.status === 'APPLIED'));
   assert.deepEqual(openingBalanceDownload.json(), { schemaVersion: 1, ...openingBalanceRegistry });
+  const appliedOpeningBalances = await get(`${accountingOpeningUrl}?status=APPLIED`, controller);
+  assert.ok(appliedOpeningBalances.batches.some(row => row.id === appliedOpening.json().batch.id));
+  assert.ok(appliedOpeningBalances.batches.every(row => row.status === 'APPLIED'));
+  assert.ok(!(await get(`${accountingOpeningUrl}?status=DRAFT`, controller)).batches.some(row => row.id === appliedOpening.json().batch.id));
+  assert.deepEqual(await get(`${openingBalanceExportPath}?status=APPLIED`, localAccountingManager), { schemaVersion: 1, ...appliedOpeningBalances });
+  assert.equal((await get(`${accountingOpeningUrl}?status=INVALID`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_STATUS');
   const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
   assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);
   const openingReconciliation = await get('/api/accounting/reconciliation?period=2027-01', controller);

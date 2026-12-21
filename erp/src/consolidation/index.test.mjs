@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
-import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from './index.mjs';
+import { exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from './index.mjs';
 import {
   createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
 } from './reconciliation.mjs';
@@ -110,7 +110,11 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       lines: reversible.lines.map(line => ({ account: line.account, debitMinor: line.creditMinor, creditMinor: line.debitMinor })),
     }] }));
     const before = await db.query('SELECT count(*) FROM erp_ledger_entry');
-    const { lines } = await listEliminationLines(db, controller, april);
+    const registry = await listEliminationLines(db, controller, april);
+    const { lines } = registry;
+    assert.deepEqual(await exportEliminationLines(db, controller, april), { schemaVersion: 1, ...registry });
+    await assert.rejects(exportEliminationLines(db, { ...controller, branchId: 'horizonte-mg' }, april),
+      { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
     assert.ok(lines.every(row => row.companyId !== 'outside' && row.account !== localAccount.code && row.sourceReference !== 'estornado'));
     const lhs = lines.find(row => row.companyId === 'horizonte' && row.debitMinor === String(max));
     const rhs = lines.find(row => row.companyId === 'vertice' && row.creditMinor === String(max));

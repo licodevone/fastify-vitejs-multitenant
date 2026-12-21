@@ -1569,7 +1569,7 @@ function renderCrm(container) {
   });
   showOpportunities(state.opportunities);
   container.replaceChildren(header, filter, status, results, renderCommercialQuotations(state.commercialQuotations, state.opportunities, {
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, accountingMoney,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney,
     }), renderServiceTickets(state.serviceTickets, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, purchaseNumber,
     }), renderServiceEscalationQueue({
@@ -2268,7 +2268,7 @@ function renderOpeningBalances(batches) {
     "Inclua reference, period (AAAA-MM), currency e lines. Cada linha usa account, debitMinor e creditMinor em unidades monetárias mínimas.",
   )));
   const statuses = { DRAFT: "Aguardando aprovação", APPLIED: "Aplicado", REJECTED: "Rejeitado" };
-  const rows = batches.map(batch => {
+  const batchRow = batch => {
     const details = element("details");
     details.append(element("summary", `Ver ${batch.lines.length} contas`), makeTable(["Conta", "Débito", "Crédito"],
       batch.lines.map(line => [line.account, accountingMoney(line.debitMinor, batch.currency), accountingMoney(line.creditMinor, batch.currency)])));
@@ -2279,12 +2279,37 @@ function renderOpeningBalances(batches) {
     }
     return [batch.reference, batch.period, batch.currency, batch.correctionId ? `Após estorno ${batch.correctionId}` : "Abertura inicial",
       statuses[batch.status], details, batch.reason ?? "—", controls];
-  });
-  section.append(header, rows.length ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], rows)
-    : element("p", "Nenhum lote registrado nesta filial."));
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar lotes de abertura", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação do lote contábil", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
   const download = element("a", "Baixar saldos de abertura em JSON", "secondary");
-  download.href = `${base}/export`;
-  section.append(download);
+  const show = (records, query = "") => {
+    output.replaceChildren(records.length
+      ? makeTable(["Referência", "Competência", "Moeda", "Origem", "Situação", "Linhas", "Decisão", "Ações"], records.map(batchRow))
+      : element("p", "Nenhum lote neste recorte da filial."));
+    download.href = `${base}/export${query}`;
+    status.textContent = records.length === 100 ? "Exibindo até 100 lotes." : "";
+  };
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const selected = new FormData(filters).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
+    status.textContent = "Consultando saldos de abertura…";
+    try {
+      const { batches: records } = await api(base + query);
+      show(records, query);
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  show(batches);
+  section.append(header, filters, status, output, download);
   return section;
 }
 
