@@ -91,6 +91,11 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
   return { period: period ?? null, status, checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportControlCheckQueue(db, actor, query) {
+  const queue = await listControlCheckQueue(db, actor, query);
+  return { schemaVersion: 1, ...queue };
+}
+
 export async function createControlCheck(client, actor, riskId, input = {}) {
   const keys = scoped(actor, riskId, ['risk_owner']);
   const { period, sampleCount, passedCount, method, evidenceReference } = input;

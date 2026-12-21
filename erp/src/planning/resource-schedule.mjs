@@ -219,6 +219,11 @@ export async function listProductionSchedule(db, actor, { from, to, resourceId }
   return { slots: rows.slice(0, 200).map(serialize), timeZone: zone, truncated: rows.length > 200 };
 }
 
+export async function exportProductionSchedule(db, actor, { from, to, resourceId } = {}) {
+  const report = await listProductionSchedule(db, actor, { from, to, resourceId });
+  return { schemaVersion: 1, filters: { from, to, resourceId: resourceId?.toLowerCase() ?? null }, ...report };
+}
+
 export async function scheduleProductionStep(client, actor, input = {}) {
   const scope = authorize(actor, ['manufacturing_planner']);
   inputFields(input, ['orderId', 'stepSequence', 'resourceId', 'startsOn', 'startsAt', 'minutes', 'reason']);

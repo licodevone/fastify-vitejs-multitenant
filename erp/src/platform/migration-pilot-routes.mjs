@@ -53,7 +53,7 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, getPayro
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -480,6 +480,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/planning/schedule', async request => {
     const { from, to, resourceId } = request.query;
     return listProductionSchedule(pool, requireActor(request), { from, to, resourceId });
+  });
+  app.get('/api/planning/schedule/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const { from, to, resourceId } = request.query;
+    const report = await transaction(pool, client => exportProductionSchedule(client, actor, { from, to, resourceId }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="agenda-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/planning/schedule', async (request, reply) => {
     const actor = requireActor(request);

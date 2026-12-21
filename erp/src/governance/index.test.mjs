@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, getRisk, listRisks } from './index.mjs';
-import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
+import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
@@ -141,6 +141,16 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual((await listControlCheckQueue(db, reviewer, { status: 'ALL' })).checks.map(row => [row.id, row.status]),
       [[otherMonth.id, 'PENDING'], [revised.id, 'APPROVED']]);
     assert.deepEqual((await listControlCheckQueue(db, reviewer, { period: '2027-01', status: 'ALL' })).checks, []);
+    const filters = { period: '2026-11', status: 'APPROVED' };
+    const exportedQueue = await exportControlCheckQueue(db, reviewer, filters);
+    assert.deepEqual(exportedQueue, { schemaVersion: 1, ...await listControlCheckQueue(db, reviewer, filters) });
+    assert.deepEqual(exportedQueue.checks.map(row => [row.id, row.evidenceReference, row.reviewNote]),
+      [[revised.id, 'EVID-002', 'Amostra e documento revisados.']]);
+    assert.deepEqual((await exportControlCheckQueue(db, owner)).checks.map(row => row.id), [otherMonth.id]);
+    assert.deepEqual((await exportControlCheckQueue(db, outsider, filters)).checks, []);
+    assert.deepEqual((await exportControlCheckQueue(db, { ...reviewer, companyId: 'b' }, filters)).checks, []);
+    await assert.rejects(exportControlCheckQueue(null, { ...reviewer, role: 'warehouse' }, filters), { code: 'CONTROL_CHECK_ACCESS_DENIED' });
+    await assert.rejects(exportControlCheckQueue(null, reviewer, { ...filters, status: 'MISSING' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_STATUS' });
     const { checks, truncated } = await listControlChecks(db, { ...owner, role: 'controller' }, risk.id, { period: '2026-11' });
     assert.equal(truncated, false);
     assert.deepEqual(checks.map(row => [row.revision, row.outcome, row.status, row.evidenceReference]), [

@@ -1,4 +1,5 @@
 export function renderControlCheckQueue({ actor, api, element, button, field, makeTable, openOperationalForm, activityDate }) {
+  const path = '/api/governance/control-check-queue';
   const panel = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const output = element('div');
@@ -16,7 +17,7 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     output.textContent = 'Consultando revisões vigentes…';
     try {
       const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { checks, truncated } = await api(`/api/governance/control-check-queue?${params}`);
+      const { checks, truncated } = await api(`${path}?${params}`);
       const rows = checks.map(check => {
         const evidence = element('details');
         evidence.append(element('summary', check.evidenceReference), element('p', check.method));
@@ -34,6 +35,9 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
       output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Revisão', 'Conformes / avaliados', 'Evidência',
         'Registrado em', 'Situação', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma verificação registrada para os filtros selecionados.'));
       if (truncated) output.append(element('p', `Exibindo ${rows.length} revisões vigentes. Refine os filtros para consultar as demais.`));
+      const download = element('a', 'Baixar fila de verificações em JSON', 'secondary');
+      download.href = `${path}/export?${params}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

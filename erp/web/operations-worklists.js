@@ -1135,6 +1135,9 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
             `${scheduleUrl}/${encodeURIComponent(slot.id)}/cancel`, [reason])) : "—",
         ])) : element("p", "Nenhuma etapa no período consultado."));
       if (truncated) output.append(element("p", "Refine o período ou selecione um recurso para ver um recorte menor."));
+      const download = element("a", "Baixar agenda em JSON", "secondary");
+      download.href = `${scheduleUrl}/export?${params}`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

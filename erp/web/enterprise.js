@@ -65,7 +65,7 @@ export function renderTransport(container, { data, actor, api, element, field, b
   const states = { READY: "Aguardando despacho", DISPATCHED: "Em trânsito", DELIVERED: "Entregue" };
   const labels = { dispatch: "Despachar", deliver: "Registrar entrega", occurrence: "Registrar ocorrência" };
   const occurrences = { DELAY: "Atraso", DAMAGE: "Avaria", DELIVERY_ATTEMPT: "Tentativa de entrega", OTHER: "Outra ocorrência" };
-  const rows = data.records.map(record => {
+  const toRow = record => {
     const path = `${base}/${encodeURIComponent(record.id)}`;
     const tools = element("div", undefined, "filter");
     tools.append(historyControl(element, api, path, "record", value => {
@@ -84,9 +84,38 @@ export function renderTransport(container, { data, actor, api, element, field, b
       tools.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields)));
     }
     return [record.shipmentId, record.carrierName, states[record.status], activityDate(record.shippedAt), record.promisedDeliveryOn ?? "—", tools];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar transportes", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação do transporte", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  function show(records) {
+    output.replaceChildren(records.length
+      ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], records.map(toRow))
+      : element("p", "Nenhum transporte neste recorte da filial.", "empty"));
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const filter = new FormData(form).get("status");
+    const path = filter ? `${base}?${new URLSearchParams({ status: filter })}` : base;
+    submit.disabled = true;
+    status.textContent = "Consultando transportes…";
+    try {
+      const { records } = await api(path);
+      show(records);
+      status.textContent = records.length === 100 ? "Exibindo até 100 transportes." : "";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Expedição", "Transportadora", "Situação", "Saída do estoque", "Entrega prometida", "Ações"], rows)
-    : element("p", "Nenhum transporte registrado nesta filial.", "empty"));
+  show(data.records);
+  container.replaceChildren(heading, form, status, output);
   if (actor.role === "transport_dispatcher" && !data.carriers.length) container.append(element("p", "Cadastre a transportadora como fornecedor ativo para vinculá-la a uma expedição."));
   container.append(renderTransportLoads(data.loads, data.loadRecords, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney }));
 }

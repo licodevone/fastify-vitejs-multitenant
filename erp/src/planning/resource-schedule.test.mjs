@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { cancelProductionSlot, createProductionResource, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
@@ -98,6 +98,13 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   assert.equal(listing.timeZone, 'America/Sao_Paulo');
   assert.equal(listing.slots.filter(slot => slot.status === 'CANCELLED').length, 1);
   assert.equal(listing.slots.filter(slot => slot.status === 'SCHEDULED').length, 2);
+  const range = { from: '2026-12-20', to: '2026-12-20' };
+  const exported = await exportProductionSchedule(db, manager, { ...range, resourceId: machine.id.toUpperCase() });
+  assert.deepEqual(exported, { schemaVersion: 1, filters: { ...range, resourceId: machine.id }, ...listing });
+  assert.equal(exported.slots.find(slot => slot.id === stored.id).cancellationReason, 'Mudança de sequência');
+  assert.deepEqual(await exportProductionSchedule(db, { ...manager, branchId: 'other' }, range), {
+    schemaVersion: 1, filters: { ...range, resourceId: null }, slots: [], timeZone: 'America/Sao_Paulo', truncated: false,
+  });
   await t.test('sugere primeiro intervalo local válido sem reservar e respeita conflitos', async () => {
     const request = { orderId: stored.orderId, stepSequence: 2, resourceIds: [otherMachine.id, machine.id],
       from: '2026-12-20', to: '2026-12-20', dayStartsAt: '09:00', dayEndsAt: '10:30', minutes: 30 };

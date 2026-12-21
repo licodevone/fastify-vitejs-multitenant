@@ -698,6 +698,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const agendaResponse = await app.inject({ url: agenda + '?from=2026-12-21&to=2026-12-21', headers: { cookie: planner } });
   assert.equal(agendaResponse.statusCode, 200, agendaResponse.payload);
   assert.equal(agendaResponse.json().slots[0].id, scheduledSlot.json().slot.id);
+  const agendaQuery = `from=2026-12-21&to=2026-12-21&resourceId=${slotPayload.resourceId}`;
+  const scopedAgenda = await get(`${agenda}?${agendaQuery}`, planner);
+  const agendaExportPath = `${agenda}/export?${agendaQuery}`;
+  await get(agendaExportPath, requester, 403);
+  const agendaDownload = await app.inject({ url: agendaExportPath, headers: { cookie: planner } });
+  assert.equal(agendaDownload.statusCode, 200, agendaDownload.payload);
+  assert.equal(agendaDownload.headers['content-disposition'], 'attachment; filename="agenda-producao.json"');
+  assert.equal(agendaDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(agendaDownload.json(), { schemaVersion: 1,
+    filters: { from: '2026-12-21', to: '2026-12-21', resourceId: slotPayload.resourceId }, ...scopedAgenda,
+  });
   const suggestedSlot = await post(planner, agenda + '/suggestion', {
     orderId: production.id, stepSequence: 2, resourceIds: [slotPayload.resourceId],
     from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00', minutes: 15,
@@ -1502,7 +1513,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await currentSchedule()).fulfillment, 'TEST_REVIEWED');
   assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
   assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
-  assert.ok((await get(`${controlQueuePath}&status=APPROVED`, controller)).checks.some(row => row.id === checkDraft.json().check.id));
+  const approvedChecks = await get(`${controlQueuePath}&status=APPROVED`, controller);
+  assert.ok(approvedChecks.checks.some(row => row.id === checkDraft.json().check.id));
+  const controlExportPath = '/api/governance/control-check-queue/export?period=2026-12&status=APPROVED';
+  await get(controlExportPath, requester, 403);
+  const controlDownload = await app.inject({ url: controlExportPath, headers: { cookie: controller } });
+  assert.equal(controlDownload.statusCode, 200, controlDownload.payload);
+  assert.equal(controlDownload.headers['content-disposition'], 'attachment; filename="fila-verificacoes-controle.json"');
+  assert.equal(controlDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(controlDownload.json(), { schemaVersion: 1, ...approvedChecks });
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
   assert.equal(closedRisk.json().risk.status, 'CLOSED');
 
@@ -2625,6 +2644,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedLoad.json().load.status, 'RELEASED');
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
+  const transportListPath = '/api/transport/records';
+  const readyTransports = await get(`${transportListPath}?status=READY`, dispatcher);
+  assert.ok(readyTransports.records.some(row => row.id === transportIds[0]));
+  assert.ok(readyTransports.records.every(row => row.status === 'READY'));
+  const deliveredTransports = await get(`${transportListPath}?status=DELIVERED`, deliveryReceiver);
+  assert.ok(deliveredTransports.records.some(row => row.id === delivered.json().record.id));
+  assert.ok(deliveredTransports.records.every(row => row.status === 'DELIVERED'));
+  assert.equal((await get(`${transportListPath}?status=INVALID`, dispatcher, 400)).code, 'INVALID_TRANSPORT_RECORD_STATUS');
+  await get(`${transportListPath}?status=READY`, requester, 403);
   const loadDeadlinesPath = '/api/transport/load-deadlines';
   await get(loadDeadlinesPath, requester, 403);
   await get(`${loadDeadlinesPath}?days=181`, dispatcher, 400);

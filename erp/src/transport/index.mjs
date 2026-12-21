@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 
 const roles = new Set(['transport_dispatcher', 'transport_receiver']);
+const recordStatuses = new Set(['READY', 'DISPATCHED', 'DELIVERED']);
 const occurrences = new Set(['DELAY', 'DAMAGE', 'DELIVERY_ATTEMPT', 'OTHER']);
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
@@ -89,12 +90,16 @@ export async function listEligibleShipments(db, actor) {
   return rows.map(row => ({ saleId: row.sale_id, shipmentId: row.shipment_id, itemCount: row.item_count, shippedAt: row.shipped_at }));
 }
 
-export async function listTransportRecords(db, actor) {
+export async function listTransportRecords(db, actor, { status } = {}) {
   authorize(actor);
+  if (status !== undefined && !recordStatuses.has(status)) {
+    fail(400, 'Informe uma situação de transporte válida.', 'INVALID_TRANSPORT_RECORD_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT *, to_char(promised_delivery_on, 'YYYY-MM-DD') AS promised_delivery_day
      FROM erp_transport_record WHERE company_id = $1 AND branch_id = $2
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, scoped(actor),
+       AND ($3::text IS NULL OR status = $3)
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [...scoped(actor), status ?? null],
   );
   return rows.map(record);
 }

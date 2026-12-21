@@ -1,4 +1,4 @@
-import { createControlCheck, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
+import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { createControlTestRecurrence, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
@@ -47,7 +47,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/transport/carriers', async request => ({
     carriers: await listTransportCarriers(pool, requireActor(request), { search: request.query.search }),
   }));
-  app.get('/api/transport/records', async request => ({ records: await listTransportRecords(pool, requireActor(request)) }));
+  app.get('/api/transport/records', async request => ({
+    records: await listTransportRecords(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/transport/carrier-performance', async request => getCarrierPerformance(pool, requireActor(request), request.query));
   app.get('/api/transport/carrier-performance/export', async (request, reply) => {
     const report = await exportCarrierPerformance(pool, requireActor(request), request.query);
@@ -79,6 +81,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
   app.get('/api/governance/control-check-queue', async request => listControlCheckQueue(pool, requireActor(request), request.query));
+  app.get('/api/governance/control-check-queue/export', async (request, reply) => {
+    const report = await exportControlCheckQueue(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-verificacoes-controle.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/governance/control-test-schedules', async request => listControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules/overdue', async request => listOverdueControlTestSchedules(pool, requireActor(request), request.query));
   app.get('/api/governance/control-test-schedules/overdue/export', async (request, reply) => {

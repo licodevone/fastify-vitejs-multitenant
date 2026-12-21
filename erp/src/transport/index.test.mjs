@@ -342,4 +342,23 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(getCarrierPerformance(db, dispatcher, { from: '2024-01-01', to: '2026-01-06' }),
       { code: 'INVALID_TRANSPORT_PERFORMANCE_PERIOD' });
   });
+
+  await t.test('filtra a situação antes do limite e preserva o escopo', async () => {
+    await db.query(`INSERT INTO erp_transport_record (id, company_id, branch_id, sale_id, shipment_id,
+      shipped_at, carrier_id, carrier_name, carrier_version, status, created_by, updated_at)
+      SELECT gen_random_uuid(), 'co', 'main', $1, 'PÁGINA-' || number, clock_timestamp(),
+        $2, 'Cargas 100% Piloto', 1, 'READY', 'desk', clock_timestamp() + interval '1 hour'
+      FROM generate_series(1, 100) AS number`, [first.id, carrier]);
+
+    const all = await listTransportRecords(db, receiver);
+    assert.equal(all.length, 100);
+    assert.ok(all.every(row => row.status === 'READY'));
+    const deliveries = await listTransportRecords(db, receiver, { status: 'DELIVERED' });
+    assert.ok(deliveries.some(row => row.id === delivered.id));
+    assert.ok(deliveries.every(row => row.status === 'DELIVERED' && row.branchId === 'main'));
+    assert.deepEqual(await listTransportRecords(db, other, { status: 'DELIVERED' }), []);
+    assert.deepEqual(await listTransportRecords(db, external, { status: 'DELIVERED' }), []);
+    await assert.rejects(listTransportRecords(db, receiver, { status: 'PENDING' }), { code: 'INVALID_TRANSPORT_RECORD_STATUS' });
+    await assert.rejects(listTransportRecords(db, actor('warehouse'), { status: 'READY' }), { code: 'TRANSPORT_ACCESS_DENIED' });
+  });
 });

@@ -6,6 +6,8 @@ O despacho inicia o andamento do transporte. Uma identidade distinta da prepara�
 
 `createTransportRecord` e `actOnTransportRecord` devem receber um cliente PostgreSQL numa transação. `getTransportRecord` devolve o histórico. `listEligibleShipments`, `listTransportRecords` e `listTransportCarriers` devolvem até 100 registros. A migração `017-transport.sql` depende de Vendas e do cadastro mestre.
 
+`GET /api/transport/records` aceita `status=READY`, `DISPATCHED` ou `DELIVERED`. O filtro é aplicado na filial antes do limite de 100 registros, em ordem da atualização mais recente. O parâmetro é opcional e a consulta sem filtro inclui todas as situações.
+
 O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálculo oficial e pagamento de frete, cobrança, integração externa de comprovativos e cancelamento operacional do transporte individual permanecem pendentes.
 
 ## Cargas de transporte
