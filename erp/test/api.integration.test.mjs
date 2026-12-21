@@ -629,6 +629,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const history = await app.inject({ url: `${accountsUrl}/${accountCode}/history?beforeVersion=2`, headers: { cookie: controller } });
   assert.equal(history.statusCode, 200, history.payload);
   assert.deepEqual(history.json().history.map(row => row.version), [1]);
+  const chartQuery = new URLSearchParams({ cursor: accountCode });
+  const chartPage = await get(`${accountsUrl}?${chartQuery}`, controller);
+  const chartExportPath = `${accountsUrl}/export?${chartQuery}`;
+  await get(chartExportPath, requester, 403);
+  const chartDownload = await app.inject({ url: chartExportPath, headers: { cookie: controller } });
+  assert.equal(chartDownload.statusCode, 200, chartDownload.payload);
+  assert.equal(chartDownload.headers['content-disposition'], 'attachment; filename="plano-de-contas.json"');
+  assert.equal(chartDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(chartDownload.json(), { schemaVersion: 1, filters: { cursor: accountCode }, ...chartPage });
 
   const [planner, productionManager] = await Promise.all(['horizonte-sp-manufacturing_planner', 'horizonte-sp-manufacturing_manager'].map(login));
   for (const [sku, name] of [['CAIXA', 'Caixa'], ['KIT', 'Kit de teste']]) {
@@ -1690,6 +1699,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`/api/accounting/reconciliation?period=${acquisitionMonth}`, controller)).balanced, true);
   const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
+  const disposedAssets = await get('/api/assets?status=DISPOSED', assetManager);
+  assert.ok(disposedAssets.assets.some(row => row.id === fixedAssetId));
+  assert.ok(disposedAssets.assets.every(row => row.status === 'DISPOSED'));
+  assert.ok(!(await get('/api/assets?status=ACTIVE', registrar)).assets.some(row => row.id === fixedAssetId));
+  assert.equal((await get('/api/assets?status=INVALID', assetManager, 400)).code, 'INVALID_ASSET_STATUS');
+  await get('/api/assets?status=DISPOSED', requester, 403);
   const disposalPath = `${assetUrl}/disposal`;
   const disposalDraft = await post(assetManager, disposalPath, { lossAccount: '6.46', reason: 'Baixa do ativo sem receita no piloto' });
   assert.equal(disposalDraft.statusCode, 201, disposalDraft.payload);
@@ -1993,6 +2008,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedDraft.statusCode, 200, reviewedDraft.payload);
   assert.equal(reviewedDraft.json().draft.status, 'READY');
   assert.equal(reviewedDraft.json().draft.verification, 'unverified');
+  const fiscalListPath = '/api/fiscal/outbound/drafts';
+  const readyFiscalDrafts = await get(`${fiscalListPath}?saleId=${domesticId}&status=READY`, billing);
+  assert.ok(readyFiscalDrafts.drafts.some(row => row.id === reviewedDraft.json().draft.id));
+  assert.ok(readyFiscalDrafts.drafts.every(row => row.status === 'READY'));
+  assert.deepEqual((await get(`${fiscalListPath}?saleId=${domesticId}&status=DRAFT`, billing)).drafts, []);
+  assert.equal((await get(`${fiscalListPath}?status=INVALID`, billing, 400)).code, 'INVALID_FISCAL_OUT_STATUS');
+  await get(`${fiscalListPath}?status=READY`, requester, 403);
 
   const privacyUrl = '/api/privacy/requests';
   const requestBody = { externalReference: randomUUID(), requestType: 'ACCESS', receivedDate: '2026-12-20' };

@@ -81,4 +81,20 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   await db.query('UPDATE erp_partner SET version = 2 WHERE id = $1', [partner.id]);
   await assert.rejects(create(biller, { invoiceId: 'FAT-3' }), { code: 'FISCAL_OUT_CUSTOMER_STALE' });
   assert.deepEqual(await listEligibleOutboundInvoices(db, biller), []);
+
+  await db.query(`INSERT INTO erp_outbound_fiscal_draft
+      (id, company_id, branch_id, sale_id, invoice_id, status, environment, verification, customer_snapshot,
+        currency, invoice_total_minor, line_snapshot, created_by, created_at)
+    SELECT gen_random_uuid(), company_id, branch_id, sale_id, 'PAGINA-' || number, 'DRAFT', environment,
+      verification, customer_snapshot, currency, invoice_total_minor, line_snapshot, created_by, clock_timestamp()
+    FROM erp_outbound_fiscal_draft CROSS JOIN generate_series(1, 101) number WHERE id = $1`, [later.id]);
+  const recent = await listOutboundFiscalDrafts(db, biller, { saleId: sale.id });
+  assert.equal(recent.length, 100);
+  assert.ok(recent.every(row => row.status === 'DRAFT'));
+  assert.deepEqual((await listOutboundFiscalDrafts(db, reviewer, { saleId: sale.id, status: 'CANCELLED' })).map(row => row.id), [draft.id]);
+  assert.deepEqual(await listOutboundFiscalDrafts(db, reviewer, { saleId: randomUUID(), status: 'CANCELLED' }), []);
+  assert.deepEqual(await listOutboundFiscalDrafts(db, remote, { status: 'CANCELLED' }), []);
+  assert.deepEqual(await listOutboundFiscalDrafts(db, external, { status: 'CANCELLED' }), []);
+  await assert.rejects(listOutboundFiscalDrafts(db, reviewer, { status: '' }), { code: 'INVALID_FISCAL_OUT_STATUS' });
+  await assert.rejects(listOutboundFiscalDrafts(db, { ...reviewer, role: 'requester' }, { status: 'DRAFT' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
 });

@@ -88,6 +88,8 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   await assert.rejects(act(stateManager, 'activate', '9999-12-01'), { code: 'INVALID_ASSET_DATE' });
   const activation = await act(stateManager, 'activate', '2026-12-17');
   assert.equal(activation.status, 'ACTIVE');
+  assert.deepEqual((await listAssets(db, stateManager, { status: 'ACTIVE' })).map(row => row.id), [asset.id]);
+  assert.deepEqual(await listAssets(db, stateManager, { status: 'DRAFT' }), []);
   assert.equal(activation.activationDate, '2026-12-17');
   assert.equal((await getAssetSchedule(db, stateManager, asset.id)).projectedBookValueMinor, 30);
   await assert.rejects(act(stateManager, 'dispose', '2026-12-16'), { code: 'ASSET_DATE_ORDER' });
@@ -111,4 +113,18 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.equal(largestExport.asset.status, 'ACTIVE');
   assert.equal(largestExport.schedule.projectedDepreciationMinor, Number.MAX_SAFE_INTEGER - 1);
   assert.equal(largestExport.schedule.projectedBookValueMinor, 1);
+
+  await db.query(`INSERT INTO erp_fixed_asset (id, company_id, branch_id, asset_tag, name, currency, acquisition_date,
+    acquisition_amount_minor, residual_amount_minor, useful_life_months, status, created_by, created_at)
+    SELECT asset_id, $1, $2, 'MASSA-' || position, 'Ativo de teste', 'BRL', '2026-12-17', 100, 0, 12, 'DRAFT', $3, '9998-01-01'
+    FROM unnest($4::uuid[]) WITH ORDINALITY AS fixtures(asset_id, position)`,
+  [stateManager.companyId, stateManager.branchId, registrar.id, Array.from({ length: 101 }, () => randomUUID())]);
+  const unfiltered = await listAssets(db, stateManager);
+  assert.equal(unfiltered.length, 100);
+  assert.ok(unfiltered.every(row => row.status === 'DRAFT'));
+  assert.deepEqual((await listAssets(db, stateManager, { status: 'DISPOSED' })).map(row => row.id), [asset.id]);
+  assert.deepEqual(await listAssets(db, outside, { status: 'DISPOSED' }), []);
+  assert.deepEqual(await listAssets(db, external, { status: 'DISPOSED' }), []);
+  await assert.rejects(listAssets(db, stateManager, { status: '' }), { code: 'INVALID_ASSET_STATUS' });
+  await assert.rejects(listAssets(db, { ...stateManager, role: 'requester' }, { status: 'DISPOSED' }), { code: 'ASSET_ACCESS_DENIED' });
 });

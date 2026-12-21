@@ -62,7 +62,7 @@ function renderBudgetUsage(output, { budget, totals, allocations, truncated }, {
   output.append(download);
 }
 
-export function renderFixedAssets(container, { data, actor, api, element, button, makeTable, accountingMoney, openOperationalForm, initialMonth }) {
+export function renderFixedAssets(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm, initialMonth }) {
   const base = "/api/assets";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Ativos patrimoniais"));
@@ -79,7 +79,7 @@ export function renderFixedAssets(container, { data, actor, api, element, button
   const postingStates = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let selection = 0;
-  const rows = data.assets.map(asset => {
+  const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
     if (asset.status !== "DRAFT") controls.append(button("Ver projeção", async () => {
@@ -168,9 +168,40 @@ export function renderFixedAssets(container, { data, actor, api, element, button
       ])));
     }
     return [asset.assetTag, asset.name, asset.acquisitionDate, accountingMoney(asset.acquisitionAmountMinor, asset.currency), states[asset.status], controls];
+  };
+  function renderAssets(assets) {
+    result.replaceChildren(assets.length
+      ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], assets.map(assetRow))
+      : element("p", "Nenhum ativo nesta consulta.", "empty"));
+  }
+  const form = element("form", undefined, "filter");
+  const search = element("button", "Consultar ativos", "secondary");
+  search.type = "submit";
+  form.append(field("status", "Situação do ativo", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), search);
+  const result = element("section");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (search.disabled) return;
+    const status = new FormData(form).get("status");
+    search.disabled = true;
+    notice.textContent = "Consultando ativos…";
+    try {
+      const params = status ? `?${new URLSearchParams({ status })}` : "";
+      const { assets } = await api(`${base}${params}`);
+      selection += 1;
+      detail.replaceChildren();
+      renderAssets(assets);
+      notice.textContent = assets.length === 100 ? "Até 100 ativos exibidos." : "";
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      search.disabled = false;
+    }
   });
-  container.replaceChildren(heading, rows.length ? makeTable(["Identificação", "Ativo", "Aquisição", "Valor", "Situação", "Ações"], rows)
-    : element("p", "Nenhum ativo cadastrado nesta filial.", "empty"), detail);
+  renderAssets(data.assets);
+  container.replaceChildren(heading, form, notice, result, detail);
 }
 
 export function renderConsolidation(container, options) {

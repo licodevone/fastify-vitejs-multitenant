@@ -143,7 +143,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
 
   app.get('/api/fiscal/outbound/eligible-invoices', async request => ({ invoices: await listEligibleOutboundInvoices(pool, requireActor(request)) }));
   app.get('/api/fiscal/outbound/drafts', async request => ({
-    drafts: await listOutboundFiscalDrafts(pool, requireActor(request), { saleId: request.query.saleId }),
+    drafts: await listOutboundFiscalDrafts(pool, requireActor(request), { saleId: request.query.saleId, status: request.query.status }),
   }));
   app.post('/api/fiscal/outbound/drafts', async (request, reply) => {
     const actor = requireActor(request);

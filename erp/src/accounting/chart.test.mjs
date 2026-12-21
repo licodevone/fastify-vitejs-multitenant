@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createAccount, listAccountHistory, listAccounts, reviseAccount, validatePostingAccounts } from './chart.mjs';
+import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount, validatePostingAccounts } from './chart.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'finance-lead', companyId: 'a', role: 'accounting_manager' };
@@ -12,6 +12,8 @@ const draft = { name: 'Conta de teste', type: 'ASSET', reason: 'Estrutura de tes
 
 test('restringe o acesso antes de consultar o banco', async () => {
   await assert.rejects(listAccounts(null, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportChartAccounts(null, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportChartAccounts(null, manager, { cursor: 'código inválido' }), { code: 'INVALID_ACCOUNT_CODE' });
   await assert.rejects(createAccount(null, { ...manager, role: 'controller' }, draft), { code: 'ACCOUNTING_ACCESS_DENIED' });
 });
 
@@ -71,4 +73,21 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
   await transaction(pool, client => validatePostingAccounts(client, manager, [{ account: 'BANK' }]));
   await assert.rejects(transaction(pool, client => validatePostingAccounts(client, manager,
     [{ account: '1' }, { account: 'MISSING' }, { account: leaf.code }])), { code: 'UNAVAILABLE_POSTING_ACCOUNT' });
+
+  await pool.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+    SELECT 'a', 'Z' || lpad(sequence::text, 3, '0'), 'Conta para paginação', 'ASSET', true
+    FROM generate_series(1, 101) AS sequence`);
+  const controller = { ...manager, role: 'controller' };
+  const firstPage = await exportChartAccounts(pool, controller);
+  assert.deepEqual(firstPage, { schemaVersion: 1, filters: { cursor: null }, ...await listAccounts(pool, controller) });
+  assert.deepEqual(firstPage.accounts.find(row => row.code === leaf.code), disabled);
+  assert.ok(firstPage.nextCursor);
+  const nextPage = await exportChartAccounts(pool, controller, { cursor: ` ${firstPage.nextCursor} ` });
+  assert.deepEqual(nextPage, { schemaVersion: 1, filters: { cursor: firstPage.nextCursor },
+    ...await listAccounts(pool, controller, { cursor: firstPage.nextCursor }) });
+  assert.ok(nextPage.accounts.length);
+  assert.equal(nextPage.nextCursor, null);
+  assert.deepEqual(await exportChartAccounts(pool, { ...controller, companyId: 'b' }, { cursor: firstPage.nextCursor }), {
+    schemaVersion: 1, filters: { cursor: firstPage.nextCursor }, accounts: [], nextCursor: null,
+  });
 });

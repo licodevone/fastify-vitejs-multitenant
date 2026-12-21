@@ -3,6 +3,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['asset_registrar', 'asset_manager', 'accounting_manager']);
+const statuses = new Set(['DRAFT', 'ACTIVE', 'DISPOSED']);
 const actions = new Map([
   ['activate', { from: 'DRAFT', to: 'ACTIVE' }],
   ['dispose', { from: 'ACTIVE', to: 'DISPOSED' }],
@@ -100,11 +101,15 @@ async function event(client, assetId, actor, action, previous, next, effectiveDa
   );
 }
 
-export async function listAssets(db, actor) {
+export async function listAssets(db, actor, { status } = {}) {
   authorize(actor);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para o cadastro patrimonial.', 'INVALID_ASSET_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_fixed_asset a WHERE company_id = $1 AND branch_id = $2
-     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+     AND ($3::text IS NULL OR status = $3)
+     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
   );
   return rows.map(assetData);
 }

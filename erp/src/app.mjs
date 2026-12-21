@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   summarizePeriodBalancesByType } from './accounting/index.mjs';
-import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
+import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
@@ -750,6 +750,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/accounting/accounts/export', async (request, reply) => {
+    const report = await exportChartAccounts(pool, requireActor(request), { cursor: request.query.cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="plano-de-contas.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/accounts/:code/history', async request => {
     const actor = requireActor(request);
     const { beforeVersion } = request.query;

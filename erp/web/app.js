@@ -2291,18 +2291,29 @@ function renderAccounts() {
   heading.append(element("h3", "Plano de contas da empresa"));
   if (manager) heading.append(button("Cadastrar conta", () => openAccountCommand()));
   const chart = state.accounting.chart;
+  const path = "/api/accounting/accounts";
   section.append(heading, makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
     row.code, manager ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
     row.parentCode ?? "—", row.postable ? "Sim" : "Não", row.active ? "Ativa" : "Inativa",
   ])));
+  const downloads = element("div", undefined, "filter");
+  for (const cursor of [null, ...(chart.loadedCursors ?? [])]) {
+    const label = cursor ? `Baixar contas após ${cursor} em JSON` : "Baixar primeira página do plano de contas em JSON";
+    const download = element("a", label, "secondary");
+    download.href = cursor ? `${path}/export?${new URLSearchParams({ cursor })}` : `${path}/export`;
+    downloads.append(download);
+  }
+  section.append(downloads);
   if (chart.nextCursor) {
     const next = button("Carregar mais contas", async () => {
       next.disabled = true;
       try {
-        const page = await api(`/api/accounting/accounts?cursor=${encodeURIComponent(chart.nextCursor)}`);
+        const cursor = chart.nextCursor;
+        const page = await api(`${path}?${new URLSearchParams({ cursor })}`);
         chart.accounts.push(...page.accounts);
+        (chart.loadedCursors ??= []).push(cursor);
         chart.nextCursor = page.nextCursor;
-        if (state.view === "contabilidade") section.replaceWith(renderAccounts());
+        if (section.isConnected && state.accounting?.chart === chart) section.replaceWith(renderAccounts());
       } catch (error) {
         feedback(error.message, true);
         next.disabled = false;

@@ -80,7 +80,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     : element("p", "Nenhuma regra sintética cadastrada."), detail);
 }
 
-export function renderFiscalOutbound(container, { data, actor, element, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderFiscalOutbound(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
   const base = "/api/fiscal/outbound/drafts";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Preparação fiscal de saída"));
@@ -90,7 +90,7 @@ export function renderFiscalOutbound(container, { data, actor, element, button, 
     ]) } },
   ], "O registro fica em simulação e não é transmitido à SEFAZ.")));
   const states = { DRAFT: "Em preparação", READY: "Revisado para simulação", CANCELLED: "Cancelado" };
-  const rows = data.drafts.map(draft => {
+  const renderRow = draft => {
     const actions = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(draft.id)}/actions`;
     if (actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
@@ -100,9 +100,36 @@ export function renderFiscalOutbound(container, { data, actor, element, button, 
       }
     }
     return [draft.invoiceId, draft.customer.name, accountingMoney(draft.invoiceTotalMinor, draft.currency), states[draft.status] ?? draft.status, actions];
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar preparações", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da preparação", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const output = element("div");
+  function show(drafts) {
+    output.replaceChildren(drafts.length
+      ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], drafts.map(renderRow))
+      : element("p", "Nenhuma preparação neste recorte da filial."));
+    feedback.textContent = drafts.length === 100 ? "Exibindo até 100 preparações." : "";
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    feedback.textContent = "Consultando preparações…";
+    try {
+      const { drafts } = await api(base + query);
+      show(drafts);
+    } catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
+  show(data.drafts);
   container.replaceChildren(header, element("p", "Dados da fatura comercial para conferência interna. Nenhum XML fiscal, protocolo ou autorização é gerado."),
-    rows.length ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], rows) : element("p", "Nenhum documento de saída preparado."));
+    filters, feedback, output);
 }
 
 export function renderPrivacy(container, { data, actor, api, element, field, button, makeTable, openOperationalForm }) {

@@ -76,6 +76,11 @@ export async function listAccounts(db, actor, { cursor = null } = {}) {
   return { accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
 }
 
+export async function exportChartAccounts(db, actor, { cursor = null } = {}) {
+  const page = await listAccounts(db, actor, { cursor });
+  return { schemaVersion: 1, filters: { cursor: cursor?.trim() ?? null }, ...page };
+}
+
 export async function listAccountHistory(db, actor, code, { beforeVersion = null } = {}) {
   requireRead(actor);
   if (beforeVersion !== null && (!Number.isInteger(beforeVersion) || beforeVersion < 1 || beforeVersion > 2_147_483_647)) {

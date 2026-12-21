@@ -8,6 +8,8 @@ O calendário mostra a projeção interna. A contabilização da depreciação s
 
 `createAsset` e `actOnAsset` devem receber um cliente PostgreSQL vinculado a uma transação. `getAsset` inclui a trilha, `listAssets` lista até 100 cadastros por filial, e `getAssetSchedule` devolve os períodos e valores projetados. A migração `021-fixed-assets.sql` depende da estrutura de empresas e filiais.
 
+O painel de ativos permite filtrar a situação. `GET /api/assets` aceita o parâmetro opcional `status` com os valores `DRAFT`, `ACTIVE` ou `DISPOSED`. A consulta aplica o filtro antes do limite, dentro da empresa e da filial do perfil autenticado.
+
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.
 
 ## Contabilização mensal

@@ -4,4 +4,6 @@ O faturamento registra uma preparação a partir de uma fatura operacional da pr
 
 A revisão fiscal de outro responsável repete as verificações antes de marcar o registro como conferido para testes. O revisor pode arquivar rascunhos ou preparações conferidas sem remover o histórico. Uma conferência posterior depende do estado atual da origem. A marcação anterior registra apenas a decisão tomada naquele momento.
 
+O painel filtra as preparações por situação. `GET /api/fiscal/outbound/drafts` aceita `status=DRAFT`, `status=READY` ou `status=CANCELLED`, combinável com `saleId`. A consulta aplica ambos os filtros antes do limite de 100 registros da filial. Com `status` omitido, a consulta inclui todas as situações. Valor inválido retorna 400.
+
 Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.
