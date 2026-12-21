@@ -66,6 +66,10 @@ export async function listProductionResources(db, actor) {
   return { resources: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportProductionResources(db, actor) {
+  return { schemaVersion: 1, ...await listProductionResources(db, actor) };
+}
+
 export async function createProductionResource(client, actor, input = {}) {
   const scope = authorize(actor, ['manufacturing_manager']);
   inputFields(input, ['code', 'name']);

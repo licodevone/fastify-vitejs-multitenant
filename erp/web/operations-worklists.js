@@ -640,6 +640,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const warehouse = actor.role === "warehouse";
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let selectedStatus = "";
+  let selectedReleaseStatus = "";
   filters.addEventListener("submit", event => {
     event.preventDefault();
     if (search.disabled) return;
@@ -688,10 +689,18 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
             ], `Lote ${lot.lotCode} de ${lot.originBranchId}. A liberação exige revisão independente.`, { reportId: lot.reportId })) : "—",
         ])));
       if (custody.truncated) output.append(element("p", "Exibindo um recorte dos lotes em custódia."));
-      if (releaseRegistry.releases.length) {
-        const states = { PENDING: "Em revisão", APPROVED: "Liberada", REJECTED: "Rejeitada" };
-        output.append(element("h4", "Liberações de custódia"), makeTable(["SKU", "Lote", "Quantidade", "Conferência", "Data", "Situação", "Justificativa", "Ações"],
-          releaseRegistry.releases.map(release => {
+      const states = { PENDING: "Em revisão", APPROVED: "Liberada", REJECTED: "Rejeitada" };
+      const releaseForm = element("form", undefined, "filter");
+      const submit = element("button", "Consultar liberações", "secondary");
+      submit.type = "submit";
+      releaseForm.append(field("status", "Situação da liberação", {
+        optional: true, choices: [["", "Todas"], ...Object.entries(states)], value: selectedReleaseStatus,
+      }), submit);
+      const releaseOutput = element("div");
+      releaseOutput.setAttribute("aria-live", "polite");
+      function showReleases({ releases, truncated }) {
+        releaseOutput.replaceChildren(releases.length ? makeTable(["SKU", "Lote", "Quantidade", "Conferência", "Data", "Situação", "Justificativa", "Ações"],
+          releases.map(release => {
             const actions = element("div", undefined, "filter");
             if (actor.role === "controller" && release.status === "PENDING" && release.createdBy !== actor.id) {
               for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(label,
@@ -699,9 +708,27 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
             }
             return [release.sku, release.lotCode, release.quantity, release.evidenceReference, activityDate(release.createdAt),
               states[release.status] ?? release.status, release.reviewReason ?? release.reason, actions];
-          })));
+          })) : element("p", "Nenhuma liberação neste recorte da filial."));
+        if (truncated) releaseOutput.append(element("p", "Exibindo as solicitações de liberação mais recentes."));
       }
-      if (releaseRegistry.truncated) output.append(element("p", "Exibindo as solicitações de liberação mais recentes."));
+      async function consultReleases(status) {
+        if (submit.disabled) return;
+        submit.disabled = true;
+        try {
+          const report = status ? await api(`${releasePath}?${new URLSearchParams({ status })}`) : await api(releasePath);
+          selectedReleaseStatus = status;
+          showReleases(report);
+        } catch (error) {
+          releaseOutput.replaceChildren(element("p", error.message));
+        } finally { submit.disabled = false; }
+      }
+      releaseForm.addEventListener("submit", event => {
+        event.preventDefault();
+        void consultReleases(new FormData(releaseForm).get("status"));
+      });
+      output.append(element("h4", "Liberações de custódia"), releaseForm, releaseOutput);
+      if (selectedReleaseStatus) await consultReleases(selectedReleaseStatus);
+      else showReleases(releaseRegistry);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally {
@@ -1177,6 +1204,9 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   const reason = { name: "reason", label: "Justificativa" };
   if (actor.role === "manufacturing_manager") header.append(button("Cadastrar recurso", () => openOperationalForm("Cadastrar recurso de produção",
     "/api/planning/resources", [{ name: "code", label: "Código" }, { name: "name", label: "Nome" }])));
+  const resourceDownload = element("a", "Baixar recursos de produção em JSON", "secondary");
+  resourceDownload.href = "/api/planning/resources/export";
+  header.append(resourceDownload);
   if (planner && active.length && resources.length) header.append(button("Agendar etapa", () => openOperationalForm("Agendar etapa de produção", scheduleUrl, [
     { name: "step", label: "Ordem e etapa", unpack: true, options: { choices: active.flatMap(order => order.routing.steps.map(step => [
       JSON.stringify({ orderId: order.id, stepSequence: step.sequence }), `${order.sku} · ${order.id.slice(0, 8).toUpperCase()} · ${step.description}`,

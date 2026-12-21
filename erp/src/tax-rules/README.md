@@ -13,3 +13,5 @@ A base é uma string inteira de unidades monetárias mínimas. A alíquota hipot
 O registrador solicita a publicação de uma versão sintética já aprovada. Informa a referência da publicação, a evidência do ensaio e o motivo. Pode vincular uma mudança regulatória aprovada ou com ativação registrada quando ela pertence à mesma empresa, filial e jurisdição da regra. Um revisor distinto confirma ou rejeita a evidência. Uma filial admite somente um registro pendente ou confirmado por versão. A rejeição conserva o histórico e permite nova tentativa com referência própria.
 
 O registro documenta a publicação de teste. As simulações continuam selecionando explicitamente uma versão de regra aprovada. A confirmação serve à conferência interna do catálogo sintético.
+
+`GET /api/tax-rules/publications/export` baixa em JSON versionado as evidências, decisões e autoria das até 100 publicações mais recentes no mesmo recorte da consulta. O filtro opcional `ruleVersionId` é registrado no arquivo. A exportação preserva as permissões e o escopo por empresa e filial, com indicação de truncamento.

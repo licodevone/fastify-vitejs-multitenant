@@ -53,7 +53,7 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPa
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
-import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
@@ -252,7 +252,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const custodyReleasePath = '/api/stock/transferred-lots/releases';
-  app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request)));
+  app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request), { status: request.query.status }));
   app.post(custodyReleasePath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -465,6 +465,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { simulation };
   });
   app.get('/api/planning/resources', async request => listProductionResources(pool, requireActor(request)));
+  app.get('/api/planning/resources/export', async (request, reply) => {
+    const report = await exportProductionResources(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="recursos-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/planning/resource-calendar', async request => {
     const { resourceId, from, to } = request.query;
     return listProductionCalendar(pool, requireActor(request), { resourceId, from, to });

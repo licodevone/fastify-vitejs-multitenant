@@ -743,6 +743,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(release.statusCode, 200, release.payload);
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
+  const productionResourceRegistry = await get('/api/planning/resources', planner);
+  const resourceExportPath = '/api/planning/resources/export';
+  await get(resourceExportPath, requester, 403);
+  const resourceRegistryDownload = await app.inject({ url: resourceExportPath, headers: { cookie: planner } });
+  assert.equal(resourceRegistryDownload.statusCode, 200, resourceRegistryDownload.payload);
+  assert.equal(resourceRegistryDownload.headers['content-disposition'], 'attachment; filename="recursos-producao.json"');
+  assert.equal(resourceRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(productionResourceRegistry.resources.some(row => row.id === resourceCreated.json().resource.id));
+  assert.deepEqual(resourceRegistryDownload.json(), { schemaVersion: 1, ...productionResourceRegistry });
   const agenda = '/api/planning/schedule';
   const slotPayload = { orderId: production.id, resourceId: resourceCreated.json().resource.id, stepSequence: 1,
     startsOn: '2026-12-21', startsAt: '09:00', minutes: 30, reason: 'Reservar bancada para montagem' };
@@ -2044,6 +2053,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const publicationRegistry = await get(`${catalogPublicationPath}?ruleVersionId=${publicationInput.ruleVersionId}`, controller);
   assert.equal(publicationRegistry.publications[0].status, 'CONFIRMED');
   assert.equal(publicationRegistry.publications[0].environment, 'sandbox');
+  const publicationExportPath = `${catalogPublicationPath}/export?ruleVersionId=${publicationInput.ruleVersionId}`;
+  await get(publicationExportPath, requester, 403);
+  const publicationDownload = await app.inject({ url: publicationExportPath, headers: { cookie: controller } });
+  assert.equal(publicationDownload.statusCode, 200, publicationDownload.payload);
+  assert.equal(publicationDownload.headers['content-disposition'], 'attachment; filename="publicacoes-catalogo-tributario-teste.json"');
+  assert.equal(publicationDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(publicationDownload.json(), { schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId }, ...publicationRegistry });
   const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
   assert.equal(taxResult.json().trace.output.taxMinor, '125');
@@ -3302,6 +3318,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(custodyApproval.statusCode, 200, custodyApproval.payload);
   assert.equal(custodyApproval.json().release.status, 'APPROVED');
+  const approvedCustodyReleases = await get(`${custodyReleasePath}?status=APPROVED`, remoteController);
+  assert.ok(approvedCustodyReleases.releases.some(row => row.id === custodyApproval.json().release.id));
+  assert.ok(approvedCustodyReleases.releases.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(`${custodyReleasePath}?status=PENDING`, receivingWarehouse)).releases.some(row => row.id === custodyApproval.json().release.id));
+  assert.equal((await get(`${custodyReleasePath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_RELEASE_STATUS');
+  await get(`${custodyReleasePath}?status=APPROVED`, requester, 403);
   assert.equal((await get('/api/stock/transferred-lots', receivingWarehouse)).lots.length, 0);
   const custodyTracePath = `/api/stock/transferred-lots/trace?${new URLSearchParams(lotSelection)}`;
   await get(custodyTracePath, requester, 403);

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
-import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
+import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const writer = { id: 'registra', companyId: 'a', role: 'tax_rule_maker' };
@@ -122,10 +122,21 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     const decisions = await Promise.allSettled([decide(retry.id), decide(retry.id)]);
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'TAX_CATALOG_PUBLICATION_ALREADY_REVIEWED');
-    const { publications } = await listTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: v1.id });
+    const registry = await listTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: v1.id });
+    const { publications } = registry;
     assert.deepEqual(publications.map(record => record.status), ['CONFIRMED', 'REJECTED']);
     assert.equal(publications[0].sourceReference, rule.sourceReference);
     assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }), { publications: [], truncated: false });
+    assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: v1.id.toUpperCase() }), {
+      schemaVersion: 1, filters: { ruleVersionId: v1.id }, ...registry,
+    });
+    for (const actor of [{ ...publishingReviewer, branchId: 'mg' }, { ...publishingReviewer, companyId: 'b' }]) {
+      assert.deepEqual(await exportTaxCatalogPublications(db, actor), {
+        schemaVersion: 1, filters: { ruleVersionId: null }, publications: [], truncated: false,
+      });
+    }
+    await assert.rejects(exportTaxCatalogPublications(db, { ...publishingReviewer, role: 'requester' }), { code: 'TAX_CATALOG_PUBLICATION_DENIED' });
+    await assert.rejects(exportTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: 'invalid' }), { code: 'INVALID_TAX_CATALOG_PUBLICATION' });
     await assert.rejects(db.query('UPDATE erp_tax_catalog_publication SET evidence_reference = $1 WHERE id = $2', ['MUTATED', retry.id]), /append-only/);
     await assert.rejects(db.query('DELETE FROM erp_tax_catalog_publication WHERE id = $1', [retry.id]), /append-only/);
     assert.deepEqual((await simulateTaxRule(db, publishingReviewer, v1.id, simulation)).output, trace.output);

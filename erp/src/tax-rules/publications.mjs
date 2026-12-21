@@ -57,6 +57,11 @@ export async function listTaxCatalogPublications(db, actor, { ruleVersionId } = 
   return { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportTaxCatalogPublications(db, actor, { ruleVersionId } = {}) {
+  const registry = await listTaxCatalogPublications(db, actor, { ruleVersionId });
+  return { schemaVersion: 1, filters: { ruleVersionId: ruleVersionId?.toLowerCase() ?? null }, ...registry };
+}
+
 export async function createTaxCatalogPublication(client, actor, input) {
   const params = scope(actor, ['tax_rule_maker']);
   inputFields(input, ['ruleVersionId', 'regulatoryChangeId', 'reference', 'evidenceReference', 'reason']);

@@ -37,9 +37,10 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
   async function showPublications(rule) {
     const version = ++detailVersion;
     const path = `${base}/publications`;
+    const filters = new URLSearchParams({ ruleVersionId: rule.id });
     detail.textContent = "Consultando publicações no ambiente de teste…";
     try {
-      const { publications, truncated } = await api(`${path}?${new URLSearchParams({ ruleVersionId: rule.id })}`);
+      const { publications, truncated } = await api(`${path}?${filters}`);
       if (detailVersion !== version) return;
       detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version} · Publicação de teste`));
       const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
@@ -63,6 +64,9 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       detail.append(rows.length ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"], rows)
         : element("p", "Nenhuma publicação de teste registrada para esta versão."));
       if (truncated) detail.append(element("p", "Exibindo as publicações mais recentes."));
+      const download = element("a", "Baixar publicações de teste em JSON", "secondary");
+      download.href = `${path}/export?${filters}`;
+      detail.append(download);
     } catch (error) { if (detailVersion === version) detail.textContent = error.message; }
   }
   const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };

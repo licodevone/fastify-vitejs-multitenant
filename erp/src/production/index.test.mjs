@@ -950,6 +950,25 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.deepEqual(await onHand(), { ...before, lotTracked: before.lotTracked - 2 });
     assert.ok(!(await listTransferredLotCustody(db, receiver)).lots.some(row => row.reportId === counted.reportId));
     assert.equal((await listCustodyReleases(db, receiver)).releases[0].status, 'APPROVED');
+    assert.deepEqual((await listCustodyReleases(db, origin, { status: 'APPROVED' })).releases, []);
+    await assert.rejects(listCustodyReleases(db, receiver, { status: '' }), { code: 'INVALID_CUSTODY_RELEASE_STATUS' });
+    const discardReleaseQueue = new Error('Descartar liberações sintéticas');
+    await assert.rejects(transaction(db, async client => {
+      const laterReleaseIds = Array.from({ length: 101 }, () => randomUUID());
+      await client.query(`INSERT INTO erp_transferred_lot_release
+        (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose, created_at)
+        SELECT id, $1, $2, $3, 1, 'FILA-LIBERACAO-TESTE', $4, $5, 'RELEASE', clock_timestamp() + interval '1 day'
+        FROM unnest($6::uuid[]) AS later(id)`,
+      [receiver.companyId, receiver.branchId, counted.reportId, reason, receiver.id, laterReleaseIds]);
+      const unfiltered = await listCustodyReleases(client, reviewer);
+      assert.equal(unfiltered.truncated, true);
+      assert.ok(!unfiltered.releases.some(row => row.id === record.id));
+      const approved = await listCustodyReleases(client, reviewer, { status: 'APPROVED' });
+      assert.ok(approved.releases.some(row => row.id === record.id));
+      assert.ok(approved.releases.every(row => row.status === 'APPROVED'));
+      assert.deepEqual(await listCustodyReleases(client, reviewer, { status: 'REJECTED' }), { releases: [], truncated: false });
+      throw discardReleaseQueue;
+    }), discardReleaseQueue);
     const lookup = await getTransferredLotTrace(db, receiver, { sku: 'aa', lotCode: lot.lotCode.toLowerCase() });
     assert.equal(lookup.lots.length, 1);
     const [trace] = lookup.lots;

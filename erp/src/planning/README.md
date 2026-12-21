@@ -57,6 +57,8 @@ O resultado distribui os minutos restantes por data, informa a capacidade livre 
 
 A gerência de manufatura cadastra recursos identificados por código único da filial. O planejamento pode reservar um intervalo exclusivo de um recurso para uma etapa do roteiro congelado de uma ordem em rascunho ou liberada. A agenda aceita uma alocação ativa por etapa e impede sobreposição no mesmo recurso e na mesma ordem. Intervalos consecutivos podem compartilhar o minuto de saída e entrada.
 
+`GET /api/planning/resources/export` baixa em JSON versionado o cadastro de recursos da filial, com código, nome, autoria e data de cadastro. A exportação usa as mesmas permissões, a ordenação por código e o limite de 100 registros da consulta, com indicação de truncamento.
+
 A data e a hora informadas são locais. A aplicação usa o fuso contábil da empresa para filiais brasileiras e o fuso de Lisboa para filiais portuguesas. A resposta inclui o fuso e os instantes em UTC. O PostgreSQL resolve horas locais repetidas e a aplicação rejeita horas locais que não existem. A duração é expressa em minutos decorridos. A consulta de período inclui alocações que atravessam os limites das datas informadas.
 
 O cancelamento libera a capacidade e preserva o registro original e a justificativa. Encerrar ou cancelar a ordem mantém a reserva agendada até que o planejador a cancele explicitamente. A agenda registra uma reserva de capacidade. Apontamento, liberação da produção e estoque seguem seus fluxos próprios.

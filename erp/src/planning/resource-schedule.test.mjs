@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
+import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, listProductionCalendar, listProductionResources, listProductionSchedule,
   exportProductionWeeklyCalendar, listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from './resource-schedule.mjs';
 
@@ -18,6 +18,7 @@ test('agenda de produção valida perfis e intervalo antes de consultar o banco'
   await assert.rejects(createProductionResource(db, manager, { code: 'AA/BB', name: 'Linha' }), { statusCode: 400 });
   await assert.rejects(listProductionSchedule(db, manager, { from: '2026-01-01', to: '2027-01-02' }), { statusCode: 400 });
   await assert.rejects(listProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
+  await assert.rejects(exportProductionResources(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(suggestProductionSlot(db, { ...planner, role: 'production_operator' }), { statusCode: 403 });
   await assert.rejects(simulateProductionSchedule(db, planner, { requests: [] }), { statusCode: 400 });
   await assert.rejects(setProductionCalendarDay(db, planner), { statusCode: 403 });
@@ -66,6 +67,10 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   const machine = await resource(manager, 'LINHA-01');
   const otherMachine = await resource(manager, 'LINHA-02');
   const lisbonMachine = await resource({ ...manager, branchId: 'lisbon' }, 'LINHA-01');
+  const resourceRegistry = await listProductionResources(db, planner);
+  assert.deepEqual(resourceRegistry.resources.map(row => row.id), [machine.id, otherMachine.id]);
+  assert.deepEqual(await exportProductionResources(db, planner), { schemaVersion: 1, ...resourceRegistry });
+  assert.deepEqual((await exportProductionResources(db, { ...planner, branchId: 'lisbon' })).resources.map(row => row.id), [lisbonMachine.id]);
   await assert.rejects(resource(manager, 'linha-01'), { code: 'PRODUCTION_RESOURCE_CODE_CONFLICT' });
   const defaults = { stepSequence: 1, resourceId: machine.id, startsOn: '2026-12-20', startsAt: '09:00', minutes: 30, reason: 'Sequência da ordem' };
   const book = (input, actor = planner) => transaction(db, client => scheduleProductionStep(client, actor, { ...defaults, ...input }));

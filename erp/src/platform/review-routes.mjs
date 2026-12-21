@@ -17,7 +17,7 @@ import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttes
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
-import { createTaxCatalogPublication, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
+import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -115,6 +115,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const publicationPath = '/api/tax-rules/publications';
   app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId }));
+  app.get(`${publicationPath}/export`, async (request, reply) => {
+    const report = await exportTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId });
+    return reply.header('Content-Disposition', 'attachment; filename="publicacoes-catalogo-tributario-teste.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(publicationPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

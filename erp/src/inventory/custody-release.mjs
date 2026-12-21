@@ -4,7 +4,7 @@ import { moveStock } from '../platform/stock.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const pageSize = 100;
-const issueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const requestStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const records = `SELECT request.id, request.report_id AS "reportId", lot.sku, report.lot_code AS "lotCode",
     lot.branch_id AS "originBranchId", request.quantity::text, request.evidence_reference AS "evidenceReference",
     request.reason, COALESCE(review.status, 'PENDING') AS status, request.created_by AS "createdBy", request.created_at AS "createdAt",
@@ -74,8 +74,9 @@ async function lockEligibleCustody(client, params, reportId, quantity, purpose) 
 
 async function listRequests(db, actor, purpose, key, { status } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
-  if (status !== undefined && !issueStatuses.has(status)) {
-    fail(400, 'Informe uma situação válida para a baixa de custódia.', 'INVALID_CUSTODY_ISSUE_STATUS');
+  if (status !== undefined && !requestStatuses.has(status)) {
+    if (purpose === 'ISSUE') fail(400, 'Informe uma situação válida para a baixa de custódia.', 'INVALID_CUSTODY_ISSUE_STATUS');
+    fail(400, 'Informe uma situação válida para a liberação de custódia.', 'INVALID_CUSTODY_RELEASE_STATUS');
   }
   const { rows } = await db.query(`${records} AND request.purpose = $3
     AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
@@ -127,7 +128,7 @@ async function reviewRequest(client, actor, id, purpose, { decision, reason } = 
   return getRequest(client, params, id, purpose);
 }
 
-export const listCustodyReleases = (db, actor) => listRequests(db, actor, 'RELEASE', 'releases');
+export const listCustodyReleases = (db, actor, filters) => listRequests(db, actor, 'RELEASE', 'releases', filters);
 export const createCustodyRelease = (client, actor, input) => createRequest(client, actor, 'RELEASE', input);
 export const reviewCustodyRelease = (client, actor, id, input) => reviewRequest(client, actor, id, 'RELEASE', input);
 
