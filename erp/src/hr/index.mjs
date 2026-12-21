@@ -90,8 +90,11 @@ export async function listHrRegistry(db, actor) {
     collaborators: result.collaborators.map(row => collaboratorRow(row, row.assignments, asOf)) };
 }
 
-export async function getHrStaffingSummary(db, actor) {
+export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId } = {}) {
   authorize(actor);
+  if (selectedTeamId !== undefined && (typeof selectedTeamId !== 'string' || !uuid.test(selectedTeamId))) {
+    fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
+  }
   const asOf = today();
   const { rows } = await db.query(`SELECT team.id AS "teamId", team.name,
     count(DISTINCT position.id)::integer AS "positionCount",
@@ -103,9 +106,9 @@ export async function getHrStaffingSummary(db, actor) {
     LEFT JOIN erp_hr_assignment assignment ON (assignment.company_id, assignment.branch_id, assignment.position_id) =
       (position.company_id, position.branch_id, position.id)
       AND assignment.starts_on <= $3::date AND (assignment.ends_on IS NULL OR assignment.ends_on > $3::date)
-    WHERE team.company_id = $1 AND team.branch_id = $2
+    WHERE team.company_id = $1 AND team.branch_id = $2 AND ($4::uuid IS NULL OR team.id = $4)
     GROUP BY GROUPING SETS ((team.id, team.name), ())
-    ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, asOf]);
+    ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, asOf, selectedTeamId ?? null]);
   const { teamId, name, ...totals } = rows.pop();
   return { asOf, teams: rows, totals };
 }

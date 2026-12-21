@@ -24,13 +24,14 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
   }
 
   async function load() {
+    if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando prazos…';
     orderRequest += 1;
     orderOutput.replaceChildren();
     try {
       const params = new URLSearchParams(new FormData(form));
-      const { deadlines, truncated } = await api(`${base}/deadlines?${params}`);
+      const { days, deadlines, truncated } = await api(`${base}/deadlines?${params}`);
       const rows = deadlines.map(row => {
         let order = 'A gerar';
         if (row.orderId) order = button(`${orderLabels[row.orderStatus]} · ${row.orderId.slice(0, 8).toUpperCase()}`, () => showOrder(row.orderId));
@@ -43,6 +44,10 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
       output.replaceChildren(rows.length ? makeTable(['Ativo', 'Serviço', 'Vencimento', 'Fuso', 'Prazo', 'Ordem'], rows)
         : element('p', 'Nenhuma ocorrência preventiva no período.'));
       if (truncated) output.append(element('p', `Exibindo as ${rows.length} ocorrências com prazo mais próximo ou mais atrasado.`));
+      const download = element('a', 'Baixar prazos em JSON', 'secondary');
+      download.href = `${base}/deadlines/export?${new URLSearchParams({ days })}`;
+      download.download = 'prazos-manutencao-preventiva.json';
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }

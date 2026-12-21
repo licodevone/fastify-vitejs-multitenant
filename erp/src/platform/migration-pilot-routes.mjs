@@ -3,7 +3,7 @@ import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
-import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
+import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, getServiceTicket, listEligibleServiceSales,
@@ -37,7 +37,7 @@ import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRo
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
-  listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
+  exportMaintenancePlanDeadlines, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
@@ -711,6 +711,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/access-review/grants', async request => listAccessGrants(pool, requireActor(request, { accessReview: true })));
   app.get('/api/access-review/reviews', async request => listAccessReviews(pool, requireActor(request, { accessReview: true })));
+  app.get('/api/access-review/reviews/:id/export', async (request, reply) => {
+    const actor = requireActor(request, { accessReview: true });
+    const report = await exportAccessReview(pool, actor, request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-revisao-acesso.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/access-review/reviews', async (request, reply) => {
     const actor = requireActor(request, { accessReview: true });
     const payload = bodyObject(request);
@@ -793,6 +799,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));
   app.get('/api/maintenance/plans/deadlines', async request => listMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days }));
+  app.get('/api/maintenance/plans/deadlines/export', async (request, reply) => {
+    const report = await exportMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days });
+    return reply.header('Content-Disposition', 'attachment; filename="prazos-manutencao-preventiva.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/plans/coverage', async request => getMaintenancePlanCoverage(pool, requireActor(request), request.query));
   app.get('/api/maintenance/plans/:id', async request => ({ plan: await getMaintenancePlan(pool, requireActor(request), request.params.id) }));
   app.post('/api/maintenance/plans', async (request, reply) => {

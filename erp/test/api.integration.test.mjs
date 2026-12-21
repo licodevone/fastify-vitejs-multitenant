@@ -1221,6 +1221,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(staffingForTeam.positionsWithAssignment, assignedCount);
   assert.equal(staffingForTeam.positionsWithoutAssignment, 2 - assignedCount);
   assert.equal(staffingForTeam.assignedCollaborators, assignedCount);
+  const teamStaffing = await get(`${hrStaffingPath}?teamId=${teamId}`, hrReader);
+  assert.deepEqual(teamStaffing.teams, [staffingForTeam]);
+  assert.equal(teamStaffing.totals.positionCount, 2);
+  assert.equal(teamStaffing.totals.assignedCollaborators, assignedCount);
+  const missingTeamStaffing = await get(`${hrStaffingPath}?teamId=${randomUUID()}`, hrReader);
+  assert.deepEqual(missingTeamStaffing.teams, []);
+  assert.equal(missingTeamStaffing.totals.positionCount, 0);
+  await get(`${hrStaffingPath}?teamId=invalida`, hrReader, 400);
   const staffingPath = `${projectUrl}/staffing`;
   const staffingDates = { startsOn: '2026-12-20', endsOn: '2026-12-24' };
   const eligibleStaff = await get(`${staffingPath}/candidates?${new URLSearchParams(staffingDates)}`, projectManager);
@@ -2255,6 +2263,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === generated.json().workOrder.id
     && row.dueOn === '2025-12-01' && row.deadlineStatus === 'OVERDUE'));
   assert.ok(maintenanceQueue.deadlines.some(row => row.planId === maintenancePlan.id && row.orderId === null && row.dueOn === '2025-12-16'));
+  const maintenanceDeadlinesExportPath = `${plansUrl}/deadlines/export?days=15`;
+  await get(maintenanceDeadlinesExportPath, warehouse, 403);
+  const maintenanceDeadlinesDownload = await app.inject({ url: maintenanceDeadlinesExportPath, headers: { cookie: technician } });
+  assert.equal(maintenanceDeadlinesDownload.statusCode, 200, maintenanceDeadlinesDownload.payload);
+  assert.equal(maintenanceDeadlinesDownload.headers['content-disposition'], 'attachment; filename="prazos-manutencao-preventiva.json"');
+  assert.equal(maintenanceDeadlinesDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(maintenanceDeadlinesDownload.json(), { schemaVersion: 1, ...maintenanceQueue });
 
   const worklistUrl = '/api/bank/reconciliation-worklist?asOf=2026-12-21&direction=DEBIT&currency=BRL';
   const worklist = await get(worklistUrl, controller);
@@ -2321,6 +2336,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(decision.statusCode, 200, decision.payload);
   assert.equal(decision.json().review.status, 'REVIEWED');
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
+  const reviewedAccessPath = `${accessUrl}/${review.id}/export`;
+  await get(reviewedAccessPath, controller, 403);
+  const accessDossier = await app.inject({ url: reviewedAccessPath, headers: { cookie: accessReviewer } });
+  assert.equal(accessDossier.statusCode, 200, accessDossier.payload);
+  assert.equal(accessDossier.headers['content-disposition'], 'attachment; filename="dossie-revisao-acesso.json"');
+  assert.equal(accessDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accessDossier.json(), {
+    schemaVersion: 1, companyId: 'horizonte', branchId: 'horizonte-sp', review: decision.json().review,
+  });
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 

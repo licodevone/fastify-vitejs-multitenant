@@ -18,6 +18,8 @@ O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas 
 
 `GET /api/maintenance/plans/deadlines` reúne a próxima ocorrência de cada plano ativo e as ocorrências com ordens ainda solicitadas ou em execução, inclusive quando o plano foi pausado depois da geração. A janela de 30 dias pode ser alterada com `days` (1 a 90). Os vencimentos anteriores continuam na fila enquanto estiverem pendentes. A consulta usa a data corrente no fuso registrado em cada plano e limita a resposta às 100 primeiras ocorrências por urgência.
 
+O painel oferece o download em `GET /api/maintenance/plans/deadlines/export` com a janela de dias da última consulta bem-sucedida. O arquivo JSON inclui `schemaVersion: 1` e usa as mesmas permissões, ordenação e indicação de truncamento. Os prazos e as ordens são consultados novamente no momento do download.
+
 `GET /api/maintenance/plans/coverage` conta ativos cadastrados na filial que têm plano ativo, que só têm planos pausados ou que ainda não têm plano. `status` filtra a lista de ativos, com `ACTIVE_PLAN`, `PAUSED_ONLY` ou `NO_PLAN`. O filtro e o `limit` opcional de 1 a 100 preservam os totais da filial. A menor data persistida vem dos planos ativos e pode estar vencida. A indicação de prazo usa o fuso de cada plano e cobre somente as próximas ocorrências preventivas ainda a gerar.
 
 ## Peças de manutenção

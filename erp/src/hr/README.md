@@ -7,3 +7,5 @@ O colaborador tem nome profissional, código interno e histórico de lotações.
 O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhista, folha, CPF, remuneração, dados pessoais adicionais, correção de vigências e atualização da hierarquia continuam fora deste recorte.
 
 O resumo `/api/hr/staffing-summary` informa, por equipe e para toda a filial, quantas posições estão cadastradas, quantas têm atribuição vigente e quantos colaboradores distintos estão atribuídos. O início da atribuição é inclusivo e o fim é exclusivo. Uma posição sem atribuição vigente pode ter atribuições futuras e o cadastro não define capacidade ou vagas. A resposta não expõe nomes nem códigos de colaboradores.
+
+O filtro opcional `teamId` seleciona uma equipe da filial por UUID. O total usa o recorte escolhido e continua contando colaboradores distintos. Uma equipe inexistente ou fora do escopo retorna um recorte vazio.

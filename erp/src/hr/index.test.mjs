@@ -81,7 +81,9 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     const remotePosition = await position(remote, remoteTeam.id, 'Analista');
     await create(remote, { ...payload, positionId: remotePosition.id });
     await assert.rejects(getHrStaffingSummary(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
-    assert.deepEqual(await getHrStaffingSummary(db, reader), {
+    await assert.rejects(getHrStaffingSummary(null, reader, { teamId: 'equipe-invalida' }), { code: 'INVALID_HR_STAFFING_TEAM' });
+    const branchSummary = await getHrStaffingSummary(db, reader);
+    assert.deepEqual(branchSummary, {
       asOf: registry.asOf,
       teams: [
         { teamId: emptyTeam.id, name: emptyTeam.name, ...counts(0, 0, 0, 0) },
@@ -89,7 +91,17 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
       ],
       totals: counts(3, 1, 2, 2),
     });
+    for (const row of branchSummary.teams) {
+      const { teamId, name, ...totals } = row;
+      assert.deepEqual(await getHrStaffingSummary(db, reader, { teamId: teamId.toUpperCase() }), {
+        asOf: registry.asOf, teams: [row], totals,
+      });
+    }
+    const emptySummary = { asOf: registry.asOf, teams: [], totals: counts(0, 0, 0, 0) };
+    assert.deepEqual(await getHrStaffingSummary(db, reader, { teamId: remoteTeam.id }), emptySummary);
+    assert.deepEqual(await getHrStaffingSummary(db, reader, { teamId: randomUUID() }), emptySummary);
+    assert.deepEqual(await getHrStaffingSummary(db, external, { teamId: operations.id }), emptySummary);
     assert.deepEqual((await getHrStaffingSummary(db, remote)).totals, counts(1, 1, 0, 1));
-    assert.deepEqual(await getHrStaffingSummary(db, external), { asOf: registry.asOf, teams: [], totals: counts(0, 0, 0, 0) });
+    assert.deepEqual(await getHrStaffingSummary(db, external), emptySummary);
   });
 });

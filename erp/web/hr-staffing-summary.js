@@ -1,28 +1,49 @@
-export function renderHrStaffingSummary({ api, element, makeTable }) {
+export function renderHrStaffingSummary({ api, element, field, makeTable }) {
+  const path = '/api/hr/staffing-summary';
   const section = element('details', undefined, 'accounting-section');
+  const filters = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar atribuições', 'secondary');
+  submit.type = 'submit';
+  filters.hidden = true;
   const content = element('div');
   const status = element('p');
   status.setAttribute('role', 'status');
-  section.append(element('summary', 'Atribuições vigentes por equipe'), status, content);
+  section.append(element('summary', 'Atribuições vigentes por equipe'), filters, status, content);
 
-  section.addEventListener('toggle', async () => {
-    if (!section.open || section.dataset.loading === 'true') return;
-    section.dataset.loading = 'true';
+  async function load(teamId) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     status.textContent = 'Consultando atribuições da filial…';
     try {
-      const { asOf, teams, totals } = await api('/api/hr/staffing-summary');
+      const query = teamId ? `?${new URLSearchParams({ teamId })}` : '';
+      const { asOf, teams, totals } = await api(path + query);
+      if (!teamId) {
+        filters.replaceChildren(field('teamId', 'Equipe', { optional: true,
+          choices: [['', 'Todas as equipes'], ...teams.map(team => [team.teamId, team.name])] }), submit);
+        filters.hidden = teams.length === 0;
+      }
       const metrics = row => [row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment, row.assignedCollaborators];
+      const rows = teams.map(team => [team.name, ...metrics(team)]);
+      if (!teamId && teams.length) rows.unshift(['Total da filial', ...metrics(totals)]);
       status.textContent = `Atribuições vigentes em ${asOf}.`;
       content.replaceChildren(teams.length ? makeTable([
         'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente', 'Colaboradores atribuídos',
-      ], [['Total da filial', ...metrics(totals)], ...teams.map(team => [team.name, ...metrics(team)])])
-        : element('p', 'Nenhuma equipe cadastrada nesta filial.'));
+      ], rows)
+        : element('p', teamId ? 'Nenhuma equipe encontrada neste recorte.' : 'Nenhuma equipe cadastrada nesta filial.'));
     } catch (error) {
       content.replaceChildren(element('p', error.message));
       status.textContent = 'A consulta de atribuições falhou.';
     } finally {
-      delete section.dataset.loading;
+      submit.disabled = false;
     }
+  }
+
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    void load(new FormData(filters).get('teamId'));
+  });
+  section.addEventListener('toggle', () => {
+    if (section.open) void load(new FormData(filters).get('teamId'));
   });
 
   return section;

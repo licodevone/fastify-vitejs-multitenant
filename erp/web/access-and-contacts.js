@@ -22,6 +22,11 @@ export function renderAccessReviews(container, { actor, grants, registry, person
         { name: "reason", label: "Justificativa" },
       ], "O parecer fica no histórico. A lista de perfis continua a ser administrada separadamente.")));
     }
+    const download = element("a", "Baixar dossiê em JSON", "secondary");
+    download.href = `${base}/${encodeURIComponent(review.id)}/export`;
+    download.download = "dossie-revisao-acesso.json";
+    download.setAttribute("aria-label", `Baixar dossiê da revisão ${review.reference} em JSON`);
+    controls.append(download);
     const decision = review.decision ? `${decisionLabels[review.decision] ?? review.decision} · ${personLabel(review.decidedBy)} · ${review.decisionReason}` : "Pendente";
     return [review.reference, personLabel(review.grant.personaId), roleLabel(review.grant.role), personLabel(review.createdBy), review.reason, decision, controls];
   });

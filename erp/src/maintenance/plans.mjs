@@ -93,6 +93,11 @@ export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}
   return { days: window, deadlines: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportMaintenancePlanDeadlines(db, actor, filters) {
+  const report = await listMaintenancePlanDeadlines(db, actor, filters);
+  return { schemaVersion: 1, ...report };
+}
+
 export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {
   allow(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;

@@ -26,6 +26,11 @@ function scope(actor) {
   return [actor.companyId, actor.branchId];
 }
 
+function reviewId(id) {
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  return id;
+}
+
 function snapshot(persona) {
   return { personaId: persona.id, role: persona.role, approvalLimitMinor: persona.approvalLimitMinor ?? null };
 }
@@ -46,6 +51,15 @@ export async function listAccessReviews(db, actor) {
     `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
      ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
   return { reviews: rows.slice(0, pageSize).map(expose), truncated: rows.length > pageSize };
+}
+
+export async function exportAccessReview(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(
+    `SELECT ${columns} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+    [...scope(actor), reviewId(id)]);
+  if (!row) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, review: expose(row) };
 }
 
 export async function createAccessReview(client, actor, input) {
@@ -69,7 +83,7 @@ export async function createAccessReview(client, actor, input) {
 
 export async function decideAccessReview(client, actor, id, input) {
   authorize(actor, reviewers);
-  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Revisão de acesso não encontrada.', 'ACCESS_REVIEW_NOT_FOUND');
+  reviewId(id);
   if (!decisions.includes(input.decision) || Object.keys(input).some(key => !['decision', 'reason'].includes(key))) {
     fail(400, 'Informe uma decisão válida e sua justificativa.', 'INVALID_ACCESS_REVIEW_DECISION');
   }

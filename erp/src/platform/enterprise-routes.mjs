@@ -17,7 +17,7 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   }
 
   app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request)));
-  app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request)));
+  app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId }));
   for (const [segment, field, create] of [
     ['teams', 'team', createHrTeam], ['positions', 'position', createHrPosition], ['collaborators', 'collaborator', createHrCollaborator],
   ]) {

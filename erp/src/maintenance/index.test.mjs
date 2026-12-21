@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanDeadlines, getMaintenancePlan, getMaintenancePlanCoverage,
   listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
@@ -32,6 +32,8 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
     { ...order, dueAt: '2026-02-31T08:00:00Z' }), { code: 'INVALID_MAINTENANCE_DATE' });
   await assert.rejects(listMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
+  await assert.rejects(exportMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(exportMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
   await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { status: 'UNKNOWN' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
   await assert.rejects(getMaintenancePlanCoverage(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
@@ -469,6 +471,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await actPlan(plan, 'pause');
     const list = () => listMaintenancePlanDeadlines(db, tech, { days: '4' });
     const report = await list();
+    const exported = await exportMaintenancePlanDeadlines(db, tech, { days: '4' });
+    assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...report });
     assert.equal(report.days, 4);
     assert.equal(report.truncated, false);
     assert.deepEqual(report.deadlines.filter(row => row.dueOn >= dates.today).map(row => [row.planId, row.deadlineStatus, row.daysUntilDue]), [
@@ -484,6 +488,8 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await act(tech, workOrder.id, 'finish', { reason: 'Ocorrência atendida' });
     assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
     assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
+    assert.deepEqual(await exportMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }),
+      { schemaVersion: 1, days: 30, deadlines: [], truncated: false });
     const pausedAsset = await createAsset(db, planner, { code: 'M-02', name: 'Ativo com plano pausado' });
     const uncovered = await createAsset(db, planner, { code: 'M-03', name: 'Ativo sem plano' });
     const pausedOnly = await transaction(db, client => createMaintenancePlan(client, planner, {

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createAccessReview, decideAccessReview, listAccessGrants, listAccessReviews } from './index.mjs';
+import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -50,6 +50,15 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const pending = await create(requester);
   assert.equal(pending.status, 'PENDING');
   assert.equal(pending.grant.approvalLimitMinor, 10_000_000);
+  const dossier = review => ({ schemaVersion: 1, companyId: requester.companyId, branchId: requester.branchId, review });
+  assert.deepEqual(await exportAccessReview(db, requester, pending.id.toUpperCase()), dossier(pending));
+  await assert.rejects(exportAccessReview(db, { ...requester, role: 'approver' }, pending.id), { code: 'ACCESS_REVIEW_DENIED' });
+  for (const actor of [remote, { ...reviewer, companyId: 'vertice' }]) {
+    await assert.rejects(exportAccessReview(db, actor, pending.id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  }
+  for (const id of ['inválido', randomUUID()]) {
+    await assert.rejects(exportAccessReview(db, reviewer, id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
+  }
   await assert.rejects(create(requester, { ...input, reference: 'PILOTO-ACESSO-DUPLICADO' }), { code: 'ACCESS_REVIEW_CONFLICT' });
   assert.deepEqual(await listAccessReviews(db, remote), { reviews: [], truncated: false });
   await assert.rejects(decide(remote, pending.id), { code: 'ACCESS_REVIEW_NOT_FOUND' });
@@ -60,6 +69,8 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   const successful = results.filter(result => result.status === 'fulfilled');
   assert.equal(successful.length, 1);
   assert.equal(successful[0].value.status, 'REVIEWED');
+  const reviewedExport = await exportAccessReview(db, reviewer, pending.id);
+  assert.deepEqual(JSON.parse(JSON.stringify(reviewedExport)), JSON.parse(JSON.stringify(dossier(successful[0].value))));
   assert.equal(results.find(result => result.status === 'rejected').reason.code, 'ACCESS_REVIEW_ALREADY_DECIDED');
   const next = await create(requester, { ...input, reference: 'PILOTO-ACESSO-02', personaId: reviewer.id });
   await assert.rejects(decide(reviewer, next.id), { code: 'ACCESS_REVIEW_SEGREGATION' });
