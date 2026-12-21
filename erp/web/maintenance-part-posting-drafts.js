@@ -181,20 +181,23 @@ function renderOrderLookup(options) {
 }
 
 function renderPanel(order, options) {
-  const { actor, api, element, button, openOperationalForm } = options;
+  const { actor, api, element, button, field, openOperationalForm } = options;
   const panel = element('details', undefined, 'accounting-section');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  panel.append(element('summary', order ? 'Propostas contábeis de peças' : 'Propostas contábeis de peças pendentes'), output);
+  panel.append(element('summary', order ? 'Propostas contábeis de peças' : 'Fila de propostas contábeis de peças'));
   let loading = false;
+  let status = 'PENDING';
+  const lookup = order ? null : renderOrderLookup(options);
 
-  panel.addEventListener('toggle', async () => {
-    if (!panel.open || loading) return;
+  async function load() {
+    if (loading) return;
     loading = true;
     output.textContent = 'Consultando propostas contábeis…';
     try {
       const path = order ? pathFor(order.id) : basePath;
-      const { drafts, truncated, eligibleRows = [] } = await api(path);
+      const query = order ? '' : `?${new URLSearchParams({ status })}`;
+      const { drafts, truncated, eligibleRows = [] } = await api(path + query);
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) {
         const choices = eligibleRows.map(row => [row.sku, `${row.sku} · ${formatQuantity(row.netQuantity)} unidades · ${row.currency} ${formatQuantity(row.costMinor)}`]);
@@ -202,15 +205,30 @@ function renderPanel(order, options) {
           { name: 'sku', label: 'SKU, quantidade e custo', options: { choices } }, reason,
         ], 'A proposta congela a base de custo, o mapeamento e a data contábil para revisão independente.')));
       }
-      if (order) output.append(renderDraftTable(drafts, options));
-      else {
-        const lookup = renderOrderLookup(options);
-        output.append(renderDraftTable(drafts, { ...options, inspect: lookup.inspect }), lookup.container);
-      }
+      output.append(renderDraftTable(drafts, lookup ? { ...options, inspect: lookup.inspect } : options));
       if (drafts.length) output.append(element('p', 'Valores em unidades monetárias mínimas. As partidas propostas aguardam uma etapa própria para lançamento no razão.'));
       if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
+  }
+  if (lookup) {
+    const filters = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar propostas', 'secondary');
+    submit.type = 'submit';
+    filters.append(field('status', 'Situação da proposta', { choices: [...Object.entries(states), ['ALL', 'Todas']] }), submit);
+    filters.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (loading) return;
+      status = new FormData(filters).get('status');
+      submit.disabled = true;
+      try { await load(); } finally { submit.disabled = false; }
+    });
+    panel.append(filters);
+  }
+  panel.append(output);
+  if (lookup) panel.append(lookup.container);
+  panel.addEventListener('toggle', () => {
+    if (panel.open) void load();
   });
   return panel;
 }

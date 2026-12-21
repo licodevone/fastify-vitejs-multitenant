@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from './index.mjs';
+import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('orçamento mantém a reserva e o compromisso por revisão e serializa concorrência pelo saldo', { skip: !url }, async t => {
@@ -41,6 +41,10 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await assert.rejects(limit(remote, { ...budgetRef, amountMinor: 100 }), { code: 'COST_CENTER_NOT_FOUND' });
   const draft = await limit(manager, { ...budgetRef, amountMinor: 100 });
   assert.equal(draft.availableMinor, 0);
+  assert.deepEqual(await exportBudgetRegistry(db, requester), { schemaVersion: 1, centers: [center], budgets: [draft] });
+  assert.deepEqual(await exportBudgetRegistry(db, remote), { schemaVersion: 1, centers: [], budgets: [] });
+  assert.deepEqual(await exportBudgetRegistry(db, external), { schemaVersion: 1, centers: [], budgets: [] });
+  await assert.rejects(exportBudgetRegistry(db, { ...manager, role: 'warehouse' }), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(getBudgetUsage(db, manager, draft.id), { code: 'BUDGET_NOT_APPROVED' });
   await assert.rejects(getBudgetUsage(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(getBudgetUsage(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });
@@ -141,6 +145,9 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(paged.truncated, true);
   const exported = await exportBudgetUsage(db, manager, largeBudget.id);
   assert.deepEqual(JSON.parse(JSON.stringify(exported)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...paged })));
+  const registry = await exportBudgetRegistry(db, approver);
+  assert.deepEqual(registry, { schemaVersion: 1, ...await listBudgetRegistry(db, approver) });
+  assert.equal(registry.budgets.find(row => row.id === largeBudget.id).availableMinor, large);
   await assert.rejects(exportBudgetUsage(db, requester, largeBudget.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(exportBudgetUsage(db, remote, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });
   await assert.rejects(exportBudgetUsage(db, external, largeBudget.id), { code: 'BUDGET_NOT_FOUND' });

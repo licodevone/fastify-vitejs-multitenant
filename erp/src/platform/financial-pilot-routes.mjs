@@ -4,7 +4,7 @@ import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAsse
 import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
-import { approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
+import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
@@ -119,6 +119,12 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/budget/registry', async request => listBudgetRegistry(pool, requireActor(request)));
+  app.get('/api/budget/registry/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportBudgetRegistry(client, actor), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="cadastro-orcamentario.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id));
   app.get('/api/budget/allocations/:id/usage/export', async (request, reply) => {
     const report = await exportBudgetUsage(pool, requireActor(request), request.params.id);

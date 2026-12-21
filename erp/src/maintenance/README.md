@@ -84,6 +84,8 @@ A controladoria consulta `GET /api/maintenance/part-posting-drafts` e decide em 
 
 Na fila, **Conferir proposta** compara a evidência original com o estado da competência, do consumo conciliado, da base e das contas no momento da consulta. A tela oferece rejeição para pendências desatualizadas e apresenta o histórico de propostas da mesma ordem. A controladoria também pode consultar uma ordem pelo identificador completo após a saída da fila. `GET /api/maintenance/orders/:id/part-posting-drafts?draftId=<uuid>` retorna a proposta selecionada e a evidência atual no escopo da ordem, mesmo quando a proposta antecede as 100 mais recentes do histórico.
 
+A fila da filial aceita `status=PENDING|APPROVED|REJECTED|ALL` e aplica o filtro antes do limite de 100 propostas. Sem o parâmetro, lista as pendências. A lista por ordem mantém o histórico da ordem.
+
 Para propostas aprovadas, a consulta detalhada inclui `postingReadiness` com a origem manual do custo, a referência da base e os impedimentos à contabilização. Uma competência fechada e uma alteração na evidência aparecem como impedimentos independentes. O piloto exige vínculo com a valoração oficial de estoque para avançar ao razão. O diagnóstico é somente leitura.
 
 O painel permite baixar o diagnóstico em `GET /api/maintenance/orders/:id/part-posting-drafts/posting-readiness/export?draftId=<uuid>`. O arquivo JSON com `schemaVersion: 1` reúne a proposta aprovada, a evidência vigente e os impedimentos consultados no mesmo snapshot. O download aplica as permissões e o escopo da consulta detalhada, preserva os valores exatos e consulta a situação no momento do download.

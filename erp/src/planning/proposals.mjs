@@ -166,6 +166,11 @@ export async function listReplenishmentPurchaseProposals(db, actor) {
   return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportReplenishmentPurchaseProposals(db, actor) {
+  const registry = await listReplenishmentPurchaseProposals(db, actor);
+  return { schemaVersion: 1, ...registry };
+}
+
 export async function convertPurchaseSuggestion(client, actor, id, payload, createDraft) {
   authorize(actor, ['requester']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');

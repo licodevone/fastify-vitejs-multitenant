@@ -564,7 +564,7 @@ function renderAlternate() {
     if (state.actor.role === "controller") container.append(renderMaintenanceReversalQueue({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
-    renderMaintenancePartPostingDraftQueue({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+    renderMaintenancePartPostingDraftQueue({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }), renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));

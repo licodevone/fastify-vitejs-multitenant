@@ -1134,6 +1134,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedPartPosting.statusCode, 200, confirmedPartPosting.payload);
   assert.equal(confirmedPartPosting.json().draft.status, 'APPROVED');
+  const postingDraftQueuePath = '/api/maintenance/part-posting-drafts';
+  const approvedPostingDrafts = await get(`${postingDraftQueuePath}?status=APPROVED`, controller);
+  assert.ok(approvedPostingDrafts.drafts.some(row => row.id === draftPartPostingId));
+  assert.ok(approvedPostingDrafts.drafts.every(row => row.status === 'APPROVED'));
+  assert.ok(!(await get(postingDraftQueuePath, controller)).drafts.some(row => row.id === draftPartPostingId));
+  assert.equal((await get(`${postingDraftQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
+  await get(`${postingDraftQueuePath}?status=APPROVED`, maintenancePlanner, 403);
   const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
     await get(selectedPartPostingPath, controller);
   assert.equal(approvedReadiness.status, 'BLOCKED');
@@ -1711,6 +1718,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const budgets = await app.inject({ url: '/api/budget/registry', headers: { cookie: requester } });
   assert.equal(budgets.json().budgets[0].committedMinor, 1200);
   assert.equal(budgets.json().budgets[0].availableMinor, 800);
+  const budgetRegistryExportPath = '/api/budget/registry/export';
+  await get(budgetRegistryExportPath, warehouse, 403);
+  const budgetRegistryDownload = await app.inject({ url: budgetRegistryExportPath, headers: { cookie: requester } });
+  assert.equal(budgetRegistryDownload.statusCode, 200, budgetRegistryDownload.payload);
+  assert.equal(budgetRegistryDownload.headers['content-disposition'], 'attachment; filename="cadastro-orcamentario.json"');
+  assert.equal(budgetRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(budgetRegistryDownload.json(), { schemaVersion: 1, ...budgets.json() });
   const budgetUsagePath = `/api/budget/allocations/${limit.json().budget.id}/usage`;
   assert.equal((await app.inject({ url: budgetUsagePath, headers: { cookie: requester } })).statusCode, 403);
   const budgetUsage = await get(budgetUsagePath, budgetApprover);
@@ -2754,6 +2768,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const draftPurchase = convertedPurchase.json().purchase;
   assert.equal(draftPurchase.status, 'DRAFT');
   assert.equal(draftPurchase.items[0].quantity, purchaseSuggestion.quantity);
+  const replenishmentPurchaseRegistry = await get(`${proposalsUrl}/purchases`, requester);
+  assert.ok(replenishmentPurchaseRegistry.proposals.find(row => row.id === proposal.id).purchaseConversions
+    .some(row => row.lineNumber === purchaseSuggestion.lineNumber && row.purchaseId === draftPurchase.id));
+  const replenishmentPurchaseExportPath = `${proposalsUrl}/purchases/export`;
+  await get(replenishmentPurchaseExportPath, planner, 403);
+  const replenishmentPurchaseDownload = await app.inject({ url: replenishmentPurchaseExportPath, headers: { cookie: requester } });
+  assert.equal(replenishmentPurchaseDownload.statusCode, 200, replenishmentPurchaseDownload.payload);
+  assert.equal(replenishmentPurchaseDownload.headers['content-disposition'], 'attachment; filename="sugestoes-compra-reposicao.json"');
+  assert.equal(replenishmentPurchaseDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(replenishmentPurchaseDownload.json(), { schemaVersion: 1, ...replenishmentPurchaseRegistry });
   assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion, purchaseConversionKey)).json().purchase.id, draftPurchase.id);
   assert.equal((await post(requester, purchaseConversionUrl, purchaseConversion)).statusCode, 409);
   assert.deepEqual(await get('/api/stock', warehouse), stocksBeforeConversion);

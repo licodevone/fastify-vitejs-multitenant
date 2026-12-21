@@ -9,6 +9,7 @@ const orderScope = 'company_id = $1 AND branch_id = $2 AND order_id = $3';
 const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
+const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
 const columns = `id, order_id AS "orderId", sku, snapshot, status, reason, created_by AS "createdBy",
   created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
@@ -148,10 +149,12 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
     truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
-export async function listMaintenancePartPostingDraftQueue(db, actor) {
+export async function listMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING' } = {}) {
   const keys = scope(actor, ['controller']);
+  if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
-    WHERE company_id = $1 AND branch_id = $2 AND status = 'PENDING' ORDER BY created_at, id LIMIT $3`, [...keys, pageSize + 1]);
+    WHERE company_id = $1 AND branch_id = $2 AND ($3 = 'ALL' OR status = $3)
+    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1]);
   return { drafts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

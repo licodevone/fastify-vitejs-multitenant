@@ -56,7 +56,7 @@ import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBackt
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -821,6 +821,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request)));
+  app.get('/api/planning/proposals/purchases/export', async (request, reply) => {
+    const report = await exportReplenishmentPurchaseProposals(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="sugestoes-compra-reposicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/planning/proposals/:id/purchases', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -932,7 +937,8 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const partPostingDraftPath = '/api/maintenance/orders/:id/part-posting-drafts';
   app.get('/api/maintenance/part-posting-drafts', async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor), { consistentSnapshot: true });
+    const { status } = request.query;
+    return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor, { status }), { consistentSnapshot: true });
   });
   app.get(partPostingDraftPath, async request => {
     const actor = requireActor(request);

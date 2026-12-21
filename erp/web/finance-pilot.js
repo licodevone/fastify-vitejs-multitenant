@@ -16,6 +16,9 @@ export function renderBudgets(container, { data, actor, api, element, button, ma
       { name: "amountMinor", label: "Limite (R$)", minor: true, options: { inputMode: "decimal" } },
     ])));
   }
+  const download = element("a", "Baixar cadastro orçamentário em JSON", "secondary");
+  download.href = `${base}/registry/export`;
+  heading.append(download);
   const rows = budgets.map(budget => {
     const center = centers.find(row => row.id === budget.costCenterId);
     let action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?

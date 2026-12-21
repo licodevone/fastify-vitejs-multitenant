@@ -77,6 +77,10 @@ export async function listBudgetRegistry(db, actor) {
   return { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) };
 }
 
+export async function exportBudgetRegistry(db, actor) {
+  return { schemaVersion: 1, ...await listBudgetRegistry(db, actor) };
+}
+
 export async function getBudgetUsage(db, actor, budgetId) {
   authorize(actor, ['budget_manager', 'budget_approver', 'controller']);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');

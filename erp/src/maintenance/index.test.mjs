@@ -389,6 +389,14 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(reviewRace.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_POSTING_DRAFT_REVIEWED');
     assert.equal(approvedDraft.status, 'APPROVED');
     assert.deepEqual(approvedDraft.snapshot, draft.snapshot);
+    const postingDraftQueue = status => listMaintenancePartPostingDraftQueue(db, controller, { status });
+    assert.deepEqual((await postingDraftQueue()).drafts, []);
+    assert.deepEqual((await postingDraftQueue('APPROVED')).drafts.map(row => row.id), [approvedDraft.id]);
+    assert.deepEqual((await postingDraftQueue('REJECTED')).drafts.map(row => row.id), [rejectedDraft.id]);
+    assert.deepEqual((await postingDraftQueue('ALL')).drafts.map(row => row.id), [rejectedDraft.id, approvedDraft.id]);
+    assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, { status: 'APPROVED' })).drafts, []);
+    await assert.rejects(postingDraftQueue(''), { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS', statusCode: 400 });
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, tech, { status: 'ALL' }), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
     const readiness = await lookup(draft.id);
     const { id: basisId, evidenceReference } = draft.snapshot.row.basis;
     assert.equal(readiness.selectedDraft.current, true);

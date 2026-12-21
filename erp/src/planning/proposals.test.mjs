@@ -6,7 +6,7 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, listReplenishmentProposals,
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentPurchaseProposals, listReplenishmentProposals,
   listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -159,11 +159,17 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(purchase.supplierPartner.id, supplierId);
     assert.equal(purchase.totalMinor, 750);
     assert.equal(conversion.purchaseId, purchase.id);
-    const { proposals } = await listReplenishmentPurchaseProposals(pool, requester);
+    const registry = await listReplenishmentPurchaseProposals(pool, requester);
+    const { proposals } = registry;
     const listed = proposals.find(item => item.id === proposal.id);
     assert.deepEqual(listed.lines, [{ lineNumber: 1, sku: 'CAIXA', quantity: 3, dueDate: '2026-12-23', releaseDate: '2026-12-23' }]);
     assert.equal(listed.purchaseConversions[0].purchaseId, purchase.id);
     assert.ok(!('scenario' in listed));
+    assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, requester), { schemaVersion: 1, ...registry });
+    assert.deepEqual(await exportReplenishmentPurchaseProposals(pool, { ...requester, branchId: 'horizonte-mg' }), {
+      schemaVersion: 1, proposals: [], truncated: false,
+    });
+    await assert.rejects(exportReplenishmentPurchaseProposals(pool, planner), { code: 'REPLENISHMENT_ACCESS_DENIED' });
     const { rows: [counts] } = await pool.query(
       `SELECT (SELECT count(*)::int FROM erp_purchase) AS purchases,
               (SELECT count(*)::int FROM erp_purchase_action) AS actions,

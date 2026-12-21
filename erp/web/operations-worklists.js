@@ -80,6 +80,9 @@ export function renderReplenishmentPurchaseProposals(container, { proposals, tru
   details.append(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Compra"], rows)
     : element("p", "Nenhuma sugestão de compra aprovada nesta filial."));
   if (truncated) details.append(element("p", "Exibindo as propostas aprovadas mais recentes."));
+  const download = element("a", "Baixar sugestões de compra em JSON", "secondary");
+  download.href = "/api/planning/proposals/purchases/export";
+  details.append(download);
   container.replaceChildren(details);
 }
 
