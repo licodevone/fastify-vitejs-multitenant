@@ -61,6 +61,27 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   assert.deepEqual((await listProjectIndirectCosts(db, reviewer, project.id)).approvedTotals,
     [{ currency: 'BRL', amountMinor: (total + 1n).toString() }, { currency: 'EUR', amountMinor: '35' }]);
 
+  await assert.rejects(listProjectIndirectCosts(db, reviewer, project.id, { status: 'OPEN' }),
+    { code: 'PROJECT_INDIRECT_COST_INVALID_STATUS' });
+  const pendingOnly = await listProjectIndirectCosts(db, reviewer, project.id, { period, status: 'PENDING' });
+  assert.deepEqual(pendingOnly.costs.map(row => row.id), [pending.id]);
+  assert.deepEqual(pendingOnly.approvedTotals, filtered.approvedTotals);
+  const rejectedOnly = await listProjectIndirectCosts(db, reviewer, project.id, { status: 'REJECTED' });
+  assert.deepEqual(rejectedOnly.costs.map(row => row.id), [initial.id]);
+
+  await db.query(`INSERT INTO erp_project_indirect_cost
+    (id, company_id, branch_id, project_id, period, currency, amount_minor, evidence_reference, reason, created_by)
+    SELECT gen_random_uuid(), 'co', 'main', $1, $2, 'BRL', 1, 'PEND-' || item, 'Conferência do limite', 'manager'
+    FROM generate_series(1, 100) AS item`, [project.id, `${period}-01`]);
+  const pendingPage = await listProjectIndirectCosts(db, reviewer, project.id, { period, status: 'PENDING' });
+  assert.equal(pendingPage.truncated, true);
+  assert.equal(pendingPage.costs.length, 100);
+  assert.ok(pendingPage.costs.every(row => row.status === 'PENDING'));
+  const approvedPage = await listProjectIndirectCosts(db, reviewer, project.id, { period, status: 'APPROVED' });
+  assert.equal(approvedPage.truncated, false);
+  assert.equal(approvedPage.costs.length, 3);
+  assert.deepEqual(approvedPage.approvedTotals, filtered.approvedTotals);
+
   await assert.rejects(db.query('UPDATE erp_project_indirect_cost SET amount_minor = 1 WHERE id = $1', [pending.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost WHERE id = $1', [initial.id]), { code: '55000' });
 });

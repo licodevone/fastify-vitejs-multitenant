@@ -669,6 +669,7 @@ function renderMaterialsPlanning() {
     element("p", "Informe demanda ainda sem reserva. O cenário considera o saldo disponível da filial e as estruturas ativas."), form, result);
   form.addEventListener("submit", async event => {
     event.preventDefault();
+    if (submit.disabled) return;
     const fields = new FormData(form);
     submit.disabled = true;
     result.textContent = "Calculando…";
@@ -682,6 +683,16 @@ function renderMaterialsPlanning() {
           row.dueDate, row.releaseDate, row.late ? "Em atraso" : "No prazo"])) : element("p", "A demanda informada está coberta pelo cenário."));
       if (plan.policyVersions.length) result.append(makeTable(["SKU", "Versão da política", "Vigência", "Situação"],
         plan.policyVersions.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.active ? "Ativa" : "Desativada"])));
+      const download = button("Baixar planejamento em JSON", async () => {
+        download.disabled = true;
+        try {
+          const report = await api("/api/planning/materials/export", scenario);
+          downloadJson(element, report, "planejamento-materiais.json");
+          feedback();
+        } catch (error) { feedback(error.message, true); }
+        finally { download.disabled = false; }
+      });
+      result.append(download);
       if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
           [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
@@ -1998,6 +2009,49 @@ function renderCompanyResultClosingReadiness(month) {
   return section;
 }
 
+function renderLedgerEntries(month, entries) {
+  const modules = { purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação",
+    depreciation: "Depreciação", result_closing: "Encerramento do resultado", asset_acquisition: "Capitalização por aporte",
+    asset_disposal: "Baixa contábil de ativo" };
+  const section = element("section", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Filtrar lançamentos", "secondary");
+  submit.type = "submit";
+  form.append(field("module", "Origem dos lançamentos", { choices: [["", "Todas"], ...Object.entries(modules)], optional: true }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  function renderEntries(rows) {
+    return rows.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"], rows.flatMap(entry =>
+      entry.lines.map(line => [activityDate(entry.occurredAt.replace(" ", "T")),
+        [modules[entry.module] ?? entry.module, entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
+        purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
+        accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste recorte.", "empty");
+  }
+  output.append(renderEntries(entries));
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const module = new FormData(form).get("module");
+    const query = new URLSearchParams({ period: month });
+    if (module) query.set("module", module);
+    submit.disabled = true;
+    output.textContent = "Consultando lançamentos.";
+    try {
+      const ledger = await api(`/api/accounting/ledger?${query}`);
+      output.replaceChildren(renderEntries(ledger.entries));
+      if (module && ledger.balances.length) {
+        output.append(element("h4", `Totais de ${modules[module]} na competência`),
+          makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
+            row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
+          ])));
+      }
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("h3", "Lançamentos"), form, output);
+  return section;
+}
+
 function renderAccounting(container) {
   const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -2045,14 +2099,7 @@ function renderAccounting(container) {
         ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor]
           .map(amount => accountingMoney(amount, row.currency))]))
       : element("p", "Nenhum lançamento até este período.", "empty"));
-  const entrySection = element("div", undefined, "accounting-section");
-  entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
-    entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação", result_closing: "Encerramento do resultado",
-        asset_acquisition: "Capitalização por aporte", asset_disposal: "Baixa contábil de ativo" }[entry.module] ?? entry.module,
-        entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
-      purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
-      accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste período.", "empty"));
+  const entrySection = renderLedgerEntries(month, entries);
   const check = element("section", undefined, "accounting-section");
   const { summary, differences } = reconciliation;
   check.append(element("h3", "Conferência com documentos de origem"), element("p", reconciliation.balanced

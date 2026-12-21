@@ -4,6 +4,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
+import { calculateMaterialPlan, exportMaterialPlan } from './materials.mjs';
 import { compareMaterialPolicy, listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy } from './policies.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -92,4 +93,27 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(overridden, { policies: override, policyVersions: [] });
   const afterRetirement = await resolveMaterialPolicies(pool, planner, { asOf: '2026-12-16', skus: ['CX-01'] });
   assert.deepEqual(afterRetirement, { policies: [], policyVersions: [retired] });
+
+  const baseline = await exportMaterialPlan(pool, planner, { asOf, demands });
+  assert.deepEqual(baseline.scenario, { asOf, demands, policies: [], scheduledReceipts: [] });
+  assert.equal(baseline.plan.policyVersions[0].version, 2);
+  assert.equal((await exportMaterialPlan(pool, otherBranch, { asOf, demands })).plan.policyVersions[0].safetyStock, 40);
+  const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
+  const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
+  const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,
+    scheduledReceipts: [receipt], ignored: 'sem efeito' };
+  const report = await transaction(pool, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return exportMaterialPlan(client, planner, scenario);
+  }, { consistentSnapshot: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(report)), {
+    schemaVersion: 1,
+    scenario: { asOf, demands: [largeDemand], policies: override, scheduledReceipts: [{ ...receipt, reference: 'REC-01' }] },
+    plan: await calculateMaterialPlan(pool, planner, scenario),
+  });
+  assert.equal(report.plan.suggestions[0].quantity, Number.MAX_SAFE_INTEGER - 5);
+  await assert.rejects(exportMaterialPlan(pool, { ...planner, role: 'warehouse' }, scenario), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(exportMaterialPlan(pool, { ...planner, companyId: 'vertice', branchId: 'vertice-pr' }, scenario),
+    { code: 'PLANNING_PRODUCT_UNAVAILABLE' });
+  await assert.rejects(exportMaterialPlan(pool, planner, { ...scenario, demands: [{}] }), { code: 'INVALID_MATERIAL_PLAN' });
 });

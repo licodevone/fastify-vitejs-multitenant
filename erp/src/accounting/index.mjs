@@ -140,12 +140,17 @@ export async function listPeriods(pool, actor) {
   return rows;
 }
 
-export async function listLedger(pool, actor, { period } = {}) {
+export async function listLedger(pool, actor, { period, module } = {}) {
   requireRead(actor);
+  const date = periodDate(period);
+  if (module !== undefined && !entryModules.has(module)) {
+    fail(400, 'Informe um módulo válido para consultar o razão.', 'INVALID_ACCOUNTING_LEDGER_MODULE');
+  }
   const { rows: [result] } = await pool.query(
     `WITH scoped AS (
        SELECT entry.* FROM erp_ledger_entry entry
        WHERE company_id = $1 AND branch_id = $2 AND period = $3
+         AND ($4::text IS NULL OR entry.module = $4)
      ), details AS (
        SELECT entry.id, entry.occurred_at, jsonb_build_object(
          'id', entry.id::text, 'module', entry.module, 'documentId', entry.document_id, 'sourceEntryId', entry.source_entry_id,
@@ -165,7 +170,7 @@ export async function listLedger(pool, actor, { period } = {}) {
      )
      SELECT coalesce((SELECT jsonb_agg(data ORDER BY occurred_at, id) FROM details), '[]') AS entries,
             coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances`,
-    [actor.companyId, actor.branchId, periodDate(period)],
+    [actor.companyId, actor.branchId, date, module ?? null],
   );
   return result;
 }

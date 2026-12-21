@@ -27,7 +27,7 @@ A gestão pode preparar um registro comercial a partir de uma medição aprovada
 
 A gestão registra a competência, a moeda declarada, o valor inteiro em unidades monetárias mínimas, a justificativa e a referência do documento ou da linha de evidência. Uma referência admite um custo pendente ou aprovado por projeto, inclusive entre competências. A controladoria revisa o custo com identidade distinta e registra a justificativa. A rejeição permite reapresentar a mesma referência e preserva o registro anterior.
 
-`GET /api/projects/:id/indirect-costs` aceita o filtro opcional `period` no formato `AAAA-MM`, retorna até 100 registros e soma todos os custos aprovados do recorte por moeda. A API retorna os valores como texto decimal e mantém cada moeda separada. O fluxo registra custos documentados para acompanhamento interno. Rateios automatizados, conversão cambial e lançamentos no razão seguem pendentes.
+`GET /api/projects/:id/indirect-costs` aceita os filtros opcionais `period` no formato `AAAA-MM` e `status` com `PENDING`, `APPROVED` ou `REJECTED`. A lista retorna até 100 registros do recorte. Os totais por moeda incluem todos os custos aprovados no período consultado, inclusive quando a lista filtra outra situação. A API retorna os valores como texto decimal e mantém cada moeda separada. O fluxo registra custos documentados para acompanhamento interno. Rateios automatizados, conversão cambial e lançamentos no razão seguem pendentes.
 
 ## Prazos dos marcos do portfólio
 

@@ -4,10 +4,11 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar custos', 'secondary');
   submit.type = 'submit';
-  form.append(field('period', 'Filtrar por competência', { type: 'month', optional: true }), submit);
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
+  form.append(field('period', 'Filtrar por competência', { type: 'month', optional: true }),
+    field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
   const quantity = value => new Intl.NumberFormat('pt-BR').format(BigInt(value));
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
 
@@ -15,9 +16,10 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando custos indiretos…';
-    const period = new FormData(form).get('period');
     try {
-      const query = period ? `?${new URLSearchParams({ period })}` : '';
+      const params = new URLSearchParams(new FormData(form));
+      for (const name of ['period', 'status']) if (!params.get(name)) params.delete(name);
+      const query = params.size ? `?${params}` : '';
       const { costs, approvedTotals, truncated } = await api(`${path}${query}`);
       const rows = costs.map(cost => {
         const actions = element('div', undefined, 'filter');
@@ -30,9 +32,9 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
       });
       output.replaceChildren(rows.length ? makeTable(['Competência', 'Evidência', 'Moeda', 'Valor em unidades mínimas', 'Situação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhum custo indireto registrado no recorte.'));
-      if (approvedTotals.length) output.append(element('h4', 'Totais aprovados'), makeTable(['Moeda', 'Total em unidades mínimas'],
+      if (approvedTotals.length) output.append(element('h4', 'Totais aprovados no período consultado'), makeTable(['Moeda', 'Total em unidades mínimas'],
         approvedTotals.map(total => [total.currency, quantity(total.amountMinor)])));
-      if (truncated) output.append(element('p', 'A tabela exibe os registros mais recentes. Os totais cobrem todo o recorte.'));
+      if (truncated) output.append(element('p', 'A tabela exibe até 100 registros recentes para os filtros selecionados.'));
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

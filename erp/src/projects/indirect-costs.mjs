@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const pageSize = 100;
+const statuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const columns = `id, project_id AS "projectId", to_char(period, 'YYYY-MM') AS period, currency,
   amount_minor::text AS "amountMinor", evidence_reference AS "evidenceReference", reason, status,
   created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
@@ -38,20 +39,24 @@ async function requireProject(db, keys) {
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
 }
 
-export async function listProjectIndirectCosts(db, actor, projectId, { period } = {}) {
+export async function listProjectIndirectCosts(db, actor, projectId, { period, status } = {}) {
   const keys = scope(actor, projectId);
   const date = period === undefined ? null : periodStart(period);
+  if (status !== undefined && !statuses.includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar os custos indiretos.', 'PROJECT_INDIRECT_COST_INVALID_STATUS');
+  }
   await requireProject(db, keys);
   const { rows: [result] } = await db.query(`WITH scoped AS NOT MATERIALIZED (
       SELECT * FROM erp_project_indirect_cost WHERE ${projectScope} AND ($4::date IS NULL OR period = $4)
     ), page AS (
-      SELECT ${columns} FROM scoped ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $5
+      SELECT ${columns} FROM scoped WHERE ($5::text IS NULL OR status = $5)
+      ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $6
     ), totals AS (
       SELECT currency, sum(amount_minor)::text AS "amountMinor" FROM scoped WHERE status = 'APPROVED' GROUP BY currency
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY period DESC, "createdAt" DESC, id DESC) FROM page), '[]') AS costs,
       coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM totals), '[]') AS "approvedTotals"`,
-  [...keys, date, pageSize + 1]);
+  [...keys, date, status ?? null, pageSize + 1]);
   return { costs: result.costs.slice(0, pageSize), approvedTotals: result.approvedTotals, truncated: result.costs.length > pageSize };
 }
 

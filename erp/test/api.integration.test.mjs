@@ -415,6 +415,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ledger.statusCode, 200, ledger.payload);
   assert.ok(ledger.json().entries.some(row => row.module === 'purchase'));
   assert.ok(ledger.json().entries.some(row => row.module === 'sales'));
+  const purchaseOnlyLedger = await get(`${ledgerUrl}&module=purchase`, controller);
+  assert.deepEqual(purchaseOnlyLedger.entries, ledger.json().entries.filter(row => row.module === 'purchase'));
+  assert.ok(purchaseOnlyLedger.balances.length);
+  await get(`${ledgerUrl}&module=INVALID`, controller, 400);
+  await get(`${ledgerUrl}&module=purchase`, warehouse, 403);
   assert.deepEqual((await app.inject({ url: ledgerUrl, headers: { cookie: externalController } })).json().balances, []);
   assert.equal((await post(controller, `${periodUrl}/close`, { reason: 'Tentativa sem alçada' })).statusCode, 403);
   const closed = await post(accountingManager, `${periodUrl}/close`, { reason: 'Fechamento mensal' });
@@ -573,13 +578,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const activated = await post(productionManager, `${billUrl}/${materialStructure.id}/actions/activate`, { reason: 'Estrutura validada' });
   assert.equal(activated.statusCode, 200, activated.payload);
   assert.equal(activated.json().bill.status, 'ACTIVE');
-  const materialPlan = await post(planner, '/api/planning/materials', { asOf: '2026-12-20', demands: [
+  const materialScenario = { asOf: '2026-12-20', demands: [
     { sku: 'KIT', quantity: 120, dueDate: '2026-12-25' },
-  ] });
+  ] };
+  const materialPlan = await post(planner, '/api/planning/materials', materialScenario);
   assert.equal(materialPlan.statusCode, 200, materialPlan.payload);
   const { suggestions } = materialPlan.json().plan;
   assert.equal(suggestions.find(row => row.sku === 'KIT').quantity, 120);
   assert.equal(suggestions.find(row => row.sku === 'CAIXA').quantity, 17);
+  const materialExportPath = '/api/planning/materials/export';
+  assert.equal((await post(warehouse, materialExportPath, materialScenario)).statusCode, 403);
+  const materialDownload = await post(planner, materialExportPath, materialScenario);
+  assert.equal(materialDownload.statusCode, 200, materialDownload.payload);
+  assert.equal(materialDownload.headers['content-disposition'], 'attachment; filename="planejamento-materiais.json"');
+  assert.equal(materialDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(materialDownload.json(), { schemaVersion: 1,
+    scenario: { ...materialScenario, policies: [], scheduledReceipts: [] }, plan: materialPlan.json().plan });
   const policyUrl = '/api/planning/policies';
   const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
@@ -1011,12 +1025,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(indirectCost.statusCode, 201, indirectCost.payload);
   assert.equal(indirectCost.json().cost.status, 'PENDING');
   assert.deepEqual((await get(indirectCostPath, controller)).approvedTotals, []);
+  assert.deepEqual((await get(`${indirectCostPath}?period=2026-12&status=PENDING`, controller)).costs.map(row => row.id), [indirectCost.json().cost.id]);
   const approvedIndirectCost = await post(controller, `${indirectCostPath}/${indirectCost.json().cost.id}/review`, {
     decision: 'approve', reason: 'Composição e documento conferidos',
   });
   assert.equal(approvedIndirectCost.statusCode, 200, approvedIndirectCost.payload);
   assert.deepEqual((await get(`${indirectCostPath}?period=2026-12`, controller)).approvedTotals,
     [{ currency: 'BRL', amountMinor: '9007199254740993' }]);
+  const pendingIndirectCosts = await get(`${indirectCostPath}?period=2026-12&status=PENDING`, controller);
+  assert.deepEqual(pendingIndirectCosts.costs, []);
+  assert.deepEqual(pendingIndirectCosts.approvedTotals, [{ currency: 'BRL', amountMinor: '9007199254740993' }]);
+  await get(`${indirectCostPath}?status=INVALID`, controller, 400);
   const projectContractPath = `${projectUrl}/contract`;
   const createdProjectContract = await post(projectManager, projectContractPath, {
     reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',

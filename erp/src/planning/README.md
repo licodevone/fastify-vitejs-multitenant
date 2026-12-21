@@ -17,6 +17,8 @@ O saldo inicial é o estoque físico líquido das reservas. Cada SKU consome o s
 
 O cálculo usa as estruturas fornecidas pelo chamador para toda a janela. Capacidade finita, dias úteis, compras mínimas, estruturas alternativas ou futuras, previsão estatística e confirmação do fornecedor requerem etapas próprias.
 
+O painel oferece `POST /api/planning/materials/export` com os dados da última prévia. O download em JSON contém `schemaVersion: 1`, o `scenario` com data-base, demandas, políticas informadas e recebimentos programados e o `plan` recalculado. O arquivo registra os campos de entrada usados pelo motor e mantém os mesmos controles por perfil, empresa, filial e limite de quantidades da prévia. O download consulta o estoque, as estruturas ativas e as políticas vigentes no momento do cálculo, em leitura consistente. A simulação é somente leitura.
+
 ## Políticas por filial
 
 `GET /api/planning/policies` lista a última versão registrada de cada SKU. Use `?prefix=CX` para filtrar por prefixo ou `?sku=CX-01` para consultar o histórico de um SKU. A página traz até 100 registros. Para avançar, mantenha o filtro e envie `nextCursor` no parâmetro `cursor`. O parâmetro `limit` aceita valores de 1 a 100. Planejadores e gerentes de produção podem consultar as políticas.

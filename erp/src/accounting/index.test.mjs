@@ -12,6 +12,12 @@ const manager = { ...actor, role: 'accounting_manager' };
 
 test('balancete acumulado valida o perfil e a competência antes da consulta', async () => {
   const db = { query: () => assert.fail('Consulta indevida') };
+  await assert.rejects(listLedger(db, { ...actor, role: 'treasury' }, { period: '2026-04', module: 'purchase' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(listLedger(db, actor, { period: '2026-13', module: 'purchase' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  for (const module of ['', 'inventory', ['purchase', 'sales']]) {
+    await assert.rejects(listLedger(db, actor, { period: '2026-04', module }), { code: 'INVALID_ACCOUNTING_LEDGER_MODULE' });
+  }
   await assert.rejects(listPeriodBalances(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(listPeriodBalances(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(comparePeriodBalances(db, { ...actor, role: 'treasury' }, { from: '2026-04', to: '2026-05' }),
@@ -118,6 +124,12 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
   assert.deepEqual(report.balances.find(line => line.account === 'INVENTORY'), {
     currency: 'BRL', account: 'INVENTORY', creditMinor: '0', debitMinor: '9007199254740993', netMinor: '9007199254740993',
   });
+  assert.deepEqual(await listLedger(pool, actor, { period: '2026-04', module: 'purchase' }), report);
+  for (const scope of [actor, { ...actor, companyId: 'other', branchId: 'pr' }]) {
+    assert.deepEqual(await listLedger(pool, scope, { period: '2026-04', module: 'sales' }), { entries: [], balances: [] });
+  }
+  const branchSales = await listLedger(pool, { ...actor, branchId: 'mg' }, { period: '2026-04', module: 'sales' });
+  assert.deepEqual(branchSales.entries.map(entry => [entry.module, entry.sourceReference]), [['sales', 'NF001']]);
   await assert.rejects(pool.query("UPDATE erp_ledger_entry SET source_type = 'other'"), /append-only/);
   const audit = await pool.query('SELECT action, reason FROM erp_accounting_period_action ORDER BY id');
   assert.deepEqual(audit.rows, [
@@ -134,6 +146,11 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
       await postJournalDelta(client, actor, { module: 'opening_balance', documentId: randomUUID(), entries: [opening] });
       await postJournalDelta(client, actor, { module: 'purchase', documentId: doc, entries: [monthly, dollar] });
     });
+    const { entries: openingEntries, balances: openingBalances } =
+      await listLedger(pool, manager, { period: '2026-05', module: 'opening_balance' });
+    assert.deepEqual(openingEntries.map(entry => [entry.module, entry.sourceReference]), [['opening_balance', 'CORTE-01']]);
+    assert.deepEqual(openingBalances.map(({ currency, account, netMinor }) => [currency, account, netMinor]),
+      [['BRL', 'INVENTORY', '7'], ['BRL', 'RECEIPT_CLEARING', '-7']]);
     const april = await listPeriodBalances(pool, actor, { period: '2026-04' });
     assert.equal(april.balances.length, 2);
     assert.equal(april.balances[0].openingMinor, '0');
