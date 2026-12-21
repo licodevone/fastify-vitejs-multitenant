@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['controller', 'accounting_manager']);
 const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const continuityDetailLimit = 100;
 const officialGaps = Object.freeze([
   { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
   { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Conferência dos saldos no livro da entidade, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
@@ -39,6 +40,37 @@ function check(code, passed, passMessage, blockedMessage) {
   return { code, status: passed ? 'PASS' : 'BLOCKED', message: passed ? passMessage : blockedMessage };
 }
 
+function priorPeriod(period) {
+  if (period === '0001-01') return null;
+  const [year, month] = period.split('-').map(Number);
+  return `${String(month === 1 ? year - 1 : year).padStart(4, '0')}-${String(month === 1 ? 12 : month - 1).padStart(2, '0')}`;
+}
+
+export function compareBalanceContinuity(previousPeriod, previousBalances, currentBalances) {
+  const accounts = new Map();
+  if (previousPeriod) {
+    for (const { account, currency, closingMinor } of previousBalances) {
+      accounts.set(JSON.stringify([currency, account]), { account, currency, previousClosingMinor: closingMinor, currentPreviousMinor: '0' });
+    }
+    for (const { account, currency, previousMinor } of currentBalances) {
+      const key = JSON.stringify([currency, account]);
+      const previous = accounts.get(key) ?? { account, currency, previousClosingMinor: '0' };
+      accounts.set(key, { ...previous, currentPreviousMinor: previousMinor });
+    }
+  }
+  const differences = [];
+  let differenceCount = 0;
+  const pairs = [...accounts.values()].sort((a, b) => a.currency.localeCompare(b.currency) || a.account.localeCompare(b.account));
+  for (const pair of pairs) {
+    const difference = BigInt(pair.currentPreviousMinor) - BigInt(pair.previousClosingMinor);
+    if (difference === 0n) continue;
+    differenceCount += 1;
+    if (differences.length < continuityDetailLimit) differences.push({ ...pair, differenceMinor: difference.toString() });
+  }
+  const status = !previousPeriod ? 'FIRST_SUPPORTED_PERIOD' : !accounts.size ? 'NO_DATA' : differenceCount ? 'DIVERGENT' : 'MATCHED';
+  return { previousPeriod, status, comparedCount: accounts.size, differenceCount, differences, truncated: differenceCount > differences.length };
+}
+
 async function assemble(client, actor, period) {
   const { rows: [scope] } = await client.query(
     `SELECT company.name AS "companyName", branch.name AS "branchName",
@@ -53,6 +85,9 @@ async function assemble(client, actor, period) {
 
   const ledger = await listLedger(client, actor, { period });
   const { balances } = await listPeriodBalances(client, actor, { period });
+  const previousPeriod = priorPeriod(period);
+  const previousBalances = previousPeriod ? (await listPeriodBalances(client, actor, { period: previousPeriod })).balances : [];
+  const balanceContinuity = compareBalanceContinuity(previousPeriod, previousBalances, balances);
   const reconciliation = await reconcileLedger(client, actor, { period });
   const currencyTotals = summarizeLedgerMovements(ledger.balances);
   const entriesComplete = BigInt(scope.entryCount) === BigInt(ledger.entries.length);
@@ -72,6 +107,11 @@ async function assemble(client, actor, period) {
       'Os movimentos de Compras e Vendas conferem com o razão normalizado no escopo.',
       'Revise as divergências entre Compras, Vendas e o razão antes de continuar a conferência.'),
   ];
+  if (balanceContinuity.status === 'MATCHED' || balanceContinuity.status === 'DIVERGENT') {
+    checks.push(check('BALANCE_CONTINUITY', balanceContinuity.status === 'MATCHED',
+      'O saldo anterior desta competência coincide com o saldo final da competência anterior por conta e moeda.',
+      'Revise as diferenças de continuidade dos saldos entre competências.'));
+  }
 
   return {
     kind: 'ECD_INTERNAL_PREFLIGHT', schemaVersion: 2,
@@ -80,7 +120,7 @@ async function assemble(client, actor, period) {
     status: checks.every(item => item.status === 'PASS') ? 'INTERNAL_REVIEW' : 'BLOCKED',
     readyForSubmission: false,
     openingBalances: { status: balances.length ? 'AVAILABLE' : 'NO_LEDGER_DATA', balances },
-    currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, checks,
+    currencyTotals, accountBalances: ledger.balances, entries: ledger.entries, reconciliation, balanceContinuity, checks,
     missingOfficialData: officialGaps,
   };
 }

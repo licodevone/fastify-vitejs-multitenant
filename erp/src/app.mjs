@@ -81,6 +81,7 @@ const assets = {
   '/supplier-delivery-worklist.js': ['supplier-delivery-worklist.js', 'text/javascript; charset=utf-8'],
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
   '/production-lot-stock-queue.js': ['production-lot-stock-queue.js', 'text/javascript; charset=utf-8'],
+  '/production-route-worklist.js': ['production-route-worklist.js', 'text/javascript; charset=utf-8'],
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
   '/service-escalation-queue.js': ['service-escalation-queue.js', 'text/javascript; charset=utf-8'],
   '/transferred-lot-trace.js': ['transferred-lot-trace.js', 'text/javascript; charset=utf-8'],

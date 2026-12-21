@@ -29,7 +29,7 @@ import { listCustodyReconciliation } from '../inventory/custody-reconciliation.m
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
-import { getRouteExecution, recordRouteExecution } from '../production/route-execution.mjs';
+import { getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
@@ -461,6 +461,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { slot };
   });
 
+  app.get('/api/production/route-execution/worklist', async request => listRouteExecutionWorklist(pool, requireActor(request), request.query));
   app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
     pool, requireActor(request), request.params.id, { cursor: request.query.cursor },
   ));

@@ -2,12 +2,18 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_operator', 'warehouse', 'controller'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const worklistStatuses = new Set(['NO_RECORDED_TIME', 'WITH_RECORDED_TIME']);
 const pageSize = 50;
 const columns = `id::text AS id, step_sequence AS "stepSequence", actual_minutes AS "actualMinutes", reference, reason,
   recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
 
-function scope(actor, orderId, roles) {
+function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso aos tempos de fabricação.', 'ROUTE_EXECUTION_ACCESS_DENIED');
+}
+
+function scope(actor, orderId, roles) {
+  authorize(actor, roles);
   if (typeof orderId !== 'string' || !uuid.test(orderId)) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
   return [actor.companyId, actor.branchId, orderId];
 }
@@ -45,6 +51,39 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
   const entries = record.entries.slice(0, pageSize);
   return { routingRevision: record.routing?.revision ?? null, steps, entries,
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
+}
+
+export async function listRouteExecutionWorklist(db, actor, { sku, status, limit = pageSize } = {}) {
+  authorize(actor, readers);
+  const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
+  if ((sku !== undefined && (typeof sku !== 'string' || !skuPattern.test(sku)))
+      || (status !== undefined && !worklistStatuses.has(status))
+      || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe SKU, situação de apontamento e limite entre 1 e 50 válidos.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
+  }
+  const { rows } = await db.query(`
+    WITH released AS (
+      SELECT id, sku, released_at, routing_snapshot FROM erp_production_order
+      WHERE company_id = $1 AND branch_id = $2 AND status = 'RELEASED' AND routing_snapshot IS NOT NULL
+        AND ($3::text IS NULL OR sku = $3)
+    ), totals AS (
+      SELECT event.order_id, event.step_sequence, sum(event.actual_minutes)::text AS minutes, count(*)::text AS entries
+      FROM released JOIN erp_production_route_execution event ON event.order_id = released.id
+      GROUP BY event.order_id, event.step_sequence
+    ), candidates AS (
+      SELECT released.id AS "orderId", released.sku, released.released_at,
+        (released.routing_snapshot->>'revision')::int AS "routingRevision",
+        step.sequence AS "stepSequence", step.description, step."durationMinutes" AS "plannedMinutes",
+        coalesce(totals.minutes, '0') AS "actualMinutes", coalesce(totals.entries, '0') AS "entryCount",
+        CASE WHEN totals.entries IS NULL THEN 'NO_RECORDED_TIME' ELSE 'WITH_RECORDED_TIME' END AS status
+      FROM released CROSS JOIN LATERAL jsonb_to_recordset(released.routing_snapshot->'steps')
+        AS step(sequence int, description text, "durationMinutes" int)
+      LEFT JOIN totals ON totals.order_id = released.id AND totals.step_sequence = step.sequence
+    ) SELECT "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes", "actualMinutes", "entryCount", status
+    FROM candidates WHERE ($4::text IS NULL OR status = $4)
+    ORDER BY released_at, "orderId", "stepSequence" LIMIT $5`,
+  [actor.companyId, actor.branchId, sku ?? null, status ?? null, size + 1]);
+  return { steps: rows.slice(0, size), truncated: rows.length > size };
 }
 
 export async function recordRouteExecution(client, actor, orderId, { stepSequence, actualMinutes, reference, reason } = {}) {

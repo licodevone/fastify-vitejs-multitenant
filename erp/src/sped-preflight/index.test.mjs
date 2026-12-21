@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
-import { buildEcdPreflight, summarizeLedgerMovements } from './index.mjs';
+import { buildEcdPreflight, compareBalanceContinuity, summarizeLedgerMovements } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controlador', role: 'controller', companyId: 'a', branchId: 'sp' };
@@ -25,6 +25,20 @@ test('totaliza débitos e créditos por moeda com aritmética inteira', () => {
 test('bloqueia acesso e mês inválido antes de consultar a base', async () => {
   await assert.rejects(buildEcdPreflight(null, { ...actor, role: 'requester' }, { period }), { code: 'ECD_PREFLIGHT_ACCESS_DENIED' });
   await assert.rejects(buildEcdPreflight(null, actor, { period: '2026-00' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+});
+
+test('compara valores exatos por moeda e conta e limita apenas os detalhes das divergências', () => {
+  const accounts = Array.from({ length: 101 }, (_, index) => `CONTA-${String(index).padStart(3, '0')}`);
+  const previous = accounts.map(account => ({ account, currency: 'BRL', closingMinor: '9007199254741000' }));
+  const current = [{ account: accounts[0], currency: 'BRL', previousMinor: '9007199254740999' },
+    { account: accounts[0], currency: 'USD', previousMinor: '10' }];
+  const report = compareBalanceContinuity('2025-12', previous, current);
+  assert.equal(report.status, 'DIVERGENT');
+  assert.equal(report.comparedCount, 102);
+  assert.equal(report.differenceCount, 102);
+  assert.equal(report.differences.length, 100);
+  assert.equal(report.differences[0].differenceMinor, '-1');
+  assert.equal(report.truncated, true);
 });
 
 test('conferência determinística do razão por filial inclui saldos acumulados e detecta divergências', { skip: !testUrl }, async t => {
@@ -88,6 +102,9 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(inventoryNextMonth.previousMinor, '9007199254740993');
   assert.equal(inventoryNextMonth.openingMinor, '9007199254740993');
   assert.equal(inventoryNextMonth.closingMinor, '9007199254741033');
+  assert.deepEqual(nextMonth.balanceContinuity, { previousPeriod: '2026-04', status: 'MATCHED', comparedCount: 4,
+    differenceCount: 0, differences: [], truncated: false });
+  assert.equal(nextMonth.checks.find(item => item.code === 'BALANCE_CONTINUITY').status, 'PASS');
   assert.ok(open.missingOfficialData.some(item => item.code === 'SIGNATURE_AND_OFFICIAL_VALIDATION'));
   await transaction(db, client => changePeriod(client, { ...actor, role: 'accounting_manager' },
     { period, action: 'close', reason: 'Encerramento de ensaio' }));
@@ -110,4 +127,8 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(undisclosed.status, 'BLOCKED');
   assert.deepEqual(undisclosed.currencyTotals, []);
   assert.deepEqual(undisclosed.openingBalances, { status: 'NO_LEDGER_DATA', balances: [] });
+  assert.equal(undisclosed.balanceContinuity.status, 'NO_DATA');
+  const first = await buildEcdPreflight(db, actor, { period: '0001-01' });
+  assert.equal(first.balanceContinuity.status, 'FIRST_SUPPORTED_PERIOD');
+  assert.equal(first.balanceContinuity.previousPeriod, null);
 });

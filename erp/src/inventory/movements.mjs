@@ -13,6 +13,10 @@ WITH zone AS (
   FROM erp_branch branch
   LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
   WHERE branch.company_id = $1 AND branch.id = $2
+), bounds AS (
+  SELECT time_zone, ($4::date::timestamp AT TIME ZONE time_zone) AS starts_at,
+         (($5::date + 1)::timestamp AT TIME ZONE time_zone) AS ends_at
+  FROM zone
 ), balances AS (
   SELECT id, occurred_at, source_type, source_id, on_hand_delta, reserved_delta,
          sum(on_hand_delta) OVER movement_order AS on_hand_after,
@@ -24,14 +28,23 @@ WITH zone AS (
   SELECT id AS sort_id, id::text AS id, occurred_at AS "occurredAt", source_type AS "sourceType", source_id AS "sourceId",
          on_hand_delta::text AS "onHandDelta", reserved_delta::text AS "reservedDelta", on_hand_after::text AS "onHandAfter",
          reserved_after::text AS "reservedAfter", (on_hand_after - reserved_after)::text AS "availableAfter"
-  FROM balances CROSS JOIN zone
-  WHERE occurred_at >= ($4::date::timestamp AT TIME ZONE time_zone)
-    AND occurred_at < (($5::date + 1)::timestamp AT TIME ZONE time_zone)
+  FROM balances CROSS JOIN bounds
+  WHERE occurred_at >= starts_at AND occurred_at < ends_at
   ORDER BY sort_id DESC LIMIT $7
+), totals AS (
+  SELECT grouping(source_type) AS total, source_type AS "sourceType", count(*)::text AS count,
+         coalesce(sum(on_hand_delta), 0)::text AS "onHandDelta", coalesce(sum(reserved_delta), 0)::text AS "reservedDelta",
+         (coalesce(sum(on_hand_delta), 0) - coalesce(sum(reserved_delta), 0))::text AS "availableDelta"
+  FROM erp_stock_movement CROSS JOIN bounds
+  WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at >= starts_at AND occurred_at < ends_at
+  GROUP BY GROUPING SETS ((source_type), ())
 )
 SELECT time_zone AS "timeZone",
+       (SELECT (to_jsonb(totals) - ARRAY['total', 'sourceType']) || jsonb_build_object('bySource',
+         coalesce((SELECT jsonb_agg(to_jsonb(origin) - 'total' ORDER BY origin."sourceType" COLLATE "C")
+                   FROM totals origin WHERE origin.total = 0), '[]')) FROM totals WHERE total = 1) AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sort_id' ORDER BY sort_id DESC) FROM page), '[]') AS movements
-FROM zone
+FROM bounds
 `;
 
 export async function listStockMovements(db, actor, { sku, from, to, cursor, limit = 50 } = {}) {
@@ -50,6 +63,6 @@ export async function listStockMovements(db, actor, { sku, from, to, cursor, lim
   const { rows: [snapshot] } = await db.query(history, [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1]);
   if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
   const movements = snapshot.movements.slice(0, pageSize);
-  return { sku: code, from, to, timeZone: snapshot.timeZone, movements,
+  return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
     nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };
 }

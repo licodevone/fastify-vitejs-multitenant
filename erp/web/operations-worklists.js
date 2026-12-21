@@ -61,6 +61,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
   submit.type = "submit";
   form.append(field("sku", "SKU"), field("from", "Data inicial", { type: "date", value: `${today.slice(0, 7)}-01` }),
     field("to", "Data final", { type: "date", value: today }), submit);
+  const summary = element("div");
   const output = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
@@ -82,6 +83,15 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
         maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
         maintenance_part_reversal: "Estorno de consumo de peça",
         maintenance_order_close: "Encerramento da manutenção" };
+      const totals = registry.summary;
+      summary.replaceChildren();
+      if (totals.bySource.length) {
+        const values = row => [row.count, row.onHandDelta, row.reservedDelta, row.availableDelta];
+        const grouped = totals.bySource.map(row => [sourceLabels[row.sourceType] ?? row.sourceType, ...values(row)]);
+        summary.append(element("h4", "Variações no período por origem"),
+          makeTable(["Origem", "Movimentos", "Variação física", "Variação reservada", "Variação do disponível"],
+            [...grouped, ["Total", ...values(totals)]]));
+      }
       const rows = registry.movements.map(movement => [
         activityDate(movement.occurredAt), sourceLabels[movement.sourceType] ?? movement.sourceType, movement.sourceId,
         movement.onHandDelta, movement.reservedDelta, movement.onHandAfter, movement.reservedAfter, movement.availableAfter,
@@ -103,7 +113,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
     more.hidden = true;
     void load(false);
   });
-  section.append(element("h3", "Histórico de movimentos"), form, status, output, more);
+  section.append(element("h3", "Histórico de movimentos"), form, status, summary, output, more);
   return section;
 }
 

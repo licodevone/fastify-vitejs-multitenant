@@ -34,6 +34,18 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
           balances.map(row => [row.account, row.currency, ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor,
             row.movementMinor, row.closingMinor].map(value => accountingMoney(value, row.currency))]))
         : element('p', 'Sem lançamentos acumulados para esta filial e período.'));
+      const continuity = report.balanceContinuity;
+      const continuityMessage = {
+        MATCHED: `${continuity.comparedCount} saldos por conta e moeda conferiram com o fechamento de ${continuity.previousPeriod}.`,
+        DIVERGENT: `${continuity.differenceCount} de ${continuity.comparedCount} saldos por conta e moeda divergem do fechamento de ${continuity.previousPeriod}.`,
+        NO_DATA: 'Sem saldos acumulados para comparar entre as competências.',
+        FIRST_SUPPORTED_PERIOD: 'A conferência começa na primeira competência que permite consultar o mês anterior.',
+      };
+      result.append(element('h3', 'Continuidade dos saldos internos'), element('p', continuityMessage[continuity.status]));
+      if (continuity.differences.length) result.append(makeTable(['Conta', 'Moeda', 'Fechamento anterior', 'Saldo anterior do mês atual', 'Diferença'],
+        continuity.differences.map(row => [row.account, row.currency,
+          ...[row.previousClosingMinor, row.currentPreviousMinor, row.differenceMinor].map(value => accountingMoney(value, row.currency))])));
+      if (continuity.truncated) result.append(element('p', 'Exibindo as primeiras 100 diferenças.'));
       const missing = element('ul');
       for (const item of report.missingOfficialData) missing.append(element('li', item.description));
       result.append(element('h3', 'Informações ainda necessárias para a escrituração'), missing);

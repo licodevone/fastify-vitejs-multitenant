@@ -19,6 +19,7 @@ import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
 import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
 import { renderProductionLotStockQueue } from './production-lot-stock-queue.js';
+import { renderProductionRouteWorklist } from './production-route-worklist.js';
 import { renderProjectIndirectCosts } from './project-indirect-costs.js';
 import { renderServiceEscalationQueue } from './service-escalation-queue.js';
 import { renderTransferredLotTrace } from './transferred-lot-trace.js';
@@ -619,7 +620,7 @@ function canPlanMaterials() {
 
 function renderManufacturing(container) {
   if (state.actor.role === "production_operator") {
-    container.replaceChildren(renderProductionOrders());
+    container.replaceChildren(renderProductionOrders(), renderProductionRouteWorklist({ api, element, field, makeTable }));
     return;
   }
   const heading = element("div", undefined, "panel-head");
@@ -646,7 +647,7 @@ function renderManufacturing(container) {
   ), renderReplenishmentProposals(state.replenishmentProposals, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaterialPolicies(state.materialPolicies));
-  container.append(renderProductionOrders());
+  container.append(renderProductionRouteWorklist({ api, element, field, makeTable }), renderProductionOrders());
 }
 
 function renderMaterialsPlanning() {

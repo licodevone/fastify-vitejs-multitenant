@@ -40,7 +40,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
-    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js',
+    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js', 'production-route-worklist.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -616,6 +616,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(TuesdayOverride.statusCode, 201, TuesdayOverride.payload);
   assert.equal((await post(planner, `${agenda}/${TuesdayOverride.json().slot.id}/cancel`, { reason: 'Encerrar reserva usada para conferência' })).statusCode, 200);
   const executionUrl = `${productionUrl}/${production.id}/route-execution`;
+  const routeWorklist = '/api/production/route-execution/worklist?sku=KIT';
+  await get(routeWorklist, requester, 403);
+  const routeUnrecorded = await get(`${routeWorklist}&status=NO_RECORDED_TIME`, planner);
+  assert.ok(routeUnrecorded.steps.some(row => row.orderId === production.id && row.stepSequence === 1 && row.actualMinutes === '0'));
   const executionInput = { stepSequence: 1, actualMinutes: 14, reference: 'TEMPO-01', reason: 'Medição real da montagem' };
   const loggedExecution = await post(operator, executionUrl, executionInput);
   assert.equal(loggedExecution.statusCode, 201, loggedExecution.payload);
@@ -623,6 +627,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const executionHistory = await app.inject({ url: executionUrl, headers: { cookie: productionManager } });
   assert.equal(executionHistory.statusCode, 200, executionHistory.payload);
   assert.equal(executionHistory.json().steps[0].actualMinutes, '14');
+  const routeRecorded = await get(`${routeWorklist}&status=WITH_RECORDED_TIME`, planner);
+  assert.ok(routeRecorded.steps.some(row => row.orderId === production.id && row.stepSequence === 1 && row.actualMinutes === '14'));
   const capacityResult = await post(planner, '/api/planning/capacity', {
     orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }],
   });
@@ -1481,6 +1487,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ecdReport.schemaVersion, 2);
   assert.equal(ecdReport.openingBalances.status, 'AVAILABLE');
   assert.ok(ecdReport.openingBalances.balances.some(row => row.currency === 'BRL'));
+  assert.match(ecdReport.balanceContinuity.previousPeriod, /^\d{4}-\d{2}$/);
+  assert.equal(ecdReport.balanceContinuity.differenceCount, 0);
+  assert.deepEqual(ecdReport.balanceContinuity.differences, []);
+  assert.ok(['MATCHED', 'NO_DATA'].includes(ecdReport.balanceContinuity.status));
   assert.equal(ecdReport.periodStatus, 'OPEN');
   assert.ok(ecdReport.currencyTotals.some(row => row.currency === 'BRL' && row.balanced));
   assert.equal((await app.inject({ url: preflight, headers: { cookie: requester } })).statusCode, 403);
@@ -1936,6 +1946,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementPage.movements[0].onHandDelta, '1');
   const olderMovementPage = await get(stockHistory + '&cursor=' + movementPage.nextCursor, warehouse);
   assert.ok(BigInt(olderMovementPage.movements[0].id) < BigInt(movementPage.movements[0].id));
+  assert.deepEqual(olderMovementPage.summary, movementPage.summary);
+  assert.ok(BigInt(movementPage.summary.count) > 1n);
+  assert.ok(movementPage.summary.bySource.some(row => row.sourceType === 'production_loss_reversal' && BigInt(row.onHandDelta) >= 1n));
+  assert.equal(movementPage.summary.availableDelta,
+    String(BigInt(movementPage.summary.onHandDelta) - BigInt(movementPage.summary.reservedDelta)));
   await get(stockHistory, requester, 403);
 
   const loadOpportunity = await post(crmAgent, crmBase, { partnerId: customerId, title: 'Venda para teste de carga' });

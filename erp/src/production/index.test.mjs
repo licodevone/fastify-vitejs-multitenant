@@ -15,7 +15,7 @@ import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
-import { getRouteExecution, recordRouteExecution } from './route-execution.mjs';
+import { getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, getProductionLotQuality, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
@@ -267,8 +267,22 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const before = await count();
     const payload = { stepSequence: 1, actualMinutes: 21, reference: 'TEMPO-001', reason };
     const record = (actor, body) => transaction(db, client => recordRouteExecution(client, actor, order.id, body));
+    const worklist = options => listRouteExecutionWorklist(db, planner, { sku: 'AA', ...options });
+    assert.ok(!(await worklist()).steps.some(step => step.orderId === order.id));
+    await assert.rejects(listRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
+    await assert.rejects(worklist({ limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
+    await assert.rejects(worklist({ status: 'IN_PROGRESS' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     await assert.rejects(record(operator, payload), { code: 'ROUTE_EXECUTION_ORDER_NOT_RELEASED' });
     await act(manager, order.id, 'release');
+    const visible = (await worklist({ status: 'NO_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id);
+    assert.deepEqual(visible.map(step => [step.stepSequence, step.description, step.plannedMinutes, step.actualMinutes, step.entryCount]),
+      [[1, 'Montar', 20, '0', '0'], [2, 'Conferir', 10, '0', '0']]);
+    assert.equal(visible[0].routingRevision, routing.revision);
+    const limited = await worklist({ status: 'NO_RECORDED_TIME', limit: '1' });
+    assert.equal(limited.steps.length, 1);
+    assert.equal(limited.truncated, true);
+    assert.deepEqual(await listRouteExecutionWorklist(db, other), { steps: [], truncated: false });
+    assert.deepEqual(await worklist({ sku: 'SEM-ORDENS' }), { steps: [], truncated: false });
     await assert.rejects(record(other, payload), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     await assert.rejects(record(manager, payload), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
     await assert.rejects(record({ ...operator, id: planner.id }, payload), { code: 'PRODUCTION_SEGREGATION' });
@@ -276,6 +290,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const duplicate = await Promise.allSettled([record(operator, payload), record(operator, { ...payload, reference: 'tempo-001' })]);
     const first = duplicate.find(result => result.status === 'fulfilled').value;
     assert.equal(duplicate.find(result => result.status === 'rejected').reason.code, 'DUPLICATE_ROUTE_EXECUTION_REFERENCE');
+    const posted = (await worklist({ status: 'WITH_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id);
+    assert.deepEqual(posted.map(step => [step.stepSequence, step.actualMinutes, step.entryCount]), [[1, '21', '1']]);
+    assert.deepEqual((await worklist({ status: 'NO_RECORDED_TIME' })).steps.filter(step => step.orderId === order.id)
+      .map(step => step.stepSequence), [2]);
     await assert.rejects(db.query('UPDATE erp_production_route_execution SET actual_minutes = 99 WHERE id = $1', [first.id]));
     await assert.rejects(db.query('DELETE FROM erp_production_route_execution WHERE id = $1', [first.id]));
     assert.equal(await count(), before);

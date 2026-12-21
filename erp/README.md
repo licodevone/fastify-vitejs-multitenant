@@ -28,6 +28,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/purchases` e `/api/purchases/:id/actions/:action` para compras, recebimentos, conferência, liquidação e estorno.
 - `/api/stock` para posições de estoque da filial atual.
 - `/api/stock/movements?sku=SKU&from=AAAA-MM-DD&to=AAAA-MM-DD` lista movimentos por SKU e filial, com datas locais, deltas e saldos após cada lançamento. A consulta aceita `cursor` para buscar movimentos anteriores.
+- O histórico de um SKU também resume os deltas físicos, reservados e disponíveis por origem no recorte inteiro, independentemente da página.
 - `/api/stock/production-lots` consulta e ajusta o controle operacional de lotes de fabricação após contagem física. Lotes identificados ficam protegidos de reservas e baixas genéricas. Vendas podem reservar um lote por SKU em cada reserva. A devolução com conferência física registra a referência da evidência e recompõe o lote original, respeitando as quantidades expedida e faturada.
 - `/api/stock/production-lots/expiry` registra uma única data de validade por lote contado com trilha de autoria e motivo. Depois dessa data no fuso da filial, novas reservas e expedições são bloqueadas. A baixa identificada permanece disponível com justificativa.
 - `/api/stock/production-lots/queue` lista lotes por SKU e situação da contagem. Um lote sem contagem conserva saldo desconhecido, inclusive quando outros lotes do SKU já foram conferidos.
@@ -70,6 +71,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - A ação `loss` registra unidades perdidas com quantidade, referência e justificativa. A perda consome insumos proporcionais e reduz o saldo da ordem. A inspeção de ordem concluída usa a quantidade efetivamente fabricada.
 - A ação `reverse-loss` exige o identificador do apontamento e justificativa da gerência de produção. O estorno devolve os insumos da perda e, se a ordem estiver concluída e ainda não tiver inspeção, reabre o saldo.
 - `/api/production/orders/:id/route-execution` registra minutos reais nas etapas do roteiro congelado durante a execução da ordem. A consulta apresenta totais por etapa e histórico paginado.
+- `/api/production/route-execution/worklist` lista etapas de ordens liberadas e permite filtrar as que já têm apontamento de tempo.
 - `/api/quality/inspections` para inspecionar ordens concluídas e acompanhar tratamentos corretivos. A medição e a resolução ficam registradas, e o fluxo não move ou bloqueia estoque.
 - `/api/quality/specifications` registra revisões de critérios por SKU e filial. O inspetor propõe amostra mínima e limite de unidades defeituosas, a gerência ativa a revisão e a inspeção preserva os critérios aplicados.
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
@@ -140,6 +142,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/fiscal/outbound/drafts` prepara a fotografia dos dados da fatura comercial e do cliente para conferência fiscal segregada. O piloto não emite XML oficial, não autoriza NF-e e não transmite dados à SEFAZ.
 - `/api/privacy/requests` registra solicitações por UUID opaco, com recebimento, verificação, decisão e encerramento por perfis distintos. O fluxo não armazena documentos de identidade, não divulga dados e não executa eliminações.
 - `/api/sped/ecd/preflight?period=AAAA-MM` reúne movimentos e saldos iniciais e finais por conta e moeda da filial. Use `download=1` para obter o pacote JSON de conferência interna.
+- A conferência interna inclui a continuidade entre o saldo final da competência anterior e o saldo anterior da competência selecionada, por conta e moeda.
 - `/api/fiscal/services` lista perfis de teste por município e documentos de serviço em preparação. Perfis versionados e revisão segregada são usados apenas no piloto, sem emissão ou conexão com o município.
 - `/api/rollout/waves` registra ondas por filial e exige evidências de treinamento, migração, conciliação e retorno antes de avançar. A aplicação não executa ações de implantação.
 - `/api/rollout/waves/:id/parallel-run` reúne comparações diárias entre ERP e legado. A autorização interna de corte exige checklist preenchido e pelo menos dois dias com comparações revisadas e sem divergências.

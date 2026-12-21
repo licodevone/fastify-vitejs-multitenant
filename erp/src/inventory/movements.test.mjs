@@ -52,9 +52,15 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   await movement('9007199254740999', 'purchase', '2026-12-20T16:00:00Z', 99, 0, { ...actor, branchId: 'other' });
   await movement('9007199254741000', 'sales', '2026-12-20T16:00:00Z', 88, 0, { ...actor, companyId: 'external' });
   await movement('9007199254741001', 'production', '2026-12-20T16:00:00Z', 11, 0, actor, 'ABC-02');
+  await movement('9007199254741002', 'production', '2026-12-20T17:00:00Z', '9007199254740993', 7, actor, 'ABC-02');
 
   const page = await listStockMovements(db, actor, { ...filter, limit: '2' });
   assert.equal(page.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(page.summary, { count: '3', onHandDelta: '1', reservedDelta: '3', availableDelta: '-2', bySource: [
+    { sourceType: 'maintenance_part_consume', count: '1', onHandDelta: '-1', reservedDelta: '-1', availableDelta: '0' },
+    { sourceType: 'maintenance_part_reserve', count: '1', onHandDelta: '0', reservedDelta: '4', availableDelta: '-4' },
+    { sourceType: 'purchase', count: '1', onHandDelta: '2', reservedDelta: '0', availableDelta: '2' },
+  ] });
   assert.equal(page.nextCursor, '9007199254740996');
   assert.deepEqual(page.movements.map(({ id, sourceType, onHandDelta, reservedDelta, onHandAfter, reservedAfter, availableAfter }) =>
     [id, sourceType, onHandDelta, reservedDelta, onHandAfter, reservedAfter, availableAfter]), [
@@ -66,7 +72,16 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.equal(nextPage.movements.length, 1);
   assert.equal(nextPage.movements[0].sourceType, 'purchase');
   assert.equal(nextPage.movements[0].availableAfter, '12');
+  assert.deepEqual(nextPage.summary, page.summary);
+  const exact = await listStockMovements(db, actor, { ...filter, sku: 'ABC-02', limit: 1 });
+  assert.equal(exact.movements.length, 1);
+  assert.deepEqual(exact.summary, { count: '2', onHandDelta: '9007199254741004', reservedDelta: '7', availableDelta: '9007199254740997', bySource: [
+    { sourceType: 'production', count: '2', onHandDelta: '9007199254741004', reservedDelta: '7', availableDelta: '9007199254740997' },
+  ] });
+  const empty = await listStockMovements(db, actor, { ...filter, from: '2026-12-22', to: '2026-12-22' });
+  assert.deepEqual(empty.summary, { count: '0', onHandDelta: '0', reservedDelta: '0', availableDelta: '0', bySource: [] });
   const external = await listStockMovements(db, { ...actor, companyId: 'external' }, filter);
   assert.equal(external.timeZone, 'Europe/Lisbon');
+  assert.equal(external.summary.onHandDelta, '88');
   assert.deepEqual(external.movements.map(row => row.onHandAfter), ['88']);
 });

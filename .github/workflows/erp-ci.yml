@@ -74,3 +74,4 @@ jobs:
           node --check web/production-lot-stock-queue.js
           node --check web/maintenance-plan-coverage.js
           node --check web/supplier-delivery-worklist.js
+          node --check web/production-route-worklist.js
