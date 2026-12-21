@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { getHistoricalAnalytics, getOperationalAnalytics } from './index.mjs';
+import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -12,8 +12,10 @@ const actor = { role: 'controller', companyId: 'horizonte', branchId: 'horizonte
 test('reserva o painel aos perfis de controle e gestão contábil', async () => {
   await assert.rejects(getOperationalAnalytics(null, { ...actor, role: 'requester' }), { code: 'ANALYTICS_ACCESS_DENIED' });
   await assert.rejects(getHistoricalAnalytics(null, { ...actor, role: 'requester' }, { from: '2025-01', to: '2025-12' }), { code: 'ANALYTICS_ACCESS_DENIED' });
+  await assert.rejects(exportHistoricalAnalytics(null, { ...actor, role: 'requester' }, { from: '2025-01', to: '2025-12' }), { code: 'ANALYTICS_ACCESS_DENIED' });
   for (const filter of [{ from: '2025-10', to: '2025-09' }, { from: '2025-13', to: '2025-12' }, { from: '2025-01', to: '2027-01' }]) {
     await assert.rejects(getHistoricalAnalytics(null, actor, filter), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
+    await assert.rejects(exportHistoricalAnalytics(null, actor, filter), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
   }
 });
 
@@ -147,7 +149,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   await postCash({ module: 'purchase', type: 'payment', currency: 'USD', amount: 100, scope: { ...actor, branchId: 'horizonte-mg' } });
   await postCash({ module: 'purchase', type: 'payment', currency: 'BRL', amount: 200, scope: { companyId: 'vertice', branchId: 'vertice-pr' } });
 
-  const historical = await getHistoricalAnalytics(db, actor, { from: '2025-11', to: '2026-01' });
+  const filter = { from: '2025-11', to: '2026-01' };
+  const historical = await getHistoricalAnalytics(db, actor, filter);
   assert.equal(historical.timeZone, 'America/Sao_Paulo');
   assert.deepEqual(historical.months, [
     { month: '2025-11', complete: true, hasEvents: false, production: [], cash: [],
@@ -159,10 +162,14 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
       cash: [{ currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' }],
       quality: { inspections: '0', inspectedQuantity: '0', defectiveQuantity: '0' }, maintenance: { requestedOrders: '1' } },
   ]);
+  const evidence = await exportHistoricalAnalytics(db, actor, filter);
+  assert.deepEqual(JSON.parse(JSON.stringify(evidence)), { schemaVersion: 1, history: historical });
 
   const { rows: [calendar] } = await db.query(`SELECT to_char(statement_timestamp() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM') AS current,
     to_char((statement_timestamp() AT TIME ZONE 'America/Sao_Paulo') + interval '1 month', 'YYYY-MM') AS future`);
   const current = await getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current });
   assert.equal(current.months[0].complete, false);
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current }),
+    { schemaVersion: 1, history: current });
   await assert.rejects(getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.future }), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
 });

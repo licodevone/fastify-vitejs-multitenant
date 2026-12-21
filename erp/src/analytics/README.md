@@ -18,6 +18,8 @@ Ausência de movimentos aparece como contadores zerados, objetos de status vazio
 
 `getHistoricalAnalytics(db, actor, { from, to })` consulta até 24 meses inclusivos informados como `AAAA-MM`. A consulta usa os mesmos perfis e escopo do painel atual, uma única visão dos dados e limites mensais no fuso da filial. A competência atual tem `complete: false`. A API rejeita competências futuras.
 
+`GET /api/analytics/operations/history/export` usa os mesmos filtros e permissões e baixa o JSON `historico-indicadores-operacionais.json`. O pacote contém `schemaVersion: 1` e `history` com a série consultada, incluindo o indicador de competência parcial. Moedas, quantidades e valores conservam as representações da consulta.
+
 | Medida | Origem e data |
 | --- | --- |
 | Produção por SKU | Quantidade declarada em apontamentos de produção na data do apontamento. |

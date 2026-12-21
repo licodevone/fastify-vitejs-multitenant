@@ -3,7 +3,8 @@ import { fail } from '../platform/errors.mjs';
 
 const readRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
-const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition', 'asset_disposal']);
+const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition', 'asset_disposal', 'result_closing']);
+const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
 
 function periodDate(period) {
   if (typeof period !== 'string' || !periodFormat.test(period)) {
@@ -20,11 +21,12 @@ function nonempty(value) {
   return typeof value === 'string' && value.trim().length > 0;
 }
 
-function exactAmount(value) {
-  return Number.isSafeInteger(value) && value >= 0;
+function exactAmount(value, acceptsText) {
+  return (Number.isSafeInteger(value) && value >= 0) || (acceptsText && typeof value === 'string'
+    && /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= maxLedgerAmount);
 }
 
-function normalizeEntry(entry) {
+function normalizeEntry(entry, acceptsText) {
   const { id, currency, occurredAt, lines, reversalOf = null } = entry;
   const sourceType = entry.sourceType ?? entry.kind;
   const sourceReference = entry.sourceId ?? entry.reference;
@@ -37,8 +39,8 @@ function normalizeEntry(entry) {
   let debits = 0n;
   let credits = 0n;
   for (const { account, debitMinor, creditMinor } of lines) {
-    if (!nonempty(account) || !exactAmount(debitMinor) || !exactAmount(creditMinor)
-      || (debitMinor > 0) === (creditMinor > 0)) {
+    if (!nonempty(account) || !exactAmount(debitMinor, acceptsText) || !exactAmount(creditMinor, acceptsText)
+      || (BigInt(debitMinor) > 0n) === (BigInt(creditMinor) > 0n)) {
       fail(500, 'Linha contábil inválida.', 'INVALID_JOURNAL_LINE');
     }
     debits += BigInt(debitMinor);
@@ -61,8 +63,10 @@ export async function postJournalDelta(client, actor, { module, documentId, prev
     fail(500, 'O histórico contábil deve ser preservado.', 'JOURNAL_HISTORY_CHANGE');
   }
 
-  const pending = entries.slice(previousEntries.length).map(normalizeEntry);
+  const pending = entries.slice(previousEntries.length).map(entry => normalizeEntry(entry, module === 'result_closing'));
   if (pending.length === 0) return;
+
+  await lockBranchLedger(client, actor);
   const periods = await client.query(
     `SELECT to_char(date_trunc('month', entry.timestamp AT TIME ZONE policy.time_zone), 'YYYY-MM-DD') AS period
      FROM erp_accounting_policy policy
@@ -97,6 +101,11 @@ export async function postJournalDelta(client, actor, { module, documentId, prev
         entry.lines.map(line => line.creditMinor)],
     );
   }
+}
+
+export async function lockBranchLedger(client, actor, exclusive = false) {
+  const lock = exclusive ? 'pg_advisory_xact_lock' : 'pg_advisory_xact_lock_shared';
+  await client.query(`SELECT ${lock}(115181, hashtext($1))`, [JSON.stringify([actor.companyId, actor.branchId])]);
 }
 
 export async function changePeriod(client, actor, { period, action, reason }) {

@@ -58,12 +58,15 @@ test('conferência determinística do razão por filial inclui saldos acumulados
     await client.query("INSERT INTO erp_company VALUES ('a','Empresa A'), ('b','Empresa B')");
     await client.query("INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'), ('a','mg','Minas Gerais','BR-MG'), ('b','sp','Filial externa','BR-SP')");
     await client.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../accounting/009-chart-of-accounts.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../accounting-opening/033-accounting-opening.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../accounting/074-accounting-corrections.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/021-fixed-assets.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/084-asset-depreciation.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/086-asset-acquisition.sql', import.meta.url), 'utf8'));
     await client.query(await readFile(new URL('../assets/088-asset-disposal.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../accounting/135-result-closing-proposals.sql', import.meta.url), 'utf8'));
+    await client.query(await readFile(new URL('../accounting/136-result-closing-postings.sql', import.meta.url), 'utf8'));
   });
 
   async function record(scope, currency, amount, occurredAt = '2026-05-01T01:00:00.000Z') {

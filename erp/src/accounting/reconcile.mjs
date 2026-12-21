@@ -41,6 +41,9 @@ WITH bounds AS (
     jsonb_build_object('id', id, 'occurredAt', effective_at, 'currency', currency,
       'sourceType', 'asset_disposal', 'sourceId', asset_tag, 'lines', lines)))
   FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+  UNION ALL
+  SELECT id, 'result_closing' AS module, jsonb_build_object('journal', journal)
+  FROM erp_result_closing_posting WHERE company_id = $1 AND branch_id = $2
 ), source AS MATERIALIZED (
   SELECT doc.id AS document_id, doc.module, journal.value->>'id' AS source_entry_id,
          bounds.period, (journal.value->>'occurredAt')::timestamptz AS occurred_at,

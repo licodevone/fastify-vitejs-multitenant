@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { postJournalDelta } from './index.mjs';
-import { createResultClosingProposal, listResultClosingProposals, reviewResultClosingProposal } from './result-closing-proposals.mjs';
+import { listPeriodBalances, postJournalDelta } from './index.mjs';
+import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal } from './result-closing-proposals.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'controller', companyId: 'demo', branchId: 'sp', role: 'controller' };
@@ -26,7 +26,7 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   }
   await db.query("INSERT INTO erp_company VALUES ('demo','Demo')");
   await db.query("INSERT INTO erp_branch VALUES ('demo','sp','São Paulo','BR-SP'), ('demo','mg','Minas Gerais','BR-MG')");
-  for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql']) {
+  for (const file of ['./004-accounting.sql', './009-chart-of-accounts.sql', './135-result-closing-proposals.sql', './136-result-closing-postings.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
@@ -74,4 +74,33 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(approved.reviewedBy, manager.id);
   await assert.rejects(db.query('DELETE FROM erp_result_closing_proposal WHERE id = $1', [approved.id]), { code: '55000' });
   assert.equal((await db.query('SELECT count(*)::text AS count FROM erp_ledger_entry')).rows[0].count, '3');
+
+  const effect = (proposal, actor = manager) => transaction(db,
+    client => postResultClosingProposal(client, actor, proposal.id, { reason: 'Efetivação conferida' }));
+  const secondApproved = await review((await create()).id);
+  await assert.rejects(effect(approved, controller), { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  await assert.rejects(effect(approved, { ...manager, id: controller.id }), { code: 'RESULT_CLOSING_PROPOSAL_SEGREGATION' });
+  await assert.rejects(effect(approved, { ...manager, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
+  await db.query("UPDATE erp_chart_account SET active = false WHERE company_id = 'demo' AND code = 'RESULT'");
+  await assert.rejects(effect(approved), { code: 'RESULT_CLOSING_PROPOSAL_STALE' });
+  await db.query("UPDATE erp_chart_account SET active = true WHERE company_id = 'demo' AND code = 'RESULT'");
+  await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'demo' AND period = $1", [date]);
+  await assert.rejects(effect(approved), { code: 'RESULT_CLOSING_PERIOD_NOT_OPEN' });
+  await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'demo' AND period = $1", [date]);
+  const effects = await Promise.allSettled([effect(approved), effect(secondApproved)]);
+  assert.equal(effects.filter(item => item.status === 'fulfilled').length, 1, effects.map(item => item.reason?.stack).join('\n'));
+  const posting = effects.find(item => item.status === 'fulfilled').value;
+  assert.equal(effects.find(item => item.status === 'rejected').reason.code, 'RESULT_CLOSING_ALREADY_POSTED');
+  assert.equal(posting.accountingDate, '2026-12-31');
+  assert.equal(posting.postedBy, manager.id);
+  const { rows: [entry] } = await db.query("SELECT document_id, period::text, currency FROM erp_ledger_entry WHERE module = 'result_closing'");
+  assert.deepEqual(entry, { document_id: posting.id, period: date, currency: 'BRL' });
+  const { balances } = await listPeriodBalances(db, controller, { period });
+  const result = approved.snapshot.currencies[0].resultMinor;
+  assert.equal(balances.find(row => row.account === 'SALES').closingMinor, '0');
+  assert.equal(balances.find(row => row.account === 'RESULT').closingMinor, `-${result}`);
+  assert.equal((await db.query("SELECT status FROM erp_accounting_period WHERE company_id = 'demo' AND period = $1", [date])).rows[0].status, 'OPEN');
+  const { proposals } = await listResultClosingProposals(db, manager, { period });
+  assert.equal(proposals.find(row => row.posting)?.posting.id, posting.id);
+  await assert.rejects(db.query('DELETE FROM erp_result_closing_posting WHERE id = $1', [posting.id]), /history is append-only/);
 });

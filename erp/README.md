@@ -67,6 +67,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/trial-balance/by-type` agrupa os saldos por moeda e tipo atual no plano de contas e identifica contas históricas sem cadastro.
 - `/api/accounting/result-closing-preview` apresenta os saldos acumulados de receitas e despesas e as partidas propostas por moeda. `equityAccount` é opcional e aponta uma conta ativa e lançável do patrimônio líquido para a contrapartida simulada.
 - `/api/accounting/result-closing-proposals` preserva as partidas propostas e a decisão de revisão. A controladoria propõe, a gestão contábil revisa e o ERP reconfirma os saldos e a competência aberta ao aprovar.
+- `/api/accounting/result-closing-proposals/:id/post` permite à gestão contábil efetivar uma proposta aprovada após nova conferência. A efetivação registra partidas no razão e conserva o estado da competência.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
@@ -171,6 +172,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/planning/resource-calendar` registra revisões diárias de horários e dias fechados por recurso. As datas configuradas limitam reservas e sugestões, e uma revisão que conflita com reservas ativas é bloqueada.
 - `/api/planning/resource-calendar/weekly` registra regras por dia da semana e vigência. Configurações de data específica prevalecem, e a agenda recusa revisões incompatíveis com reservas ativas.
 - `/api/analytics/operations/history` apresenta séries mensais por filial de produção, qualidade, solicitações de manutenção e movimentos de caixa por moeda. O mês atual aparece como parcial.
+- `/api/analytics/operations/history/export` exporta as mesmas séries em JSON versionado com o período consultado e os valores exatos.
 - `/api/projects/:id/staffing` planeja alocações individuais em intervalos cobertos pelo vínculo de RH da filial. O fluxo impede sobreposição de alocações e preserva liberações no histórico.
 - `/api/projects/:id/labor-costs` apura mão de obra mensal a partir de apontamentos aprovados e tarifa explícita, com revisão independente e registro interno do resultado.
 - `/api/projects/:id/indirect-costs` registra custos indiretos documentados por competência e moeda. A aprovação independente libera o valor para os totais internos do projeto.

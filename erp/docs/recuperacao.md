@@ -14,6 +14,8 @@ Em 20/12/2026, o ensaio local recuperou uma compra, uma ação de auditoria, uma
 
 Na execução ampliada, as 124 migrações foram aplicadas e cada escopo recuperou uma compra, uma ação de auditoria, uma chave de idempotência, um movimento de estoque e um lançamento equilibrado. Os saldos próprios de cinco e nove unidades foram conferidos, e o próximo identificador da auditoria foi 3. O ensaio completo levou 55.223 ms, com 1.824,8 ms de backup e 5.318,2 ms de restauração.
 
+O escopo principal também contém uma proposta de encerramento aprovada em outra competência, aberta. A restauração confere o retrato das partidas, a conta de contrapartida, a autoria e a decisão de revisão. O ensaio tenta alterar e excluir a proposta restaurada e exige que o banco recuse ambas as operações. As partidas da proposta são dados sintéticos de conferência. O ensaio com a proposta passou em 70.699 ms, com 126 migrações, 1.504,5 ms de backup e 6.848,5 ms de restauração.
+
 O PostgreSQL produz um backup lógico consistente de um banco com `pg_dump`. A recuperação usa o formato customizado e `pg_restore` com interrupção em caso de erro. [Documentação de pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) · [Documentação de pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
 
 Para guardar a evidência do ensaio lógico, informe um arquivo novo em um diretório já existente.
@@ -23,6 +25,8 @@ pwsh -NoProfile -File ./scripts/rehearse-recovery.ps1 -ReportPath ./recuperacao-
 ```
 
 O JSON versionado é publicado após a conferência e a remoção do contêiner. Ele registra a duração total, os tempos do backup e da restauração e a quantidade de migrações. Em `restored.branches`, cada empresa e filial tem contagens verificadas, posição de estoque, competência e saldos por conta em unidades monetárias mínimas como texto. Os campos legados de contagem e estoque e a saída do console descrevem o primeiro escopo. A sequência de auditoria é global. O arquivo de backup e os dados sintéticos continuam restritos ao contêiner descartável.
+
+O campo `restored.resultClosingProposal` registra a competência, o escopo, o retrato aprovado, a trilha de revisão e a confirmação das verificações de imutabilidade.
 
 ## Recuperação a um ponto escolhido no WAL
 

@@ -1864,6 +1864,28 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedClosing.json().proposal.status, 'APPROVED');
   assert.ok((await get(`${closingProposalsPath}?period=2027-01`, controller)).proposals.some(row => row.id === closingDraftId));
   assert.deepEqual(await get('/api/accounting/trial-balance?period=2027-01', controller), january);
+  const closingPostPath = `${closingProposalsPath}/${closingDraftId}/post`;
+  const postingReason = { reason: 'Contabilizar as partidas aprovadas do encerramento' };
+  await get('/api/accounting/result-closing-proposals?period=2027-01', warehouse, 403);
+  const deniedClosingPosting = await post(controller, closingPostPath, postingReason);
+  assert.equal(deniedClosingPosting.statusCode, 403, deniedClosingPosting.payload);
+  const closingPostingKey = randomUUID();
+  const postedClosing = await post(localAccountingManager, closingPostPath, postingReason, closingPostingKey);
+  assert.equal(postedClosing.statusCode, 200, postedClosing.payload);
+  assert.equal(postedClosing.json().posting.accountingDate, '2027-01-31');
+  const repeatedClosing = await post(localAccountingManager, closingPostPath, postingReason, closingPostingKey);
+  assert.equal(repeatedClosing.statusCode, 200, repeatedClosing.payload);
+  assert.deepEqual(repeatedClosing.json(), postedClosing.json());
+  const ledgerWithClosing = await get('/api/accounting/ledger?period=2027-01', controller);
+  const resultEntries = ledgerWithClosing.entries.filter(row => row.module === 'result_closing');
+  assert.equal(resultEntries.length, closingWithAccount.currencies.length);
+  const closedTrialBalance = await get('/api/accounting/trial-balance?period=2027-01', controller);
+  for (const row of closingProposal.lines) {
+    assert.equal(closedTrialBalance.balances.find(balance => balance.account === row.account && balance.currency === 'BRL').closingMinor, '0');
+  }
+  assert.equal((await get('/api/accounting/reconciliation?period=2027-01', controller)).balanced, true);
+  const { periods: periodsAfterPosting } = await get('/api/accounting/periods', controller);
+  assert.equal(periodsAfterPosting.find(row => row.period === '2027-01').status, 'OPEN');
   const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
@@ -2516,6 +2538,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const historicalPath = '/api/analytics/operations/history?from=2025-01&to=2025-02';
   assert.equal((await app.inject({ url: historicalPath, headers: { cookie: requester } })).statusCode, 403);
   const { history: historicalAnalytics } = await get(historicalPath, controller);
+  const analyticsExportPath = '/api/analytics/operations/history/export?from=2025-01&to=2025-02';
+  await get(analyticsExportPath, requester, 403);
+  const analyticsDownload = await app.inject({ url: analyticsExportPath, headers: { cookie: controller } });
+  assert.equal(analyticsDownload.statusCode, 200, analyticsDownload.payload);
+  assert.equal(analyticsDownload.headers['content-disposition'], 'attachment; filename="historico-indicadores-operacionais.json"');
+  assert.equal(analyticsDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(analyticsDownload.json(), { schemaVersion: 1, history: historicalAnalytics });
   assert.deepEqual(historicalAnalytics.months.map(row => [row.month, row.complete, row.hasEvents, row.quality.inspections]), [
     ['2025-01', true, false, '0'], ['2025-02', true, false, '0'],
   ]);

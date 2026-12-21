@@ -88,6 +88,19 @@ INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit
 SELECT posted.id, 1, 'INVENTORY', fixture.amount_minor, 0 FROM posted JOIN recovery_fixture fixture USING (company_id)
 UNION ALL
 SELECT posted.id, 2, 'RECEIPT_CLEARING', 0, fixture.amount_minor FROM posted JOIN recovery_fixture fixture USING (company_id);
+
+INSERT INTO erp_accounting_period (company_id, period, status)
+VALUES ('recovery-demo', DATE '2027-01-01', 'OPEN');
+INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+VALUES ('recovery-demo', 'RECOVERY-EQUITY', 'Patrimônio sintético', 'EQUITY', true);
+INSERT INTO erp_result_closing_proposal (id, company_id, branch_id, period, equity_account, snapshot, created_by, created_at, reason)
+VALUES ('5d0943b5-dc1c-4df9-9a39-8c3b579856a7', 'recovery-demo', 'recovery-sp', DATE '2027-01-01', 'RECOVERY-EQUITY',
+    '{"period":"2027-01","equityAccount":"RECOVERY-EQUITY","currencies":[{"currency":"BRL","resultMinor":"7500","lines":[{"account":"SALES","type":"REVENUE","closingMinor":"-7500","debitMinor":"7500","creditMinor":"0"}],"counterpart":{"account":"RECOVERY-EQUITY","debitMinor":"0","creditMinor":"7500"}}],"unclassifiedAccounts":[]}'::jsonb,
+    'recovery-controller', TIMESTAMPTZ '2027-01-28 11:00:00+00', 'Preparar encerramento sintético');
+UPDATE erp_result_closing_proposal
+SET status = 'APPROVED', reviewed_by = 'recovery-manager', reviewed_at = TIMESTAMPTZ '2027-01-28 12:00:00+00',
+    review_reason = 'Aprovar evidência sintética'
+WHERE id = '5d0943b5-dc1c-4df9-9a39-8c3b579856a7';
 '@
 
 $snapshotSql = @'
@@ -97,13 +110,32 @@ SELECT jsonb_build_object(
   'requests', (SELECT jsonb_agg(to_jsonb(r) ORDER BY company_id, branch_id, actor_id, request_key) FROM erp_action_request r),
   'stock', (SELECT jsonb_agg(to_jsonb(s) ORDER BY company_id, branch_id, sku) FROM erp_stock_position s),
   'stockMovements', (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM erp_stock_movement s),
-  'periods', (SELECT jsonb_agg(to_jsonb(p) ORDER BY company_id, period) FROM erp_accounting_period p),
+  'periods', (SELECT jsonb_agg(to_jsonb(p) ORDER BY company_id, period) FROM erp_accounting_period p WHERE period = DATE '2026-12-01'),
+  'closingPeriods', (SELECT jsonb_agg(to_jsonb(p) ORDER BY company_id, period) FROM erp_accounting_period p WHERE period = DATE '2027-01-01'),
+  'closingProposals', (SELECT jsonb_agg(to_jsonb(p) ORDER BY company_id, branch_id, id) FROM erp_result_closing_proposal p),
   'ledger', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM erp_ledger_entry e),
   'ledgerLines', (SELECT jsonb_agg(to_jsonb(l) ORDER BY entry_id, line_number) FROM erp_ledger_line l),
   'unbalancedEntries', (SELECT count(*) FROM (
       SELECT entry_id FROM erp_ledger_line GROUP BY entry_id HAVING sum(debit_minor) <> sum(credit_minor)
   ) unbalanced)
 );
+'@
+
+$verifyClosingImmutability = @'
+DO $$
+BEGIN
+  BEGIN
+    UPDATE erp_result_closing_proposal SET snapshot = '{}'::jsonb WHERE id = '5d0943b5-dc1c-4df9-9a39-8c3b579856a7';
+    RAISE EXCEPTION 'A proposta aprovada restaurada aceitou modificação';
+  EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM erp_result_closing_proposal WHERE id = '5d0943b5-dc1c-4df9-9a39-8c3b579856a7';
+    RAISE EXCEPTION 'A proposta aprovada restaurada aceitou exclusão';
+  EXCEPTION WHEN SQLSTATE '55000' THEN NULL;
+  END;
+END;
+$$;
 '@
 
 try {
@@ -143,6 +175,18 @@ try {
         $state.ledger.Count -ne 2 -or $state.ledgerLines.Count -ne 4 -or $state.unbalancedEntries -ne 0) {
         throw 'O conteúdo restaurado não satisfaz o cenário do ensaio.'
     }
+    $proposal = $state.closingProposals[0]
+    $proposalPeriod = $state.closingPeriods[0]
+    if ($state.closingProposals.Count -ne 1 -or $state.closingPeriods.Count -ne 1 -or
+        $proposal.company_id -cne 'recovery-demo' -or $proposal.branch_id -cne 'recovery-sp' -or
+        $proposal.status -cne 'APPROVED' -or $proposal.created_by -cne 'recovery-controller' -or
+        $proposal.reviewed_by -cne 'recovery-manager' -or $proposal.review_reason -cne 'Aprovar evidência sintética' -or
+        $proposal.snapshot.currencies[0].resultMinor -cne '7500' -or $proposal.snapshot.equityAccount -cne $proposal.equity_account -or
+        $proposalPeriod.company_id -cne $proposal.company_id -or $proposalPeriod.period -cne $proposal.period -or
+        $proposalPeriod.status -cne 'OPEN') {
+        throw 'A proposta de encerramento aprovada diverge no banco restaurado.'
+    }
+    Invoke-Database $target $verifyClosingImmutability | Out-Null
     $expectedBranches = @(
         @{ companyId = 'recovery-demo'; purchaseId = '45032bb7-51c2-4a05-be25-adc796ceb96a'; units = 5; reserved = 2; amountMinor = 5000 }
         @{ companyId = 'recovery-peer'; purchaseId = 'd563b664-0018-4803-be92-3bf46ba81453'; units = 9; reserved = 1; amountMinor = 9000 }
@@ -229,13 +273,28 @@ if ($ReportPath) {
             ledgerLineCount = $primary.ledgerLineCount
             unbalancedEntryCount = $state.unbalancedEntries
             branches = $branches
+            resultClosingProposal = [ordered]@{
+                id = $proposal.id
+                companyId = $proposal.company_id
+                branchId = $proposal.branch_id
+                period = $proposal.period
+                status = $proposal.status
+                snapshot = $proposal.snapshot
+                createdBy = $proposal.created_by
+                createdAt = $proposal.created_at
+                reason = $proposal.reason
+                reviewedBy = $proposal.reviewed_by
+                reviewedAt = $proposal.reviewed_at
+                reviewReason = $proposal.review_reason
+                immutabilityVerified = $true
+            }
         }
     }
     $pendingPath = Join-Path $reportDirectory ('.erp-recovery-' + [guid]::NewGuid().ToString('N') + '.tmp')
     $pendingStream = [IO.File]::Open($pendingPath, [IO.FileMode]::CreateNew)
     try {
         try {
-            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 6) + [Environment]::NewLine)
+            $reportBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
             $pendingStream.Write($reportBytes, 0, $reportBytes.Length)
         } finally {
             $pendingStream.Dispose()

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
-import { previewResultClosing } from './index.mjs';
+import { lockBranchLedger, postJournalDelta, previewResultClosing } from './index.mjs';
 
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -11,6 +11,23 @@ const pageSize = 100;
 const columns = `id, to_char(period, 'YYYY-MM') AS period, equity_account AS "equityAccount",
   snapshot, status, created_by AS "createdBy", created_at AS "createdAt", reason,
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const postingColumns = `id, to_char(period, 'YYYY-MM') AS period, to_char(accounting_date, 'YYYY-MM-DD') AS "accountingDate",
+  posted_by AS "postedBy", posted_at AS "postedAt", reason`;
+const maxLineAmount = BigInt(Number.MAX_SAFE_INTEGER);
+const maxPostingAmount = 9223372036854775807n;
+
+function splitClosingLine({ account, debitMinor, creditMinor }) {
+  const debit = BigInt(debitMinor);
+  let remaining = debit > 0n ? debit : BigInt(creditMinor);
+  if (remaining > maxPostingAmount) fail(409, 'Uma partida excede o limite suportado pelo razão.', 'RESULT_CLOSING_LEDGER_LIMIT');
+  const lines = [];
+  while (remaining > 0n) {
+    const amount = remaining > maxLineAmount ? maxLineAmount : remaining;
+    lines.push({ account, debitMinor: debit > 0n ? String(amount) : '0', creditMinor: debit > 0n ? '0' : String(amount) });
+    remaining -= amount;
+  }
+  return lines;
+}
 
 function scope(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -44,7 +61,9 @@ async function requireOpenPeriod(client, companyId, date) {
 export async function listResultClosingProposals(db, actor, { period } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_result_closing_proposal
+  const { rows } = await db.query(`SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
+      SELECT ${postingColumns} FROM erp_result_closing_posting WHERE proposal_id = proposal.id
+    ) posted) AS posting FROM erp_result_closing_proposal proposal
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
     ORDER BY period DESC, created_at DESC, id DESC LIMIT $4`, [...keys, date, pageSize + 1]);
   return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
@@ -104,4 +123,51 @@ export async function reviewResultClosingProposal(client, actor, id, { decision,
     WHERE ${scopeSql} AND id = $3 RETURNING ${columns}`,
   [...filters, decision === 'approve' ? 'APPROVED' : 'REJECTED', actor.id, note]);
   return reviewed;
+}
+
+export async function postResultClosingProposal(client, actor, id, { reason } = {}) {
+  const keys = scope(actor, ['accounting_manager']);
+  if (typeof id !== 'string' || !uuid.test(id)) {
+    fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  }
+  const note = requiredReason(reason);
+  const { rows: [proposal] } = await client.query(`SELECT ${columns} FROM erp_result_closing_proposal
+    WHERE ${scopeSql} AND id = $3 FOR UPDATE`, [...keys, id]);
+  if (!proposal) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
+  if (proposal.createdBy === actor.id) fail(403, 'A efetivação exige um responsável distinto do proponente.', 'RESULT_CLOSING_PROPOSAL_SEGREGATION');
+  if (proposal.status !== 'APPROVED') fail(409, 'A proposta precisa estar aprovada.', 'RESULT_CLOSING_PROPOSAL_NOT_APPROVED');
+  const date = dateFor(proposal.period);
+
+  // All operational journal writers use the shared lock for this branch, including writers to earlier competencies.
+  await lockBranchLedger(client, actor, true);
+  const { rowCount: alreadyPosted } = await client.query(`SELECT 1 FROM erp_result_closing_posting
+    WHERE ${scopeSql} AND period = $3`, [...keys, date]);
+  if (alreadyPosted) fail(409, 'A filial já tem um encerramento efetivado nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
+  await requireOpenPeriod(client, actor.companyId, date);
+  const { rows: [calendar] } = await client.query(`SELECT to_char(c.day, 'YYYY-MM-DD') AS "accountingDate",
+      (c.day + time '12:00') AT TIME ZONE policy.time_zone AS "occurredAt"
+    FROM erp_accounting_policy policy CROSS JOIN LATERAL (SELECT ($2::date + interval '1 month')::date - 1 AS day) c
+    WHERE policy.company_id = $1 FOR SHARE OF policy`, [actor.companyId, date]);
+  if (!calendar) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+
+  const accounts = [...new Set([proposal.equityAccount, ...proposal.snapshot.currencies.flatMap(group => group.lines.map(line => line.account))])];
+  const { rowCount: activeAccounts } = await client.query(`SELECT code FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable ORDER BY code FOR SHARE`, [actor.companyId, accounts]);
+  if (activeAccounts !== accounts.length) fail(409, 'As contas precisam estar ativas e lançáveis.', 'RESULT_CLOSING_PROPOSAL_STALE');
+  const current = await previewResultClosing(client, actor, { period: proposal.period, equityAccount: proposal.equityAccount });
+  if (!isDeepStrictEqual(current, proposal.snapshot)) {
+    fail(409, 'Os saldos ou a classificação mudaram desde a proposta. Registre uma nova proposta.', 'RESULT_CLOSING_PROPOSAL_STALE');
+  }
+
+  const entries = current.currencies.map(({ currency, lines, counterpart }) => ({
+    id: `${id}:${currency}`, currency, occurredAt: calendar.occurredAt.toISOString(), sourceType: 'result_closing', sourceId: id,
+    lines: [...lines, ...(counterpart ? [counterpart] : [])].flatMap(splitClosingLine),
+  }));
+  const { rows: [posting] } = await client.query(`INSERT INTO erp_result_closing_posting
+    (company_id, branch_id, period, proposal_id, id, accounting_date, posted_by, reason, journal)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING ${postingColumns}`,
+  [...keys, date, id, randomUUID(), calendar.accountingDate, actor.id, note, JSON.stringify(entries)]);
+  if (!posting) fail(409, 'A filial já tem um encerramento efetivado nesta competência.', 'RESULT_CLOSING_ALREADY_POSTED');
+  await postJournalDelta(client, actor, { module: 'result_closing', documentId: posting.id, entries });
+  return posting;
 }

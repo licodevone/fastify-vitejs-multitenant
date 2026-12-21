@@ -1656,12 +1656,17 @@ function renderAnalyticsHistory() {
     submit.disabled = true;
     result.textContent = "Consultando histórico…";
     try {
-      const { history } = await api(`/api/analytics/operations/history?${new URLSearchParams(new FormData(form))}`);
+      const query = new URLSearchParams(new FormData(form));
+      const { history } = await api(`/api/analytics/operations/history?${query}`);
+      const download = element("a", "Baixar histórico em JSON", "secondary");
+      download.href = `/api/analytics/operations/history/export?${query}`;
+      download.download = "historico-indicadores-operacionais.json";
       const cash = history.months.flatMap(row => row.cash.map(entry => [row.month, entry.currency,
         ...[entry.purchasePaidMinor, entry.salesCollectedMinor, entry.salesRefundedMinor].map(amount => accountingMoney(amount, entry.currency)),
       ]));
       const production = history.months.flatMap(row => row.production.map(entry => [row.month, entry.sku, entry.producedQuantity]));
       result.replaceChildren(element("p", `Competências no fuso ${history.timeZone}. Meses em andamento exibem dados parciais.`),
+        download,
         makeTable(["Mês", "Competência", "Eventos registrados", "Inspeções", "Unidades inspecionadas", "Com defeito", "Manutenções solicitadas"],
           history.months.map(row => [row.month, row.complete ? "Completa" : "Em andamento", row.hasEvents ? "Sim" : "Sem eventos",
             row.quality.inspections, row.quality.inspectedQuantity, row.quality.defectiveQuantity, row.maintenance.requestedOrders])));
@@ -1739,6 +1744,10 @@ function renderResultClosingProposals(month) {
               accountingMoney(row.debitMinor, currency), accountingMoney(row.creditMinor, currency)])));
         }
         if (proposal.reviewedAt) evidence.append(element("p", `${proposal.reviewedBy} · ${activityDate(proposal.reviewedAt)} · ${proposal.reviewReason}`));
+        if (proposal.posting) {
+          const { accountingDate, postedBy, postedAt, reason } = proposal.posting;
+          evidence.append(element("p", `Contabilização em ${accountingDate} · ${postedBy} · ${activityDate(postedAt)} · ${reason}`));
+        }
         if (state.actor.role === "accounting_manager" && proposal.status === "PENDING" && proposal.createdBy !== state.actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
             actions.append(button(label, () => openOperationalForm(`${label} proposta de encerramento`,
@@ -1746,7 +1755,13 @@ function renderResultClosingProposals(month) {
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
           }
         }
-        return [proposal.equityAccount, statuses[proposal.status], evidence, actions];
+        if (state.actor.role === "accounting_manager" && proposal.status === "APPROVED" && !proposal.posting && proposal.createdBy !== state.actor.id) {
+          actions.append(button("Contabilizar", () => openOperationalForm("Contabilizar encerramento",
+            `${resultClosingProposalsPath}/${encodeURIComponent(proposal.id)}/post`,
+            [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
+            "O ERP reconfere as partidas aprovadas e registra o encerramento no razão da filial.")));
+        }
+        return [proposal.equityAccount, proposal.posting ? "Contabilizada" : statuses[proposal.status], evidence, actions];
       })) : element("p", "Nenhuma proposta nesta competência."));
       if (truncated) output.append(element("p", "Há mais propostas nesta competência."));
     } catch (error) { output.textContent = error.message; }
@@ -1858,7 +1873,7 @@ function renderAccounting(container) {
   const entrySection = element("div", undefined, "accounting-section");
   entrySection.append(element("h3", "Lançamentos"), entries.length ? makeTable(["Data", "Origem", "Documento", "Conta", "Débito", "Crédito"],
     entries.flatMap((entry) => entry.lines.map((line) => [activityDate(entry.occurredAt.replace(" ", "T")),
-      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação",
+      [{ purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação", depreciation: "Depreciação", result_closing: "Encerramento do resultado",
         asset_acquisition: "Capitalização por aporte", asset_disposal: "Baixa contábil de ativo" }[entry.module] ?? entry.module,
         entry.sourceReference, entry.reversalOf ? `Estorno de ${entry.reversalOf}` : ""].filter(Boolean).join(" · "),
       purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),

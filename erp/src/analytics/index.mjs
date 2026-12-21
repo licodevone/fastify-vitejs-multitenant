@@ -199,3 +199,8 @@ export async function getHistoricalAnalytics(db, actor, { from, to } = {}) {
   if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
   return { from, to, timeZone: report.timeZone, months: report.months };
 }
+
+export async function exportHistoricalAnalytics(db, actor, filter) {
+  const history = await getHistoricalAnalytics(db, actor, filter);
+  return { schemaVersion: 1, history };
+}

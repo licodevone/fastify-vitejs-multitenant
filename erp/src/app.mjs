@@ -5,8 +5,8 @@ import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, li
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
-import { createResultClosingProposal, listResultClosingProposals, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
-import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
+import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
+import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
@@ -293,6 +293,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/analytics/operations', async request => ({ analytics: await getOperationalAnalytics(pool, requireActor(request)) }));
   app.get('/api/analytics/operations/history', async request => ({ history: await getHistoricalAnalytics(pool, requireActor(request), request.query) }));
+  app.get('/api/analytics/operations/history/export', async (request, reply) => {
+    const evidence = await exportHistoricalAnalytics(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-indicadores-operacionais.json"')
+      .header('Cache-Control', 'private, no-store').send(evidence);
+  });
   app.get('/api/procurement/supplier-delivery', async request => ({
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
@@ -623,6 +628,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const proposal = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'result-closing-proposal', action: 'review', id, payload },
       client => reviewResultClosingProposal(client, actor, id, payload), { consistentSnapshot: true });
     return { proposal };
+  });
+  app.post(`${closingProposalsPath}/:id/post`, async request => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const posting = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'result-closing-proposal', action: 'post', id, payload },
+      client => postResultClosingProposal(client, actor, id, payload));
+    return { posting };
   });
   app.get('/api/accounting/trial-balance/by-type', async request => {
     const actor = requireActor(request);
