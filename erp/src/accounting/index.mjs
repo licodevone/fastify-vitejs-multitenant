@@ -140,6 +140,21 @@ export async function listPeriods(pool, actor) {
   return rows;
 }
 
+export async function exportAccountingPeriods(pool, actor) {
+  requireRead(actor);
+  const { rows } = await pool.query(
+    `SELECT to_char(period.period, 'YYYY-MM') AS period, period.status,
+       coalesce(jsonb_agg(jsonb_build_object('id', event.id::text, 'action', event.action,
+         'actorId', event.actor_id, 'reason', event.reason, 'occurredAt', event.occurred_at) ORDER BY event.id)
+         FILTER (WHERE event.id IS NOT NULL), '[]'::jsonb) AS history
+     FROM erp_accounting_period period
+     LEFT JOIN erp_accounting_period_action event USING (company_id, period)
+     WHERE period.company_id = $1
+     GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId],
+  );
+  return { schemaVersion: 1, periods: rows };
+}
+
 export async function listLedger(pool, actor, { period, module, sourceReference } = {}) {
   requireRead(actor);
   const date = periodDate(period);

@@ -78,7 +78,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.post('/api/fx/conversions', async request => ({ conversion: await convertFx(pool, requireActor(request), bodyObject(request)) }));
 
-  app.get('/api/regulatory/changes', async request => ({ changes: await listRegulatoryChanges(pool, requireActor(request)) }));
+  app.get('/api/regulatory/changes', async request => ({
+    changes: await listRegulatoryChanges(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.get('/api/regulatory/changes/deadlines', async request => {
     const { days, jurisdiction } = request.query;
     return listRegulatoryDeadlines(pool, requireActor(request), { days, jurisdiction });

@@ -3,6 +3,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['regulatory_analyst', 'regulatory_reviewer', 'regulatory_release']);
+const statuses = new Set(['DRAFT', 'PREPARED', 'SIMULATED', 'IN_REVIEW', 'APPROVED', 'ACTIVATION_RECORDED']);
 const analystActions = ['create', 'revise', 'prepare', 'simulate', 'submit'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const columns = "c.*, to_char(c.effective_date, 'YYYY-MM-DD') AS effective_iso";
@@ -87,11 +88,15 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-export async function listRegulatoryChanges(db, actor) {
+export async function listRegulatoryChanges(db, actor, { status } = {}) {
   authorize(actor);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+     AND ($3::text IS NULL OR c.status = $3)
+     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
   );
   return rows.map(serialize);
 }

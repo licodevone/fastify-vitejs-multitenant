@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -809,7 +809,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { bill };
   });
 
-  app.get('/api/production/orders', async request => ({ orders: await listProductionOrders(pool, requireActor(request)) }));
+  app.get('/api/production/orders', async request => ({
+    orders: await listProductionOrders(pool, requireActor(request), { status: request.query.status }),
+  }));
   app.post('/api/production/orders/:id/input-cost-preview', async request => {
     const actor = requireActor(request);
     const scenario = bodyObject(request);
@@ -926,6 +928,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/periods', async request => ({ periods: await listPeriods(pool, requireActor(request)) }));
+  app.get('/api/accounting/periods/export', async (request, reply) => {
+    const report = await exportAccountingPeriods(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="periodos-contabeis.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/accounting/result-closing-readiness', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => inspectCompanyResultClosing(client, actor, { period: request.query.period }), { consistentSnapshot: true });

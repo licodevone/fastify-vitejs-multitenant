@@ -92,6 +92,30 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
   assert.equal(legacyOrder.routing, null);
   assert.equal((await db.query('SELECT 1 FROM erp_stock_movement WHERE source_id = $1', [legacyId])).rowCount, 0);
 
+  await t.test('filtra ordens por situação antes do limite e preserva o escopo de leitura', async () => {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`INSERT INTO erp_production_order (id, company_id, branch_id, sku, bill_id, bill_revision,
+          quantity, status, created_by, created_at)
+        SELECT draft_id, 'co', 'main', 'LEG', $1, 1, 1, 'DRAFT', 'planner', legacy.created_at + interval '1 day'
+        FROM unnest($2::uuid[]) AS drafts(draft_id)
+        CROSS JOIN erp_production_order legacy WHERE legacy.id = $3`,
+      [oldBill.id, Array.from({ length: 101 }, () => randomUUID()), legacyId]);
+      const latest = await listProductionOrders(client, planner);
+      assert.equal(latest.length, 100);
+      assert.ok(latest.every(order => order.status === 'DRAFT'));
+      assert.deepEqual(await listProductionOrders(client, planner, { status: 'COMPLETED' }), [legacyOrder]);
+      assert.deepEqual(await listProductionOrders(client, other, { status: 'COMPLETED' }), []);
+      await assert.rejects(listProductionOrders(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
+      await assert.rejects(listProductionOrders(client, { ...planner, role: 'requester' }, { status: 'COMPLETED' }),
+        { code: 'PRODUCTION_ACCESS_DENIED' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   await assert.rejects(open(2), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
   const first = await reviseBill(2);
   const original = await open(2);

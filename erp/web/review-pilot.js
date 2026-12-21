@@ -244,7 +244,32 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     return [change.title, change.jurisdiction, change.effectiveDate, change.impact, change.sourceUrl, names[change.status], tools];
   }
   const columns = ["Mudança", "Jurisdição", "Vigência", "Impacto", "Fonte", "Etapa", "Ações"];
-  const rows = data.changes.map(changeRow);
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar mudanças", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da mudança", { optional: true, choices: [["", "Todas"], ...Object.entries(names)] }), submit);
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const results = element("div");
+  function show(changes) {
+    results.replaceChildren(changes.length ? makeTable(columns, changes.map(changeRow))
+      : element("p", "Nenhuma mudança neste recorte da filial."));
+    feedback.textContent = changes.length === 100 ? "Exibindo até 100 mudanças." : "";
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    feedback.textContent = "Consultando mudanças…";
+    try {
+      const { changes } = await api(base + query);
+      show(changes);
+    } catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  show(data.changes);
   const deadlines = element("details", undefined, "accounting-section");
   const deadlineForm = element("form", undefined, "filter");
   const deadlineSubmit = element("button", "Consultar prazos", "secondary");
@@ -292,6 +317,5 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   deadlineForm.addEventListener("submit", event => { event.preventDefault(); void loadDeadlines(); });
   deadlines.addEventListener("toggle", () => { if (deadlines.open && !deadlines.dataset.loaded) void loadDeadlines(); });
   container.replaceChildren(header, element("p", "A evidência registrada aqui documenta a decisão. A aplicação das regras nos módulos segue um fluxo próprio."),
-    deadlines, rows.length ? makeTable(columns, rows)
-      : element("p", "Nenhuma mudança registrada nesta filial."));
+    deadlines, filters, feedback, results);
 }

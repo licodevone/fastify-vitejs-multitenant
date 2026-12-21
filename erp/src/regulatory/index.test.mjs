@@ -136,4 +136,16 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual((await exportRegulatoryDeadlines(db, other, { days: 2, jurisdiction: 'BR-SP' })).changes.map(row => row.daysUntilEffective), [-3]);
     await assert.rejects(exportRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
   });
+
+  await t.test('lista mudanças por situação antes do limite e preserva o escopo', async () => {
+    assert.equal((await listRegulatoryChanges(db, reviewer)).length, 100);
+    assert.ok(!(await listRegulatoryChanges(db, reviewer)).some(change => change.id === registered.id));
+    const activation = { status: 'ACTIVATION_RECORDED' };
+    assert.deepEqual((await listRegulatoryChanges(db, reviewer, activation)).map(({ id, status }) => [id, status]),
+      [[registered.id, 'ACTIVATION_RECORDED']]);
+    assert.deepEqual(await listRegulatoryChanges(db, other, activation), []);
+    assert.deepEqual(await listRegulatoryChanges(db, external, activation), []);
+    await assert.rejects(listRegulatoryChanges(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
+    await assert.rejects(listRegulatoryChanges(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
+  });
 });

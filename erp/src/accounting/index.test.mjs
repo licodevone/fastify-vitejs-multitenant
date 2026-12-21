@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -98,6 +98,9 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     await client.query(await readFile(new URL('./004-accounting.sql', import.meta.url), 'utf8'));
   });
   assert.deepEqual(await listPeriods(pool, actor), [{ period: '2026-04', status: 'OPEN' }]);
+  assert.deepEqual(await exportAccountingPeriods(pool, actor), {
+    schemaVersion: 1, periods: [{ period: '2026-04', status: 'OPEN', history: [] }],
+  });
   assert.equal((await listLedger(pool, actor, { period: '2026-04' })).entries[0].occurredAt, old.occurredAt);
   assert.equal((await listLedger(pool, { ...actor, branchId: 'mg' }, { period: '2026-04' })).entries[0].sourceReference, 'NF001');
   assert.deepEqual(await listLedger(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { period: '2026-04' }),
@@ -128,6 +131,15 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
 
   await withTransaction(pool, client => changePeriod(client, manager,
     { period: '2026-04', action: 'reopen', reason: 'Ajuste documentado' }));
+  const periodExport = await exportAccountingPeriods(pool, actor);
+  assert.deepEqual(periodExport.periods.map(({ period, status }) => ({ period, status })), await listPeriods(pool, actor));
+  assert.deepEqual(periodExport.periods[0].history.map(({ action, actorId, reason }) => ({ action, actorId, reason })), [
+    { action: 'close', actorId: manager.id, reason: 'Conciliação do piloto' },
+    { action: 'reopen', actorId: manager.id, reason: 'Ajuste documentado' },
+  ]);
+  assert.ok(periodExport.periods[0].history.every(event => /^\d+$/.test(event.id) && Number.isFinite(Date.parse(event.occurredAt))));
+  assert.deepEqual((await exportAccountingPeriods(pool, { ...actor, companyId: 'other', branchId: 'pr' })).periods, []);
+  await assert.rejects(exportAccountingPeriods(pool, { ...actor, role: 'warehouse' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await withTransaction(pool, client => postJournalDelta(client, actor, changed));
   const report = await listLedger(pool, actor, { period: '2026-04' });
   assert.equal(report.entries.length, 2);

@@ -8,6 +8,8 @@ O estado **Ativação registrada** indica que a operação foi documentada. O m�
 
 `createRegulatoryChange` e `actOnRegulatoryChange` devem receber um cliente PostgreSQL vinculado a uma transação. A consulta detalhada devolve a trilha. A lista devolve as últimas 100 mudanças da filial. A migração `024-regulatory-changes.sql` depende de empresas e filiais.
 
+`GET /api/regulatory/changes` aceita o filtro opcional `status` com os valores `DRAFT`, `PREPARED`, `SIMULATED`, `IN_REVIEW`, `APPROVED` e `ACTIVATION_RECORDED`. O filtro é aplicado antes do limite de 100 registros e mantém as permissões da consulta por empresa e filial.
+
 ## Acompanhamento de vigências
 
 `listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista traz primeiro as vigências mais antigas, inclui todos os registros vencidos e indica quando houver mais de 100 resultados. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.

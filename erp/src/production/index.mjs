@@ -10,6 +10,7 @@ const validSku = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const validLot = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/i;
 const validId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const readers = ['manufacturing_planner', 'manufacturing_manager', 'production_operator', 'warehouse', 'controller'];
+const orderStatuses = new Set(['DRAFT', 'RELEASED', 'COMPLETED', 'CANCELLED']);
 const actions = new Map([
   ['release', { role: 'manufacturing_manager', prefix: 'released', reason: 'release_reason', status: 'RELEASED' }],
   ['complete', { role: 'production_operator', prefix: 'completed', reason: 'completion_reason', status: 'COMPLETED' }],
@@ -68,11 +69,15 @@ async function requireActiveProducts(client, companyId, sku, components) {
   if (products.rowCount !== skus.length) fail(409, 'Todos os produtos da ordem precisam estar ativos.', 'PRODUCTION_PRODUCT_INACTIVE');
 }
 
-export async function listProductionOrders(db, actor) {
+export async function listProductionOrders(db, actor, { status } = {}) {
   authorize(actor, readers);
+  if (status !== undefined && !orderStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a ordem de produção.', 'INVALID_PRODUCTION_ORDER_STATUS');
+  }
   const { rows } = await db.query(
     `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2
-     ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT 100`, [actor.companyId, actor.branchId],
+       AND ($3::text IS NULL OR order_row.status = $3)
+     ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
   );
   return rows.map(expose);
 }

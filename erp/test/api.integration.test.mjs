@@ -488,6 +488,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(failedReceipt.json().code, 'ACCOUNTING_PERIOD_CLOSED');
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 100, reserved: 0 });
   assert.equal((await post(accountingManager, `${periodUrl}/reopen`, { reason: 'Revisão contábil autorizada' })).statusCode, 200);
+  const accountingPeriodsExportPath = '/api/accounting/periods/export';
+  await get(accountingPeriodsExportPath, warehouse, 403);
+  const accountingPeriodsDownload = await app.inject({ url: accountingPeriodsExportPath, headers: { cookie: controller } });
+  assert.equal(accountingPeriodsDownload.statusCode, 200, accountingPeriodsDownload.payload);
+  assert.equal(accountingPeriodsDownload.headers['content-disposition'], 'attachment; filename="periodos-contabeis.json"');
+  assert.equal(accountingPeriodsDownload.headers['cache-control'], 'private, no-store');
+  const exportedPeriods = accountingPeriodsDownload.json();
+  assert.equal(exportedPeriods.schemaVersion, 1);
+  assert.deepEqual(exportedPeriods.periods.map(({ period, status }) => ({ period, status })), (await get('/api/accounting/periods', controller)).periods);
+  const periodHistory = exportedPeriods.periods.find(row => row.period === date).history;
+  assert.deepEqual(periodHistory.map(row => [row.action, row.reason]), [['close', 'Fechamento mensal'], ['reopen', 'Revisão contábil autorizada']]);
+  assert.ok(periodHistory.every(row => typeof row.id === 'string' && row.actorId && row.occurredAt));
   await expectPurchase(linkedCommand(warehouse, 'receive', receivePayload));
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 105, reserved: 0 });
 
@@ -750,6 +762,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(production.components, [{ sku: 'CAIXA', quantity: 3 }]);
   const release = await post(productionManager, `${productionAction}/release`, { reason: 'Produção programada' });
   assert.equal(release.statusCode, 200, release.payload);
+  const releasedProductionOrders = await get(`${productionUrl}?status=RELEASED`, planner);
+  assert.ok(releasedProductionOrders.orders.some(row => row.id === production.id));
+  assert.ok(releasedProductionOrders.orders.every(row => row.status === 'RELEASED'));
+  assert.ok(!(await get(`${productionUrl}?status=DRAFT`, planner)).orders.some(row => row.id === production.id));
+  assert.equal((await get(`${productionUrl}?status=INVALID`, planner, 400)).code, 'INVALID_PRODUCTION_ORDER_STATUS');
+  await get(`${productionUrl}?status=RELEASED`, requester, 403);
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
   const productionResourceRegistry = await get('/api/planning/resources', planner);
@@ -2087,6 +2105,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   }
   const historyChange = await app.inject({ url: changePath, headers: { cookie: regulatoryRelease } });
   assert.equal(historyChange.json().change.status, 'ACTIVATION_RECORDED');
+  const recordedRegulatoryChanges = await get(`${regulatoryUrl}?status=ACTIVATION_RECORDED`, regulatoryAnalyst);
+  assert.ok(recordedRegulatoryChanges.changes.some(row => row.id === submittedChange.json().change.id));
+  assert.ok(recordedRegulatoryChanges.changes.every(row => row.status === 'ACTIVATION_RECORDED'));
+  assert.ok(!(await get(`${regulatoryUrl}?status=DRAFT`, regulatoryAnalyst)).changes.some(row => row.id === submittedChange.json().change.id));
+  assert.equal((await get(`${regulatoryUrl}?status=INVALID`, regulatoryAnalyst, 400)).code, 'INVALID_REGULATORY_STATUS');
+  await get(`${regulatoryUrl}?status=ACTIVATION_RECORDED`, requester, 403);
   assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 

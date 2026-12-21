@@ -966,7 +966,7 @@ function renderProductionOrders() {
   }
   const states = { DRAFT: "Rascunho", RELEASED: "Liberada", COMPLETED: "Concluída", CANCELLED: "Cancelada" };
   const actions = { release: "Liberar ordem", cancel: "Cancelar ordem", complete: "Concluir produção", report: "Apontar produção", loss: "Registrar perda" };
-  const rows = state.production.map(order => {
+  const orderRow = order => {
     const controls = element("div", undefined, "filter");
     const keys = [];
     if (state.actor.role === "manufacturing_manager") {
@@ -1017,9 +1017,34 @@ function renderProductionOrders() {
     }) : "—";
     return [order.sku, order.quantity, order.producedQuantity, order.lostQuantity, order.remainingQuantity, order.billRevision, routing, states[order.status],
       order.components.map(row => `${row.sku} × ${row.quantity}`).join(" · "), controls];
+  };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar ordens", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  const feedback = element("p");
+  feedback.setAttribute("role", "status");
+  const output = element("div");
+  const show = orders => {
+    output.replaceChildren(orders.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
+      : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"));
+    feedback.textContent = orders.length === 100 ? "Exibindo até 100 ordens." : "";
+  };
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(filters).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    feedback.textContent = "Consultando ordens de produção…";
+    try {
+      const { orders } = await api(base + query);
+      show(orders);
+    } catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
-  section.append(rows.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], rows)
-    : element("p", "Nenhuma ordem de produção nesta filial.", "empty"));
+  show(state.production);
+  section.append(filters, feedback, output);
   section.append(renderProductionLots({ api, element, field, makeTable, activityDate }));
   return section;
 }
@@ -2218,6 +2243,9 @@ function renderAccounting(container) {
     }
   });
   header.append(title, filter, element("span", closed ? "Período fechado" : "Período aberto", "status"));
+  const downloadPeriods = element("a", "Baixar histórico de competências em JSON", "secondary");
+  downloadPeriods.href = "/api/accounting/periods/export";
+  header.append(downloadPeriods);
   if (state.actor.role === "accounting_manager") {
     const action = closed ? "reopen" : "close";
     header.append(button(accountingLabels[action], () => openAccountingCommand(action, month)));
