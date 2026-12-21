@@ -33,7 +33,7 @@ import { exportCustodyReconciliation, listCustodyReconciliation } from '../inven
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, listManufacturingRoutings } from '../manufacturing/routings.mjs';
-import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
+import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines,
@@ -501,6 +501,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
     pool, requireActor(request), request.params.id, { cursor: request.query.cursor },
   ));
+  app.get('/api/production/orders/:id/route-execution/export', async (request, reply) => {
+    const report = await exportRouteExecution(pool, requireActor(request), request.params.id, { cursor: request.query.cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="historico-execucao-roteiro.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/production/orders/:id/route-execution', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

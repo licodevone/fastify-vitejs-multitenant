@@ -391,10 +391,12 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
   const more = button("Carregar mais apontamentos", () => load(true));
   more.hidden = true;
   async function load(append) {
+    if (more.disabled) return;
     more.disabled = true;
     details.dataset.loading = "true";
     try {
-      const data = await api(append ? `${path}?cursor=${encodeURIComponent(cursor)}` : path);
+      const query = append ? `?${new URLSearchParams({ cursor })}` : "";
+      const data = await api(path + query);
       if (!append) {
         totals.replaceChildren(makeTable(["Etapa", "Minutos previstos", "Minutos realizados", "Apontamentos"],
           data.steps.map(step => [step.description, step.durationMinutes, step.actualMinutes, step.entryCount])));
@@ -405,8 +407,13 @@ export function renderRouteExecution(order, { actor, api, element, button, makeT
       const entries = data.entries.length ? makeTable(["Etapa", "Referência", "Minutos", "Data", "Justificativa"],
         data.entries.map(entry => [entry.stepSequence, entry.reference, entry.actualMinutes, activityDate(entry.recordedAt), entry.reason]))
         : element("p", "Nenhum tempo registrado.");
-      if (append) history.append(entries);
-      else history.replaceChildren(entries);
+      const download = element("a", "Baixar página do roteiro em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      download.download = "historico-execucao-roteiro.json";
+      const page = element("div");
+      page.append(entries, download);
+      if (append) history.append(page);
+      else history.replaceChildren(page);
       cursor = data.nextCursor;
       more.hidden = !cursor;
       status.textContent = "";

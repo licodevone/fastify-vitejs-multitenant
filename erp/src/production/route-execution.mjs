@@ -85,6 +85,11 @@ export async function getRouteExecution(db, actor, orderId, { cursor } = {}) {
     nextCursor: record.entries.length > pageSize ? entries.at(-1).id : null };
 }
 
+export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) {
+  const report = await getRouteExecution(db, actor, orderId, { cursor });
+  return { schemaVersion: 1, orderId: orderId.toLowerCase(), filters: { cursor: cursor ?? null }, ...report };
+}
+
 export async function listRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;

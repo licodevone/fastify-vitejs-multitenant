@@ -501,11 +501,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(liquidityDownload.json(), { schemaVersion: 1, ...liquidityReport });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
-  const { plan: scenarioPlan, projection: scenarioBaseline, scenario: liquidityScenario } = await get(scenarioPath, treasury);
+  const scenarioComparison = await get(scenarioPath, treasury);
+  const { plan: scenarioPlan, projection: scenarioBaseline, scenario: liquidityScenario } = scenarioComparison;
   assert.equal(scenarioPlan.openingMinor, '7000');
   assert.deepEqual(scenarioBaseline, cashProjection);
   assert.deepEqual(liquidityScenario.projection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '3000', shortfallMinor: '0' });
   assert.equal(liquidityScenario.projection.firstShortfallDate, null);
+  const scenarioExportPath = `${liquidityRecordPath}/scenario/export?openingMinor=9000&minimumMinor=2000`;
+  await get(scenarioExportPath, requester, 403);
+  const scenarioDownload = await app.inject({ url: scenarioExportPath, headers: { cookie: treasury } });
+  assert.equal(scenarioDownload.statusCode, 200, scenarioDownload.payload);
+  assert.equal(scenarioDownload.headers['content-disposition'], 'attachment; filename="comparacao-cenarios-liquidez.json"');
+  assert.equal(scenarioDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(scenarioDownload.json(), { schemaVersion: 1, ...scenarioComparison });
 
   const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
   assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
@@ -757,6 +765,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const updatedRouteExecution = await get(executionUrl, productionManager);
   assert.equal(updatedRouteExecution.steps[0].actualMinutes, '14');
   assert.equal(updatedRouteExecution.steps[0].finishReason, stepReason.reason);
+  const routeExecutionExportPath = `${executionUrl}/export`;
+  await get(routeExecutionExportPath, requester, 403);
+  const routeExecutionDownload = await app.inject({ url: routeExecutionExportPath, headers: { cookie: productionManager } });
+  assert.equal(routeExecutionDownload.statusCode, 200, routeExecutionDownload.payload);
+  assert.equal(routeExecutionDownload.headers['content-disposition'], 'attachment; filename="historico-execucao-roteiro.json"');
+  assert.equal(routeExecutionDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(routeExecutionDownload.json(), { schemaVersion: 1, orderId: production.id, filters: { cursor: null }, ...updatedRouteExecution });
   const capacityResult = await post(planner, '/api/planning/capacity', {
     orderIds: [production.id], shifts: [{ date: '2026-12-20', minutes: 2 }],
   });
@@ -1740,6 +1755,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const quote = newQuote.json().quote;
   const quoteReview = await post(fxChecker, `/api/fx/quotes/${quote.id}/review`, { decision: 'approve', reason: 'Taxa declarada revisada no piloto' });
   assert.equal(quoteReview.statusCode, 200, quoteReview.payload);
+  const fxQuotesQuery = new URLSearchParams(quoteKey);
+  const fxQuoteReport = await get(`/api/fx/quotes?${fxQuotesQuery}`, fxChecker);
+  const fxExportPath = `/api/fx/quotes/export?${fxQuotesQuery}`;
+  await get(fxExportPath, requester, 403);
+  const fxDownload = await app.inject({ url: fxExportPath, headers: { cookie: fxChecker } });
+  assert.equal(fxDownload.statusCode, 200, fxDownload.payload);
+  assert.equal(fxDownload.headers['content-disposition'], 'attachment; filename="historico-cotacoes-cambiais.json"');
+  assert.equal(fxDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fxDownload.json(), { schemaVersion: 1, ...fxQuoteReport, filters: { ...quoteKey, cursor: null, limit: 100 } });
   const converted = await post(controller, '/api/fx/conversions', { ...quoteKey, quoteId: quote.id, amountMinor: '-100', baseScale: 2, quoteScale: 2 });
   assert.equal(converted.statusCode, 200, converted.payload);
   assert.equal(converted.json().conversion.outputMinor, '-513');

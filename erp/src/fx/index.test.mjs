@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from './index.mjs';
+import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
@@ -14,6 +14,8 @@ const conversion = { ...quoteInput, amountMinor: '100', baseScale: 2, quoteScale
 
 test('exige dezena decimal textual, data real, escala explícita e papéis próprios', async () => {
   await assert.rejects(listFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
+  await assert.rejects(exportFxQuotes(null, { ...maker, role: 'requester' }), { code: 'FX_ACCESS_DENIED' });
+  await assert.rejects(exportFxQuotes(null, maker, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
   await assert.rejects(createFxQuote(null, checker, quoteInput), { code: 'FX_ACCESS_DENIED' });
   for (const rate of [5, '0.000', '12e3', '-5', '1.0000000000001', '1000000000000']) {
     await assert.rejects(createFxQuote(null, maker, { ...quoteInput, rate }), { code: 'INVALID_FX_RATE' });
@@ -78,4 +80,24 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   assert.equal((await listFxQuotes(db, { ...maker, companyId: 'b' })).quotes.length, 0);
   assert.equal((await listFxQuotes(db, { ...maker, role: 'controller' }, { source: quoteInput.source })).quotes.length, 3);
   await assert.rejects(db.query("UPDATE erp_fx_quote SET rate = '4.20' WHERE id = $1", [quote.id]), /append-only/);
+
+  const source = 'Ensaio paginado';
+  await db.query(`INSERT INTO erp_fx_series VALUES ('a', 'USD', 'BRL', '2026-04-01', $1)`, [source]);
+  await db.query(`INSERT INTO erp_fx_quote (id, company_id, base_currency, quote_currency, rate_date, source,
+      rate, version, status, created_by, reviewed_by, reviewed_at, review_reason)
+    SELECT gen_random_uuid(), 'a', 'USD', 'BRL', '2026-04-01', $1,
+      123456789012.123456789012, version, 'APPROVED', 'make', 'check', clock_timestamp(), 'Ensaio'
+    FROM generate_series(1, 101) AS version`, [source]);
+  const filters = { baseCurrency: 'USD', quoteCurrency: 'BRL', rateDate: '2026-04-01', source: ` ${source} ` };
+  const firstPage = await listFxQuotes(db, maker, filters);
+  assert.equal(firstPage.quotes.length, 100);
+  assert.deepEqual(JSON.parse(JSON.stringify(await exportFxQuotes(db, maker, filters))), JSON.parse(JSON.stringify({
+    schemaVersion: 1, ...firstPage, filters: { ...filters, source, cursor: null, limit: 100 },
+  })));
+  assert.equal(firstPage.quotes[0].rate, '123456789012.123456789012');
+  const secondPage = await exportFxQuotes(db, maker, { ...filters, cursor: firstPage.nextCursor.toUpperCase() });
+  assert.equal(secondPage.quotes.length, 1);
+  assert.equal(secondPage.nextCursor, null);
+  assert.equal(secondPage.filters.cursor, firstPage.nextCursor);
+  assert.equal((await exportFxQuotes(db, { ...maker, companyId: 'b' }, filters)).quotes.length, 0);
 });

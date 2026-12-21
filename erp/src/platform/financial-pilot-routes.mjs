@@ -7,7 +7,7 @@ import { approveBudget, createBudget, createCostCenter, exportBudgetUsage, getBu
 import { getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, listLiquidityPlans,
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanScenario, listLiquidityPlans,
   projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -31,6 +31,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${liquidityPath}/:id/scenario`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => compareLiquidityPlanScenario(client, actor, request.params.id, request.query), { consistentSnapshot: true });
+  });
+  app.get(`${liquidityPath}/:id/scenario/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { openingMinor, minimumMinor } = request.query;
+    const report = await transaction(pool, client => exportLiquidityPlanScenario(client, actor, request.params.id, { openingMinor, minimumMinor }),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-cenarios-liquidez.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(liquidityPath, async (request, reply) => {
     const actor = requireActor(request);

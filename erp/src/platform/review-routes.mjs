@@ -1,6 +1,6 @@
 import { importBankStatement, listBankStatementEntries } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
-import { convertFx, createFxQuote, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
+import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, getRegulatoryChange,
@@ -56,6 +56,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/fx/quotes', async request => {
     const { baseCurrency, quoteCurrency, rateDate, source, cursor } = request.query;
     return listFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor });
+  });
+  app.get('/api/fx/quotes/export', async (request, reply) => {
+    const { baseCurrency, quoteCurrency, rateDate, source, cursor } = request.query;
+    const report = await exportFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor });
+    return reply.header('Content-Disposition', 'attachment; filename="historico-cotacoes-cambiais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fx/quotes', async (request, reply) => {
     const actor = requireActor(request);

@@ -16,7 +16,7 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
-import { actOnRouteStep, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
+import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
@@ -505,6 +505,19 @@ test('ordens congelam a estrutura e concluem com consumo at√¥mico, saldo dispon√
     assert.deepEqual(older.steps, recent.steps);
     assert.equal(older.entries[0].id, first.id);
     assert.equal(older.nextCursor, null);
+    const firstPageExport = await exportRouteExecution(db, planner, order.id.toUpperCase());
+    assert.deepEqual(JSON.parse(JSON.stringify(firstPageExport)), {
+      schemaVersion: 1, orderId: order.id, filters: { cursor: null }, ...recent,
+    });
+    assert.equal(firstPageExport.steps[0].finishedBy, operator.id);
+    assert.equal(firstPageExport.entries[0].recordedBy, operator.id);
+    assert.deepEqual(await exportRouteExecution(db, planner, order.id, { cursor: recent.nextCursor }), {
+      schemaVersion: 1, orderId: order.id, filters: { cursor: recent.nextCursor }, ...older,
+    });
+    await assert.rejects(exportRouteExecution(db, other, order.id), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(exportRouteExecution(db, { ...planner, companyId: 'other' }, order.id), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(exportRouteExecution(db, { ...planner, role: 'requester' }, order.id), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
+    await assert.rejects(exportRouteExecution(db, planner, order.id, { cursor: '0' }), { code: 'INVALID_ROUTE_EXECUTION_CURSOR' });
     const noGate = { required: false, ready: true, pendingStepSequences: [] };
     assert.deepEqual(await getRouteExecution(db, planner, legacyId), { routingRevision: null, steps: [], entries: [], nextCursor: null, completionGate: noGate });
     await stepAction(operator, 2, 'finish');

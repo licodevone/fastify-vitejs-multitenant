@@ -131,14 +131,50 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     ...keyFields, { name: "rate", label: "Taxa decimal, com ponto" },
   ])));
   const states = { DRAFT: "Em análise", PENDING: "Em análise", PENDING_REVIEW: "Em análise", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
-  const rows = data.quotes.map(quote => {
+  const quoteRow = quote => {
     const actions = element("div", undefined, "filter");
     if (actor.role === "fx_checker" && !["APPROVED", "REJECTED"].includes(quote.status)) {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
     }
     return [quote.baseCurrency, quote.quoteCurrency, quote.rateDate, quote.source, quote.rate, quote.version, states[quote.status] ?? quote.status, actions];
+  };
+  const filters = element("form", undefined, "filter");
+  const search = element("button", "Consultar cotações", "secondary");
+  search.type = "submit";
+  filters.append(...keyFields.map(({ name, label, options }) => field(name, label, { ...options, optional: true })), search);
+  const history = element("div");
+  history.setAttribute("aria-live", "polite");
+  function display({ quotes, nextCursor }, query) {
+    const download = element("a", "Baixar página em JSON", "secondary");
+    download.href = `${base}/export?${query}`;
+    download.download = "historico-cotacoes-cambiais.json";
+    history.replaceChildren(quotes.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Ações"],
+      quotes.map(quoteRow)) : element("p", "Nenhuma cotação no recorte."), download);
+    if (nextCursor) history.append(button("Próxima página", () => {
+      const nextQuery = new URLSearchParams(query);
+      nextQuery.set("cursor", nextCursor);
+      void loadPage(nextQuery);
+    }));
+  }
+  async function loadPage(query) {
+    if (search.disabled) return;
+    search.disabled = true;
+    history.textContent = "Consultando cotações…";
+    try { display(await api(`${base}?${query}`), query); }
+    catch (error) { history.textContent = error.message; }
+    finally { search.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = new URLSearchParams();
+    for (const [key, input] of new FormData(filters)) {
+      const value = input.trim();
+      if (value) query.set(key, ["baseCurrency", "quoteCurrency"].includes(key) ? value.toUpperCase() : value);
+    }
+    void loadPage(query);
   });
+  display(data, new URLSearchParams());
   const form = element("form", undefined, "filter");
   const calculate = element("button", "Simular conversão", "secondary");
   calculate.type = "submit";
@@ -160,8 +196,7 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     } catch (error) { result.textContent = error.message; }
     finally { calculate.disabled = false; }
   });
-  container.replaceChildren(header, rows.length ? makeTable(["Origem", "Destino", "Data", "Fonte", "Taxa", "Versão", "Situação", "Ações"], rows)
-    : element("p", "Nenhuma cotação cadastrada."), element("h3", "Conversão sem lançamento"), form, result);
+  container.replaceChildren(header, filters, history, element("h3", "Conversão sem lançamento"), form, result);
 }
 
 export function renderRegulatory(container, { data, actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

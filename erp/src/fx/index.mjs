@@ -119,21 +119,37 @@ export async function reviewFxQuote(client, actor, id, input) {
   return quote;
 }
 
-export async function listFxQuotes(db, actor, {
+async function queryFxQuotes(db, actor, {
   baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null,
 } = {}) {
   readPermission(actor);
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  const filters = {
+    baseCurrency: baseCurrency === null ? null : validateCurrency(baseCurrency),
+    quoteCurrency: quoteCurrency === null ? null : validateCurrency(quoteCurrency),
+    rateDate: rateDate === null ? null : validateDate(rateDate),
+    source: source === null ? null : label(source, 'a fonte', 120),
+    cursor: cursor?.toLowerCase() ?? null,
+  };
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
      AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
      ORDER BY id LIMIT $7`,
-    [actor.companyId, baseCurrency === null ? null : validateCurrency(baseCurrency),
-      quoteCurrency === null ? null : validateCurrency(quoteCurrency), rateDate === null ? null : validateDate(rateDate),
-      source === null ? null : label(source, 'a fonte', 120), cursor, pageSize + 1],
+    [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
+      filters.source, filters.cursor, pageSize + 1],
   );
-  return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+  return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null, filters };
+}
+
+export async function listFxQuotes(db, actor, filters) {
+  const { quotes, nextCursor } = await queryFxQuotes(db, actor, filters);
+  return { quotes, nextCursor };
+}
+
+export async function exportFxQuotes(db, actor, filters) {
+  const { quotes, nextCursor, filters: applied } = await queryFxQuotes(db, actor, filters);
+  return { schemaVersion: 1, quotes, nextCursor, filters: { ...applied, limit: pageSize } };
 }
 
 export async function convertFx(db, actor, input) {

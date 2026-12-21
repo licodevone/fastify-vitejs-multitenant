@@ -415,16 +415,20 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       result.textContent = "Comparando saldos diários…";
       try {
         const params = new URLSearchParams(new FormData(form));
-        const { projection, scenario } = await api(`${path}/${encodeURIComponent(plan.id)}/scenario?${params}`);
+        const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
+        const { projection, scenario } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
         const amount = value => accountingMoney(value, plan.currency);
+        const download = element("a", "Baixar comparação em JSON", "secondary");
+        download.href = `${scenarioPath}/export?${new URLSearchParams({ openingMinor: scenario.openingMinor, minimumMinor: scenario.minimumMinor })}`;
+        download.download = "comparacao-cenarios-liquidez.json";
         result.replaceChildren(makeTable(["Primeiro dia abaixo do mínimo", "Plano aprovado", "Cenário alternativo"], [
           ["Data", projection.firstShortfallDate ?? "Sem insuficiência", scenario.projection.firstShortfallDate ?? "Sem insuficiência"],
         ]), makeTable(["Data", "Saldo no plano", "Insuficiência no plano", "Saldo no cenário", "Insuficiência no cenário"],
           projection.days.map((day, index) => {
             const alternate = scenario.projection.days[index];
             return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
-          })));
+          })), download);
       } catch (error) { if (version === current) result.textContent = error.message; }
       finally { submit.disabled = false; }
     });
