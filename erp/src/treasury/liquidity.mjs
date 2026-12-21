@@ -60,6 +60,11 @@ export async function listLiquidityPlans(db, actor, { status } = {}) {
   return { plans: rows.slice(0, listLimit), truncated: rows.length > listLimit };
 }
 
+export async function exportLiquidityPlanRegistry(db, actor, { status } = {}) {
+  const registry = await listLiquidityPlans(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+}
+
 export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {
   const parameters = scope(actor, ['treasury']);
   if (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)) {

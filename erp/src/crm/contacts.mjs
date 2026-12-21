@@ -7,10 +7,10 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const emailFormat = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/u;
 const profileFields = ['name', 'jobTitle', 'workEmail'];
 const pageSize = 50;
-const fields = `contact.id, contact.partner_id AS "partnerId", contact.name,
-  contact.job_title AS "jobTitle", contact.work_email AS "workEmail", contact.active,
-  contact.version, contact.created_by AS "createdBy", contact.created_at AS "createdAt",
-  contact.updated_at AS "updatedAt"`;
+const metadataFields = `contact.id, contact.partner_id AS "partnerId", contact.active, contact.version,
+  contact.created_at AS "createdAt", contact.updated_at AS "updatedAt"`;
+const fields = `${metadataFields}, contact.name, contact.job_title AS "jobTitle",
+  contact.work_email AS "workEmail", contact.created_by AS "createdBy"`;
 const partnerJoin = `JOIN erp_partner partner ON partner.id = contact.partner_id AND partner.company_id = contact.company_id`;
 
 function authorize(actor, allowed = roles) {
@@ -67,23 +67,37 @@ async function addEvent(client, actor, contact, action, reason, changedFields) {
   );
 }
 
-export async function listContacts(db, actor, { partnerId, cursor, status = 'ALL' } = {}) {
+async function readContactPage(db, actor, selection, columns) {
+  const { partnerId, cursor, status = 'ALL' } = selection ?? {};
   authorize(actor);
-  if (partnerId !== undefined) identifier(partnerId, 'um cliente');
-  if (cursor !== undefined) identifier(cursor, 'um cursor');
+  const filters = {
+    partnerId: partnerId === undefined ? null : identifier(partnerId, 'um cliente').toLowerCase(),
+    cursor: cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase(),
+    status,
+  };
   if (!['ALL', 'ACTIVE', 'INACTIVE'].includes(status)) {
     fail(400, 'Informe uma situação válida para filtrar os contatos comerciais.', 'CRM_CONTACT_INVALID_STATUS');
   }
   const active = status === 'ALL' ? null : status === 'ACTIVE';
   const { rows } = await db.query(
-    `SELECT ${fields}, partner.name AS "partnerName"
+    `SELECT ${columns}
      FROM erp_crm_contact contact ${partnerJoin}
      WHERE contact.company_id = $1 AND contact.branch_id = $2 AND ($3::uuid IS NULL OR contact.partner_id = $3)
        AND ($4::uuid IS NULL OR contact.id > $4)
        AND ($5::boolean IS NULL OR contact.active = $5)
-     ORDER BY contact.id LIMIT $6`, [...scope(actor, partnerId ?? null), cursor ?? null, active, pageSize + 1],
+     ORDER BY contact.id LIMIT $6`, [...scope(actor, filters.partnerId), filters.cursor, active, pageSize + 1],
   );
-  return { contacts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+  return { filters, contacts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+}
+
+export async function listContacts(db, actor, selection) {
+  const { contacts, nextCursor } = await readContactPage(db, actor, selection, `${fields}, partner.name AS "partnerName"`);
+  return { contacts, nextCursor };
+}
+
+export async function exportContactRegistry(db, actor, selection) {
+  const registry = await readContactPage(db, actor, selection, metadataFields);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function getContact(db, actor, id) {

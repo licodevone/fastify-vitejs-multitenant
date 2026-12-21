@@ -549,6 +549,10 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       output.append(rows.length ? makeTable(["Referência", "Moeda", "Início", "Fim", "Saldo inicial", "Saldo mínimo", "Situação", "Justificativa", "Parecer", "Ações"], rows)
         : element("p", "Nenhum plano de liquidez neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo os planos mais recentes."));
+      const download = element("a", "Baixar o recorte de planos em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      download.download = "planos-liquidez.json";
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

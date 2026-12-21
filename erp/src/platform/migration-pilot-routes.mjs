@@ -4,7 +4,7 @@ import { createOpeningStockReconciliation, exportOpeningStockReconciliations, li
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
-import { actOnContact, createContact, getContact, listContacts } from '../crm/contacts.mjs';
+import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
@@ -810,6 +810,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { partnerId, cursor, status } = request.query;
     return listContacts(pool, requireActor(request), { partnerId, cursor, status });
   });
+  app.get('/api/crm/contacts/export', async (request, reply) => {
+    const { partnerId, cursor, status } = request.query;
+    const report = await exportContactRegistry(pool, requireActor(request), { partnerId, cursor, status });
+    return reply.header('Content-Disposition', 'attachment; filename="metadados-contatos-crm.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/crm/contacts/:id', async request => ({ contact: await getContact(pool, requireActor(request), request.params.id) }));
   app.post('/api/crm/contacts', async (request, reply) => {
     const actor = requireActor(request);
@@ -929,9 +935,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { request: linkRequest };
   });
 
-  app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor }));
+  const maintenancePlanFilters = ({ query }) => ({ cursor: query.cursor, status: query.status });
+  app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), maintenancePlanFilters(request)));
   app.get('/api/maintenance/plans/export', async (request, reply) => {
-    const report = await exportMaintenancePlans(pool, requireActor(request), { cursor: request.query.cursor });
+    const report = await exportMaintenancePlans(pool, requireActor(request), maintenancePlanFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="planos-preventivos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

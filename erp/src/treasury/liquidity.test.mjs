@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanScenario,
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanRegistry, exportLiquidityPlanScenario,
   listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
@@ -21,6 +21,8 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(createLiquidityPlan(db, treasury, { ...scenario, minimumMinor: '-1' }), { code: 'INVALID_LIQUIDITY_PLAN_AMOUNT' });
   await assert.rejects(listLiquidityPlans(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
   await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
+  await assert.rejects(exportLiquidityPlanRegistry(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
+  await assert.rejects(exportLiquidityPlanRegistry(db, { ...treasury, role: 'sales' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
 });
 
 const connectionString = process.env.ERP_TEST_DATABASE_URL;
@@ -129,6 +131,14 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const approved = await listLiquidityPlans(pool, controller, { status: 'APPROVED' });
     assert.equal(approved.truncated, false);
     assert.deepEqual(approved.plans.map(candidate => candidate.id), [plan.id]);
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, treasury), { schemaVersion: 1, filters: { status: null }, ...recent });
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, treasury, { status: 'PENDING' }),
+      { schemaVersion: 1, filters: { status: 'PENDING' }, ...recent });
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, controller, { status: 'APPROVED' }),
+      { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
+    assert.equal(approved.plans[0].openingMinor, scenario.openingMinor);
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, { ...treasury, branchId: 'mg' }, { status: 'PENDING' }),
+      { schemaVersion: 1, filters: { status: 'PENDING' }, plans: [], truncated: false });
     assert.deepEqual(await listLiquidityPlans(pool, treasury, { status: 'REJECTED' }), { plans: [rejected], truncated: false });
     assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, { status: 'PENDING' }),
       { plans: [], truncated: false });

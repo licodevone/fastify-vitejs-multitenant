@@ -200,7 +200,7 @@ export function renderMaintenanceAssetLinks(registry, operationalAssets, eligibl
   return section;
 }
 
-export function renderMaintenancePlans(registry, assets, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderMaintenancePlans(registry, assets, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/maintenance/plans";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -243,28 +243,51 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
       return [plan.assetCode, plan.summary, plan.intervalDays, plan.nextDueOn, plan.status === "ACTIVE" ? "Ativo" : "Pausado", controls];
     });
     return rows.length ? makeTable(["Ativo", "Serviço", "Intervalo em dias", "Próximo vencimento", "Situação", "Ações"], rows)
-      : element("p", "Nenhum plano cadastrado nesta filial.");
+      : element("p", "Nenhum plano neste recorte da filial.");
   }
   function appendPage(plans, query = "") {
     const download = element("a", "Baixar esta página de planos em JSON", "secondary");
     download.href = `${base}/export${query}`;
     output.append(render(plans), download);
   }
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar planos", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ["ACTIVE", "Ativo"], ["PAUSED", "Pausado"]] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  let status = "";
   let cursor = registry.nextCursor;
-  const more = button("Carregar mais planos", async () => {
-    more.disabled = true;
+  async function load(selectedStatus, nextCursor = null) {
+    if (submit.disabled) return;
+    submit.disabled = more.disabled = true;
+    const params = new URLSearchParams();
+    if (selectedStatus) params.set("status", selectedStatus);
+    if (nextCursor) params.set("cursor", nextCursor);
+    const query = params.size ? `?${params}` : "";
+    notice.textContent = "Consultando planos…";
     try {
-      const query = `?cursor=${encodeURIComponent(cursor)}`;
       const page = await api(`${base}${query}`);
+      if (!nextCursor) {
+        output.replaceChildren();
+        history.replaceChildren();
+      }
       appendPage(page.plans, query);
+      status = selectedStatus;
       cursor = page.nextCursor;
       more.hidden = !cursor;
-    } catch (error) { history.textContent = error.message; }
-    finally { more.disabled = false; }
+      notice.textContent = "";
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = more.disabled = false; }
+  }
+  const more = button("Carregar mais planos", () => load(status, cursor));
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new FormData(form).get("status"));
   });
   more.hidden = !cursor;
   appendPage(registry.plans);
-  section.append(header, output, more, history);
+  section.append(header, form, notice, output, more, history);
   return section;
 }
 

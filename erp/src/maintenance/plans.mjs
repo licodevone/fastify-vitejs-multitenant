@@ -44,21 +44,27 @@ async function writeEvent(client, actor, plan, action, reason, dueOn, orderId = 
   );
 }
 
-export async function listMaintenancePlans(db, actor, { cursor = null } = {}) {
+export async function listMaintenancePlans(db, actor, { cursor = null, status } = {}) {
   allow(actor);
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (status !== undefined && !['ACTIVE', 'PAUSED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar os planos preventivos.', 'INVALID_MAINTENANCE_PLAN_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_maintenance_plan
      WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id > $3)
-     ORDER BY id LIMIT $4`, [...scoped(actor, cursor), pageSize + 1],
+       AND ($4::text IS NULL OR status = $4)
+     ORDER BY id LIMIT $5`, [...scoped(actor, cursor), status ?? null, pageSize + 1],
   );
   const plans = rows.slice(0, pageSize);
   return { plans, nextCursor: rows.length > pageSize ? plans.at(-1).id : null };
 }
 
-export async function exportMaintenancePlans(db, actor, { cursor = null } = {}) {
-  const page = await listMaintenancePlans(db, actor, { cursor });
-  return { schemaVersion: 1, filters: { cursor }, ...page };
+export async function exportMaintenancePlans(db, actor, { cursor = null, status } = {}) {
+  const page = await listMaintenancePlans(db, actor, { cursor, status });
+  const filters = { cursor };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, filters, ...page };
 }
 
 export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}) {

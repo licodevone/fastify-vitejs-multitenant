@@ -1260,7 +1260,7 @@ function renderMaintenance(container) {
     actor: state.actor, element, button, makeTable, openOperationalForm,
   }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
   renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
-    actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }), work, history);
 }
 

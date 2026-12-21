@@ -16,6 +16,8 @@ A projeção usa os documentos em aberto da filial na moeda do cenário no insta
 
 O painel permite filtrar planos por situação. A consulta `GET /api/treasury/liquidity-plans` aceita o filtro opcional `status` com os valores `PENDING`, `APPROVED` e `REJECTED`. O filtro é aplicado antes do limite de 100 planos e o campo `truncated` sinaliza quando há mais registros no recorte da filial.
 
+O download do recorte usa `GET /api/treasury/liquidity-plans/export` com o filtro da última consulta. O JSON inclui `schemaVersion: 1`, `filters.status`, `plans` e `truncated`. A exportação aplica as mesmas permissões e o mesmo escopo da listagem e preserva os valores monetários como texto.
+
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.
 
 A consulta `GET /api/treasury/liquidity-plans/:id/scenario` compara um plano aprovado com o saldo inicial e o mínimo alternativos informados em `openingMinor` e `minimumMinor`. As projeções usam a mesma carteira, moeda e datas. Na tela do plano, a comparação destaca a primeira insuficiência e mostra os saldos de fechamento e as insuficiências lado a lado. A consulta é somente leitura.

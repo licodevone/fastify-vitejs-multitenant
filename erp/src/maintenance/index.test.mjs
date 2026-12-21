@@ -188,6 +188,9 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       schemaVersion: 1, filters: { cursor }, plans: [], nextCursor: null,
     });
     await assert.rejects(exportMaintenancePlans(db, tech, { cursor: 'invalid' }), { code: 'INVALID_CURSOR' });
+    for (const status of ['UNKNOWN', '', ['ACTIVE'], null]) {
+      await assert.rejects(exportMaintenancePlans(db, tech, { status }), { code: 'INVALID_MAINTENANCE_PLAN_STATUS' });
+    }
     await assert.rejects(exportMaintenancePlans(db, { ...tech, role: 'warehouse' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
     await assert.rejects(getMaintenancePlan(db, { ...tech, branchId: 'mg' }, scheduled.id), { code: 'MAINTENANCE_PLAN_NOT_FOUND' });
     await assert.rejects(actPlan(tech, scheduled.id, 'generate', scheduled.version), { code: 'MAINTENANCE_ACCESS_DENIED' });
@@ -195,6 +198,9 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
 
     const pause = await actPlan(planner, scheduled.id, 'pause', scheduled.version);
     assert.equal(pause.plan.status, 'PAUSED');
+    assert.deepEqual(await exportMaintenancePlans(db, tech, { status: 'PAUSED' }), {
+      schemaVersion: 1, filters: { cursor: null, status: 'PAUSED' }, plans: [pause.plan], nextCursor: null,
+    });
     await assert.rejects(actPlan(planner, scheduled.id, 'generate', pause.plan.version), { code: 'MAINTENANCE_PLAN_INVALID_STATE' });
     const resume = await actPlan(planner, scheduled.id, 'resume', pause.plan.version);
     const attempts = await Promise.allSettled([
@@ -222,6 +228,32 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const portugueseOrder = await actPlan(portugal, portuguese.id, 'generate', portuguese.version);
     assert.equal(portugueseOrder.workOrder.dueAt.toISOString(), '2020-06-30T23:00:00.000Z');
     assert.notEqual(portugueseOrder.workOrder.id, generated.workOrder.id);
+  });
+
+  await t.test('aplica situação antes de paginar e exportar planos da filial', async () => {
+    const branchId = 'pr';
+    const filteredPlanner = { ...planner, branchId };
+    const filteredTech = { ...tech, branchId };
+    await db.query("INSERT INTO erp_branch VALUES ('a', 'pr', 'Paraná', 'BR-PR')");
+    await createAsset(db, filteredPlanner, asset);
+    await db.query(`INSERT INTO erp_maintenance_plan (id, company_id, branch_id, asset_code, summary, interval_days,
+       first_due_on, next_due_on, status, created_by, time_zone)
+      SELECT ('10000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid, 'a', 'pr', 'M-01', 'Inspeção periódica', 7,
+       DATE '2026-12-01', DATE '2026-12-01', CASE WHEN n <= 101 THEN 'ACTIVE' ELSE 'PAUSED' END, 'planner', 'America/Sao_Paulo'
+      FROM generate_series(1, 203) AS ids(n)`);
+    const first = await listMaintenancePlans(db, filteredTech, { status: 'PAUSED' });
+    assert.equal(first.plans.length, 100);
+    assert.ok(first.plans.every(plan => plan.status === 'PAUSED'));
+    assert.equal(first.nextCursor, first.plans.at(-1).id);
+    const selection = { status: 'PAUSED', cursor: first.nextCursor };
+    const second = await listMaintenancePlans(db, filteredTech, selection);
+    assert.equal(second.plans.length, 2);
+    assert.ok(second.plans.every(plan => plan.status === 'PAUSED' && plan.id > selection.cursor));
+    assert.equal(second.nextCursor, null);
+    assert.deepEqual(await exportMaintenancePlans(db, filteredTech, selection), {
+      schemaVersion: 1, filters: selection, ...second,
+    });
+    assert.deepEqual(await listMaintenancePlans(db, { ...filteredTech, branchId: 'mg' }, selection), { plans: [], nextCursor: null });
   });
 
   await t.test('reserva e consome estoque da filial e libera sobras ao encerrar a ordem', async () => {

@@ -129,6 +129,13 @@ export function renderCommercialContacts(registry, { actor, api, element, button
   submit.type = "submit";
   form.append(label, submit);
   const more = button("Carregar mais contatos", () => load(true));
+  function renderPage(contacts, params) {
+    const page = element("div");
+    const download = element("a", "Baixar metadados desta página em JSON", "secondary");
+    download.href = `${base}/export${params.size ? `?${params}` : ""}`;
+    page.append(render(contacts), download);
+    return page;
+  }
   async function load(append) {
     const requestedStatus = append ? appliedStatus : select.value;
     const params = new URLSearchParams({ status: requestedStatus });
@@ -137,8 +144,8 @@ export function renderCommercialContacts(registry, { actor, api, element, button
     status.textContent = "Consultando contatos…";
     try {
       const page = await api(`${base}?${params}`);
-      if (append && page.contacts.length) result.append(render(page.contacts));
-      if (!append) result.replaceChildren(render(page.contacts));
+      if (append && page.contacts.length) result.append(renderPage(page.contacts, params));
+      if (!append) result.replaceChildren(renderPage(page.contacts, params));
       appliedStatus = requestedStatus;
       cursor = page.nextCursor;
       more.hidden = !cursor;
@@ -154,7 +161,7 @@ export function renderCommercialContacts(registry, { actor, api, element, button
     if (!submit.disabled) void load(false);
   });
   more.hidden = !cursor;
-  result.append(render(registry.contacts));
+  result.append(renderPage(registry.contacts, new URLSearchParams()));
   section.append(header, form, status, result, more);
   return section;
 }

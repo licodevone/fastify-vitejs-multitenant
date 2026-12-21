@@ -544,6 +544,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok((await get(`${liquidityPath}?status=PENDING`, controller)).plans.every(row => row.status === 'PENDING'));
   assert.equal((await get(`${liquidityPath}?status=INVALID`, treasury, 400)).code, 'INVALID_LIQUIDITY_PLAN_STATUS');
   await get(`${liquidityPath}?status=APPROVED`, requester, 403);
+  const liquidityRegistryPath = `${liquidityPath}/export?status=APPROVED`;
+  await get(liquidityRegistryPath, requester, 403);
+  const liquidityRegistryDownload = await app.inject({ url: liquidityRegistryPath, headers: { cookie: treasury } });
+  assert.equal(liquidityRegistryDownload.statusCode, 200, liquidityRegistryDownload.payload);
+  assert.equal(liquidityRegistryDownload.headers['content-disposition'], 'attachment; filename="planos-liquidez.json"');
+  assert.equal(liquidityRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(liquidityRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' },
+    ...approvedLiquidityPlans, truncated: false });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
@@ -2966,6 +2974,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(preventivePlanDownload.headers['content-disposition'], 'attachment; filename="planos-preventivos.json"');
   assert.equal(preventivePlanDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(preventivePlanDownload.json(), { schemaVersion: 1, filters: { cursor: null }, ...preventivePlanRegistry });
+  const activePreventivePlans = await get(`${plansUrl}?status=ACTIVE`, technician);
+  assert.ok(activePreventivePlans.plans.some(row => row.id === maintenancePlan.id));
+  assert.ok(activePreventivePlans.plans.every(row => row.status === 'ACTIVE'));
+  assert.ok(!(await get(`${plansUrl}?status=PAUSED`, technician)).plans.some(row => row.id === maintenancePlan.id));
+  assert.deepEqual(await get(`${preventivePlanExportPath}?status=ACTIVE`, technician),
+    { schemaVersion: 1, filters: { cursor: null, status: 'ACTIVE' }, ...activePreventivePlans });
+  assert.equal((await get(`${plansUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_PLAN_STATUS');
   const coveragePath = `${plansUrl}/coverage?status=ACTIVE_PLAN`;
   await get(coveragePath, warehouse, 403);
   const planCoverage = await get(coveragePath, technician);
@@ -3059,6 +3074,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(activeContacts.contacts, []);
   assert.equal((await get(`${contactsUrl}?status=INVALID`, crmWriter, 400)).code, 'CRM_CONTACT_INVALID_STATUS');
   await get(`${contactsUrl}?status=INACTIVE`, controller, 403);
+  const contactExportPath = `${contactsUrl}/export?partnerId=${customerId}&status=INACTIVE`;
+  await get(contactExportPath, controller, 403);
+  const contactDownload = await app.inject({ url: contactExportPath, headers: { cookie: crmWriter } });
+  assert.equal(contactDownload.statusCode, 200, contactDownload.payload);
+  assert.equal(contactDownload.headers['content-disposition'], 'attachment; filename="metadados-contatos-crm.json"');
+  assert.equal(contactDownload.headers['cache-control'], 'private, no-store');
+  const minimizedContacts = inactiveContacts.contacts.map(({ id, partnerId, active, version, createdAt, updatedAt }) => (
+    { id, partnerId, active, version, createdAt, updatedAt }
+  ));
+  assert.deepEqual(contactDownload.json(), { schemaVersion: 1, filters: { partnerId: customerId, cursor: null, status: 'INACTIVE' },
+    contacts: minimizedContacts, nextCursor: inactiveContacts.nextCursor });
 
   const accessUrl = '/api/access-review/reviews';
   const { grants } = await get('/api/access-review/grants', accessRequester);

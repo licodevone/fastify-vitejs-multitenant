@@ -14,7 +14,9 @@ O painel permite baixar a página consultada em `GET /api/maintenance/orders/wor
 
 O planejador cadastra um plano para um ativo da filial com resumo do serviço, primeira data e intervalo em dias corridos. Planejadores e técnicos da filial consultam planos e o histórico. A consulta de detalhe mostra até 100 eventos e indica quando há registros mais antigos.
 
-`GET /api/maintenance/plans/export` baixa uma página do cadastro em JSON com `schemaVersion: 1`, `filters.cursor`, `plans` e `nextCursor`. A consulta usa as permissões da listagem e o cursor da página exibida no painel. Os dados são consultados novamente no momento do download.
+`GET /api/maintenance/plans` aceita `status=ACTIVE` ou `status=PAUSED` junto com `cursor`. A paginação aplica a situação antes do limite de 100 planos.
+
+`GET /api/maintenance/plans/export` baixa uma página do cadastro em JSON com `schemaVersion: 1`, `filters.cursor`, `plans` e `nextCursor`. Quando informado, `filters.status` identifica a situação aplicada. A consulta usa as permissões da listagem e os filtros da página exibida no painel. Os dados são consultados novamente no momento do download.
 
 A data de vencimento segue o fuso definido na criação. Filiais de Portugal usam Europe/Lisbon. As outras seguem o fuso da política contábil da empresa, com America/Sao_Paulo para filiais brasileiras sem política e UTC para as demais. A ordem gerada vence na meia-noite local da data prevista, convertida para UTC.
 

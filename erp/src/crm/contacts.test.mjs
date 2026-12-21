@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnContact, createContact, getContact, listContacts } from './contacts.mjs';
+import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from './contacts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -16,6 +16,8 @@ test('contatos validam perfil, campos e filtros antes de acessar o banco', async
   await assert.rejects(listContacts(offline, outsider), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(listContacts(offline, agent, { cursor: '' }), { code: 'CRM_CONTACT_INVALID_ID' });
   await assert.rejects(listContacts(offline, agent, { status: '' }), { code: 'CRM_CONTACT_INVALID_STATUS' });
+  await assert.rejects(exportContactRegistry(offline, outsider), { code: 'CRM_CONTACT_ACCESS_DENIED' });
+  await assert.rejects(exportContactRegistry(offline, agent, { partnerId: 'INVÁLIDO' }), { code: 'CRM_CONTACT_INVALID_ID' });
   await assert.rejects(createContact(offline, manager, {}), { code: 'CRM_CONTACT_ACCESS_DENIED' });
   await assert.rejects(createContact(offline, agent, { name: 'Contato', workEmail: 'texto@' }), { code: 'CRM_CONTACT_INVALID_EMAIL' });
   await assert.rejects(createContact(offline, agent, { name: 'Contato', documentNumber: 'proibido' }), { code: 'CRM_CONTACT_INVALID_FIELDS' });
@@ -62,6 +64,13 @@ test('contatos comerciais versionam revisões e decisões com escopo e históric
   assert.equal(created.partnerName, 'Cliente de teste');
   assert.equal(created.version, 1);
   assert.equal((await listContacts(db, manager, { partnerId: customer })).contacts.length, 1);
+  const initialExport = await exportContactRegistry(db, manager, { partnerId: customer.toUpperCase(), status: 'ACTIVE' });
+  const metadata = ({ id, partnerId, active, version, createdAt, updatedAt }) => ({ id, partnerId, active, version, createdAt, updatedAt });
+  assert.deepEqual(initialExport, {
+    schemaVersion: 1, filters: { partnerId: customer, cursor: null, status: 'ACTIVE' },
+    contacts: [metadata(created)], nextCursor: null,
+  });
+  assert.deepEqual((await exportContactRegistry(db, externalAgent)).contacts, []);
   assert.deepEqual((await listContacts(db, externalAgent)).contacts, []);
   await assert.rejects(getContact(db, remote, created.id), { code: 'CRM_CONTACT_NOT_FOUND' });
   const edits = await Promise.allSettled([
@@ -90,10 +99,19 @@ test('contatos comerciais versionam revisões e decisões com escopo e históric
   assert.equal(lastActive.contacts.length, 1);
   assert.equal(lastActive.contacts[0].active, true);
   assert.equal(lastActive.nextCursor, null);
+  const firstExport = await exportContactRegistry(db, manager, { partnerId: customer, status: 'ACTIVE' });
+  assert.deepEqual(firstExport.contacts, activePage.contacts.map(metadata));
+  assert.equal(firstExport.nextCursor, activePage.nextCursor);
+  const finalExport = await exportContactRegistry(db, manager, { partnerId: customer, status: 'ACTIVE', cursor: firstExport.nextCursor });
+  assert.deepEqual(finalExport, {
+    schemaVersion: 1, filters: { partnerId: customer, cursor: firstExport.nextCursor, status: 'ACTIVE' },
+    contacts: lastActive.contacts.map(metadata), nextCursor: null,
+  });
   const archived = await listContacts(db, manager, { partnerId: customer, status: 'INACTIVE' });
   assert.deepEqual(archived.contacts.map(contact => contact.id), [created.id]);
   assert.equal(archived.nextCursor, null);
   assert.deepEqual((await listContacts(db, remote, { partnerId: customer, status: 'INACTIVE' })).contacts, []);
+  assert.deepEqual((await exportContactRegistry(db, remote, { partnerId: customer, status: 'INACTIVE' })).contacts, []);
   assert.deepEqual((await listContacts(db, externalAgent, { status: 'INACTIVE' })).contacts, []);
   await assert.rejects(act(created.id, 'reactivate', manager, 3), { code: 'INVALID_CUSTOMER' });
   await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [customer]);

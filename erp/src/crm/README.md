@@ -18,6 +18,8 @@ Os perfis de CRM consultam contatos da filial e podem filtrar a lista pelo clien
 
 `GET /api/crm/contacts` aceita `status=ALL` (padrão), `ACTIVE` ou `INACTIVE`. O filtro por situação é aplicado antes da paginação e pode ser combinado com `partnerId`. Para a próxima página, reenvie os mesmos filtros e use o `nextCursor` como `cursor`. O painel disponibiliza o filtro por situação. Valores inválidos retornam HTTP 400 com o código `CRM_CONTACT_INVALID_STATUS`.
 
+`GET /api/crm/contacts/export` baixa os metadados da página em JSON versionado. Usa as mesmas permissões e os mesmos filtros `status`, `partnerId` e `cursor` da consulta. O arquivo inclui `filters`, `nextCursor` e registros com os identificadores do contato e do cliente, situação ativa, versão e datas de cadastro e atualização.
+
 O agente revisa os dados da versão atual. A gerência pode desativar ou reativar o contato informando a versão e a justificativa. Reativar exige que o cliente continue ativo. Cada alteração preserva a autoria, a data, a justificativa e os nomes dos campos alterados no histórico, sem copiar os valores anteriores desses campos. O histórico de detalhe mostra até os últimos 100 eventos.
 
 As funções de gravação devem ser executadas dentro de uma transação. O módulo guarda referências comerciais e não executa envios ou campanhas.

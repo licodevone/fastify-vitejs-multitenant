@@ -10,7 +10,7 @@ import {
 } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanScenario, listLiquidityPlans,
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanRegistry, exportLiquidityPlanScenario, listLiquidityPlans,
   projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -20,6 +20,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   }
   const liquidityPath = '/api/treasury/liquidity-plans';
   app.get(liquidityPath, async request => listLiquidityPlans(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${liquidityPath}/export`, async (request, reply) => {
+    const report = await exportLiquidityPlanRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="planos-liquidez.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => projectLiquidityPlan(client, actor, request.params.id), { consistentSnapshot: true });
