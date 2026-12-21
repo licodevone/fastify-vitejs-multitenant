@@ -35,16 +35,18 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
       { sku: 'B', shipmentId: 'EXP-1', positionId: 'principal', quantity: 1 }], amountMinor: Number.MAX_SAFE_INTEGER };
   const bankId = randomUUID();
   const refund = { returnId: document.id, id: 'REEMB-1', occurredAt: '2026-12-21T10:00:00Z', amountMinor: 100 };
-  async function addSale(scope, currency, returns, refunds = []) {
+  async function addSale(scope, currency, returns, refunds = [], invoices = []) {
     const id = randomUUID();
     await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
-      [id, scope.companyId, scope.branchId, { currency, returns, refunds }]);
+      [id, scope.companyId, scope.branchId, { currency, returns, refunds, invoices }]);
     return id;
   }
-  const originalOrder = await addSale(actor, 'BRL', [document], [
+  const secondReturn = { ...document, id: 'DEV-2', amountMinor: 20, occurredAt: '2026-12-19T13:00:00Z' };
+  const originalOrder = await addSale(actor, 'BRL', [document, secondReturn], [
     { ...refund, reconciliation: { statementEntryId: bankId } }, { ...refund, id: 'REEMB-2', amountMinor: 75 },
     { ...refund, id: 'REEMB-3', amountMinor: 50, reconciliation: { statementEntryId: randomUUID() } },
-  ]);
+    { ...refund, returnId: secondReturn.id, id: 'REEMB-4', amountMinor: 20 },
+  ], [{ id: document.invoiceId, refundableMinor: 99 }]);
   await addSale(actor, 'BRL', [{ ...document, amountMinor: 10, occurredAt: '2026-12-19T23:00:00Z' }]);
   await addSale(actor, 'USD', [{ ...document, amountMinor: 250 }]);
   await addSale({ ...actor, branchId: 'mg' }, 'BRL', [document]);
@@ -59,12 +61,26 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   const report = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19', limit: 1, currency: 'BRL' });
   assert.equal(report.timeZone, 'America/Sao_Paulo');
   assert.equal(report.truncated, true);
-  assert.deepEqual(report.summary, [{ currency: 'BRL', returnCount: '2', creditMinor: '9007199254741001', pendingRefundMinor: '125', reconciledRefundMinor: '100' }]);
+  assert.deepEqual(report.summary, [{ currency: 'BRL', returnCount: '3', creditMinor: '9007199254741021', pendingRefundMinor: '145',
+    reconciledRefundMinor: '100', residualCreditMinor: '9007199254740776', noRefundCount: '1', partialRefundCount: '1', fullRefundCount: '1' }]);
+  assert.deepEqual(report.orderSummary, [{ orderId: originalOrder, currency: 'BRL', returnCount: '2', creditMinor: '9007199254741011',
+    pendingRefundMinor: '145', reconciledRefundMinor: '100', residualCreditMinor: '9007199254740766', noRefundCount: '0', partialRefundCount: '1', fullRefundCount: '1' }]);
   assert.equal(report.returns[0].orderId, originalOrder);
   assert.equal(report.returns[0].lotInspectionReference, 'CONF-1');
   assert.deepEqual(report.returns[0].items.map(item => [item.sku, item.lotCode, item.quantity]), [['A', 'LOTE-1', '2'], ['B', null, '1']]);
   assert.deepEqual(report.returns[0].refunds.map(row => row.status), ['RECONCILED', 'PENDING', 'LINK_UNCONFIRMED']);
+  assert.equal(report.returns[0].refundProgress, 'PARTIAL');
+  assert.equal(report.returns[0].refundReconciliationStatus, 'PARTIAL');
+  assert.equal(report.returns[0].residualCreditMinor, '9007199254740766');
+  assert.equal(report.returns[0].eligibleRefundMinor, '99');
   const all = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19' });
   assert.deepEqual(all.summary.map(row => row.currency), ['BRL', 'USD']);
+  const full = all.returns.find(row => row.returnId === secondReturn.id);
+  assert.equal(full.refundProgress, 'FULL');
+  assert.equal(full.refundReconciliationStatus, 'PENDING');
+  assert.equal(full.eligibleRefundMinor, '0');
+  const unknown = all.returns.find(row => row.currency === 'USD');
+  assert.equal(unknown.refundProgress, 'NO_REFUND');
+  assert.equal(unknown.eligibleRefundMinor, null);
   assert.deepEqual((await listSalesReturnsReview(db, actor, { from: '2026-12-20', to: '2026-12-20' })).returns, []);
 });

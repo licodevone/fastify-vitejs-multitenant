@@ -206,3 +206,34 @@ export async function comparePeriodBalances(db, actor, { from, to } = {}) {
     .map(pair => ({ ...pair, changeMinor: String(BigInt(pair.toClosingMinor) - BigInt(pair.fromClosingMinor)) }));
   return { from, to, balances };
 }
+
+const balanceFields = ['previousMinor', 'openingAdjustmentMinor', 'openingMinor', 'debitMinor', 'creditMinor', 'movementMinor', 'closingMinor'];
+
+export async function summarizePeriodBalancesByType(db, actor, { period } = {}) {
+  const { balances } = await listPeriodBalances(db, actor, { period });
+  if (!balances.length) return { period, groups: [], unclassifiedAccounts: [] };
+
+  const accounts = [...new Set(balances.map(row => row.account))];
+  const { rows: chart } = await db.query(`SELECT code, type FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[])`, [actor.companyId, accounts]);
+  const types = new Map(chart.map(row => [row.code, row.type]));
+  const totals = new Map();
+  const unclassifiedAccounts = [];
+  for (const balance of balances) {
+    const { account, currency } = balance;
+    const type = types.get(account) ?? 'UNCLASSIFIED';
+    if (type === 'UNCLASSIFIED') unclassifiedAccounts.push({ account, currency });
+    const key = `${currency}:${type}`;
+    let group = totals.get(key);
+    if (!group) {
+      group = { type, currency, accountCount: 0, amounts: Object.fromEntries(balanceFields.map(field => [field, 0n])) };
+      totals.set(key, group);
+    }
+    group.accountCount += 1;
+    for (const field of balanceFields) group.amounts[field] += BigInt(balance[field]);
+  }
+  const groups = [...totals.values()]
+    .sort((left, right) => left.currency.localeCompare(right.currency) || left.type.localeCompare(right.type))
+    .map(({ amounts, ...group }) => ({ ...group, ...Object.fromEntries(balanceFields.map(field => [field, String(amounts[field])])) }));
+  return { period, groups, unclassifiedAccounts };
+}

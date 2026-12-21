@@ -47,40 +47,57 @@ function Invoke-Database([string] $Database, [string] $Sql) {
 }
 
 $fixture = @'
-INSERT INTO erp_company (id, name) VALUES ('recovery-demo', 'Empresa sintética');
-INSERT INTO erp_branch (company_id, id, name, jurisdiction) VALUES ('recovery-demo', 'recovery-sp', 'Filial sintética', 'BR-SP');
-INSERT INTO erp_accounting_policy (company_id, time_zone) VALUES ('recovery-demo', 'America/Sao_Paulo');
-INSERT INTO erp_accounting_period (company_id, period, status) VALUES ('recovery-demo', DATE '2026-12-01', 'CLOSED');
+CREATE TEMP TABLE recovery_fixture ON COMMIT DROP AS
+SELECT company_id, 'recovery-sp' AS branch_id, purchase_id::uuid, units, reserved, amount_minor
+FROM (VALUES
+    ('recovery-demo', '45032bb7-51c2-4a05-be25-adc796ceb96a', 5, 2, 5000),
+    ('recovery-peer', 'd563b664-0018-4803-be92-3bf46ba81453', 9, 1, 9000)
+) AS fixtures(company_id, purchase_id, units, reserved, amount_minor);
+
+INSERT INTO erp_company (id, name)
+SELECT company_id, 'Empresa sintética ' || company_id FROM recovery_fixture;
+INSERT INTO erp_branch (company_id, id, name, jurisdiction)
+SELECT company_id, branch_id, 'Filial sintética', 'BR-SP' FROM recovery_fixture;
+INSERT INTO erp_accounting_policy (company_id, time_zone)
+SELECT company_id, 'America/Sao_Paulo' FROM recovery_fixture;
+INSERT INTO erp_accounting_period (company_id, period, status)
+SELECT company_id, DATE '2026-12-01', 'CLOSED' FROM recovery_fixture;
 INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
-VALUES ('45032bb7-51c2-4a05-be25-adc796ceb96a', 'recovery-demo', 'recovery-sp',
-        '{"supplier":"Fornecedor sintético","currency":"BRL","status":"RECEIVED","receipts":[{"id":"R-1","items":[{"sku":"SKU-REC","quantity":5}]}],"journal":[]}');
+SELECT purchase_id, company_id, branch_id,
+    jsonb_build_object('supplier', 'Fornecedor sintético', 'currency', 'BRL', 'status', 'RECEIVED',
+      'receipts', jsonb_build_array(jsonb_build_object('id', 'R-1', 'items',
+        jsonb_build_array(jsonb_build_object('sku', 'SKU-REC', 'quantity', units)))), 'journal', '[]'::jsonb)
+FROM recovery_fixture;
 INSERT INTO erp_purchase_action (purchase_id, actor_id, action, request_key)
-VALUES ('45032bb7-51c2-4a05-be25-adc796ceb96a', 'warehouse-demo', 'receive', 'receive-key-1');
+SELECT purchase_id, 'warehouse-demo', 'receive', 'receive-key-1' FROM recovery_fixture ORDER BY company_id;
 INSERT INTO erp_action_request (company_id, branch_id, actor_id, request_key, fingerprint, result)
-VALUES ('recovery-demo', 'recovery-sp', 'warehouse-demo', 'receive-key-1', 'synthetic-fingerprint', '{"receiptId":"R-1"}');
+SELECT company_id, branch_id, 'warehouse-demo', 'receive-key-1', 'synthetic-fingerprint',
+    jsonb_build_object('receiptId', 'R-1', 'quantity', units) FROM recovery_fixture;
 INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand, reserved)
-VALUES ('recovery-demo', 'recovery-sp', 'SKU-REC', 5, 2);
+SELECT company_id, branch_id, 'SKU-REC', units, reserved FROM recovery_fixture;
 INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
-VALUES ('recovery-demo', 'recovery-sp', 'SKU-REC', 'purchase', '45032bb7-51c2-4a05-be25-adc796ceb96a', 5, 0);
+SELECT company_id, branch_id, 'SKU-REC', 'purchase', purchase_id, units, 0 FROM recovery_fixture;
 WITH posted AS (
     INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id, source_entry_id,
         source_type, source_reference, currency, occurred_at)
-    VALUES ('recovery-demo', 'recovery-sp', DATE '2026-12-01', 'purchase', '45032bb7-51c2-4a05-be25-adc796ceb96a',
-        'J-1', 'receipt', 'R-1', 'BRL', TIMESTAMPTZ '2026-12-15 10:00:00-03') RETURNING id
+    SELECT company_id, branch_id, DATE '2026-12-01', 'purchase', purchase_id,
+        'J-1', 'receipt', 'R-1', 'BRL', TIMESTAMPTZ '2026-12-15 10:00:00-03'
+    FROM recovery_fixture RETURNING id, company_id
 )
 INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
-SELECT id, 1, 'INVENTORY', 5000, 0 FROM posted
-UNION ALL SELECT id, 2, 'RECEIPT_CLEARING', 0, 5000 FROM posted;
+SELECT posted.id, 1, 'INVENTORY', fixture.amount_minor, 0 FROM posted JOIN recovery_fixture fixture USING (company_id)
+UNION ALL
+SELECT posted.id, 2, 'RECEIPT_CLEARING', 0, fixture.amount_minor FROM posted JOIN recovery_fixture fixture USING (company_id);
 '@
 
 $snapshotSql = @'
 SELECT jsonb_build_object(
   'purchases', (SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM erp_purchase p),
   'audit', (SELECT jsonb_agg(to_jsonb(a) ORDER BY id) FROM erp_purchase_action a),
-  'requests', (SELECT jsonb_agg(to_jsonb(r) ORDER BY request_key) FROM erp_action_request r),
-  'stock', (SELECT jsonb_agg(to_jsonb(s) ORDER BY sku) FROM erp_stock_position s),
+  'requests', (SELECT jsonb_agg(to_jsonb(r) ORDER BY company_id, branch_id, actor_id, request_key) FROM erp_action_request r),
+  'stock', (SELECT jsonb_agg(to_jsonb(s) ORDER BY company_id, branch_id, sku) FROM erp_stock_position s),
   'stockMovements', (SELECT jsonb_agg(to_jsonb(s) ORDER BY id) FROM erp_stock_movement s),
-  'periods', (SELECT jsonb_agg(to_jsonb(p) ORDER BY period) FROM erp_accounting_period p),
+  'periods', (SELECT jsonb_agg(to_jsonb(p) ORDER BY company_id, period) FROM erp_accounting_period p),
   'ledger', (SELECT jsonb_agg(to_jsonb(e) ORDER BY id) FROM erp_ledger_entry e),
   'ledgerLines', (SELECT jsonb_agg(to_jsonb(l) ORDER BY entry_id, line_number) FROM erp_ledger_line l),
   'unbalancedEntries', (SELECT count(*) FROM (
@@ -90,7 +107,7 @@ SELECT jsonb_build_object(
 '@
 
 try {
-    $containerId = Invoke-Docker -Arguments @('run', '--detach', '--rm', '--network', 'none', '--name', $container,
+    $containerId = Invoke-Docker -Arguments @('run', '--detach', '--rm', '--pull', 'never', '--network', 'none', '--name', $container,
         '--env', "POSTGRES_USER=$owner", '--env', 'POSTGRES_HOST_AUTH_METHOD=trust', $image)
     if ($containerId -notmatch '^[a-f0-9]{64}$') { throw 'ID de contêiner inesperado.' }
 
@@ -121,14 +138,65 @@ try {
     $after = (Invoke-Database $target $snapshotSql) -join "`n"
     if ([string]::IsNullOrWhiteSpace($before) -or $before -cne $after) { throw 'O conteúdo restaurado diverge da origem.' }
     $state = $after | ConvertFrom-Json
-    if ($state.purchases.Count -ne 1 -or $state.audit.Count -ne 1 -or $state.requests.Count -ne 1 -or
-        $state.stock[0].on_hand -ne 5 -or $state.stock[0].reserved -ne 2 -or $state.stockMovements.Count -ne 1 -or
-        $state.periods[0].status -ne 'CLOSED' -or $state.ledger.Count -ne 1 -or $state.ledgerLines.Count -ne 2 -or
-        $state.unbalancedEntries -ne 0) {
+    if ($state.purchases.Count -ne 2 -or $state.audit.Count -ne 2 -or $state.requests.Count -ne 2 -or
+        $state.stock.Count -ne 2 -or $state.stockMovements.Count -ne 2 -or $state.periods.Count -ne 2 -or
+        $state.ledger.Count -ne 2 -or $state.ledgerLines.Count -ne 4 -or $state.unbalancedEntries -ne 0) {
         throw 'O conteúdo restaurado não satisfaz o cenário do ensaio.'
     }
+    $expectedBranches = @(
+        @{ companyId = 'recovery-demo'; purchaseId = '45032bb7-51c2-4a05-be25-adc796ceb96a'; units = 5; reserved = 2; amountMinor = 5000 }
+        @{ companyId = 'recovery-peer'; purchaseId = 'd563b664-0018-4803-be92-3bf46ba81453'; units = 9; reserved = 1; amountMinor = 9000 }
+    )
+    $branches = @(
+        foreach ($expected in $expectedBranches) {
+            $companyId = $expected.companyId
+            $purchaseId = $expected.purchaseId
+            $purchase = @($state.purchases | Where-Object company_id -CEQ $companyId)
+            $audit = @($state.audit | Where-Object purchase_id -CEQ $purchaseId)
+            $request = @($state.requests | Where-Object company_id -CEQ $companyId)
+            $stock = @($state.stock | Where-Object company_id -CEQ $companyId)
+            $movement = @($state.stockMovements | Where-Object company_id -CEQ $companyId)
+            $period = @($state.periods | Where-Object company_id -CEQ $companyId)
+            $ledger = @($state.ledger | Where-Object company_id -CEQ $companyId)
+            $lines = @($state.ledgerLines | Where-Object entry_id -EQ $ledger[0].id)
+            if ($purchase.Count -ne 1 -or $audit.Count -ne 1 -or $request.Count -ne 1 -or
+                $stock.Count -ne 1 -or $movement.Count -ne 1 -or $period.Count -ne 1 -or
+                $ledger.Count -ne 1 -or $lines.Count -ne 2 -or
+                @($purchase[0], $request[0], $stock[0], $movement[0], $ledger[0]).branch_id -cne 'recovery-sp' -or
+                $purchase[0].id -cne $purchaseId -or $purchase[0].snapshot.receipts[0].id -cne 'R-1' -or
+                $purchase[0].snapshot.receipts[0].items[0].quantity -ne $expected.units -or
+                $audit[0].request_key -cne 'receive-key-1' -or $request[0].request_key -cne 'receive-key-1' -or
+                $request[0].result.receiptId -cne 'R-1' -or $request[0].result.quantity -ne $expected.units -or
+                $stock[0].sku -cne 'SKU-REC' -or $stock[0].on_hand -ne $expected.units -or $stock[0].reserved -ne $expected.reserved -or
+                $movement[0].source_id -cne $purchaseId -or $movement[0].sku -cne 'SKU-REC' -or
+                $movement[0].on_hand_delta -ne $expected.units -or $period[0].status -cne 'CLOSED' -or
+                $ledger[0].document_id -cne $purchaseId -or $ledger[0].source_entry_id -cne 'J-1' -or
+                $ledger[0].source_reference -cne 'R-1' -or $ledger[0].currency -cne 'BRL' -or
+                $lines[0].account -cne 'INVENTORY' -or $lines[0].debit_minor -ne $expected.amountMinor -or $lines[0].credit_minor -ne 0 -or
+                $lines[1].account -cne 'RECEIPT_CLEARING' -or $lines[1].debit_minor -ne 0 -or $lines[1].credit_minor -ne $expected.amountMinor) {
+                throw "O conteúdo restaurado diverge no escopo sintético $companyId."
+            }
+            [ordered]@{
+                companyId = $companyId
+                branchId = $purchase[0].branch_id
+                purchaseCount = $purchase.Count
+                purchaseAuditCount = $audit.Count
+                idempotencyRecordCount = $request.Count
+                unitsOnHand = $stock[0].on_hand
+                unitsReserved = $stock[0].reserved
+                stockMovementCount = $movement.Count
+                accountingPeriodStatus = $period[0].status
+                ledgerEntryCount = $ledger.Count
+                ledgerLineCount = $lines.Count
+                accountBalancesMinor = [ordered]@{
+                    INVENTORY = [string]$lines[0].debit_minor
+                    RECEIPT_CLEARING = [string](-$lines[1].credit_minor)
+                }
+            }
+        }
+    )
     $nextAuditId = Invoke-Database $target "SELECT nextval(pg_get_serial_sequence('erp_purchase_action', 'id'));"
-    if ($nextAuditId -ne '2') { throw 'A sequência da auditoria não foi recuperada no valor esperado.' }
+    if ($nextAuditId -ne '3') { throw 'A sequência da auditoria não foi recuperada no valor esperado.' }
 } finally {
     if ($containerId -match '^[a-f0-9]{64}$') {
         Invoke-Docker -Arguments @('stop', $containerId) | Out-Null
@@ -138,6 +206,7 @@ $stopwatch.Stop()
 
 $dumpMs = [math]::Round($dumpDuration.TotalMilliseconds, 1)
 $restoreMs = [math]::Round($restoreDuration.TotalMilliseconds, 1)
+$primary = $branches[0]
 if ($ReportPath) {
     $report = [ordered]@{
         schemaVersion = 1
@@ -148,17 +217,18 @@ if ($ReportPath) {
         dumpMs = $dumpMs
         restoreMs = $restoreMs
         restored = [ordered]@{
-            purchaseCount = $state.purchases.Count
-            purchaseAuditCount = $state.audit.Count
-            idempotencyRecordCount = $state.requests.Count
+            purchaseCount = $primary.purchaseCount
+            purchaseAuditCount = $primary.purchaseAuditCount
+            idempotencyRecordCount = $primary.idempotencyRecordCount
             nextPurchaseAuditId = [int]$nextAuditId
-            unitsOnHand = $state.stock[0].on_hand
-            unitsReserved = $state.stock[0].reserved
-            stockMovementCount = $state.stockMovements.Count
-            accountingPeriodStatus = $state.periods[0].status
-            ledgerEntryCount = $state.ledger.Count
-            ledgerLineCount = $state.ledgerLines.Count
+            unitsOnHand = $primary.unitsOnHand
+            unitsReserved = $primary.unitsReserved
+            stockMovementCount = $primary.stockMovementCount
+            accountingPeriodStatus = $primary.accountingPeriodStatus
+            ledgerEntryCount = $primary.ledgerEntryCount
+            ledgerLineCount = $primary.ledgerLineCount
             unbalancedEntryCount = $state.unbalancedEntries
+            branches = $branches
         }
     }
     $pendingPath = Join-Path $reportDirectory ('.erp-recovery-' + [guid]::NewGuid().ToString('N') + '.tmp')
@@ -178,13 +248,13 @@ if ($ReportPath) {
 
 [pscustomobject]@{
     Estado = 'Recuperado e conferido'
-    Compras = $state.purchases.Count
-    AcoesAuditadas = $state.audit.Count
-    RegistrosIdempotencia = $state.requests.Count
-    Estoque = $state.stock[0].on_hand
-    Reservado = $state.stock[0].reserved
-    Periodo = $state.periods[0].status
-    Lancamentos = $state.ledger.Count
+    Compras = $primary.purchaseCount
+    AcoesAuditadas = $primary.purchaseAuditCount
+    RegistrosIdempotencia = $primary.idempotencyRecordCount
+    Estoque = $primary.unitsOnHand
+    Reservado = $primary.unitsReserved
+    Periodo = $primary.accountingPeriodStatus
+    Lancamentos = $primary.ledgerEntryCount
     DumpMs = $dumpMs
     RestoreMs = $restoreMs
 }

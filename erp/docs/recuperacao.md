@@ -6,11 +6,13 @@ Execute na raiz do ERP com PowerShell 7 e Docker Desktop ativo.
 pwsh -NoProfile -File ./scripts/rehearse-recovery.ps1
 ```
 
-O script inicia um contêiner PostgreSQL 17 isolado, sem rede, portas publicadas ou montagem de dados do ERP. Gera dois bancos exclusivos para a execução, aplica as migrações ao primeiro e grava um cenário sintético. Em seguida, produz um arquivo local em formato customizado, restaura o segundo banco em uma transação e compara os registros. O contêiner e seu volume anônimo são descartados ao final.
+O script usa a imagem local `postgres:17-alpine` e inicia um contêiner isolado, sem rede, portas publicadas ou montagem de dados do ERP. Gera dois bancos exclusivos para a execução, aplica as migrações ao primeiro e grava um cenário sintético. Em seguida, produz um arquivo local em formato customizado, restaura o segundo banco em uma transação e compara os registros. O contêiner e seu volume anônimo são descartados ao final.
 
-A comparação verifica o pedido, a trilha de auditoria, o resultado de uma chave de idempotência, a posição e o movimento de estoque, a competência fechada e os dois lados do lançamento contábil. Também verifica o próximo identificador da sequência de auditoria. O ensaio falha se qualquer verificação divergir.
+A comparação verifica a compra, a trilha de auditoria, o resultado da chave de idempotência, a posição e o movimento de estoque, a competência fechada e os dois lados do lançamento contábil em cada escopo. As duas empresas sintéticas reutilizam o identificador da filial, o SKU, a referência de recebimento e a chave de idempotência, com compras distintas. A primeira filial tem cinco unidades, duas reservadas e saldo de estoque de R$ 50,00 no razão. A segunda tem nove unidades, uma reservada e saldo de estoque de R$ 90,00. O ensaio exige os saldos próprios de cada escopo na restauração e verifica o próximo identificador global da sequência de auditoria.
 
 Em 20/12/2026, o ensaio local recuperou uma compra, uma ação de auditoria, uma chave de idempotência e um lançamento de partidas dobradas. A posição de estoque permaneceu com cinco unidades e duas reservadas. A competência continuou fechada. O backup levou 889,7 ms e a restauração, 753,8 ms neste conjunto sintético. O contêiner foi removido ao final.
+
+Na execução ampliada, as 124 migrações foram aplicadas e cada escopo recuperou uma compra, uma ação de auditoria, uma chave de idempotência, um movimento de estoque e um lançamento equilibrado. Os saldos próprios de cinco e nove unidades foram conferidos, e o próximo identificador da auditoria foi 3. O ensaio completo levou 55.223 ms, com 1.824,8 ms de backup e 5.318,2 ms de restauração.
 
 O PostgreSQL produz um backup lógico consistente de um banco com `pg_dump`. A recuperação usa o formato customizado e `pg_restore` com interrupção em caso de erro. [Documentação de pg_dump](https://www.postgresql.org/docs/17/app-pgdump.html) · [Documentação de pg_restore](https://www.postgresql.org/docs/17/app-pgrestore.html)
 
@@ -20,7 +22,7 @@ Para guardar a evidência do ensaio lógico, informe um arquivo novo em um diret
 pwsh -NoProfile -File ./scripts/rehearse-recovery.ps1 -ReportPath ./recuperacao-logica.json
 ```
 
-O JSON versionado é publicado após a conferência e a remoção do contêiner. Ele registra a duração total, os tempos do backup e da restauração, a quantidade de migrações e os resultados conferidos no banco restaurado. O arquivo de backup e os dados sintéticos continuam restritos ao contêiner descartável.
+O JSON versionado é publicado após a conferência e a remoção do contêiner. Ele registra a duração total, os tempos do backup e da restauração e a quantidade de migrações. Em `restored.branches`, cada empresa e filial tem contagens verificadas, posição de estoque, competência e saldos por conta em unidades monetárias mínimas como texto. Os campos legados de contagem e estoque e a saída do console descrevem o primeiro escopo. A sequência de auditoria é global. O arquivo de backup e os dados sintéticos continuam restritos ao contêiner descartável.
 
 ## Recuperação a um ponto escolhido no WAL
 

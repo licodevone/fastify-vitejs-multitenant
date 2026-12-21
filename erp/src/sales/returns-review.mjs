@@ -15,6 +15,7 @@ const query = `WITH scope AS (
   SELECT zone, coalesce($3::date, greatest(date '0001-01-01', through - 29)) AS since, through FROM last_day
 ), selected AS MATERIALIZED (
   SELECT sale.id AS order_id, sale.snapshot->>'currency' AS currency, sale.snapshot->'refunds' AS refunds,
+         sale.snapshot->'invoices' AS invoices,
          document, (document->>'occurredAt')::timestamptz AS occurred_at, bounds.zone
   FROM erp_sales_order sale CROSS JOIN bounds
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
@@ -38,16 +39,35 @@ const query = `WITH scope AS (
       AND bank.currency = selected.currency AND bank.direction = 'DEBIT' AND bank.amount_minor = (refund->>'amountMinor')::numeric
     WHERE refund->>'returnId' = document->>'id'
   ) totals
+), classified AS MATERIALIZED (
+  SELECT reviewed.*, balance.residual,
+    CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
+         WHEN balance.residual > 0 THEN 'PARTIAL' ELSE 'FULL' END AS progress,
+    CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
+         WHEN reconciled = 0 THEN 'PENDING'
+         WHEN pending = 0 THEN 'RECONCILED' ELSE 'PARTIAL' END AS reconciliation_status
+  FROM reviewed CROSS JOIN LATERAL (
+    SELECT greatest((document->>'amountMinor')::numeric - pending - reconciled, 0) AS residual
+  ) balance
 ), summary AS (
-  SELECT currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
-    sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor"
-  FROM reviewed GROUP BY currency
+  SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
+    sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
+    sum(residual)::text AS "residualCreditMinor",
+    count(*) FILTER (WHERE progress = 'NO_REFUND')::text AS "noRefundCount",
+    count(*) FILTER (WHERE progress = 'PARTIAL')::text AS "partialRefundCount",
+    count(*) FILTER (WHERE progress = 'FULL')::text AS "fullRefundCount"
+  FROM classified GROUP BY GROUPING SETS ((currency), (order_id, currency))
 ), page AS (
   SELECT order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
     occurred_at AS "occurredAt", to_char(occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
     document->>'amountMinor' AS "creditMinor", document->>'reason' AS reason,
-    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, reviewed.rows AS refunds
-  FROM reviewed CROSS JOIN LATERAL (
+    progress AS "refundProgress", reconciliation_status AS "refundReconciliationStatus", residual::text AS "residualCreditMinor",
+    CASE WHEN invoice.refundable IS NOT NULL THEN least(residual, invoice.refundable)::text END AS "eligibleRefundMinor",
+    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, classified.rows AS refunds
+  FROM classified LEFT JOIN LATERAL (
+    SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(classified.invoices) row
+    WHERE row->>'id' = document->>'invoiceId' LIMIT 1
+  ) invoice ON true CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(jsonb_build_object('shipmentId', item->>'shipmentId', 'sku', item->>'sku', 'positionId', item->>'positionId',
       'lotCode', item->>'lotCode', 'quantity', item->>'quantity') ORDER BY ordinal), '[]') AS rows
     FROM jsonb_array_elements(document->'items') WITH ORDINALITY AS detail(item, ordinal)
@@ -55,7 +75,9 @@ const query = `WITH scope AS (
   ORDER BY occurred_at DESC, order_id, document->>'id' LIMIT $6
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
-  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency) FROM summary), '[]') AS summary,
+  coalesce((SELECT jsonb_agg(to_jsonb(summary) - 'orderId' ORDER BY currency) FROM summary WHERE "orderId" IS NULL), '[]') AS summary,
+  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "orderId") FROM summary
+    WHERE "orderId" IN (SELECT "orderId" FROM page ORDER BY "occurredAt" DESC, "orderId", "returnId" LIMIT ($6 - 1))), '[]') AS "orderSummary",
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 

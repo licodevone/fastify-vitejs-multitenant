@@ -14,6 +14,8 @@ Use `POST /api/sales/:id/actions/unreconcile` com `receiptId` ou `refundId`, `st
 
 `GET /api/sales/returns-review` consulta devoluções aprovadas no fluxo de vendas por data local, moeda e filial. Os totais de crédito e reembolsos usam unidades monetárias mínimas e cobrem todo o recorte consultado. A data filtra a devolução. Os reembolsos vinculados e suas conciliações refletem o estado atual, inclusive quando registrados posteriormente. O crédito registrado mede a devolução comercial. Um reembolso entra como conciliado somente quando o vínculo do pedido corresponde ao débito do extrato. A consulta também apresenta o lote e a referência de conferência física quando registrados.
 
+O crédito residual é o saldo da devolução após todos os reembolsos registrados. O valor elegível por devolução usa o menor valor entre esse saldo e o limite de reembolso disponível na fatura. O limite da fatura é compartilhado entre suas devoluções. Quando falta a evidência do limite, o indicador de elegibilidade fica indisponível. O resumo por moeda conta devoluções sem reembolso, com reembolso parcial e com reembolso integral em todo o recorte. O resumo por pedido inclui os pedidos representados na página e considera todas as suas devoluções no recorte.
+
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 
 ### Conferência antes da expedição

@@ -52,6 +52,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - Na conferência de ajustes, o filtro `status` distingue confirmações, diferenças, movimentos ausentes e contagens sem diferença. O resumo totaliza todos os registros do recorte antes do limite.
 - `/api/sales` e `/api/sales/:id/actions/:action` para vendas, reserva, expedição, faturamento interno, devolução e reembolso. A API também oferece liberação de reserva e cancelamento antes da expedição. Use `positionId` igual a `principal` para movimentar estoque.
 - `/api/sales/returns-review` reúne devoluções, itens por SKU e lote, créditos e situação da conciliação dos reembolsos por moeda.
+- A conferência de devoluções separa crédito residual, valor elegível para reembolso conforme a fatura e situação da conciliação. A elegibilidade de devoluções da mesma fatura compartilha o limite disponível nela. O resumo por pedido inclui todas as devoluções do pedido no recorte.
 - `/api/localization`, `/api/localization/cnpj/validate` e `/api/localization/simulations` para consultar capacidades ou testar dados sintéticos.
 - `/api/fiscal/nfe/preview` para inspecionar XML de NF-e em sessão de contas a pagar ou de controle.
 - `/api/fiscal/nfe/incoming` para guardar somente os dados estruturados da pré-entrada de homologação e compará-los ao pedido. A conferência não altera o pedido nem suas posições de estoque ou financeiro.
@@ -62,6 +63,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/opening-balances` registra lotes equilibrados por filial e moeda. A aprovação da gerência contábil gera um lançamento de abertura no primeiro dia da competência local.
 - `/api/accounting/trial-balance?period=AAAA-MM` apresenta saldo anterior, ajuste de abertura da competência, movimento e saldo final, em valores exatos por conta e moeda da filial. O encerramento das contas de resultado depende de lançamentos registrados no razão.
 - `/api/accounting/trial-balance/comparison` compara saldos finais acumulados por conta e moeda entre as competências `from` e `to` da filial.
+- `/api/accounting/trial-balance/by-type` agrupa os saldos por moeda e tipo atual no plano de contas e identifica contas históricas sem cadastro.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.

@@ -9,6 +9,8 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo bancário divergente' };
+  const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
+  const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
   let loaded = false;
 
   async function load() {
@@ -18,13 +20,20 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim().toUpperCase());
     try {
-      const { from, to, timeZone, summary, returns, truncated } = await api(`/api/sales/returns-review?${params}`);
+      const { from, to, timeZone, summary, orderSummary, returns, truncated } = await api(`/api/sales/returns-review?${params}`);
       output.replaceChildren(element('p', `De ${from} a ${to} · ${timeZone}`));
       if (!returns.length) output.append(element('p', 'Nenhuma devolução no recorte.'));
       else {
-        output.append(makeTable(['Moeda', 'Devoluções', 'Créditos registrados', 'Reembolsos sem conciliação confirmada', 'Reembolsos conciliados'],
-          summary.map(row => [row.currency, row.returnCount, ...[row.creditMinor, row.pendingRefundMinor, row.reconciledRefundMinor]
+        output.append(makeTable(['Moeda', 'Devoluções', 'Créditos registrados', 'Crédito residual', 'Reembolsos sem conciliação confirmada', 'Reembolsos conciliados'],
+          summary.map(row => [row.currency, row.returnCount, ...[row.creditMinor, row.residualCreditMinor, row.pendingRefundMinor, row.reconciledRefundMinor]
             .map(amount => accountingMoney(amount, row.currency))])));
+        const orderTotals = element('details');
+        orderTotals.append(element('summary', 'Situação por pedido desta página'),
+          makeTable(['Pedido', 'Moeda', 'Sem reembolso', 'Parcial', 'Integral', 'Crédito residual'], orderSummary.map(row => [
+            row.orderId.slice(0, 8).toUpperCase(), row.currency, row.noRefundCount, row.partialRefundCount,
+            row.fullRefundCount, accountingMoney(row.residualCreditMinor, row.currency),
+          ])));
+        output.append(orderTotals);
         const rows = returns.map(row => {
           const evidence = element('details');
           evidence.append(element('summary', 'Itens e reembolsos'), element('p', row.reason));
@@ -36,9 +45,12 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
             refund.refundId, accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
           ])));
           return [row.returnedOn, row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.returnId,
-            accountingMoney(row.creditMinor, row.currency), evidence];
+            accountingMoney(row.creditMinor, row.currency), accountingMoney(row.residualCreditMinor, row.currency),
+            row.eligibleRefundMinor === null ? 'Sem evidência da fatura' : accountingMoney(row.eligibleRefundMinor, row.currency),
+            progress[row.refundProgress], reconciliation[row.refundReconciliationStatus], evidence];
         });
-        output.append(makeTable(['Data', 'Pedido', 'Fatura', 'Devolução', 'Crédito', 'Evidências'], rows));
+        output.append(element('p', 'O valor elegível de cada devolução usa o teto compartilhado da fatura. Consulte cada devolução antes de registrar o reembolso.'),
+          makeTable(['Data', 'Pedido', 'Fatura', 'Devolução', 'Crédito', 'Crédito residual', 'Elegível a reembolso', 'Reembolso', 'Conciliação', 'Evidências'], rows));
       }
       if (truncated) output.append(element('p', 'A tabela exibe as devoluções mais recentes. Os totais cobrem todo o recorte.'));
       loaded = true;

@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, postJournalDelta } from './index.mjs';
+import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, postJournalDelta,
+  summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -17,6 +18,9 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
     { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(comparePeriodBalances(db, actor, { from: '2026-04', to: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(comparePeriodBalances(db, actor, { from: '2026-05', to: '2026-04' }), { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
+  await assert.rejects(summarizePeriodBalancesByType(db, { ...actor, role: 'treasury' }, { period: '2026-04' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(summarizePeriodBalancesByType(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
 });
 
 function post(id, currency = 'BRL', amount = 20, occurredAt = '2026-05-01T01:00:00.000Z') {
@@ -163,5 +167,38 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.deepEqual(branchComparison.balances.map(row => [row.currency, row.changeMinor]), [['USD', '20'], ['USD', '-20']]);
     const companyComparison = await comparePeriodBalances(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { from: '2026-03', to: '2026-06' });
     assert.deepEqual(companyComparison.balances, []);
+  });
+
+  await t.test('resume tipos do plano por moeda e preserva contas históricas sem cadastro', async () => {
+    const legacy = post('LEGACY', 'BRL', 6, '2026-05-07T12:00:00.000Z');
+    legacy.lines[1].account = 'LEGACY_OFFSET';
+    const bank = post('BANK', 'BRL', 8, '2026-05-07T12:00:00.000Z');
+    bank.lines[0].account = 'BANK';
+    await withTransaction(pool, async client => {
+      await postJournalDelta(client, actor, { module: 'purchase', documentId: randomUUID(), entries: [legacy, bank] });
+      await client.query(await readFile(new URL('./009-chart-of-accounts.sql', import.meta.url), 'utf8'));
+      await client.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable)
+        VALUES ('other', 'LEGACY_OFFSET', 'Outra empresa', 'LIABILITY', true)`);
+    });
+
+    const summary = await summarizePeriodBalancesByType(pool, manager, { period: '2026-05' });
+    assert.equal(summary.period, '2026-05');
+    assert.deepEqual(summary.groups.map(row => [row.currency, row.type, row.accountCount, row.closingMinor]), [
+      ['BRL', 'ASSET', 2, '9007199254741019'],
+      ['BRL', 'LIABILITY', 1, '-9007199254741013'],
+      ['BRL', 'UNCLASSIFIED', 1, '-6'],
+      ['USD', 'ASSET', 1, '11'],
+      ['USD', 'LIABILITY', 1, '-11'],
+    ]);
+    assert.deepEqual(summary.groups[0], {
+      currency: 'BRL', type: 'ASSET', accountCount: 2, previousMinor: '9007199254740993', openingAdjustmentMinor: '7',
+      openingMinor: '9007199254741000', debitMinor: '19', creditMinor: '0', movementMinor: '19', closingMinor: '9007199254741019',
+    });
+    assert.deepEqual(summary.unclassifiedAccounts, [{ account: 'LEGACY_OFFSET', currency: 'BRL' }]);
+    const branch = await summarizePeriodBalancesByType(pool, { ...actor, branchId: 'mg' }, { period: '2026-05' });
+    assert.deepEqual(branch.groups.map(row => [row.currency, row.closingMinor]), [['USD', '20'], ['USD', '-20']]);
+    assert.deepEqual(branch.unclassifiedAccounts, []);
+    assert.deepEqual(await summarizePeriodBalancesByType(pool, actor, { period: '2026-03' }),
+      { period: '2026-03', groups: [], unclassifiedAccounts: [] });
   });
 });

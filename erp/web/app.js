@@ -1666,6 +1666,32 @@ function renderAnalyticsHistory() {
   return section;
 }
 
+function renderTrialBalanceByType(month) {
+  const section = element("details", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const labels = { ASSET: "Ativo", LIABILITY: "Passivo", EQUITY: "Patrimônio líquido", REVENUE: "Receita", EXPENSE: "Despesa",
+    UNCLASSIFIED: "Sem classificação" };
+  let loading = false;
+  section.addEventListener("toggle", async () => {
+    if (!section.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando balancete por tipo…";
+    try {
+      const { groups, unclassifiedAccounts } = await api(`/api/accounting/trial-balance/by-type?${new URLSearchParams({ period: month })}`);
+      output.replaceChildren(groups.length ? makeTable(["Tipo atual", "Moeda", "Contas", "Saldo inicial", "Débitos", "Créditos", "Saldo final"],
+        groups.map(row => [labels[row.type], row.currency, row.accountCount,
+          ...[row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor].map(amount => accountingMoney(amount, row.currency))]))
+        : element("p", "Nenhum saldo nesta competência."));
+      if (unclassifiedAccounts.length) output.append(element("h4", "Contas ausentes do plano atual"),
+        makeTable(["Conta", "Moeda"], unclassifiedAccounts.map(row => [row.account, row.currency])));
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  section.append(element("summary", "Balancete por tipo de conta"), output);
+  return section;
+}
+
 function renderTrialBalanceComparison(month) {
   const section = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -1763,7 +1789,7 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, renderTrialBalanceComparison(month), entrySection,
+  container.replaceChildren(header, check, balanceSection, renderTrialBalanceByType(month), renderTrialBalanceComparison(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));

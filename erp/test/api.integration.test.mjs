@@ -1415,8 +1415,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const reviewedReturn = returnsReview.returns.find(row => row.orderId === refunded.id && row.returnId === 'DEV-1');
   assert.ok(reviewedReturn, 'A devolução de teste deve constar na conferência de vendas');
   assert.equal(reviewedReturn.refunds.length, 1);
+  assert.equal(reviewedReturn.refundProgress, 'FULL');
+  assert.equal(reviewedReturn.refundReconciliationStatus, 'RECONCILED');
+  assert.equal(reviewedReturn.residualCreditMinor, '0');
+  assert.equal(reviewedReturn.eligibleRefundMinor, '0');
   assert.equal(returnsReview.summary.find(row => row.currency === 'BRL').reconciledRefundMinor,
     String(relinkedRefund.refunds[0].amountMinor));
+  const refundOrderSummary = returnsReview.orderSummary.find(row => row.orderId === refunded.id);
+  assert.equal(refundOrderSummary.fullRefundCount, '1');
+  assert.equal(refundOrderSummary.residualCreditMinor, '0');
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),
@@ -1803,6 +1810,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const january = await get('/api/accounting/trial-balance?period=2027-01', controller);
   const januaryInventory = january.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(januaryInventory.openingAdjustmentMinor, '2000');
+  const balanceClassificationPath = '/api/accounting/trial-balance/by-type?period=2027-01';
+  await get(balanceClassificationPath, warehouse, 403);
+  const classifiedBalances = await get(balanceClassificationPath, controller);
+  assert.equal(classifiedBalances.period, '2027-01');
+  assert.ok(classifiedBalances.groups.some(row => row.currency === 'BRL' && row.type === 'ASSET'));
+  const sumBalance = rows => rows.reduce((sum, row) => sum + BigInt(row.closingMinor), 0n);
+  assert.equal(sumBalance(classifiedBalances.groups.filter(row => row.currency === 'BRL')),
+    sumBalance(january.balances.filter(row => row.currency === 'BRL')));
   const february = await get('/api/accounting/trial-balance?period=2027-02', controller);
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
