@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate } from '../platform/store.mjs';
 import { applyPurchaseAction } from './index.mjs';
-import { getSupplierDeliveryPerformance } from './supplier-delivery.mjs';
+import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './supplier-delivery.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'controller', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -27,6 +27,9 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(getSupplierDeliveryPerformance(null, { ...actor, role: 'warehouse' }, window), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { from: '2025-01-01', to: '2026-01-03' }), { code: 'INVALID_SUPPLIER_DELIVERY_RANGE' });
   await assert.rejects(getSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
+  await assert.rejects(listSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { status: 'OPEN' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
 });
 
 test('coorte local por filial calcula tempos, atendimento por SKU e data pactuada a partir dos recebimentos ativos', { skip: !testUrl }, async t => {
@@ -77,4 +80,27 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.equal(orders.get(undated).deliveryStatus, 'NO_TARGET');
   assert.equal(orders.get(undated).firstReceiptMinutes, null);
   assert.equal((await getSupplierDeliveryPerformance(db, actor, { ...window, supplierId })).orders.length, 3);
+
+  const { rows: [clock] } = await db.query(`SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today,
+    ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text AS tomorrow`);
+  const today = await insert({ status: 'APPROVED', deliveryDueDate: clock.today, receipts: [] });
+  const tomorrow = await insert({ status: 'PARTIALLY_RECEIVED', deliveryDueDate: clock.tomorrow,
+    receipts: [receipt('2026-01-01T02:30:00.000Z', [item('A', 2), item('B', 1)]),
+      receipt('2026-01-01T03:00:00.000Z', [item('A', 1)], 'REVERSED')] });
+  await insert({ status: 'APPROVED', deliveryDueDate: clock.tomorrow, receipts: [] }, 'horizonte', 'horizonte-mg');
+  await insert({ status: 'APPROVED', deliveryDueDate: clock.tomorrow, receipts: [] }, 'vertice', 'vertice-pr');
+  const worklist = await listSupplierDeliveryWorklist(db, actor);
+  assert.equal(worklist.asOf, clock.today);
+  assert.equal(worklist.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(worklist.orders.map(order => [order.id, order.deliveryStatus]),
+    [[incomplete, 'OVERDUE'], [today, 'DUE_TODAY'], [tomorrow, 'UPCOMING'], [undated, 'NO_TARGET']]);
+  assert.deepEqual(worklist.orders[2].items, [
+    { sku: 'A', orderedQuantity: '3', receivedQuantity: '2', pendingQuantity: '1' },
+  ]);
+  const bounded = await listSupplierDeliveryWorklist(db, actor, { supplierId: supplierId.toUpperCase(), limit: '1' });
+  assert.deepEqual(bounded.orders, [worklist.orders[0]]);
+  assert.equal(bounded.truncated, true);
+  const dueToday = await listSupplierDeliveryWorklist(db, actor, { status: 'DUE_TODAY' });
+  assert.deepEqual(dueToday.orders, [worklist.orders[1]]);
+  assert.equal(dueToday.truncated, false);
 });

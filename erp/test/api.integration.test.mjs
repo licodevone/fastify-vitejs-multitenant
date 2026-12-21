@@ -40,6 +40,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const anonymous = await app.inject('/api/purchases');
   assert.equal(anonymous.statusCode, 401);
   for (const asset of ['demand-backtest.js', 'maintenance-deadlines.js', 'inventory-adjustment-review.js', 'production-lot-stock-queue.js',
+    'maintenance-plan-coverage.js', 'supplier-delivery-worklist.js',
     'project-indirect-costs.js', 'service-escalation-queue.js', 'transferred-lot-trace.js', 'hr-staffing-summary.js',
     'project-milestone-deadlines.js', 'sales-returns-review.js', 'milestone-acceptance.js', 'control-check-queue.js',
     'custody-issues.js', 'control-test-schedules.js', 'carrier-performance.js', 'transport-load-deadlines.js', 'custody-issue-reversals.js',
@@ -76,6 +77,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await command(requester, 'approve')).statusCode, 403);
   await expectPurchase(command(approver, 'approve'));
   await expectPurchase(command(warehouse, 'receive', { receiptId: 'R-80', items: [{ sku: 'CAIXA', quantity: 80 }] }));
+  const supplierWorklistPath = '/api/procurement/supplier-delivery/worklist?status=UPCOMING';
+  await get(supplierWorklistPath, requester, 403);
+  const supplierWorklist = await get(supplierWorklistPath, controller);
+  const pendingDelivery = supplierWorklist.orders.find(order => order.id === id);
+  assert.deepEqual(pendingDelivery.items, [{ sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', pendingQuantity: '20' }]);
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
@@ -95,6 +101,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(completedDelivery.deliveryStatus, 'ON_TIME');
   assert.deepEqual(completedDelivery.items[0], { sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '100' });
   assert.ok(BigInt(completedDelivery.completeReceiptMinutes) >= BigInt(completedDelivery.firstReceiptMinutes));
+  assert.ok(!(await get(supplierWorklistPath, controller)).orders.some(order => order.id === id));
 
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
@@ -1739,6 +1746,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const februaryInventory = february.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
   assert.equal(februaryInventory.openingAdjustmentMinor, '0');
   assert.equal(februaryInventory.previousMinor, januaryInventory.closingMinor);
+  const balanceComparisonPath = '/api/accounting/trial-balance/comparison?from=2027-01&to=2027-02';
+  await get(balanceComparisonPath, warehouse, 403);
+  await get('/api/accounting/trial-balance/comparison?from=2027-02&to=2027-01', controller, 400);
+  const balanceComparison = await get(balanceComparisonPath, controller);
+  const inventoryComparison = balanceComparison.balances.find(row => row.account === 'INVENTORY' && row.currency === 'BRL');
+  assert.equal(inventoryComparison.fromClosingMinor, januaryInventory.closingMinor);
+  assert.equal(inventoryComparison.toClosingMinor, februaryInventory.closingMinor);
+  assert.equal(inventoryComparison.changeMinor, (BigInt(februaryInventory.closingMinor) - BigInt(januaryInventory.closingMinor)).toString());
   const correctionPath = '/api/accounting/corrections';
   const { sources: correctionSources } = await get(`${correctionPath}/sources`, controller);
   const correctionSource = correctionSources.find(source => source.reference === 'ABERTURA-PILOTO');
@@ -1827,6 +1842,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(createdPlan.statusCode, 201, createdPlan.payload);
   const maintenancePlan = createdPlan.json().plan;
+  const coveragePath = `${plansUrl}/coverage?status=ACTIVE_PLAN`;
+  await get(coveragePath, warehouse, 403);
+  const planCoverage = await get(coveragePath, technician);
+  const assetCoverage = planCoverage.assets.find(row => row.assetCode === 'MONT-01');
+  assert.equal(assetCoverage.status, 'ACTIVE_PLAN');
+  assert.equal(assetCoverage.nextDueOn, '2025-12-01');
+  assert.equal(assetCoverage.activePlans, '1');
   const generateUrl = plansUrl + '/' + maintenancePlan.id + '/actions/generate';
   const generated = await post(maintenancePlanner, generateUrl, { version: maintenancePlan.version, reason: 'Ocorrência conferida' });
   assert.equal(generated.statusCode, 200, generated.payload);

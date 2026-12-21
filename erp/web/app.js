@@ -6,6 +6,8 @@ import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './complianc
 import { renderEcdPreflight, renderRollout, renderServiceFiscal } from './rollout-pilot.js';
 import { renderDemandBacktest } from './demand-backtest.js';
 import { renderMaintenanceDeadlines } from './maintenance-deadlines.js';
+import { renderMaintenancePlanCoverage } from './maintenance-plan-coverage.js';
+import { renderSupplierDeliveryWorklist } from './supplier-delivery-worklist.js';
 import { renderMaintenancePartCostEvidence } from './maintenance-part-cost-evidence.js';
 import { renderMaintenancePartCostBasis, renderMaintenancePartCostBasisQueue } from './maintenance-part-cost-basis.js';
 import { renderMaintenancePartPostingPreview } from './maintenance-part-posting-preview.js';
@@ -1027,7 +1029,8 @@ function renderMaintenance(container) {
     : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
     actor: state.actor, element, button, makeTable, openOperationalForm,
-  }), renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
+  }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
+  renderMaintenanceDeadlines({ actor: state.actor, api, element, button, field, makeTable, openOperationalForm }), renderMaintenancePlans(plans, assets.assets, {
     actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
   }), work, history);
 }
@@ -1514,7 +1517,8 @@ function renderSupplierDelivery(container) {
   output.setAttribute("aria-live", "polite");
   form.append(field("from", "Aprovação a partir de", { type: "date", value: `${today.slice(0, 7)}-01` }),
     field("to", "Aprovação até", { type: "date", value: today }), submit);
-  container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output);
+  container.replaceChildren(element("h2", "Entregas de fornecedores"), form, output,
+    renderSupplierDeliveryWorklist({ api, element, field, makeTable }));
   const status = { NO_TARGET: "Sem prazo informado", OPEN: "Em aberto", OVERDUE: "Em atraso", ON_TIME: "No prazo", LATE: "Entregue com atraso" };
   const elapsed = minutes => minutes == null ? "—" : `${minutes} min`;
   form.addEventListener("submit", async event => {
@@ -1658,6 +1662,32 @@ function renderAnalyticsHistory() {
   return section;
 }
 
+function renderTrialBalanceComparison(month) {
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar saldos", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("from", "Competência inicial", { type: "month", max: "9999-12", min: "1000-01" }),
+    field("to", "Competência final", { type: "month", value: month, max: "9999-12", min: "1000-01" }), submit);
+  section.append(element("summary", "Comparar balancetes por competência"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando saldos acumulados…";
+    try {
+      const { from, to, balances } = await api(`/api/accounting/trial-balance/comparison?${new URLSearchParams(new FormData(form))}`);
+      output.replaceChildren(balances.length ? makeTable(["Conta", "Moeda", `Saldo até ${from}`, `Saldo até ${to}`, "Variação do saldo"],
+        balances.map(row => [row.account, row.currency, ...[row.fromClosingMinor, row.toClosingMinor, row.changeMinor]
+          .map(amount => accountingMoney(amount, row.currency))])) : element("p", "Nenhum saldo nas competências consultadas."));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return section;
+}
+
 function renderAccounting(container) {
   const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
@@ -1729,7 +1759,8 @@ function renderAccounting(container) {
     ])));
     if (reconciliation.truncated) check.append(element("p", "Exibindo as primeiras 100 divergências."));
   }
-  container.replaceChildren(header, check, balanceSection, entrySection, renderOpeningBalances(state.accounting.batches), renderAccounts());
+  container.replaceChildren(header, check, balanceSection, renderTrialBalanceComparison(month), entrySection,
+    renderOpeningBalances(state.accounting.batches), renderAccounts());
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({

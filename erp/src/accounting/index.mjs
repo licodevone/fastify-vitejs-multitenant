@@ -184,3 +184,25 @@ export async function listPeriodBalances(pool, actor, { period } = {}) {
   );
   return { period, balances };
 }
+
+export async function comparePeriodBalances(db, actor, { from, to } = {}) {
+  requireRead(actor);
+  if (periodDate(from) > periodDate(to)) {
+    fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  }
+  const previous = await listPeriodBalances(db, actor, { period: from });
+  const current = from === to ? previous : await listPeriodBalances(db, actor, { period: to });
+  const pairs = new Map();
+  for (const { currency, account, closingMinor } of previous.balances) {
+    pairs.set(JSON.stringify([currency, account]), { currency, account, fromClosingMinor: closingMinor, toClosingMinor: '0' });
+  }
+  for (const { currency, account, closingMinor } of current.balances) {
+    const key = JSON.stringify([currency, account]);
+    const pair = pairs.get(key) ?? { currency, account, fromClosingMinor: '0' };
+    pairs.set(key, { ...pair, toClosingMinor: closingMinor });
+  }
+  const balances = [...pairs.values()].sort((left, right) =>
+    left.currency.localeCompare(right.currency) || left.account.localeCompare(right.account))
+    .map(pair => ({ ...pair, changeMinor: String(BigInt(pair.toClosingMinor) - BigInt(pair.fromClosingMinor)) }));
+  return { from, to, balances };
+}

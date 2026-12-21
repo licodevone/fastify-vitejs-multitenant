@@ -93,6 +93,43 @@ export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}
   return { days: window, deadlines: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {
+  allow(actor);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((status !== undefined && !['ACTIVE_PLAN', 'PAUSED_ONLY', 'NO_PLAN'].includes(status))
+      || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe uma situação de cobertura e um limite de 1 a 100 válidos.', 'INVALID_MAINTENANCE_COVERAGE_FILTER');
+  }
+  const { rows: [report] } = await db.query(`
+    WITH scoped_plans AS (
+      SELECT asset_code,
+             count(*) FILTER (WHERE status = 'ACTIVE') AS active,
+             count(*) FILTER (WHERE status = 'PAUSED') AS paused,
+             min(next_due_on) FILTER (WHERE status = 'ACTIVE') AS next_due_on,
+             bool_or(status = 'ACTIVE' AND next_due_on <= (statement_timestamp() AT TIME ZONE time_zone)::date) AS due
+      FROM erp_maintenance_plan WHERE company_id = $1 AND branch_id = $2 GROUP BY asset_code
+    ), coverage AS (
+      SELECT asset.code AS "assetCode", asset.name AS "assetName",
+             CASE WHEN plan.active > 0 THEN 'ACTIVE_PLAN' WHEN plan.paused > 0 THEN 'PAUSED_ONLY' ELSE 'NO_PLAN' END AS status,
+             coalesce(plan.active, 0)::text AS "activePlans", coalesce(plan.paused, 0)::text AS "pausedPlans",
+             to_char(plan.next_due_on, 'YYYY-MM-DD') AS "nextDueOn", coalesce(plan.due, false) AS "hasDueActivePlan"
+      FROM erp_maintenance_asset asset LEFT JOIN scoped_plans plan ON plan.asset_code = asset.code
+      WHERE asset.company_id = $1 AND asset.branch_id = $2
+    ), page AS (
+      SELECT * FROM coverage WHERE $3::text IS NULL OR status = $3
+      ORDER BY "assetCode" COLLATE "C" LIMIT $4
+    )
+    SELECT (SELECT jsonb_build_object(
+      'total', count(*)::text,
+      'activePlan', count(*) FILTER (WHERE status = 'ACTIVE_PLAN')::text,
+      'pausedOnly', count(*) FILTER (WHERE status = 'PAUSED_ONLY')::text,
+      'noPlan', count(*) FILTER (WHERE status = 'NO_PLAN')::text) FROM coverage) AS summary,
+      coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "assetCode" COLLATE "C") FROM page), '[]'::jsonb) AS assets`,
+    [actor.companyId, actor.branchId, status ?? null, size + 1],
+  );
+  return { summary: report.summary, assets: report.assets.slice(0, size), truncated: report.assets.length > size };
+}
+
 export async function getMaintenancePlan(db, actor, id) {
   allow(actor);
   checkPlanId(id);

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, listLedger, listPeriodBalances, listPeriods, postJournalDelta } from './index.mjs';
+import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods, postJournalDelta } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'operator', companyId: 'main', branchId: 'sp', role: 'controller' };
@@ -13,6 +13,10 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
   const db = { query: () => assert.fail('Consulta indevida') };
   await assert.rejects(listPeriodBalances(db, { ...actor, role: 'treasury' }, { period: '2026-04' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(listPeriodBalances(db, actor, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(comparePeriodBalances(db, { ...actor, role: 'treasury' }, { from: '2026-04', to: '2026-05' }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(comparePeriodBalances(db, actor, { from: '2026-04', to: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(comparePeriodBalances(db, actor, { from: '2026-05', to: '2026-04' }), { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
 });
 
 function post(id, currency = 'BRL', amount = 20, occurredAt = '2026-05-01T01:00:00.000Z') {
@@ -143,5 +147,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const otherCompany = await listPeriodBalances(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { period: '2026-06' });
     assert.deepEqual(otherCompany.balances, []);
     assert.deepEqual((await listPeriodBalances(pool, actor, { period: '2026-03' })).balances, []);
+
+    const comparison = await comparePeriodBalances(pool, manager, { from: '2026-04', to: '2026-06' });
+    assert.deepEqual(comparison, { from: '2026-04', to: '2026-06', balances: [
+      { currency: 'BRL', account: 'INVENTORY', fromClosingMinor: '9007199254740993', toClosingMinor: '9007199254741005', changeMinor: '12' },
+      { currency: 'BRL', account: 'RECEIPT_CLEARING', fromClosingMinor: '-9007199254740993', toClosingMinor: '-9007199254741005', changeMinor: '-12' },
+      { currency: 'USD', account: 'INVENTORY', fromClosingMinor: '0', toClosingMinor: '11', changeMinor: '11' },
+      { currency: 'USD', account: 'RECEIPT_CLEARING', fromClosingMinor: '0', toClosingMinor: '-11', changeMinor: '-11' },
+    ] });
+    const firstBalance = await comparePeriodBalances(pool, actor, { from: '2026-03', to: '2026-04' });
+    assert.deepEqual(firstBalance.balances.map(row => row.changeMinor), ['9007199254740993', '-9007199254740993']);
+    const samePeriod = await comparePeriodBalances(pool, actor, { from: '2026-06', to: '2026-06' });
+    assert.ok(samePeriod.balances.every(row => row.fromClosingMinor === row.toClosingMinor && row.changeMinor === '0'));
+    const branchComparison = await comparePeriodBalances(pool, { ...actor, branchId: 'mg' }, { from: '2026-03', to: '2026-06' });
+    assert.deepEqual(branchComparison.balances.map(row => [row.currency, row.changeMinor]), [['USD', '20'], ['USD', '-20']]);
+    const companyComparison = await comparePeriodBalances(pool, { ...actor, companyId: 'other', branchId: 'pr' }, { from: '2026-03', to: '2026-06' });
+    assert.deepEqual(companyComparison.balances, []);
   });
 });

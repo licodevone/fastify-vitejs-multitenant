@@ -60,6 +60,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/accounting/accounts` para consultar ou versionar o plano de contas por empresa. A gerência contábil registra cada revisão com justificativa. As contas automáticas do piloto permanecem disponíveis para lançamento.
 - `/api/accounting/opening-balances` registra lotes equilibrados por filial e moeda. A aprovação da gerência contábil gera um lançamento de abertura no primeiro dia da competência local.
 - `/api/accounting/trial-balance?period=AAAA-MM` apresenta saldo anterior, ajuste de abertura da competência, movimento e saldo final, em valores exatos por conta e moeda da filial. O encerramento das contas de resultado depende de lançamentos registrados no razão.
+- `/api/accounting/trial-balance/comparison` compara saldos finais acumulados por conta e moeda entre as competências `from` e `to` da filial.
 - `/api/manufacturing/boms` para criar, ativar e retirar revisões de estruturas. O planejador cria o rascunho e a gerência de produção decide a ativação.
 - `/api/manufacturing/routings` registra roteiros versionados por produto, com etapas ordenadas e duração estimada. Após aprovação, novas ordens preservam o roteiro vigente na criação.
 - `/api/production/orders` para abrir uma ordem com estrutura congelada, liberar e registrar a conclusão. A conclusão atualiza consumo e produto acabado na posição principal, sem custeio integrado.
@@ -74,6 +75,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/maintenance/assets` e `/api/maintenance/orders` para ativos operacionais e ordens de serviço por filial. O piloto registra indisponibilidade, abertura, início, conclusão e cancelamento com histórico.
 - `/api/maintenance/plans` cria planos preventivos com primeiro vencimento e intervalo em dias. O planejador pode gerar uma ordem da próxima ocorrência vencida, pausar ou retomar, com controle de versão e histórico no detalhe do plano.
 - `/api/maintenance/plans/deadlines` agrega ocorrências preventivas vencidas e próximas do prazo com ordens abertas, usando o fuso cadastrado de cada plano.
+- `/api/maintenance/plans/coverage` resume ativos com plano preventivo ativo, apenas planos pausados ou nenhum plano e mostra o próximo prazo ativo.
 - `/api/planning/demand-forecast/backtest` compara previsões históricas com expedições observadas por SKU e filial. Cada estimativa usa competências anteriores ao mês avaliado.
 - `/api/planning/demand-forecast/backtest/export` baixa a avaliação em JSON versionado com os mesmos filtros da consulta.
 - `/api/maintenance/orders/:id/parts` lista ou reserva peças. O técnico pode consumir uma reserva durante a execução. A conclusão ou o cancelamento libera as reservas remanescentes na mesma transação da ordem.
@@ -174,6 +176,7 @@ O modo local usa contas contábeis de demonstração. A prévia de NF-e não aut
 - `/api/quality/supplier-corrective-actions/summary/export` exporta a mesma consulta em CSV e indica no cabeçalho `X-ERP-Export-Truncated` se existem resultados além do limite.
 - A fila de ações corretivas admite prazo informado na atribuição e filtros por situação do prazo conforme a data local da filial.
 - `/api/procurement/supplier-delivery` compara quantidades pedidas e recebidas por SKU, com duração desde a aprovação e situação do prazo quando foi informado no pedido.
+- `/api/procurement/supplier-delivery/worklist` lista os itens ainda pendentes após os recebimentos e classifica os pedidos pelo prazo de entrega local.
 - `/api/ops/alerts` permite à operação técnica registrar sintomas por filial, com gravidade e evidência. A controladoria reconhece e encerra os alertas com histórico auditável.
 - O detector HTTP usa contagens agregadas por filial e instância e registra um alerta por janela de cinco minutos quando observa ao menos dez respostas elegíveis, cinco falhas e taxa de falhas de pelo menos 20%.
 - `/api/ops/metrics/history` consulta contagens persistidas por filial em janelas de cinco minutos, com segregação de erros 4xx e 5xx. `ERP_METRICS_RETENTION_DAYS` define a retenção do processo e o limite de consulta entre 1 e 30 dias, com padrão de 7 dias. Use o mesmo valor nos processos que compartilham o banco.

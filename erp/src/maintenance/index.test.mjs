@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, getWorkOrder, listAssets, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
+import { applyMaintenancePlanAction, createMaintenancePlan, getMaintenancePlan, getMaintenancePlanCoverage,
+  listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
@@ -30,6 +31,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
     { ...order, dueAt: '2026-02-31T08:00:00Z' }), { code: 'INVALID_MAINTENANCE_DATE' });
   await assert.rejects(listMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
+  await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
+  await assert.rejects(getMaintenancePlanCoverage(null, planner, { status: 'UNKNOWN' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
+  await assert.rejects(getMaintenancePlanCoverage(null, planner, { limit: '101' }), { code: 'INVALID_MAINTENANCE_COVERAGE_FILTER' });
 });
 
 test('opera ordens com isolamento, segregação de funções, reserva exclusiva de indisponibilidade e histórico', { skip: !testUrl }, async t => {
@@ -420,6 +424,33 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await act(tech, workOrder.id, 'finish', { reason: 'Ocorrência atendida' });
     assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
     assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
+    const pausedAsset = await createAsset(db, planner, { code: 'M-02', name: 'Ativo com plano pausado' });
+    const uncovered = await createAsset(db, planner, { code: 'M-03', name: 'Ativo sem plano' });
+    const pausedOnly = await transaction(db, client => createMaintenancePlan(client, planner, {
+      assetCode: pausedAsset.code, summary: 'Plano pausado', firstDueOn: '2020-01-01', intervalDays: 7,
+    }));
+    await actPlan(pausedOnly, 'pause');
+    const coverage = await getMaintenancePlanCoverage(db, tech, { limit: '1' });
+    assert.deepEqual(coverage.summary, { total: '3', activePlan: '1', pausedOnly: '1', noPlan: '1' });
+    assert.equal(coverage.truncated, true);
+    assert.equal(coverage.assets.length, 1);
+    const [coveredAsset] = coverage.assets;
+    const current = (await listMaintenancePlans(db, planner)).plans.filter(row => row.assetCode === asset.code);
+    assert.deepEqual(coveredAsset, {
+      assetCode: asset.code, assetName: asset.name, status: 'ACTIVE_PLAN',
+      activePlans: String(current.filter(row => row.status === 'ACTIVE').length),
+      pausedPlans: String(current.filter(row => row.status === 'PAUSED').length),
+      nextDueOn: current.filter(row => row.status === 'ACTIVE').map(row => row.nextDueOn).sort()[0], hasDueActivePlan: true,
+    });
+    const filtered = await getMaintenancePlanCoverage(db, planner, { status: 'PAUSED_ONLY', limit: 1 });
+    assert.deepEqual(filtered, { ...coverage, assets: [{ assetCode: pausedAsset.code, assetName: pausedAsset.name, status: 'PAUSED_ONLY',
+      activePlans: '0', pausedPlans: '1', nextDueOn: null, hasDueActivePlan: false }], truncated: false });
+    const noPlan = await getMaintenancePlanCoverage(db, tech, { status: 'NO_PLAN' });
+    assert.deepEqual(noPlan.assets.map(row => row.assetCode), [uncovered.code]);
+    const otherBranch = await getMaintenancePlanCoverage(db, { ...tech, branchId: 'mg' });
+    assert.deepEqual(otherBranch.summary, { total: '1', activePlan: '1', pausedOnly: '0', noPlan: '0' });
+    assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
+      { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, assets: [], truncated: false });
   });
 
   await t.test('determina a competência no fuso contábil da empresa sem abrir períodos', async () => {

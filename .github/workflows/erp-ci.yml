@@ -72,3 +72,5 @@ jobs:
           node --check web/transport-load-deadlines.js
           node --check web/hr-staffing-summary.js
           node --check web/production-lot-stock-queue.js
+          node --check web/maintenance-plan-coverage.js
+          node --check web/supplier-delivery-worklist.js

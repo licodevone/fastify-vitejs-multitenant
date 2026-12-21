@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, listLedger, listPeriodBalances, listPeriods } from './accounting/index.mjs';
+import { changePeriod, comparePeriodBalances, listLedger, listPeriodBalances, listPeriods } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
@@ -39,7 +39,7 @@ import { exportProjectFinancialOverview, projectFinancialOverview } from './proj
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { listSalesReturnsReview } from './sales/returns-review.mjs';
-import { getSupplierDeliveryPerformance } from './procurement/supplier-delivery.mjs';
+import { getSupplierDeliveryPerformance, listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { createProjectStaffing, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -77,6 +77,8 @@ const assets = {
   '/operations-worklists.js': ['operations-worklists.js', 'text/javascript; charset=utf-8'],
   '/demand-backtest.js': ['demand-backtest.js', 'text/javascript; charset=utf-8'],
   '/maintenance-deadlines.js': ['maintenance-deadlines.js', 'text/javascript; charset=utf-8'],
+  '/maintenance-plan-coverage.js': ['maintenance-plan-coverage.js', 'text/javascript; charset=utf-8'],
+  '/supplier-delivery-worklist.js': ['supplier-delivery-worklist.js', 'text/javascript; charset=utf-8'],
   '/inventory-adjustment-review.js': ['inventory-adjustment-review.js', 'text/javascript; charset=utf-8'],
   '/production-lot-stock-queue.js': ['production-lot-stock-queue.js', 'text/javascript; charset=utf-8'],
   '/project-indirect-costs.js': ['project-indirect-costs.js', 'text/javascript; charset=utf-8'],
@@ -288,6 +290,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/procurement/supplier-delivery', async request => ({
     report: await getSupplierDeliveryPerformance(pool, requireActor(request), request.query),
   }));
+  app.get('/api/procurement/supplier-delivery/worklist', async request => listSupplierDeliveryWorklist(pool, requireActor(request), request.query));
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request)) }));
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
@@ -594,6 +597,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/accounting/ledger', async request => listLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/trial-balance', async request => listPeriodBalances(pool, requireActor(request), { period: request.query.period }));
+  app.get('/api/accounting/trial-balance/comparison', async request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => comparePeriodBalances(client, actor, request.query), { consistentSnapshot: true });
+  });
   app.get('/api/accounting/reconciliation', async request => reconcileLedger(pool, requireActor(request), { period: request.query.period }));
   app.get('/api/accounting/reconciliation/export', async (request, reply) => {
     const report = await exportLedgerReconciliation(pool, requireActor(request), { period: request.query.period });

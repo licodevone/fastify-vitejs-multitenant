@@ -5,15 +5,17 @@ const readers = ['controller', 'accounting_manager', 'approver'];
 const pageSize = 100;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const dayMillis = 86400000;
+const pendingStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET']);
 
-const cohortQuery = `
-WITH scope AS MATERIALIZED (
+const scopeQuery = `
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
     ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
       THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
   FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
-  WHERE branch.company_id = $1 AND branch.id = $2
-), bounds AS MATERIALIZED (
+  WHERE branch.company_id = $1 AND branch.id = $2`;
+
+const cohortQuery = `
+WITH scope AS MATERIALIZED (${scopeQuery}), bounds AS MATERIALIZED (
   SELECT zone, $3::date::timestamp AT TIME ZONE zone AS start_at, ($4::date + 1)::timestamp AT TIME ZONE zone AS end_at
   FROM scope
 ), cohort AS (
@@ -35,6 +37,45 @@ SELECT bounds.zone AS "timeZone", to_char(statement_timestamp() AT TIME ZONE bou
     coalesce((SELECT jsonb_agg(jsonb_build_object('snapshot', snapshot, 'approvedAt', approved_at, 'approvedOn', approved_on)
       ORDER BY approved_at DESC, id DESC) FROM cohort), '[]'::jsonb) AS orders
 FROM bounds`;
+
+const worklistQuery = `
+WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
+  SELECT zone, to_char(statement_timestamp() AT TIME ZONE zone, 'YYYY-MM-DD') AS day FROM scope
+), candidates AS (
+  SELECT purchase.id, purchase.snapshot, purchase.snapshot->'supplierPartner'->>'id' AS "supplierId",
+    purchase.snapshot->>'supplier' AS "supplierName", due.day AS "deliveryDueDate",
+    CASE WHEN due.day IS NULL THEN 'NO_TARGET' WHEN due.day < local_clock.day THEN 'OVERDUE'
+         WHEN due.day = local_clock.day THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS "deliveryStatus"
+  FROM local_clock JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
+  CROSS JOIN LATERAL (SELECT purchase.snapshot->>'deliveryDueDate' AS day) due
+  WHERE purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
+    AND ($3::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $3)
+), page AS (
+  SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
+    order_row."deliveryStatus", details.items
+  FROM candidates order_row
+  CROSS JOIN LATERAL (
+    WITH received AS (
+      SELECT item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+      FROM jsonb_array_elements(order_row.snapshot->'receipts') delivery(receipt)
+      CROSS JOIN LATERAL jsonb_array_elements(receipt->'items') line(item)
+      WHERE receipt->>'status' = 'RECORDED'
+      GROUP BY item->>'sku'
+    ), quantities AS (
+      SELECT item->>'sku' AS sku, (item->>'quantity')::numeric AS ordered, coalesce(received.quantity, 0) AS received
+      FROM jsonb_array_elements(order_row.snapshot->'items') line(item)
+      LEFT JOIN received ON received.sku = item->>'sku'
+    )
+    SELECT jsonb_agg(jsonb_build_object('sku', sku, 'orderedQuantity', ordered::text,
+      'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items
+    FROM quantities WHERE ordered > received
+  ) details
+  WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
+  ORDER BY order_row."deliveryDueDate" NULLS LAST, order_row.id LIMIT $5
+)
+SELECT zone AS "timeZone", day AS "asOf",
+  coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders
+FROM local_clock`;
 
 function deliveryView({ snapshot, approvedAt, approvedOn }, today, formatter) {
   const receivedBySku = new Map();
@@ -67,16 +108,24 @@ function deliveryView({ snapshot, approvedAt, approvedOn }, today, formatter) {
   };
 }
 
-export async function getSupplierDeliveryPerformance(db, actor, { from, to, supplierId } = {}) {
+function authorize(actor) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !readers.includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao desempenho de entregas.', 'SUPPLIER_DELIVERY_ACCESS_DENIED');
   }
-  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMillis) {
-    fail(400, 'Informe um intervalo inclusivo de até 366 datas de aprovação.', 'INVALID_SUPPLIER_DELIVERY_RANGE');
-  }
+}
+
+function validateSupplier(supplierId) {
   if (supplierId !== undefined && (typeof supplierId !== 'string' || !uuid.test(supplierId))) {
     fail(400, 'Informe um identificador de fornecedor válido.', 'INVALID_SUPPLIER_DELIVERY_SUPPLIER');
   }
+}
+
+export async function getSupplierDeliveryPerformance(db, actor, { from, to, supplierId } = {}) {
+  authorize(actor);
+  if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) >= 366 * dayMillis) {
+    fail(400, 'Informe um intervalo inclusivo de até 366 datas de aprovação.', 'INVALID_SUPPLIER_DELIVERY_RANGE');
+  }
+  validateSupplier(supplierId);
   const { rows: [report] } = await db.query(cohortQuery, [actor.companyId, actor.branchId, from, to,
     supplierId?.toLowerCase() ?? null, pageSize + 1]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
@@ -84,4 +133,18 @@ export async function getSupplierDeliveryPerformance(db, actor, { from, to, supp
   return { from, to, timeZone: report.timeZone,
     orders: report.orders.slice(0, pageSize).map(order => deliveryView(order, report.asOf, formatter)),
     truncated: report.orders.length > pageSize };
+}
+
+export async function listSupplierDeliveryWorklist(db, actor, { supplierId, status, limit = pageSize } = {}) {
+  authorize(actor);
+  validateSupplier(supplierId);
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (status !== undefined && !pendingStatuses.has(status) || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe uma situação de prazo e um limite entre 1 e 100 válidos.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER');
+  }
+  const { rows: [report] } = await db.query(worklistQuery,
+    [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1]);
+  if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
+  const { orders, ...scope } = report;
+  return { ...scope, orders: orders.slice(0, size), truncated: orders.length > size };
 }
