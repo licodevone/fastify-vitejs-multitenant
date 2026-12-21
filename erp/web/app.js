@@ -1338,15 +1338,21 @@ function renderProjectLaborCosts(project) {
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Apuração de mão de obra"), output);
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar apurações", "secondary");
+  submit.type = "submit";
+  filters.append(field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  details.append(element("summary", "Apuração de mão de obra"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
-    details.dataset.loading = "true";
+  async function load() {
+    if (submit.disabled) return;
+    const selected = new FormData(filters).get("status");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    submit.disabled = true;
     output.textContent = "Consultando apurações…";
     try {
-      const { costs, truncated } = await api(path);
+      const { costs, truncated } = await api(path + query);
       output.replaceChildren();
       if (state.actor.role === "project_manager") output.append(button("Solicitar apuração mensal", () => openOperationalForm(
         "Apurar custo de mão de obra", path, [
@@ -1363,11 +1369,18 @@ function renderProjectLaborCosts(project) {
           accountingMoney(cost.costMinor, cost.currency), status[cost.status], cost.reviewReason ?? cost.reason, controls];
       });
       output.append(rows.length ? makeTable(["Competência", "Apontamentos", "Minutos aprovados", "Custo por hora", "Custo apurado", "Situação", "Parecer", "Ações"], rows)
-        : element("p", "Nenhuma apuração registrada para este projeto."));
+        : element("p", "Nenhuma apuração neste recorte do projeto."));
       if (truncated) output.append(element("p", "Exibindo as apurações mais recentes."));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load();
   });
   return details;
 }
@@ -1950,13 +1963,14 @@ function renderResultClosingProposals(month) {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const query = new URLSearchParams({ period: month });
   let loading = false;
   panel.addEventListener("toggle", async () => {
     if (!panel.open || loading) return;
     loading = true;
     output.textContent = "Consultando propostas de encerramento…";
     try {
-      const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${new URLSearchParams({ period: month })}`);
+      const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${query}`);
       output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Situação", "Evidência", "Revisão"], proposals.map(proposal => {
         const evidence = element("details");
         const actions = element("div", undefined, "filter");
@@ -1998,6 +2012,9 @@ function renderResultClosingProposals(month) {
         return [proposal.equityAccount, status, evidence, actions];
       })) : element("p", "Nenhuma proposta nesta competência."));
       if (truncated) output.append(element("p", "Há mais propostas nesta competência."));
+      const download = element("a", "Baixar propostas de encerramento em JSON", "secondary");
+      download.href = `${resultClosingProposalsPath}/export?${query}`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });
@@ -2612,7 +2629,11 @@ function renderSale(focus = false) {
       reconciliationHistory.map(match => [match.receiptId ?? match.refundId, match.statementEntryId, activityDate(match.matchedAt), activityDate(match.unmatchedAt),
         state.personas.find(person => person.id === match.unmatchedBy)?.name ?? match.unmatchedBy, match.unmatchReason])));
   if (order.cancellation) records.append(element("p", `Motivo do cancelamento: ${order.cancellation.reason}`));
-  body.append(records, renderTimeline(order, salesLabels));
+  const timeline = renderTimeline(order, salesLabels);
+  const download = element("a", "Baixar histórico da venda em JSON", "secondary");
+  download.href = `/api/sales/${encodeURIComponent(order.id)}/timeline/export`;
+  timeline.append(download);
+  body.append(records, timeline);
   if (["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
     const options = { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
     body.append(renderDispatchPacking(order, saleLines(order, "ship"), options));

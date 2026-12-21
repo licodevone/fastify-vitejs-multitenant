@@ -382,3 +382,7 @@ export function applySalesAction(order, action, payload, actor) {
   next.timeline.push({ id: `T-${next.timeline.length + 1}`, action, actorId: actor.id, role: actor.role, occurredAt, targetId, ...targetType });
   return next;
 }
+
+export function exportSalesTimeline(order) {
+  return { schemaVersion: 1, orderId: order.id, status: order.status, timeline: order.timeline ?? [] };
+}

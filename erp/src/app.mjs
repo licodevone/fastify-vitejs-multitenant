@@ -5,7 +5,7 @@ import { changePeriod, comparePeriodBalances, exportLedger, exportPeriodBalanceC
   summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
-import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
+import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
 import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
@@ -45,6 +45,7 @@ import { exportProjectFinancialOverview, projectFinancialOverview } from './proj
 import { createProjectBudgetRevision, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
+import { exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
@@ -418,7 +419,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { cost };
   });
   const laborCostPath = '/api/projects/:id/labor-costs';
-  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id));
+  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, { status: request.query.status }));
   app.post(laborCostPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -614,6 +615,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/sales/:id', async request => ({ order: await sales.get(requireActor(request), purchaseId(request)) }));
+  app.get('/api/sales/:id/timeline/export', async (request, reply) => {
+    const order = await sales.get(requireActor(request), purchaseId(request));
+    return reply.header('Content-Disposition', 'attachment; filename="historico-venda.json"')
+      .header('Cache-Control', 'private, no-store').send(exportSalesTimeline(order));
+  });
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });
     return reply.code(201).send({ order });
@@ -666,6 +672,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const closingProposalsPath = '/api/accounting/result-closing-proposals';
   app.get(closingProposalsPath, async request => listResultClosingProposals(pool, requireActor(request), request.query));
+  app.get(`${closingProposalsPath}/export`, async (request, reply) => {
+    const report = await exportResultClosingProposals(pool, requireActor(request), { period: request.query.period });
+    return reply.header('Content-Disposition', 'attachment; filename="propostas-encerramento-resultado.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${closingProposalsPath}/:id/later-movements`, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id), { consistentSnapshot: true });

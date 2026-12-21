@@ -8,6 +8,8 @@ O responsável de estoque pode liberar a parte de uma reserva que ainda não foi
 
 Execute `node --test src/sales/index.test.mjs` na raiz do ERP.
 
+`GET /api/sales/:id/timeline/export` baixa o histórico do pedido em JSON versionado. O arquivo contém `schemaVersion: 1`, `orderId`, a situação atual e os eventos na ordem de registro, com autoria, perfil, data e referência operacional quando registrada. O download usa o mesmo acesso por empresa e filial do detalhe da venda.
+
 O controle concilia um recebimento ou reembolso registrado pelo endpoint `POST /api/sales/:id/actions/reconcile`, com `receiptId` ou `refundId`, `statementEntryId` e `reason`. A linha do extrato deve estar livre na mesma filial e ter a moeda e o valor integral do documento. Recebimentos exigem crédito e reembolsos exigem débito. A conciliação acrescenta uma trilha à venda e preserva o lançamento contábil original.
 
 Use `POST /api/sales/:id/actions/unreconcile` com `receiptId` ou `refundId`, `statementEntryId`, `version` e `reason` para desfazer um vínculo. Leia `version` da conciliação atual ou envie `1` para vínculos anteriores ao versionamento. O sistema valida a versão para proteger vínculos refeitos, preserva a evidência em `reconciliationHistory` e libera a linha do extrato para nova conciliação.

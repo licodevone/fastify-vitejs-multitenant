@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listPeriodBalances, lockBranchLedger, postJournalDelta } from './index.mjs';
-import { createResultClosingProposal, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
+import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reviewResultClosingProposal,
   reverseResultClosingPosting, reviewResultClosingLaterMovements } from './result-closing-proposals.mjs';
 import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './result-closing-readiness.mjs';
 
@@ -164,6 +164,19 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.deepEqual(await exportReadiness({}, { ...manager, branchId: 'mg' }), { schemaVersion: 1, ...blockedReadiness });
   const listed = await listResultClosingProposals(db, manager, { period });
   assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
+  const dossier = await exportResultClosingProposals(db, controller, { period });
+  assert.deepEqual(dossier, { schemaVersion: 1, filters: { period }, ...listed });
+  const saved = dossier.proposals.find(row => row.id === first.id);
+  assert.equal(saved.snapshot.currencies[0].resultMinor, '9007199254741000');
+  assert.equal(saved.reviewedBy, manager.id);
+  assert.equal(dossier.proposals.find(row => row.id === postedProposal.id).posting.reversal.reversedBy, manager.id);
+  assert.deepEqual(await exportResultClosingProposals(db, { ...controller, branchId: 'mg' }), {
+    schemaVersion: 1, filters: { period: null }, proposals: [], truncated: false,
+  });
+  assert.deepEqual((await exportResultClosingProposals(db, controller, { period: '2027-01' })).proposals, []);
+  await assert.rejects(exportResultClosingProposals(db, { ...controller, role: 'warehouse' }, { period }),
+    { code: 'RESULT_CLOSING_ACCESS_DENIED' });
+  await assert.rejects(exportResultClosingProposals(db, controller, { period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
   await assert.rejects(db.query('DELETE FROM erp_result_closing_reversal WHERE id = $1', [reversal.id]), /history is append-only/);
 
   await post('OTHER-BRANCH', 4, { ...controller, branchId: 'mg' });

@@ -1119,6 +1119,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedProjectCost.statusCode, 200, reviewedProjectCost.payload);
   assert.equal((await get(laborCostPath, controller)).costs[0].status, 'APPROVED');
+  const approvedLaborCosts = await get(`${laborCostPath}?status=APPROVED`, projectManager);
+  assert.ok(approvedLaborCosts.costs.some(row => row.id === requestedCost.json().cost.id));
+  assert.ok(approvedLaborCosts.costs.every(row => row.status === 'APPROVED'));
+  assert.deepEqual((await get(`${laborCostPath}?status=PENDING`, controller)).costs, []);
+  assert.equal((await get(`${laborCostPath}?status=INVALID`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_STATUS');
+  await get(`${laborCostPath}?status=APPROVED`, projectMember, 403);
   const indirectCostPath = `${projectUrl}/indirect-costs`;
   const indirectCost = await post(projectManager, indirectCostPath, { period: '2026-12', currency: 'BRL', amountMinor: '9007199254740993',
     evidenceReference: 'DOC-INDIRETO-01', reason: 'Rateio documentado da infraestrutura' });
@@ -1944,6 +1950,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const result = await post(actor, `${domesticActions}/${action}`, payload);
     assert.equal(result.statusCode, 200, result.payload);
   }
+  const domesticSalePath = `/api/sales/${domesticId}`;
+  const salesTimelinePath = `${domesticSalePath}/timeline/export`;
+  await get(salesTimelinePath, otherBranch, 404);
+  await get(salesTimelinePath, otherCompany, 404);
+  assert.equal((await app.inject({ url: salesTimelinePath })).statusCode, 401);
+  const { order: domesticSaleDetail } = await get(domesticSalePath, seller);
+  const salesTimelineDownload = await app.inject({ url: salesTimelinePath, headers: { cookie: seller } });
+  assert.equal(salesTimelineDownload.statusCode, 200, salesTimelineDownload.payload);
+  assert.equal(salesTimelineDownload.headers['content-disposition'], 'attachment; filename="historico-venda.json"');
+  assert.equal(salesTimelineDownload.headers['cache-control'], 'private, no-store');
+  assert.ok(domesticSaleDetail.timeline.some(event => event.action === 'invoice' && event.actorId));
+  assert.deepEqual(salesTimelineDownload.json(), {
+    schemaVersion: 1, orderId: domesticId, status: domesticSaleDetail.status, timeline: domesticSaleDetail.timeline,
+  });
   const eligibility = await app.inject({ url: '/api/fiscal/outbound/eligible-invoices', headers: { cookie: billing } });
   assert.ok(eligibility.json().invoices.some(row => row.saleId === domesticId && row.invoiceId === 'FD-FAT'));
   const fiscalDraft = await post(billing, '/api/fiscal/outbound/drafts', { saleId: domesticId, invoiceId: 'FD-FAT' });
@@ -2331,6 +2351,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postedReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(postedReversal.statusCode, 200, postedReversal.payload);
   assert.equal(postedReversal.json().reversal.period, '2027-01');
+  const proposalRegistry = await get(`${closingProposalsPath}?period=2027-01`, controller);
+  const proposalExportPath = `${closingProposalsPath}/export?period=2027-01`;
+  await get(proposalExportPath, warehouse, 403);
+  const proposalDownload = await app.inject({ url: proposalExportPath, headers: { cookie: controller } });
+  assert.equal(proposalDownload.statusCode, 200, proposalDownload.payload);
+  assert.equal(proposalDownload.headers['content-disposition'], 'attachment; filename="propostas-encerramento-resultado.json"');
+  assert.equal(proposalDownload.headers['cache-control'], 'private, no-store');
+  assert.equal(proposalRegistry.proposals.find(row => row.id === closingDraftId).posting.reversal.id, postedReversal.json().reversal.id);
+  assert.deepEqual(proposalDownload.json(), { schemaVersion: 1, filters: { period: '2027-01' }, ...proposalRegistry });
   const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(duplicateClosingReversal.statusCode, 409, duplicateClosingReversal.payload);
   assert.equal(duplicateClosingReversal.json().code, 'RESULT_CLOSING_ALREADY_REVERSED');

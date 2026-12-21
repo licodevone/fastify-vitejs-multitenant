@@ -74,6 +74,11 @@ export async function listResultClosingProposals(db, actor, { period } = {}) {
   return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportResultClosingProposals(db, actor, { period } = {}) {
+  const report = await listResultClosingProposals(db, actor, { period });
+  return { schemaVersion: 1, filters: { period: period ?? null }, ...report };
+}
+
 export async function reviewResultClosingLaterMovements(db, actor, proposalId) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   if (typeof proposalId !== 'string' || !uuid.test(proposalId)) {

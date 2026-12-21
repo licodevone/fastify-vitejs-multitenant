@@ -41,12 +41,16 @@ async function getProject(db, keys) {
   return project;
 }
 
-export async function listProjectLaborCosts(db, actor, projectId) {
+export async function listProjectLaborCosts(db, actor, projectId, { status } = {}) {
   const keys = scope(actor, projectId);
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para a apuração de custo do projeto.', 'PROJECT_LABOR_COST_INVALID_STATUS');
+  }
   await getProject(db, keys);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_project_labor_cost
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $4`, [...keys, pageSize + 1]);
+      AND ($4::text IS NULL OR status = $4)
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $5`, [...keys, status ?? null, pageSize + 1]);
   return { costs: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

@@ -13,6 +13,8 @@ A alocação planeja a disponibilidade. Faturamento, contratos de serviço e con
 O gestor informa a competência e o custo por hora na moeda do projeto, em unidades monetárias mínimas. A solicitação congela os identificadores e a soma dos minutos dos apontamentos aprovados na competência. A apuração usa a data de trabalho e soma até 10.000 apontamentos. Valores e quantidades são devolvidos como inteiros em formato decimal. O valor final resulta da multiplicação da tarifa pelos minutos dividida por 60, com arredondamento único de metade para cima.
 
 A controladoria aprova ou rejeita a solicitação com justificativa e identidade distinta. Uma rejeição permite nova apuração, e o histórico preserva as fontes e decisões anteriores. Apontamentos aprovados após a abertura ficam fora daquele recorte. O valor serve ao acompanhamento interno do projeto.
+
+`GET /api/projects/:id/labor-costs` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. A consulta filtra antes do limite de 100 apurações do projeto, respeita as permissões da filial e sinaliza quando o recorte tem mais registros.
 ## Contrato interno e medição de entregas
 
 Cada projeto admite um contrato interno com referência, valor acordado e moeda herdada do projeto. A gestão registra medições com referência própria, marco do mesmo projeto, data até o prazo do projeto, valor exato em unidades monetárias mínimas e evidência da entrega. A controladoria aprova ou rejeita cada medição com justificativa e identidade distinta.

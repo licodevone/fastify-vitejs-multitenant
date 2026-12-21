@@ -61,6 +61,25 @@ test('apuração de trabalho congela horas aprovadas e exige revisão independen
   assert.equal(replacement.costMinor, '8');
   assert.equal((await review(replacement.id, 'approve')).status, 'APPROVED');
   assert.deepEqual((await listProjectLaborCosts(db, reviewer, project.id)).costs.map(row => row.status), ['APPROVED', 'REJECTED']);
+  await assert.rejects(listProjectLaborCosts(db, reviewer, project.id, { status: '' }), { code: 'PROJECT_LABOR_COST_INVALID_STATUS' });
+  await assert.rejects(listProjectLaborCosts(db, member, project.id, { status: 'APPROVED' }), { code: 'PROJECT_LABOR_COST_ACCESS_DENIED' });
+  await assert.rejects(listProjectLaborCosts(db, { ...reviewer, branchId: 'other' }, project.id, { status: 'APPROVED' }), { code: 'PROJECT_NOT_FOUND' });
+  assert.deepEqual(await listProjectLaborCosts(db, reviewer, project.id, { status: 'PENDING' }), { costs: [], truncated: false });
+  await db.query(`INSERT INTO erp_project_labor_cost
+    (id, company_id, branch_id, project_id, period, currency, hourly_rate_minor, entry_ids, approved_minutes,
+     cost_minor, reason, created_by, status, reviewed_by, reviewed_at, review_reason)
+    SELECT seed.id, company_id, branch_id, project_id, DATE '2027-03-01', currency, hourly_rate_minor, entry_ids,
+      approved_minutes, cost_minor, reason, created_by, status, reviewed_by, reviewed_at, review_reason
+    FROM erp_project_labor_cost CROSS JOIN unnest($2::uuid[]) AS seed(id)
+    WHERE erp_project_labor_cost.id = $1`, [cost.id, Array.from({ length: 100 }, () => randomUUID())]);
+  const latest = await listProjectLaborCosts(db, reviewer, project.id);
+  assert.equal(latest.costs.length, 100);
+  assert.ok(latest.costs.every(row => row.status === 'REJECTED'));
+  assert.equal(latest.truncated, true);
+  const approved = await listProjectLaborCosts(db, manager, project.id, { status: 'APPROVED' });
+  assert.deepEqual(approved.costs.map(row => row.id), [replacement.id]);
+  assert.equal(approved.truncated, false);
+  assert.equal((await listProjectLaborCosts(db, reviewer, project.id, { status: 'REJECTED' })).truncated, true);
   const stored = await db.query('SELECT entry_ids FROM erp_project_labor_cost WHERE id = $1', [cost.id]);
   assert.deepEqual(stored.rows[0].entry_ids, [firstTime.id, lastTime.id]);
   await assert.rejects(db.query('UPDATE erp_project_labor_cost SET reason = $2 WHERE id = $1', [cost.id, 'Alterado']), { code: '55000' });

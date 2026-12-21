@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applySalesAction } from './index.mjs';
+import { applySalesAction, exportSalesTimeline } from './index.mjs';
 
 const scope = { companyId: 'c1', branchId: 'b1' };
 const apply = (order, action, role, payload = {}) =>
@@ -23,6 +23,21 @@ function singleInvoice() {
   order = apply(order, 'ship', 'warehouse', { shipmentId: 'S1', items: [shipLine('R1', 'P1', 100)] });
   return apply(order, 'invoice', 'billing', { invoiceId: 'I1', items: [billedLine('S1', 100)] });
 }
+
+test('exporta os eventos de vendas na ordem de registro com autoria e referências', () => {
+  const order = singleInvoice();
+  const report = JSON.parse(JSON.stringify(exportSalesTimeline(order)));
+  assert.deepEqual(report, { schemaVersion: 1, orderId: order.id, status: order.status, timeline: order.timeline });
+  assert.deepEqual(report.timeline.map(({ action, role, actorId, targetId }) => [action, role, actorId, targetId]), [
+    ['create', 'sales', 'sales', order.id],
+    ['confirm', 'sales_manager', 'sales_manager', order.id],
+    ['allocate', 'warehouse', 'warehouse', 'R1'],
+    ['ship', 'warehouse', 'warehouse', 'S1'],
+    ['invoice', 'billing', 'billing', 'I1'],
+  ]);
+  const { timeline, ...legacyOrder } = order;
+  assert.deepEqual(exportSalesTimeline(legacyOrder).timeline, []);
+});
 
 test('reserva duas posições e expede em partes, prevenindo expedição e faturamento duplicados', () => {
   const order = confirmed();
