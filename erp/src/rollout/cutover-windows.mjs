@@ -82,6 +82,11 @@ export async function listCutoverWindows(db, actor, waveId) {
   return { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated: rows.length > pageSize };
 }
 
+export async function exportCutoverWindows(db, actor, waveId) {
+  const report = await listCutoverWindows(db, actor, waveId);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...report };
+}
+
 export async function createCutoverWindow(client, actor, waveId, payload) {
   const params = scope(actor, waveId, 'rollout_planner');
   const { startsAt, endsAt, communicatedAt, audience, communicationReference, reason } = payload ?? {};

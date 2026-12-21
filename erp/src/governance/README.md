@@ -34,6 +34,8 @@ O painel oferece o download da fila em `GET /api/governance/control-test-schedul
 
 Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.
 
+`GET /api/governance/control-test-recurrences/export` baixa as regras da filial em JSON versionado. O arquivo contém `schemaVersion`, `recurrences` e `truncated`, com as mesmas permissões e o limite de 100 regras da consulta original. Inclui a competência-base, a cadência, a referência da evidência, a autoria e a decisão de revisão.
+
 O responsável gera explicitamente uma competência posterior à base e alinhada à cadência. A programação gerada fica pendente para revisão no fluxo existente e guarda o vínculo com a regra. Repetir a geração retorna o mesmo identificador e preserva a trilha da competência, inclusive se a programação tiver sido rejeitada depois. Uma programação manual pendente ou aprovada da mesma competência impede a geração de uma duplicata. A regra não inicia tarefas externas nem cria ocorrências em segundo plano.
 
 O responsável também pode pré-visualizar até 12 competências e confirmar a geração em lote. A consulta mostra as ocorrências alinhadas à cadência como disponíveis, já geradas ou em conflito. A confirmação reavalia o intervalo, mantém as programações existentes e gera apenas as competências ainda disponíveis. As novas programações começam pendentes para revisão.

@@ -98,11 +98,21 @@ export async function createStockLocation(client, actor, { code, name, zone, rea
   return location;
 }
 
-export async function listStockLocationHistory(db, actor, { sku } = {}) {
+async function readStockLocationHistory(db, actor, { sku } = {}) {
   const params = scope(actor);
+  const product = normalizedCode(sku, 'o SKU');
   const { rows } = await db.query(`${assignmentQuery} AND assignment.sku = $3 ORDER BY assignment.revision DESC LIMIT $4`,
-    [...params, normalizedCode(sku, 'o SKU'), pageSize + 1]);
-  return { assignments: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    [...params, product, pageSize + 1]);
+  return { sku: product, history: { assignments: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
+}
+
+export async function listStockLocationHistory(db, actor, query) {
+  return (await readStockLocationHistory(db, actor, query)).history;
+}
+
+export async function exportStockLocationHistory(db, actor, query) {
+  const { sku, history } = await readStockLocationHistory(db, actor, query);
+  return { schemaVersion: 1, filters: { sku }, ...history };
 }
 
 export async function assignStockLocation(client, actor, { sku, locationId, reason } = {}) {

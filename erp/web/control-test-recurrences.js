@@ -3,6 +3,7 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const registryPath = '/api/governance/control-test-recurrences';
   const base = riskId => `/api/governance/risks/${encodeURIComponent(riskId)}/control-test-recurrences`;
   let loaded = false;
   let loading = false;
@@ -13,7 +14,7 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
     output.textContent = 'Consultando recorrências…';
     try {
       const [{ recurrences, truncated }, { schedules, truncated: anchorsTruncated }] = await Promise.all([
-        api('/api/governance/control-test-recurrences'),
+        api(registryPath),
         actor.role === 'risk_owner' ? api('/api/governance/control-test-schedules') : { schedules: [] },
       ]);
       output.replaceChildren();
@@ -56,6 +57,9 @@ export function renderControlTestRecurrences({ actor, api, element, button, fiel
       output.append(rows.length ? makeTable(['Risco', 'Controle', 'Competência-base', 'Última competência', 'Intervalo em meses',
         'Situação', 'Evidência e decisão', 'Ações'], rows) : element('p', 'Nenhuma recorrência registrada nesta filial.'));
       if (truncated) output.append(element('p', 'Exibindo as recorrências mais recentes.'));
+      const download = element('a', 'Baixar recorrências em JSON', 'secondary');
+      download.href = `${registryPath}/export`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }

@@ -63,6 +63,10 @@ export async function listControlTestRecurrences(db, actor) {
   return { recurrences: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportControlTestRecurrences(db, actor) {
+  return { schemaVersion: 1, ...await listControlTestRecurrences(db, actor) };
+}
+
 export async function createControlTestRecurrence(client, actor, riskId, { scheduleId, intervalMonths, endsIn, reason } = {}) {
   const keys = riskScope(actor, riskId, 'risk_owner');
   identifier(scheduleId, 'Programação-base não encontrada.', 'CONTROL_TEST_RECURRENCE_ANCHOR_NOT_FOUND');

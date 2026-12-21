@@ -8,7 +8,7 @@ import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadline
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
-import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
+import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
@@ -310,6 +310,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const windowPath = '/api/rollout/waves/:id/cutover-windows';
   app.get(windowPath, async request => listCutoverWindows(pool, requireActor(request), request.params.id));
+  app.get(`${windowPath}/export`, async (request, reply) => {
+    const report = await exportCutoverWindows(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="janelas-comunicacao-corte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(windowPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

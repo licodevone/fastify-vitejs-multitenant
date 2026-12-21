@@ -25,7 +25,7 @@ import { createStockSerialIssue, createStockSerialReturn, exportStockSerials, li
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, listShipmentPackages } from '../sales/packaging.mjs';
-import { assignStockLocation, createStockLocation, exportStockLocationCoverage, listStockLocationCoverage,
+import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
@@ -387,6 +387,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${locationsPath}/history`, async request => listStockLocationHistory(pool, requireActor(request), { sku: request.query.sku }));
+  app.get(`${locationsPath}/history/export`, async (request, reply) => {
+    const report = await exportStockLocationHistory(pool, requireActor(request), { sku: request.query.sku });
+    return reply.header('Content-Disposition', 'attachment; filename="historico-enderecos-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [path, key, execute] of [
     [locationsPath, 'location', createStockLocation], [`${locationsPath}/assignments`, 'assignment', assignStockLocation],
   ]) {

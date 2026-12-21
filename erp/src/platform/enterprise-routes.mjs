@@ -1,7 +1,7 @@
 import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
-import { createControlTestRecurrence, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
+import { createControlTestRecurrence, exportControlTestRecurrences, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
@@ -100,6 +100,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/governance/control-test-recurrences', async request => listControlTestRecurrences(pool, requireActor(request)));
+  app.get('/api/governance/control-test-recurrences/export', async (request, reply) => {
+    const report = await exportControlTestRecurrences(pool, requireActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="recorrencias-testes-controle.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   const branchBatchPath = '/api/governance/control-test-recurrences/branch-batch';
   app.get(branchBatchPath, async request => {
     const actor = requireActor(request);

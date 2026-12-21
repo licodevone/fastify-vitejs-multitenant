@@ -1561,6 +1561,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const recurrencePath = `${controlRecurrencePath}/${recurrence.json().recurrence.id}`;
   const recurrenceReview = await post(riskReviewer, `${recurrencePath}/review`, { decision: 'approve', note: 'Recorrência aprovada' });
   assert.equal(recurrenceReview.statusCode, 200, recurrenceReview.payload);
+  const recurrenceRegistryPath = '/api/governance/control-test-recurrences';
+  const recurrenceRegistry = await get(recurrenceRegistryPath, riskReviewer);
+  assert.ok(recurrenceRegistry.recurrences.some(row => row.id === recurrence.json().recurrence.id));
+  const recurrenceExportPath = `${recurrenceRegistryPath}/export`;
+  await get(recurrenceExportPath, requester, 403);
+  const recurrenceDownload = await app.inject({ url: recurrenceExportPath, headers: { cookie: riskReviewer } });
+  assert.equal(recurrenceDownload.statusCode, 200, recurrenceDownload.payload);
+  assert.equal(recurrenceDownload.headers['content-disposition'], 'attachment; filename="recorrencias-testes-controle.json"');
+  assert.equal(recurrenceDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(recurrenceDownload.json(), { schemaVersion: 1, ...recurrenceRegistry });
   const nextControlTest = await post(riskOwner, `${recurrencePath}/generate`, { period: '2027-01' });
   assert.equal(nextControlTest.statusCode, 200, nextControlTest.payload);
   assert.equal(nextControlTest.json().created, true);
@@ -2181,6 +2191,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const windowRegistry = await get(windowPath, rolloutPlanner);
   assert.equal(windowRegistry.effectiveWindowId, windowId);
   assert.equal(windowRegistry.windows[0].startsAt, '2026-12-20T23:00:00.000Z');
+  const windowExportPath = `${windowPath}/export`;
+  await get(windowExportPath, requester, 403);
+  const windowDownload = await app.inject({ url: windowExportPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(windowDownload.statusCode, 200, windowDownload.payload);
+  assert.equal(windowDownload.headers['content-disposition'], 'attachment; filename="janelas-comunicacao-corte.json"');
+  assert.equal(windowDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(windowDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...windowRegistry });
   for (const action of ['pause', 'resume', 'conclude']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
@@ -3270,6 +3287,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
   const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
   assert.equal(addresses.assignments[0].revision, 1);
+  const addressHistoryExportPath = `${locationsPath}/history/export?sku=CAIXA`;
+  await get(addressHistoryExportPath, requester, 403);
+  const addressHistoryDownload = await app.inject({ url: addressHistoryExportPath, headers: { cookie: controller } });
+  assert.equal(addressHistoryDownload.statusCode, 200, addressHistoryDownload.payload);
+  assert.equal(addressHistoryDownload.headers['content-disposition'], 'attachment; filename="historico-enderecos-estoque.json"');
+  assert.equal(addressHistoryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(addressHistoryDownload.json(), { schemaVersion: 1, filters: { sku: 'CAIXA' }, ...addresses });
   const locationCoveragePath = `${locationsPath}/coverage?sku=CAIXA&status=ASSIGNED&zone=EXPEDICAO`;
   await get(locationCoveragePath, requester, 403);
   const stockLocationCoverage = await get(locationCoveragePath, warehouse);

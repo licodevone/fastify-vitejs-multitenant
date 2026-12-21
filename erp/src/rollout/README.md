@@ -41,6 +41,8 @@ Um aprovador independente do autor da janela e da onda pode confirmar ou devolve
 
 `createCutoverWindow` e `reviewCutoverWindow` usam um cliente PostgreSQL vinculado a uma transação. `listCutoverWindows` apresenta as últimas 100 versões e a referência da versão vigente. A migração `069-rollout-cutover-windows.sql` depende da autorização de virada da migração `063-rollout-parallel-run.sql`.
 
+`GET /api/rollout/waves/:id/cutover-windows/export` baixa o registro de janelas comunicadas em JSON versionado com a referência da onda, o público, os instantes informados e os pareceres. O arquivo mantém a janela vigente, o indicador de truncamento e as permissões da consulta por empresa e filial.
+
 ## Suporte após o corte
 
 Após a autorização de corte, o planejamento pode abrir ocorrências na mesma empresa e filial da onda, inclusive depois de concluída. Cada referência é única na onda e identifica uma rejeição documental, uma divergência de conciliação, um problema de desempenho ou outra pendência operacional. O planejamento registra o início da tratativa e a resolução com justificativa e referência da evidência.

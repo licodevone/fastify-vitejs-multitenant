@@ -918,9 +918,13 @@ export function renderStockLocations({ actor, api, element, field, button, makeT
         submit.disabled = true;
         history.textContent = "Consultando histórico…";
         try {
-          const data = await api(`${path}/history?${new URLSearchParams({ sku })}`);
+          const query = new URLSearchParams({ sku });
+          const data = await api(`${path}/history?${query}`);
           history.replaceChildren(data.assignments.length ? renderAssignments(data.assignments) : element("p", "Nenhum endereço registrado para o SKU."));
           if (data.truncated) history.append(element("p", "Exibindo as revisões mais recentes."));
+          const download = element("a", "Baixar histórico de endereços em JSON", "secondary");
+          download.href = `${path}/history/export?${query}`;
+          history.append(download);
         } catch (error) { history.textContent = error.message; }
         finally { submit.disabled = false; }
       });

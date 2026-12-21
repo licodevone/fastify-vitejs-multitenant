@@ -344,6 +344,9 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, butto
     section.append(rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
       : element('p', 'Nenhuma janela comunicada registrada.'));
     if (truncated) section.append(element('p', 'Exibindo as revisões mais recentes.'));
+    const download = element('a', 'Baixar janelas de corte comunicadas em JSON', 'secondary');
+    download.href = `${path}/export`;
+    section.append(download);
   } catch (error) { section.append(element('p', error.message)); }
   return section;
 }

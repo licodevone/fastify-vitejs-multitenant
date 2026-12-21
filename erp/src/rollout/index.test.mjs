@@ -7,7 +7,7 @@ import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
-import { createCutoverWindow, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
+import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
 import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
@@ -315,6 +315,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const result = await listCutoverWindows(db, planner, id);
       assert.equal(result.effectiveWindowId, third.id);
       assert.deepEqual(result.windows.map(row => [row.revision, row.status]), [[3, 'CONFIRMED'], [2, 'RETURNED'], [1, 'CONFIRMED']]);
+      const exported = await exportCutoverWindows(db, approver, id.toUpperCase());
+      assert.deepEqual(exported, { schemaVersion: 1, waveId: id, ...result });
+      assert.equal(exported.windows[0].communicationReference, 'AVISO-3');
+      await assert.rejects(exportCutoverWindows(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportCutoverWindows(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(exportCutoverWindows(db, { ...planner, role: 'controller' }, id),
+        { code: 'CUTOVER_WINDOW_ACCESS_DENIED' });
       await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window WHERE id = $1', [third.id]), { code: 'P0001' });
       await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window_review WHERE window_id = $1', [third.id]), { code: 'P0001' });
     });

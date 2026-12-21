@@ -8,7 +8,7 @@ import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from './
 import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
-import { createControlTestRecurrence, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
+import { createControlTestRecurrence, exportControlTestRecurrences, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   generateBranchRecurringControlTests, previewBranchRecurringControlTests,
   previewRecurringControlTestBatch, reviewControlTestRecurrence } from './control-test-recurrences.mjs';
 
@@ -182,6 +182,18 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     }));
     await assert.rejects(review({ ...reviewer, id: owner.id }), { code: 'CONTROL_TEST_RECURRENCE_ASSIGNMENT_REQUIRED' });
     assert.equal((await review(reviewer)).status, 'APPROVED');
+    const registry = await listControlTestRecurrences(db, reviewer);
+    const exported = await exportControlTestRecurrences(db, reviewer);
+    assert.deepEqual(exported, { schemaVersion: 1, ...registry });
+    const exportedRule = exported.recurrences.find(row => row.id === recurrence.id);
+    assert.equal(exportedRule.status, 'APPROVED');
+    assert.equal(exportedRule.reviewedBy, reviewer.id);
+    assert.equal(exportedRule.evidenceReference, 'PLANO-REC-01');
+    assert.deepEqual(await exportControlTestRecurrences(db, outsider), { schemaVersion: 1, recurrences: [], truncated: false });
+    assert.deepEqual(await exportControlTestRecurrences(db, { ...reviewer, companyId: 'b' }),
+      { schemaVersion: 1, recurrences: [], truncated: false });
+    await assert.rejects(exportControlTestRecurrences(db, { ...reviewer, role: 'warehouse' }),
+      { code: 'CONTROL_TEST_RECURRENCE_ACCESS_DENIED' });
     await assert.rejects(review(reviewer), { code: 'CONTROL_TEST_RECURRENCE_ALREADY_REVIEWED' });
     await assert.rejects(generate('2027-01', { ...owner, branchId: 'mg' }), { code: 'CONTROL_TEST_RECURRENCE_NOT_FOUND' });
     for (const period of ['2026-10', '2027-02', '2028-01']) {
