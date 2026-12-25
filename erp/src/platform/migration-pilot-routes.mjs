@@ -34,7 +34,7 @@ import { buildCrossBorderPreflight, listCrossBorderSources } from '../localizati
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
+import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
@@ -234,6 +234,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     lot: await getProductionLotStock(pool, requireActor(request), { sku: request.query.sku, lotCode: request.query.lotCode }),
   }));
   app.get('/api/stock/production-lots/queue', async request => listProductionLotStockQueue(pool, requireActor(request), request.query));
+  app.get('/api/stock/production-lots/queue/export', async (request, reply) => {
+    const report = await exportProductionLotStockQueue(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-saldos-lotes-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/stock/production-lots/reversal-evidence', async request => {
     const actor = requireActor(request);
     return transaction(pool, client => getProductionLotReversalEvidence(client, actor, request.query), { consistentSnapshot: true });

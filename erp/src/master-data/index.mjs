@@ -83,6 +83,11 @@ export async function listProducts(pool, actor, cursor = null) {
   return { products: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].sku : null };
 }
 
+export async function exportProductRegistry(pool, actor, { cursor = null } = {}) {
+  const page = await listProducts(pool, actor, cursor);
+  return { schemaVersion: 1, filters: { cursor }, ...page };
+}
+
 export async function createPartner(client, actor, payload) {
   allowWrite(actor);
   const { name, taxId, taxCountry, kind: partnerKind } = normalizePartnerDraft(payload);

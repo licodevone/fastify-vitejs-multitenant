@@ -58,6 +58,8 @@ O apontamento identifica a fabricação original. O saldo do lote começa descon
 
 `GET /api/stock/production-lots/queue` lista lotes da filial para estoquistas e controladoria, com filtros opcionais por `sku`, `status` (`UNVERIFIED` ou `TRACKED`) e `limit` de 1 a 100. Lotes sem conferência aparecem primeiro e mantêm quantidade e reserva nulas. Um lote conferido sem saldo apresenta quantidade `"0"`. O resultado indica `truncated` quando há mais registros no recorte.
 
+`GET /api/stock/production-lots/queue/export` baixa o recorte da consulta em JSON versionado, com os filtros efetivos, os lotes e a indicação de truncamento. Os filtros incluem `reversalStatus` (`REVERSED` ou `NOT_REVERSED`). O painel usa os filtros da última consulta concluída para baixar o arquivo.
+
 O estoquista registra a baixa identificada com `issue`. A mesma transação reduz o saldo do lote e o estoque físico da filial e grava o movimento `production_lot_issue`. O controlador pode retirar a atribuição com `release`, devolvendo as unidades ao saldo disponível sem identificação de lote, sem alterar a quantidade física. Cada operação guarda autor, quantidade e justificativa.
 
 O saldo atribuído a um lote fica protegido de reservas e baixas genéricas. A consulta da posição agregada inclui essas unidades no saldo físico. A consulta por lote informa o saldo `unassignedAvailable` que pode ser utilizado pelos fluxos genéricos. A baixa por lote pertence à trilha operacional de estoque.

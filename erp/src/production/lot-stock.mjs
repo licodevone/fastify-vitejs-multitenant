@@ -121,7 +121,7 @@ export async function exportProductionLotReversalEvidence(db, actor, filter = {}
   return { schemaVersion: 1, ...evidence };
 }
 
-export async function listProductionLotStockQueue(db, actor, { sku, status, reversalStatus, limit = pageSize } = {}) {
+async function readProductionLotStockQueue(db, actor, { sku, status, reversalStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -143,7 +143,20 @@ export async function listProductionLotStockQueue(db, actor, { sku, status, reve
       AND ($6::text IS NULL OR (output_reversal.id IS NOT NULL) = ($6 = 'REVERSED'))
     ORDER BY (tag.report_id IS NULL) DESC, report.reported_at, report.id LIMIT $5`,
   [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null]);
-  return { lots: rows.slice(0, size), truncated: rows.length > size };
+  return {
+    filters: { sku: product || null, status: status ?? null, reversalStatus: reversalStatus ?? null, limit: size },
+    lots: rows.slice(0, size),
+    truncated: rows.length > size,
+  };
+}
+
+export async function listProductionLotStockQueue(db, actor, selection) {
+  const { lots, truncated } = await readProductionLotStockQueue(db, actor, selection);
+  return { lots, truncated };
+}
+
+export async function exportProductionLotStockQueue(db, actor, selection) {
+  return { schemaVersion: 1, ...await readProductionLotStockQueue(db, actor, selection) };
 }
 
 export async function recordProductionLotExpiry(client, actor, input = {}) {

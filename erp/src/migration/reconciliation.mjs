@@ -46,13 +46,18 @@ export async function recordMasterImportBatch(client, actor, created) {
   return id;
 }
 
-export async function listMasterImportBatches(db, actor, { status } = {}) {
+export async function listMasterImportBatches(db, actor, { status, q = '' } = {}) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_STATUS');
   }
+  if (typeof q !== 'string' || q.trim().length > 160 || q.includes('\0')) {
+    fail(400, 'Informe até 160 caracteres do identificador do lote ou da referência da evidência.', 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
+  }
+  const term = q.trim();
   const { rows } = await db.query(`SELECT ${columns} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
-    ORDER BY batch.created_at DESC, batch.id DESC LIMIT $4`, [...keys, status ?? null, pageSize + 1]);
+    AND ($4 = '' OR strpos(batch.id::text, lower($4)) > 0 OR strpos(lower(review.evidence_reference), lower($4)) > 0)
+    ORDER BY batch.created_at DESC, batch.id DESC LIMIT $5`, [...keys, status ?? null, term, pageSize + 1]);
   return { batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

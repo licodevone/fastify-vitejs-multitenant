@@ -394,6 +394,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(productResponse.statusCode, 201, productResponse.payload);
   const products = await app.inject({ url: '/api/catalog/products', headers: { cookie: otherBranch } });
   assert.equal(products.json().products[0].sku, 'CX-01');
+  const productCatalogExport = '/api/catalog/products/export';
+  const productCatalogFile = await app.inject({ url: productCatalogExport, headers: { cookie: otherBranch } });
+  assert.equal(productCatalogFile.statusCode, 200, productCatalogFile.payload);
+  assert.equal(productCatalogFile.headers['content-disposition'], 'attachment; filename="cadastro-produtos.json"');
+  assert.equal(productCatalogFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(productCatalogFile.json(), { schemaVersion: 1, filters: { cursor: null }, ...products.json() });
+  assert.deepEqual(await get(`${productCatalogExport}?cursor=CX-01`, otherBranch),
+    { schemaVersion: 1, filters: { cursor: 'CX-01' }, ...await get('/api/catalog/products?cursor=CX-01', otherBranch) });
   const importUrl = '/api/catalog/imports';
   const newMaster = { sku: 'IMPORT-01', name: 'Produto do legado', unit: 'UN' };
   const badImport = { products: [newMaster, { ...newMaster, sku: 'CX-01' }] };
@@ -425,6 +433,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${importRegistryPath}?status=PENDING`, masterData)).batches.some(row => row.id === importedBatch.id));
   assert.equal((await get(`${importRegistryPath}?status=INVALID`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_STATUS');
   await get(`${importRegistryPath}?status=APPROVED`, requester, 403);
+  const importedBatchPrefix = importedBatch.id.slice(0, 8).toUpperCase();
+  const importByReference = await get(`${importRegistryPath}?status=APPROVED&q=${importedBatchPrefix}`, controller);
+  assert.deepEqual(importByReference.batches.map(row => row.id), [importedBatch.id]);
+  assert.deepEqual((await get(`${importRegistryPath}?status=PENDING&q=${importedBatchPrefix}`, controller)).batches, []);
+  assert.equal((await get(`${importRegistryPath}?q=%00`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   const importExportPath = `${importBatchPath}/export`;
   await get(importExportPath, requester, 403);
   const importDownload = await app.inject({ url: importExportPath, headers: { cookie: masterData } });
@@ -3771,8 +3784,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(countedLot.statusCode, 200, countedLot.payload);
   assert.equal(countedLot.json().lot.quantity, '1');
   assert.equal(countedLot.json().lot.onHand, beforeLotStock.onHand);
-  const { lots: countedLots } = await get(`${lotQueuePath}&status=TRACKED`, warehouse);
+  const countedLotQueue = await get(`${lotQueuePath}&status=TRACKED`, warehouse);
+  const { lots: countedLots } = countedLotQueue;
   assert.equal(countedLots.find(row => row.lotCode === lotSelection.lotCode).quantity, '1');
+  const lotQueueExportPath = `${lotStockBase}/queue/export?sku=KIT&status=TRACKED`;
+  await get(lotQueueExportPath, planner, 403);
+  const lotQueueFile = await app.inject({ url: lotQueueExportPath, headers: { cookie: warehouse } });
+  assert.equal(lotQueueFile.statusCode, 200, lotQueueFile.payload);
+  assert.equal(lotQueueFile.headers['content-disposition'], 'attachment; filename="fila-saldos-lotes-producao.json"');
+  assert.equal(lotQueueFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(lotQueueFile.json(), { schemaVersion: 1, filters: { sku: 'KIT', status: 'TRACKED', reversalStatus: null, limit: 100 }, ...countedLotQueue });
   const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
   assert.equal(lotPosition.lotTracked, 1);
   const lotSale = await post(seller, '/api/sales', { customerId, items: [{ sku: 'KIT', quantity: 1, unitPriceMinor: 2000 }] });

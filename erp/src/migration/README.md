@@ -23,7 +23,7 @@ Cada nova importação grava o identificador do lote, as contagens por coleção
 
 A controladoria pode aprovar ou rejeitar o lote da própria filial, com justificativa e referência de evidência. A aprovação verifica a correspondência de todas as referências com a trilha de inserção do cadastro. Revisões posteriores do cadastro não alteram a evidência de origem do lote. A decisão registra o resultado da conferência, e correções cadastrais seguem o fluxo de dados mestres.
 
-`GET /api/catalog/imports/batches` aceita `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O filtro é aplicado antes do limite de 100 lotes da filial. Quando o filtro é omitido, a consulta reúne todas as situações.
+`GET /api/catalog/imports/batches` aceita `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O parâmetro opcional `q` busca um trecho literal do identificador do lote ou da referência da evidência de revisão, sem distinção entre maiúsculas e minúsculas. Os filtros podem ser combinados e são aplicados antes do limite de 100 lotes da filial.
 
 `GET /api/catalog/imports/batches/:id/export` baixa o dossiê JSON com `schemaVersion: 1` e o detalhe do lote. O arquivo reúne as contagens, a autoria, as referências por linha e a decisão de conferência quando disponível. Os perfis de dados mestres e controladoria podem baixar lotes da própria filial.
 

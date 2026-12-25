@@ -19,7 +19,7 @@ import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier
   listProductionOrders } from './index.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist,
   recordRouteExecution } from './route-execution.mjs';
-import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
+import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -650,6 +650,23 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(firstPage.truncated, true);
     assert.equal(firstPage.lots.length, 1);
     assert.ok(firstPage.lots.every(row => row.quantity === null && row.lotReserved === null));
+    assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, {
+      sku: ` ${lot.sku} `, status: 'UNVERIFIED', reversalStatus: 'NOT_REVERSED', limit: '1',
+    }), {
+      schemaVersion: 1,
+      filters: { sku: lot.sku, status: 'UNVERIFIED', reversalStatus: 'NOT_REVERSED', limit: 1 },
+      ...firstPage,
+    });
+    await assert.rejects(exportProductionLotStockQueue(db, planner), { statusCode: 403 });
+    await assert.rejects(exportProductionLotStockQueue(db, warehouse, { reversalStatus: 'ALL' }), {
+      code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER',
+    });
+    assert.deepEqual(await exportProductionLotStockQueue(db, { ...warehouse, branchId: 'other' }), {
+      schemaVersion: 1,
+      filters: { sku: null, status: null, reversalStatus: null, limit: 100 },
+      lots: [],
+      truncated: false,
+    });
     await assert.rejects(queue({}, planner), { statusCode: 403 });
     await assert.rejects(queue({ limit: '101' }), { statusCode: 400 });
     await assert.rejects(queue({ sku: '' }), { statusCode: 400 });

@@ -2709,13 +2709,24 @@ function renderCatalogSection(type) {
     record.active ? "Ativo" : "Inativo", record.version,
   ]);
   section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão"], rows) : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
+  if (!partner) {
+    const downloads = element("div", undefined, "filter");
+    for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {
+      const link = element("a", `Baixar página ${index + 1} de produtos em JSON`, "secondary");
+      const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+      link.href = `/api/catalog/products/export${query}`;
+      downloads.append(link);
+    }
+    section.append(downloads);
+  }
   if (data.nextCursor) {
     const more = button(`Carregar mais ${label.toLowerCase()}`, async () => {
       more.disabled = true;
       try {
         const next = await api(`/api/catalog/${type}?cursor=${encodeURIComponent(data.nextCursor)}`);
         if (!section.isConnected || state.catalog[type] !== data) return;
-        state.catalog[type] = { [type]: [...data[type], ...next[type]], nextCursor: next.nextCursor };
+        state.catalog[type] = { [type]: [...data[type], ...next[type]], nextCursor: next.nextCursor,
+          ...(!partner ? { pageCursors: [...(data.pageCursors ?? [null]), data.nextCursor] } : {}) };
         const updated = renderCatalogSection(type);
         section.replaceWith(updated);
         updated.querySelector("h3").tabIndex = -1;
@@ -2743,12 +2754,18 @@ function renderMasterImportBatches() {
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar lotes", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação do lote", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  filters.append(field("status", "Situação do lote", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("q", "Identificador do lote ou referência da evidência", { optional: true, maxLength: 160 }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
   async function load() {
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const form = new FormData(filters);
+    const params = new URLSearchParams();
+    const status = form.get("status");
+    const q = form.get("q").trim();
+    if (status) params.set("status", status);
+    if (q) params.set("q", q);
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";
     try {

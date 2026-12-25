@@ -1,4 +1,5 @@
 const labels = { UNVERIFIED: 'Sem conferência', TRACKED: 'Conferido' };
+const path = '/api/stock/production-lots/queue';
 
 export function renderProductionLotStockQueue({ api, element, field, makeTable }) {
   const section = element('details', undefined, 'accounting-section');
@@ -23,13 +24,17 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
         const filter = value.trim();
         if (filter) params.set(name, filter);
       }
-      const { lots, truncated } = await api(`/api/stock/production-lots/queue?${params}`);
+      const query = params.size ? `?${params}` : '';
+      const { lots, truncated } = await api(`${path}${query}`);
       output.replaceChildren(lots.length ? makeTable([
         'SKU', 'Lote', 'Quantidade produzida', 'Conferência', 'Saldo atribuído', 'Reservado', 'Estorno da produção',
       ], lots.map(row => [row.sku, row.lotCode, row.producedQuantity, labels[row.status], row.quantity ?? '—', row.lotReserved ?? '—',
         row.outputReversal ? 'Estornado' : '—']))
         : element('p', 'Nenhum lote no recorte consultado.'));
       if (truncated) output.append(element('p', 'Exibindo os primeiros 100 lotes. Use os filtros para refinar a consulta.'));
+      const download = element('a', 'Baixar este recorte em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) {
       output.textContent = error.message;

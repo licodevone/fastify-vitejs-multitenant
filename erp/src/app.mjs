@@ -19,7 +19,7 @@ import { isValidPortugueseNif, normalizePortugueseNif } from './localization/por
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
-import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
+import { createPartner, createProduct, exportProductRegistry, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, exportMaterialPlan } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
@@ -558,6 +558,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { opportunity };
   });
 
+  app.get('/api/catalog/products/export', async (request, reply) => {
+    const report = await exportProductRegistry(pool, requireActor(request), { cursor: request.query.cursor ?? null });
+    return reply.header('Content-Disposition', 'attachment; filename="cadastro-produtos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [collection, resource, list, create, revise] of [
     ['partners', 'partner', listPartners, createPartner, revisePartner],
     ['products', 'product', listProducts, createProduct, reviseProduct],
@@ -585,7 +590,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
   }));
   const masterImportBatchPath = '/api/catalog/imports/batches';
-  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), { status: request.query.status }));
+  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), {
+    status: request.query.status, q: request.query.q,
+  }));
   app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
   app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
     const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id);
