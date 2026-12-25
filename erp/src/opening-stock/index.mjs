@@ -86,21 +86,31 @@ function expose(row) {
     createdBy: row.created_by, createdAt: row.created_at, decidedBy: row.decided_by, decidedAt: row.decided_at, reason: row.reason };
 }
 
-export async function listOpeningStockBatches(db, actor, { status } = {}) {
+async function readOpeningStockBatches(db, actor, { status, q = '' } = {}) {
   authorize(actor, readRoles);
   if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os lotes de abertura.', 'INVALID_OPENING_STOCK_STATUS');
   }
+  if (typeof q !== 'string' || q.trim().length > 100 || q.includes('\0')) {
+    fail(400, 'Informe até 100 caracteres da referência do lote de abertura.', 'INVALID_OPENING_STOCK_SEARCH');
+  }
+  const reference = q.trim().normalize('NFC');
   const { rows } = await db.query(
     `${withLines} WHERE batch.company_id = $1 AND batch.branch_id = $2 AND ($3::text IS NULL OR batch.status = $3)
+       AND ($4 = '' OR strpos(lower(batch.reference), lower($4)) > 0)
      ORDER BY batch.created_at DESC, batch.id DESC LIMIT 100`,
-    [actor.companyId, actor.branchId, status ?? null],
+    [actor.companyId, actor.branchId, status ?? null, reference],
   );
-  return rows.map(expose);
+  return { filters: { status: status ?? null, q: reference }, batches: rows.map(expose) };
 }
 
-export async function exportOpeningStockBatches(db, actor, filters) {
-  return { schemaVersion: 1, batches: await listOpeningStockBatches(db, actor, filters) };
+export async function listOpeningStockBatches(db, actor, selection) {
+  return (await readOpeningStockBatches(db, actor, selection)).batches;
+}
+
+export async function exportOpeningStockBatches(db, actor, selection) {
+  const { filters, batches } = await readOpeningStockBatches(db, actor, selection);
+  return { schemaVersion: 1, ...(filters.q ? { filters } : {}), batches };
 }
 
 export async function createOpeningStockBatch(client, actor, payload) {

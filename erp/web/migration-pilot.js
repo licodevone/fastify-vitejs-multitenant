@@ -57,7 +57,8 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
   const filters = element('form', undefined, 'filter');
   const search = element('button', 'Consultar lotes de abertura', 'secondary');
   search.type = 'submit';
-  filters.append(field('status', 'Situação do lote de abertura', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), search);
+  filters.append(field('status', 'Situação do lote de abertura', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('q', 'Referência do lote de abertura', { optional: true, maxLength: 100 }), search);
   const output = element('div');
   const status = element('p');
   status.setAttribute('role', 'status');
@@ -74,8 +75,9 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
   filters.addEventListener('submit', async event => {
     event.preventDefault();
     if (search.disabled) return;
-    const selected = new FormData(filters).get('status');
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : '';
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(filters)) if (value.trim()) params.set(key, value.trim());
+    const query = params.size ? `?${params}` : '';
     search.disabled = true;
     status.textContent = 'Consultando lotes de abertura…';
     try {

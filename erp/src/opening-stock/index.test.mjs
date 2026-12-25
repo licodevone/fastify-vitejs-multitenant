@@ -113,6 +113,16 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     assert.deepEqual(await listOpeningStockBatches(db, remote, appliedOnly), []);
     assert.deepEqual(await listOpeningStockBatches(db, external, appliedOnly), []);
     await assert.rejects(listOpeningStockBatches(db, controller, { status: '' }), { code: 'INVALID_OPENING_STOCK_STATUS' });
+    const search = { status: 'APPLIED', q: ' origem ' };
+    assert.deepEqual(new Set((await listOpeningStockBatches(db, controller, { q: 'origem' })).map(row => row.id)), new Set([first.id, second.id]));
+    assert.deepEqual(await listOpeningStockBatches(db, controller, search), [applied]);
+    assert.deepEqual(await exportOpeningStockBatches(db, warehouse, search), {
+      schemaVersion: 1, filters: { status: 'APPLIED', q: 'origem' }, batches: [applied],
+    });
+    assert.deepEqual(await listOpeningStockBatches(db, controller, { q: 'ORIGEM-%' }), []);
+    assert.deepEqual(await listOpeningStockBatches(db, remote, search), []);
+    assert.deepEqual(await listOpeningStockBatches(db, external, search), []);
+    await assert.rejects(exportOpeningStockBatches(db, controller, { q: 'x'.repeat(101) }), { code: 'INVALID_OPENING_STOCK_SEARCH' });
   });
 
   await t.test('concilia a origem do lote e protege a evidência da revisão independente', async () => {

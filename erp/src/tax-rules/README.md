@@ -6,7 +6,7 @@ O registrador propõe uma versão e outro usuário, com perfil de revisão, apro
 
 A base é uma string inteira de unidades monetárias mínimas. A alíquota hipotética é um inteiro em pontos-base. O cálculo multiplica a base pelos pontos-base, divide por 10.000 e arredonda empates para cima na unidade mínima. O resultado inclui o contexto, a unidade de entrada e saída, a taxa, a revisão e a versão selecionada. A simulação é somente leitura e usa o ambiente de homologação. Este fluxo registra cenários fictícios. Obrigações, autorizações e cálculos tributários reais exigem regras oficiais verificadas e integração própria.
 
-`GET /api/tax-rules/export` baixa em JSON versionado (`schemaVersion: 1`) a página do catálogo de regras sintéticas. O arquivo inclui os filtros aplicados (`ruleKey` e `cursor`), as versões da consulta e `nextCursor` para continuar a paginação. O download usa as mesmas permissões e o mesmo escopo por empresa da listagem.
+`GET /api/tax-rules` e `GET /api/tax-rules/export` aceitam o filtro opcional `status` (`PENDING`, `APPROVED` ou `REJECTED`) junto com a chave da regra e o cursor. A situação é aplicada antes do limite da página. O JSON versionado (`schemaVersion: 1`) inclui `ruleKey`, `cursor` e, quando selecionada, a situação em `filters`, além das versões da consulta e do `nextCursor`. O download usa as mesmas permissões e o mesmo escopo por empresa da listagem.
 
 ## Evidência de publicação em ambiente de testes
 

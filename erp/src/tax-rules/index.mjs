@@ -138,21 +138,27 @@ export async function reviewTaxRule(client, actor, id, input) {
   return version;
 }
 
-export async function listTaxRules(db, actor, { ruleKey = null, cursor = null } = {}) {
+export async function listTaxRules(db, actor, { ruleKey = null, cursor = null, status } = {}) {
   allowRead(actor);
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
+    fail(400, 'Situação da revisão inválida.', 'TAX_RULE_INVALID_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_tax_rule_version revision JOIN erp_tax_rule rule USING (company_id, rule_key)
      WHERE revision.company_id = $1 AND ($2::text IS NULL OR revision.rule_key = $2)
-       AND ($3::uuid IS NULL OR revision.id > $3) ORDER BY revision.id LIMIT $4`,
-    [actor.companyId, ruleKey === null ? null : key(ruleKey), cursor, pageSize + 1],
+       AND ($3::uuid IS NULL OR revision.id > $3) AND ($4::text IS NULL OR revision.status = $4)
+     ORDER BY revision.id LIMIT $5`,
+    [actor.companyId, ruleKey === null ? null : key(ruleKey), cursor, status ?? null, pageSize + 1],
   );
   return { rules: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
 }
 
-export async function exportTaxRules(db, actor, { ruleKey = null, cursor = null } = {}) {
-  const page = await listTaxRules(db, actor, { ruleKey, cursor });
-  return { schemaVersion: 1, filters: { ruleKey, cursor: cursor?.toLowerCase() ?? null }, ...page };
+export async function exportTaxRules(db, actor, { ruleKey = null, cursor = null, status } = {}) {
+  const page = await listTaxRules(db, actor, { ruleKey, cursor, status });
+  const filters = { ruleKey, cursor: cursor?.toLowerCase() ?? null };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, filters, ...page };
 }
 
 export async function simulateTaxRule(db, actor, id, input) {

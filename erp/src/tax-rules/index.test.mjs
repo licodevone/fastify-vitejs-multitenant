@@ -89,6 +89,17 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
   assert.deepEqual(await exportTaxRules(db, writer, { ruleKey: rule.ruleKey, cursor: cursor.toUpperCase() }), {
     schemaVersion: 1, filters: { ruleKey: rule.ruleKey, cursor }, ...page,
   });
+  const approvedFilters = { ruleKey: rule.ruleKey, status: 'APPROVED' };
+  const approvedPage = await listTaxRules(db, writer, approvedFilters);
+  assert.deepEqual(approvedPage.rules, registry.rules.filter(row => row.status === 'APPROVED'));
+  assert.equal(approvedPage.rules.length, 2);
+  const approvedCursor = approvedPage.rules[0].id;
+  assert.deepEqual(await exportTaxRules(db, writer, { ...approvedFilters, cursor: approvedCursor.toUpperCase() }), {
+    schemaVersion: 1, filters: { ...approvedFilters, cursor: approvedCursor }, rules: approvedPage.rules.slice(1), nextCursor: null,
+  });
+  assert.deepEqual((await listTaxRules(db, writer, { ...approvedFilters, status: 'PENDING' })).rules, []);
+  assert.deepEqual((await listTaxRules(db, { ...writer, companyId: 'b' }, approvedFilters)).rules, []);
+  await assert.rejects(listTaxRules(db, writer, { status: 'invalid' }), { code: 'TAX_RULE_INVALID_STATUS' });
   assert.deepEqual((await exportTaxRules(db, { ...writer, companyId: 'b' }, { ruleKey: rule.ruleKey })).rules, []);
   await assert.rejects(exportTaxRules(db, { ...writer, role: 'requester' }), { code: 'TAX_RULE_ACCESS_DENIED' });
   await assert.rejects(exportTaxRules(db, writer, { cursor: 'invalid' }), { code: 'INVALID_CURSOR' });

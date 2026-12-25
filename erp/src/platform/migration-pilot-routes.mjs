@@ -1175,11 +1175,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { specification };
   });
 
+  const openingBatchFilters = ({ query }) => ({ status: query.status, q: query.q });
   app.get('/api/accounting/opening-balances', async request => ({
-    batches: await listOpeningBalances(pool, requireActor(request), { status: request.query.status }),
+    batches: await listOpeningBalances(pool, requireActor(request), openingBatchFilters(request)),
   }));
   app.get('/api/accounting/opening-balances/export', async (request, reply) => {
-    const report = await exportOpeningBalances(pool, requireActor(request), { status: request.query.status });
+    const report = await exportOpeningBalances(pool, requireActor(request), openingBatchFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="saldos-contabeis-abertura.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1229,10 +1230,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/stock/opening-batches', async request => ({
-    batches: await listOpeningStockBatches(pool, requireActor(request), { status: request.query.status }),
+    batches: await listOpeningStockBatches(pool, requireActor(request), openingBatchFilters(request)),
   }));
   app.get('/api/stock/opening-batches/export', async (request, reply) => {
-    const report = await exportOpeningStockBatches(pool, requireActor(request), { status: request.query.status });
+    const report = await exportOpeningStockBatches(pool, requireActor(request), openingBatchFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="lotes-abertura-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

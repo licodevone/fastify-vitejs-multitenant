@@ -114,10 +114,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { change };
   });
 
-  app.get('/api/tax-rules', async request => listTaxRules(pool, requireActor(request), { ruleKey: request.query.ruleKey, cursor: request.query.cursor }));
+  const taxRuleFilters = ({ query }) => ({ ruleKey: query.ruleKey, cursor: query.cursor, status: query.status });
+  app.get('/api/tax-rules', async request => listTaxRules(pool, requireActor(request), taxRuleFilters(request)));
   app.get('/api/tax-rules/export', async (request, reply) => {
-    const { ruleKey, cursor } = request.query;
-    const report = await exportTaxRules(pool, requireActor(request), { ruleKey, cursor });
+    const report = await exportTaxRules(pool, requireActor(request), taxRuleFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="regras-tributarias-sinteticas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

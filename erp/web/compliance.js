@@ -83,7 +83,8 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar regras", "secondary");
   submit.type = "submit";
-  form.append(field("ruleKey", "Chave da regra", { optional: true }), submit);
+  form.append(field("ruleKey", "Chave da regra", { optional: true }),
+    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
   const output = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
@@ -104,8 +105,11 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     const params = new URLSearchParams(more ? query : []);
     if (more) params.set("cursor", pageCursor);
     else {
-      const ruleKey = new FormData(form).get("ruleKey").trim();
+      const values = new FormData(form);
+      const ruleKey = values.get("ruleKey").trim();
+      const selectedStatus = values.get("status");
       if (ruleKey) params.set("ruleKey", ruleKey);
+      if (selectedStatus) params.set("status", selectedStatus);
     }
     submit.disabled = next.disabled = true;
     status.textContent = "Consultando regras…";

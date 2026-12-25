@@ -97,6 +97,16 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.ok(latestBatches.every(batch => batch.status === 'DRAFT'));
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'DRAFT' }), latestBatches);
   assert.deepEqual(await listOpeningBalances(pool, manager, { status: 'APPLIED' }), [appliedBatch]);
+  assert.deepEqual((await listOpeningBalances(pool, manager, { q: ' Aper- ' })).map(batch => batch.id).sort(),
+    [first.id, second.id].sort());
+  const search = { q: ' Aper- ', status: 'APPLIED' };
+  assert.deepEqual(await listOpeningBalances(pool, manager, search), [appliedBatch]);
+  assert.deepEqual(await exportOpeningBalances(pool, manager, search), {
+    schemaVersion: 1, filters: { q: 'Aper-', status: 'APPLIED' }, batches: [appliedBatch],
+  });
+  assert.deepEqual(await listOpeningBalances(pool, manager, { q: 'APER%' }), []);
+  assert.deepEqual(await listOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }, search), []);
+  await assert.rejects(exportOpeningBalances(pool, manager, { q: 'a'.repeat(121) }), { code: 'INVALID_ACCOUNTING_OPENING_SEARCH' });
   assert.deepEqual(await exportOpeningBalances(pool, manager, { status: 'REJECTED' }), {
     schemaVersion: 1, batches: report.batches.filter(batch => batch.status === 'REJECTED'),
   });

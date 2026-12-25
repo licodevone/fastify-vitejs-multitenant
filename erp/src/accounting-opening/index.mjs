@@ -45,21 +45,32 @@ function parseBatch({ reference, period, currency, lines }) {
   return { reference: boundedText(reference, 100, 'a referência do legado'), period, currency, lines: normalized };
 }
 
-export async function listOpeningBalances(db, actor, { status } = {}) {
+async function readOpeningBalances(db, actor, { status, q = '' } = {}) {
   requireRole(actor, ['controller', 'accounting_manager']);
   if (status !== undefined && !['DRAFT', 'APPLIED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os saldos de abertura.', 'INVALID_ACCOUNTING_OPENING_STATUS');
   }
+  const term = typeof q === 'string' ? q.trim().normalize('NFC') : null;
+  if (term === null || term.length > 120 || term.includes('\0')) {
+    fail(400, 'Informe até 120 caracteres para buscar a referência.', 'INVALID_ACCOUNTING_OPENING_SEARCH');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_accounting_opening WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
-     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null],
+       AND ($4 = '' OR strpos(lower(reference), lower($4)) > 0)
+     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null, term],
   );
-  return rows;
+  return { batches: rows, filters: { q: term, status: status ?? null } };
 }
 
-export async function exportOpeningBalances(db, actor, filters) {
-  return { schemaVersion: 1, batches: await listOpeningBalances(db, actor, filters) };
+export async function listOpeningBalances(db, actor, selection) {
+  const { batches } = await readOpeningBalances(db, actor, selection);
+  return batches;
+}
+
+export async function exportOpeningBalances(db, actor, selection) {
+  const { batches, filters } = await readOpeningBalances(db, actor, selection);
+  return { schemaVersion: 1, ...(filters.q ? { filters } : {}), batches };
 }
 
 export async function listCorrectedOpeningSources(db, actor) {

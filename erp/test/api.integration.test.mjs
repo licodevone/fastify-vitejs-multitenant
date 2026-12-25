@@ -2382,6 +2382,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(taxRegistryDownload.headers['content-disposition'], 'attachment; filename="regras-tributarias-sinteticas.json"');
   assert.equal(taxRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(taxRegistryDownload.json(), { schemaVersion: 1, filters: { ruleKey: 'COMPRA-PILOTO', cursor: null }, ...taxRegistry });
+  const approvedTaxRules = await get(`${taxUrl}?ruleKey=COMPRA-PILOTO&status=APPROVED`, taxChecker);
+  assert.deepEqual(approvedTaxRules.rules.map(row => row.id), [newTaxRule.json().rule.id]);
+  assert.deepEqual((await get(`${taxUrl}?ruleKey=COMPRA-PILOTO&status=PENDING`, taxChecker)).rules, []);
+  assert.equal((await get(`${taxUrl}?status=INVALID`, taxChecker, 400)).code, 'TAX_RULE_INVALID_STATUS');
+  assert.deepEqual(await get(`${taxRegistryExport}&status=APPROVED`, taxChecker),
+    { schemaVersion: 1, filters: { ruleKey: 'COMPRA-PILOTO', cursor: null, status: 'APPROVED' }, ...approvedTaxRules });
   const catalogPublicationPath = `${taxUrl}/publications`;
   const publicationInput = { ruleVersionId: newTaxRule.json().rule.id, reference: 'CAT-TST-01', evidenceReference: 'EVID-SIM-01', reason: 'Evidência da versão sintética' };
   const wrongJurisdiction = await post(taxMaker, catalogPublicationPath, { ...publicationInput, regulatoryChangeId: submittedChange.json().change.id });
@@ -2771,6 +2777,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(appliedOpeningStock.batches.every(row => row.status === 'APPLIED'));
   assert.ok(!(await get(`${openingUrl}?status=DRAFT`, warehouse)).batches.some(row => row.id === applied.json().batch.id));
   assert.deepEqual(await get(`${openingStockExportPath}?status=APPLIED`, warehouse), { schemaVersion: 1, ...appliedOpeningStock });
+  const stockByReference = await get(`${openingUrl}?status=APPLIED&q=corte-01`, warehouse);
+  assert.deepEqual(stockByReference.batches.map(row => row.id), [applied.json().batch.id]);
+  assert.deepEqual(await get(`${openingStockExportPath}?status=APPLIED&q=corte-01`, warehouse),
+    { schemaVersion: 1, filters: { status: 'APPLIED', q: 'corte-01' }, ...stockByReference });
+  assert.equal((await get(`${openingUrl}?q=%00`, controller, 400)).code, 'INVALID_OPENING_STOCK_SEARCH');
   assert.equal((await get(`${openingUrl}?status=INVALID`, controller, 400)).code, 'INVALID_OPENING_STOCK_STATUS');
   const balances = await app.inject({ url: '/api/stock', headers: { cookie: warehouse } });
   assert.equal(balances.json().positions.find(row => row.sku === 'CX-01').onHand, 8);
@@ -2923,6 +2934,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(appliedOpeningBalances.batches.every(row => row.status === 'APPLIED'));
   assert.ok(!(await get(`${accountingOpeningUrl}?status=DRAFT`, controller)).batches.some(row => row.id === appliedOpening.json().batch.id));
   assert.deepEqual(await get(`${openingBalanceExportPath}?status=APPLIED`, localAccountingManager), { schemaVersion: 1, ...appliedOpeningBalances });
+  const balancesByReference = await get(`${accountingOpeningUrl}?status=APPLIED&q=abertura-piloto`, controller);
+  assert.deepEqual(balancesByReference.batches.map(row => row.id), [appliedOpening.json().batch.id]);
+  assert.deepEqual(await get(`${openingBalanceExportPath}?status=APPLIED&q=abertura-piloto`, localAccountingManager),
+    { schemaVersion: 1, filters: { status: 'APPLIED', q: 'abertura-piloto' }, ...balancesByReference });
+  assert.equal((await get(`${accountingOpeningUrl}?q=%00`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_SEARCH');
   assert.equal((await get(`${accountingOpeningUrl}?status=INVALID`, controller, 400)).code, 'INVALID_ACCOUNTING_OPENING_STATUS');
   const openingLedger = await get('/api/accounting/ledger?period=2027-01', controller);
   assert.equal(openingLedger.entries.find(entry => entry.module === 'opening_balance').lines.length, 2);

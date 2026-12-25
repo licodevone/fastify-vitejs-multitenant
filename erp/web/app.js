@@ -2535,7 +2535,8 @@ function renderOpeningBalances(batches) {
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar lotes de abertura", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação do lote contábil", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filters.append(field("status", "Situação do lote contábil", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("q", "Referência do lote", { optional: true, maxLength: 120 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const output = element("div");
@@ -2550,8 +2551,8 @@ function renderOpeningBalances(batches) {
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selected = new FormData(filters).get("status");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando saldos de abertura…";
     try {
