@@ -5,7 +5,7 @@ import { createControlTestRecurrence, exportControlTestRecurrences, generateBran
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary,
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrPositions, exportHrStaffingSummary,
   getHrStaffingSummary, listHrPositions, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
   listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -20,6 +20,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
 
   app.get('/api/hr/registry', async request => listHrRegistry(pool, requireActor(request)));
   app.get('/api/hr/positions', async request => listHrPositions(pool, requireActor(request), { teamId: request.query.teamId }));
+  app.get('/api/hr/positions/export', async (request, reply) => {
+    const report = await exportHrPositions(pool, requireActor(request), { teamId: request.query.teamId });
+    return reply.header('Content-Disposition', 'attachment; filename="posicoes-rh.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/hr/staffing-summary', async request => getHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId }));
   app.get('/api/hr/staffing-summary/export', async (request, reply) => {
     const report = await exportHrStaffingSummary(pool, requireActor(request), { teamId: request.query.teamId });

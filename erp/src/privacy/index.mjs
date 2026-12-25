@@ -7,15 +7,18 @@ const requestTypes = new Set(['ACCESS', 'RECTIFICATION', 'ERASURE', 'RESTRICTION
 const outcomes = new Set(['VERIFIED', 'VERIFICATION_FAILED']);
 const decisions = new Set(['APPROVED', 'PARTIALLY_APPROVED', 'DENIED']);
 const statuses = new Set(['RECEIVED', ...outcomes, 'DECIDED', 'CLOSED']);
+const pageSize = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
   ['verify', { role: 'privacy_officer', from: ['RECEIVED'], field: 'received_iso' }],
   ['decide', { role: 'privacy_decider', from: ['VERIFIED', 'VERIFICATION_FAILED'], field: 'verification_iso' }],
   ['close', { role: 'privacy_closer', from: ['DECIDED'], field: 'decision_iso' }],
 ]);
-const columns = `r.*, to_char(r.received_date,'YYYY-MM-DD') AS received_iso, to_char(r.target_date,'YYYY-MM-DD') AS target_iso,
+const dateColumns = `to_char(r.received_date,'YYYY-MM-DD') AS received_iso, to_char(r.target_date,'YYYY-MM-DD') AS target_iso,
  to_char(r.verification_date,'YYYY-MM-DD') AS verification_iso, to_char(r.decision_date,'YYYY-MM-DD') AS decision_iso,
  to_char(r.closure_date,'YYYY-MM-DD') AS closure_iso`;
+const columns = `r.*, ${dateColumns}`;
+const registryColumns = `r.id, r.request_type, r.status, ${dateColumns}`;
 
 function authorize(actor, role) {
   if (!roles.has(actor?.role) || (role && actor.role !== role) || !actor.id || !actor.companyId || !actor.branchId) {
@@ -35,13 +38,18 @@ function date(value, field) {
   return value;
 }
 
+function registryRow(row) {
+  return {
+    id: row.id, requestType: row.request_type, status: row.status, receivedDate: row.received_iso, targetDate: row.target_iso,
+    verificationDate: row.verification_iso, decisionDate: row.decision_iso, closureDate: row.closure_iso,
+  };
+}
+
 function serialize(row) {
   return {
-    id: row.id, companyId: row.company_id, branchId: row.branch_id, externalReference: row.external_reference,
-    requestType: row.request_type, status: row.status, receivedDate: row.received_iso, targetDate: row.target_iso,
-    verificationOutcome: row.verification_outcome, verificationDate: row.verification_iso, decision: row.decision,
-    decisionDate: row.decision_iso, closureDate: row.closure_iso, createdBy: row.created_by, createdAt: row.created_at,
-    updatedAt: row.updated_at,
+    ...registryRow(row), companyId: row.company_id, branchId: row.branch_id, externalReference: row.external_reference,
+    verificationOutcome: row.verification_outcome, decision: row.decision, createdBy: row.created_by,
+    createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
 
@@ -54,7 +62,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-export async function listPrivacyRequests(db, actor, { status, requestType } = {}) {
+async function readPrivacyRequests(db, actor, { status, requestType }, projection, limit) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -63,11 +71,24 @@ export async function listPrivacyRequests(db, actor, { status, requestType } = {
     fail(400, 'Informe um tipo de pedido de privacidade válido.', 'INVALID_PRIVACY_TYPE');
   }
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
+    `SELECT ${projection} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
      AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR request_type = $4)
-     ORDER BY updated_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, status ?? null, requestType ?? null],
+     ORDER BY updated_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit],
   );
+  return rows;
+}
+
+export async function listPrivacyRequests(db, actor, selection = {}) {
+  const rows = await readPrivacyRequests(db, actor, selection, columns, pageSize);
   return rows.map(serialize);
+}
+
+export async function exportPrivacyRequestRegistry(db, actor, { status, requestType } = {}) {
+  const rows = await readPrivacyRequests(db, actor, { status, requestType }, registryColumns, pageSize + 1);
+  return {
+    schemaVersion: 1, filters: { status: status ?? null, requestType: requestType ?? null },
+    requests: rows.slice(0, pageSize).map(registryRow), truncated: rows.length > pageSize,
+  };
 }
 
 export async function getPrivacyRequest(db, actor, id) {

@@ -104,6 +104,11 @@ export async function listHrPositions(db, actor, { teamId } = {}) {
   return { positions };
 }
 
+export async function exportHrPositions(db, actor, { teamId } = {}) {
+  const registry = await listHrPositions(db, actor, { teamId });
+  return { schemaVersion: 1, filters: { teamId: teamId?.toLowerCase() ?? null }, ...registry };
+}
+
 export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId } = {}) {
   authorize(actor);
   if (selectedTeamId !== undefined && (typeof selectedTeamId !== 'string' || !uuid.test(selectedTeamId))) {

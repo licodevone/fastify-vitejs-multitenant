@@ -1665,6 +1665,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${hr}/positions?teamId=${randomUUID()}`, hrReader), { positions: [] });
   assert.equal((await get(`${hr}/positions?teamId=INVALID`, hrReader, 400)).code, 'INVALID_HR_POSITION_TEAM');
   await get(`${hr}/positions?teamId=${teamId}`, controller, 403);
+  const teamPositionsExport = `${hr}/positions/export?teamId=${teamId}`;
+  await get(teamPositionsExport, controller, 403);
+  const teamPositionsFile = await app.inject({ url: teamPositionsExport, headers: { cookie: hrReader } });
+  assert.equal(teamPositionsFile.statusCode, 200, teamPositionsFile.payload);
+  assert.equal(teamPositionsFile.headers['content-disposition'], 'attachment; filename="posicoes-rh.json"');
+  assert.equal(teamPositionsFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(teamPositionsFile.json(), { schemaVersion: 1, filters: { teamId }, ...teamPositions });
   const hire = await post(hrManager, `${hr}/collaborators`, {
     code: 'PILOTO-01', name: 'Pessoa de Teste', positionId: supervised.json().position.id, startsOn: '2026-12-01',
   });
@@ -2409,6 +2416,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(publicationDownload.headers['content-disposition'], 'attachment; filename="publicacoes-catalogo-tributario-teste.json"');
   assert.equal(publicationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(publicationDownload.json(), { schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId }, ...publicationRegistry });
+  const confirmedPublications = await get(`${catalogPublicationPath}?ruleVersionId=${publicationInput.ruleVersionId}&status=CONFIRMED`, controller);
+  assert.deepEqual(confirmedPublications.publications.map(row => row.id), [catalogPublicationId]);
+  assert.deepEqual(await get(`${publicationExportPath}&status=CONFIRMED`, controller),
+    { schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId, status: 'CONFIRMED' }, ...confirmedPublications });
+  assert.equal((await get(`${catalogPublicationPath}?status=INVALID`, controller, 400)).code, 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
   assert.equal(taxResult.json().trace.output.taxMinor, '125');
@@ -2497,6 +2509,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(correctionRequest.statusCode, 201, correctionRequest.payload);
   const correctionQueue = await get(`${privacyUrl}?status=RECEIVED&requestType=RECTIFICATION`, privacyIntake);
   assert.deepEqual(correctionQueue.requests.map(row => row.id), [correctionRequest.json().request.id]);
+  const privacyRegistryExport = `${privacyUrl}/export?status=RECEIVED&requestType=RECTIFICATION`;
+  await get(privacyRegistryExport, controller, 403);
+  const privacyRegistryFile = await app.inject({ url: privacyRegistryExport, headers: { cookie: privacyIntake } });
+  assert.equal(privacyRegistryFile.statusCode, 200, privacyRegistryFile.payload);
+  assert.equal(privacyRegistryFile.headers['content-disposition'], 'attachment; filename="solicitacoes-privacidade.json"');
+  assert.equal(privacyRegistryFile.headers['cache-control'], 'private, no-store');
+  const minimizedRequests = correctionQueue.requests.map(({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate }) =>
+    ({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate }));
+  assert.deepEqual(privacyRegistryFile.json(), { schemaVersion: 1, filters: { status: 'RECEIVED', requestType: 'RECTIFICATION' },
+    requests: minimizedRequests, truncated: false });
   assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=RECTIFICATION`, privacyCloser), { requests: [] });
   assert.equal((await get(`${privacyUrl}?requestType=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_TYPE');
   await get(`${privacyUrl}?requestType=ACCESS`, controller, 403);

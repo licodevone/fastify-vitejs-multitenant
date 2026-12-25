@@ -14,4 +14,4 @@ O registrador solicita a publicação de uma versão sintética já aprovada. In
 
 O registro documenta a publicação de teste. As simulações continuam selecionando explicitamente uma versão de regra aprovada. A confirmação serve à conferência interna do catálogo sintético.
 
-`GET /api/tax-rules/publications/export` baixa em JSON versionado as evidências, decisões e autoria das até 100 publicações mais recentes no mesmo recorte da consulta. O filtro opcional `ruleVersionId` é registrado no arquivo. A exportação preserva as permissões e o escopo por empresa e filial, com indicação de truncamento.
+`GET /api/tax-rules/publications` combina os filtros opcionais `ruleVersionId` e `status` (`PENDING`, `CONFIRMED` ou `REJECTED`) antes do limite de 100 registros. `GET /api/tax-rules/publications/export` baixa em JSON versionado as evidências, decisões e autoria das publicações mais recentes no mesmo recorte do painel, com os filtros aplicados. A exportação preserva as permissões e o escopo por empresa e filial, com indicação de truncamento.

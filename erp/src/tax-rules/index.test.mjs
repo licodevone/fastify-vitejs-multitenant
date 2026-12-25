@@ -148,6 +148,22 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     }
     await assert.rejects(exportTaxCatalogPublications(db, { ...publishingReviewer, role: 'requester' }), { code: 'TAX_CATALOG_PUBLICATION_DENIED' });
     await assert.rejects(exportTaxCatalogPublications(db, publishingReviewer, { ruleVersionId: 'invalid' }), { code: 'INVALID_TAX_CATALOG_PUBLICATION' });
+    await assert.rejects(exportTaxCatalogPublications(db, publishingReviewer, { status: 'INVALID' }), { code: 'TAX_CATALOG_PUBLICATION_INVALID_STATUS' });
+    await db.query(`INSERT INTO erp_tax_catalog_publication (id, company_id, branch_id, rule_version_id, reference,
+      evidence_reference, reason, status, created_by, created_at, reviewed_by, reviewed_at, review_reason)
+      SELECT gen_random_uuid(), $1, $2, $3, 'PUB-HIST-' || i, 'EVIDÊNCIA', 'Cenário de teste', 'REJECTED', 'maker',
+        $4::timestamptz + interval '1 minute', 'checker', $4::timestamptz + interval '2 minutes', 'Decisão de teste'
+      FROM generate_series(1, 101) i`, [publishingWriter.companyId, publishingWriter.branchId, v1.id, retry.createdAt]);
+    const confirmedSelection = { ruleVersionId: v1.id.toUpperCase(), status: 'CONFIRMED' };
+    const confirmed = await listTaxCatalogPublications(db, publishingReviewer, confirmedSelection);
+    assert.deepEqual(confirmed, { publications: [publications[0]], truncated: false });
+    assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, confirmedSelection), {
+      schemaVersion: 1, filters: { ruleVersionId: v1.id, status: 'CONFIRMED' }, ...confirmed,
+    });
+    assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { ...confirmedSelection, status: 'PENDING' }),
+      { publications: [], truncated: false });
+    assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }, confirmedSelection),
+      { publications: [], truncated: false });
     await assert.rejects(db.query('UPDATE erp_tax_catalog_publication SET evidence_reference = $1 WHERE id = $2', ['MUTATED', retry.id]), /append-only/);
     await assert.rejects(db.query('DELETE FROM erp_tax_catalog_publication WHERE id = $1', [retry.id]), /append-only/);
     assert.deepEqual((await simulateTaxRule(db, publishingReviewer, v1.id, simulation)).output, trace.output);

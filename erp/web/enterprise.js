@@ -29,7 +29,9 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     const status = element("p");
     status.setAttribute("role", "status");
     const output = element("div");
-    function show(selectedTeams, records) {
+    const download = element("a", "Baixar posições em JSON", "secondary");
+    function show(selectedTeams, records, query = "") {
+      download.href = `${base}/positions/export${query}`;
       output.replaceChildren(makeTable(["Equipe", "Posições"], selectedTeams.map(team => [
         team.name, records.filter(position => position.teamId === team.id).map(position => position.title).join(" · ") || "—",
       ])));
@@ -43,7 +45,7 @@ export function renderHr(container, { data, actor, api, element, field, button, 
       status.textContent = "Consultando posições…";
       try {
         const { positions: records } = await api(`${base}/positions${query}`);
-        show(teamId ? teams.filter(team => team.id === teamId) : teams, records);
+        show(teamId ? teams.filter(team => team.id === teamId) : teams, records, query);
         status.textContent = `Posições exibidas: ${records.length}.`;
       } catch (error) {
         status.textContent = error.message;
@@ -52,7 +54,7 @@ export function renderHr(container, { data, actor, api, element, field, button, 
       }
     });
     show(teams, positions);
-    container.append(form, status, output);
+    container.append(form, status, output, download);
   }
   else container.append(element("p", "Nenhuma equipe cadastrada nesta filial.", "empty"));
   const section = element("section", undefined, "accounting-section");

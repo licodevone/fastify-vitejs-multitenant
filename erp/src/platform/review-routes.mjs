@@ -2,7 +2,7 @@ import { importBankStatement, listBankStatementEntries } from '../bank/index.mjs
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
-import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
@@ -122,9 +122,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const publicationPath = '/api/tax-rules/publications';
-  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId }));
+  const publicationFilters = ({ query }) => ({ ruleVersionId: query.ruleVersionId, status: query.status });
+  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), publicationFilters(request)));
   app.get(`${publicationPath}/export`, async (request, reply) => {
-    const report = await exportTaxCatalogPublications(pool, requireActor(request), { ruleVersionId: request.query.ruleVersionId });
+    const report = await exportTaxCatalogPublications(pool, requireActor(request), publicationFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="publicacoes-catalogo-tributario-teste.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -191,6 +192,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       status: request.query.status, requestType: request.query.requestType,
     }),
   }));
+  app.get('/api/privacy/requests/export', async (request, reply) => {
+    const { status, requestType } = request.query;
+    const report = await exportPrivacyRequestRegistry(pool, requireActor(request, { privacy: true }), { status, requestType });
+    return reply.header('Content-Disposition', 'attachment; filename="solicitacoes-privacidade.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/privacy/requests/:id', async request => ({ request: await getPrivacyRequest(pool, requireActor(request, { privacy: true }), request.params.id) }));
   app.post('/api/privacy/requests', async (request, reply) => {
     const actor = requireActor(request, { privacy: true });

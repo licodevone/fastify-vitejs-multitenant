@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrStaffingSummary, getHrStaffingSummary,
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
   listHrPositions, listHrRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -133,5 +133,12 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     assert.deepEqual(await listHrPositions(db, external, { teamId: operations.id }), { positions: [] });
     await assert.rejects(listHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });
     await assert.rejects(listHrPositions(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
+    assert.deepEqual(await exportHrPositions(db, manager), { schemaVersion: 1, filters: { teamId: null }, ...branch });
+    assert.deepEqual(await exportHrPositions(db, reader, { teamId: administration.id.toUpperCase() }),
+      { schemaVersion: 1, filters: { teamId: administration.id }, positions: [projectPosition(buyer)] });
+    assert.deepEqual((await exportHrPositions(db, reader, { teamId: remoteTeam.id })).positions, []);
+    assert.deepEqual((await exportHrPositions(db, external, { teamId: operations.id })).positions, []);
+    await assert.rejects(exportHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });
+    await assert.rejects(exportHrPositions(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
   });
 });

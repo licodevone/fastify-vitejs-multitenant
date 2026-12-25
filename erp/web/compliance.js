@@ -40,11 +40,11 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
     const filters = new URLSearchParams({ ruleVersionId: rule.id });
     detail.textContent = "Consultando publicações no ambiente de teste…";
     try {
-      const { publications, truncated } = await api(`${path}?${filters}`);
+      const registry = await api(`${path}?${filters}`);
       if (detailVersion !== version) return;
       detail.replaceChildren(element("h3", `${rule.ruleKey} · versão ${rule.version} · Publicação de teste`));
       const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-      if (actor.role === "tax_rule_maker" && !publications.some(row => row.status !== "REJECTED")) {
+      if (actor.role === "tax_rule_maker" && !registry.publications.some(row => row.status !== "REJECTED")) {
         detail.append(button("Solicitar revisão da publicação de teste", () => openOperationalForm("Registrar publicação de teste", path, [
           { name: "reference", label: "Identificação da publicação", options: { maxLength: 120 } },
           { name: "evidenceReference", label: "Referência da evidência", options: { maxLength: 160 } },
@@ -52,7 +52,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
         ], "Registre a evidência da versão sintética no ambiente de teste.", { ruleVersionId: rule.id })));
       }
       const labels = { PENDING: "Em revisão", CONFIRMED: "Confirmada", REJECTED: "Rejeitada" };
-      const rows = publications.map(row => {
+      const publicationRow = row => {
         const tools = element("div", undefined, "filter");
         if (actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["confirm", "Confirmar"], ["reject", "Rejeitar"]]) tools.append(button(label, () => openOperationalForm(
@@ -60,13 +60,39 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
           )));
         }
         return [row.reference, row.evidenceReference, row.regulatoryChangeId ?? "—", labels[row.status], row.reason, row.reviewReason ?? "—", tools];
+      };
+      const form = element("form", undefined, "filter");
+      const submit = element("button", "Consultar publicações", "secondary");
+      submit.type = "submit";
+      form.append(field("status", "Situação da publicação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+      const feedback = element("p");
+      feedback.setAttribute("role", "status");
+      const results = element("div");
+      function show({ publications, truncated }, params) {
+        results.replaceChildren(publications.length
+          ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"], publications.map(publicationRow))
+          : element("p", "Nenhuma publicação de teste neste recorte."));
+        if (truncated) results.append(element("p", "Exibindo as publicações mais recentes."));
+        const download = element("a", "Baixar publicações de teste em JSON", "secondary");
+        download.href = `${path}/export?${params}`;
+        results.append(download);
+      }
+      form.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        const params = new URLSearchParams(filters);
+        const status = new FormData(form).get("status");
+        if (status) params.set("status", status);
+        submit.disabled = true;
+        feedback.textContent = "Consultando publicações…";
+        try {
+          show(await api(`${path}?${params}`), params);
+          feedback.textContent = "";
+        } catch (error) { feedback.textContent = error.message; }
+        finally { submit.disabled = false; }
       });
-      detail.append(rows.length ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"], rows)
-        : element("p", "Nenhuma publicação de teste registrada para esta versão."));
-      if (truncated) detail.append(element("p", "Exibindo as publicações mais recentes."));
-      const download = element("a", "Baixar publicações de teste em JSON", "secondary");
-      download.href = `${path}/export?${filters}`;
-      detail.append(download);
+      show(registry, filters);
+      detail.append(form, feedback, results);
     } catch (error) { if (detailVersion === version) detail.textContent = error.message; }
   }
   const states = { PENDING: "Em revisão", APPROVED: "Aprovada para simulação", REJECTED: "Rejeitada" };
@@ -241,10 +267,12 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show(requests) {
+  function show(requests, query = "") {
+    const download = element("a", "Baixar resumo de solicitações em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     output.replaceChildren(requests.length
       ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação", "Decisão", "Ações"], requests.map(renderRow))
-      : element("p", "Nenhuma solicitação neste recorte da filial."));
+      : element("p", "Nenhuma solicitação neste recorte da filial."), download);
     feedback.textContent = requests.length === 100 ? "Exibindo até 100 solicitações." : "";
   }
   filters.addEventListener("submit", async event => {
@@ -256,7 +284,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     feedback.textContent = "Consultando solicitações…";
     try {
       const { requests } = await api(base + query);
-      show(requests);
+      show(requests, query);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
   });

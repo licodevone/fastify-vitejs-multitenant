@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = ['tax_rule_maker', 'tax_rule_checker', 'controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pageSize = 100;
+const statuses = new Set(['PENDING', 'CONFIRMED', 'REJECTED']);
 const projection = `SELECT publication.id, publication.rule_version_id AS "ruleVersionId", version.rule_key AS "ruleKey",
     version.version, rule.jurisdiction, version.source_reference AS "sourceReference", publication.environment,
     publication.regulatory_change_id AS "regulatoryChangeId", publication.reference,
@@ -49,17 +50,23 @@ async function findPublication(db, scopeKeys, id, lock = false) {
   return publication;
 }
 
-export async function listTaxCatalogPublications(db, actor, { ruleVersionId } = {}) {
+export async function listTaxCatalogPublications(db, actor, { ruleVersionId, status } = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId);
+  if (status !== undefined && !statuses.has(status)) {
+    fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
+  }
   const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
-    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $4`, [...params, version, pageSize + 1]);
+    AND ($4::text IS NULL OR publication.status = $4)
+    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [...params, version, status ?? null, pageSize + 1]);
   return { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportTaxCatalogPublications(db, actor, { ruleVersionId } = {}) {
-  const registry = await listTaxCatalogPublications(db, actor, { ruleVersionId });
-  return { schemaVersion: 1, filters: { ruleVersionId: ruleVersionId?.toLowerCase() ?? null }, ...registry };
+export async function exportTaxCatalogPublications(db, actor, { ruleVersionId, status } = {}) {
+  const registry = await listTaxCatalogPublications(db, actor, { ruleVersionId, status });
+  const filters = { ruleVersionId: ruleVersionId?.toLowerCase() ?? null };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function createTaxCatalogPublication(client, actor, input) {

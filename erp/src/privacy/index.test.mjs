@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from './index.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('registro exige etapas independentes e conserva somente referências opacas e datas declaradas', { skip: !url }, async t => {
@@ -93,4 +93,20 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.deepEqual(await listPrivacyRequests(db, external, { status: 'CLOSED' }), []);
   await assert.rejects(listPrivacyRequests(db, closer, { status: 'INVALID' }), { code: 'INVALID_PRIVACY_STATUS' });
   await assert.rejects(listPrivacyRequests(db, { ...closer, role: 'controller' }, { status: 'CLOSED' }), { code: 'PRIVACY_ACCESS_DENIED' });
+
+  const filters = { status: 'CLOSED', requestType: 'ACCESS' };
+  assert.deepEqual(await exportPrivacyRequestRegistry(db, closer, filters), {
+    schemaVersion: 1, filters, truncated: false,
+    requests: [{ id: finished.id, requestType: 'ACCESS', status: 'CLOSED', receivedDate: '2027-02-01',
+      targetDate: '2027-02-15', verificationDate: '2027-02-03', decisionDate: '2027-02-03', closureDate: '2027-02-16' }],
+  });
+  const fullExport = await exportPrivacyRequestRegistry(db, closer);
+  assert.deepEqual(fullExport.filters, { status: null, requestType: null });
+  assert.equal(fullExport.truncated, true);
+  assert.deepEqual(fullExport.requests.map(row => row.id), unfiltered.map(row => row.id));
+  assert.deepEqual((await exportPrivacyRequestRegistry(db, other, filters)).requests, []);
+  assert.deepEqual((await exportPrivacyRequestRegistry(db, external, filters)).requests, []);
+  await assert.rejects(exportPrivacyRequestRegistry(db, { ...closer, role: 'controller' }), { code: 'PRIVACY_ACCESS_DENIED' });
+  await assert.rejects(exportPrivacyRequestRegistry(db, closer, { status: 'INVALID' }), { code: 'INVALID_PRIVACY_STATUS' });
+  await assert.rejects(exportPrivacyRequestRegistry(db, closer, { requestType: 'INVALID' }), { code: 'INVALID_PRIVACY_TYPE' });
 });
