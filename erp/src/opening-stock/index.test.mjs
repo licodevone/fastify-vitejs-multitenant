@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
-import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+import { createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -190,6 +190,20 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const approved = await listOpeningStockReconciliations(db, checker, undefined, { status: 'APPROVED' });
     assert.deepEqual(approved.reconciliations.map(row => row.id), [captured.id]);
     assert.equal(approved.truncated, false);
+    const filteredExport = await exportOpeningStockReconciliationQueue(db, checker, { status: 'APPROVED' });
+    assert.deepEqual(filteredExport, {
+      schemaVersion: 1, filters: { status: 'APPROVED' }, truncated: false,
+      reconciliations: approved.reconciliations.map(({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt }) =>
+        ({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt })),
+    });
+    const queueExport = await exportOpeningStockReconciliationQueue(db, checker);
+    assert.equal(queueExport.filters.status, null);
+    assert.equal(queueExport.truncated, true);
+    assert.deepEqual(queueExport.reconciliations.map(row => row.id), queue.reconciliations.map(row => row.id));
+    assert.deepEqual((await exportOpeningStockReconciliationQueue(db, { ...checker, branchId: 'other' })).reconciliations, []);
+    await assert.rejects(exportOpeningStockReconciliationQueue(db, warehouse), { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await assert.rejects(exportOpeningStockReconciliationQueue(db, checker, { status: '' }),
+      { code: 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS' });
     const rejected = await listOpeningStockReconciliations(db, checker, undefined, { status: 'REJECTED' });
     assert.deepEqual(rejected.reconciliations.map(row => row.id).sort(), [beforeTamper.id, difference.id].sort());
     assert.deepEqual(await listOpeningStockReconciliations(db, { ...checker, branchId: 'other' }, undefined, { status: 'APPROVED' }),

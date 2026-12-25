@@ -1,6 +1,6 @@
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from '../opening-stock/index.mjs';
 import { fail } from './errors.mjs';
-import { createOpeningStockReconciliation, exportOpeningStockReconciliations, listOpeningStockReconciliations,
+import { createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
@@ -58,7 +58,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
-import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
+import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
@@ -659,6 +659,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/transport/loads/export', async (request, reply) => {
+    const report = await exportTransportLoadRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="cargas-transporte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/transport/loads/eligible-records', async request => listEligibleTransportLoadRecords(pool, requireActor(request)));
   app.get('/api/transport/loads/:id', async request => ({ load: await getTransportLoad(pool, requireActor(request), request.params.id) }));
   app.post('/api/transport/loads', async (request, reply) => {
@@ -1204,6 +1209,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/stock/opening-reconciliations', async request => listOpeningStockReconciliations(
     pool, requireActor(request), undefined, { status: request.query.status },
   ));
+  app.get('/api/stock/opening-reconciliations/export', async (request, reply) => {
+    const report = await exportOpeningStockReconciliationQueue(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-conferencias-estoque-inicial.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(openingReconciliationPath, async request => listOpeningStockReconciliations(pool, requireActor(request), request.params.id));
   app.get(`${openingReconciliationPath}/export`, async (request, reply) => {
     const actor = requireActor(request);

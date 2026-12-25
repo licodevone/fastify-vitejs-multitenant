@@ -18,6 +18,8 @@ Uma carga reúne de dois a trinta transportes prontos da mesma filial e transpor
 
 O painel e `GET /api/transport/loads` consultam as cargas no escopo da filial. O parâmetro opcional `status` aceita `DRAFT`, `RELEASED` e `CANCELLED`. O filtro é aplicado antes do limite de 100 cargas, e `truncated` indica se há mais registros no recorte.
 
+`GET /api/transport/loads/export` baixa o cadastro da filial em JSON com `schemaVersion`, `filters.status`, `loads` e `truncated`. O download mantém as permissões, a ordenação e o limite da consulta. O painel envia a situação da última consulta concluída.
+
 O cancelamento de um rascunho libera os vínculos para nova montagem. A carga já liberada pode ser cancelada enquanto todos os seus transportes permanecem prontos. O histórico conserva transportes, responsáveis, datas e motivos.
 
 A carga organiza a operação interna. Despacho, ocorrências e entrega de cada expedição seguem o fluxo de transporte existente. Emissão fiscal e contabilização de frete seguem pendentes.

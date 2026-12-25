@@ -5,11 +5,13 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'controller', 'accounting_manager'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
-const fields = `SELECT record.id, record.batch_id AS "batchId", record.reference,
-  to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.rows, record.difference_count AS "differenceCount",
-  record.rows_truncated AS "rowsTruncated", record.evidence_reference AS "evidenceReference", record.reason,
-  COALESCE(review.status, 'PENDING') AS status, record.created_by AS "createdBy", record.created_at AS "createdAt",
-  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.review_reason AS "reviewReason"
+const queueFields = `record.id, record.batch_id AS "batchId",
+  to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.difference_count AS "differenceCount",
+  COALESCE(review.status, 'PENDING') AS status, record.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
+const detailFields = `${queueFields}, record.reference, record.rows, record.rows_truncated AS "rowsTruncated",
+  record.evidence_reference AS "evidenceReference", record.reason, record.created_by AS "createdBy",
+  review.reviewed_by AS "reviewedBy", review.review_reason AS "reviewReason"`;
+const scopedRecords = `
   FROM erp_opening_stock_reconciliation record
   LEFT JOIN erp_opening_stock_reconciliation_review review ON review.reconciliation_id = record.id
   WHERE record.company_id = $1 AND record.branch_id = $2`;
@@ -65,22 +67,32 @@ async function snapshot(db, params) {
 }
 
 async function getRecord(db, params, batchId, id) {
-  const { rows: [record] } = await db.query(`${fields} AND record.batch_id = $3 AND record.id = $4`, [...params, batchId, id]);
+  const { rows: [record] } = await db.query(`SELECT ${detailFields} ${scopedRecords} AND record.batch_id = $3 AND record.id = $4`,
+    [...params, batchId, id]);
   if (!record) fail(404, 'Conferência não encontrada neste lote.', 'OPENING_STOCK_RECONCILIATION_NOT_FOUND');
   return record;
 }
 
-export async function listOpeningStockReconciliations(db, actor, batchId, { status } = {}) {
+async function readOpeningStockReconciliations(db, actor, batchId, { status } = {}, columns) {
   const params = scope(actor, batchId === undefined ? ['accounting_manager'] : readers);
   if (batchId !== undefined) await getBatch(db, [...params, identifier(batchId)]);
   if (batchId === undefined && status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a conferência de estoque inicial.', 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS');
   }
-  const { rows } = await db.query(`${fields} AND ($3::uuid IS NULL OR record.batch_id = $3)
+  const { rows } = await db.query(`SELECT ${columns} ${scopedRecords} AND ($3::uuid IS NULL OR record.batch_id = $3)
     AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
     ORDER BY (review.status IS NULL) DESC, record.created_at DESC, record.id DESC LIMIT 101`,
   [...params, batchId ?? null, batchId === undefined ? status ?? null : null]);
   return { reconciliations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function listOpeningStockReconciliations(db, actor, batchId, selection) {
+  return readOpeningStockReconciliations(db, actor, batchId, selection, detailFields);
+}
+
+export async function exportOpeningStockReconciliationQueue(db, actor, { status } = {}) {
+  const report = await readOpeningStockReconciliations(db, actor, undefined, { status }, queueFields);
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
 }
 
 export async function exportOpeningStockReconciliations(db, actor, batchId = '') {

@@ -802,6 +802,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${productionUrl}?status=DRAFT`, planner)).orders.some(row => row.id === production.id));
   assert.equal((await get(`${productionUrl}?status=INVALID`, planner, 400)).code, 'INVALID_PRODUCTION_ORDER_STATUS');
   await get(`${productionUrl}?status=RELEASED`, requester, 403);
+  const productionRegistryPath = `${productionUrl}/export?status=RELEASED`;
+  await get(productionRegistryPath, requester, 403);
+  const productionRegistryDownload = await app.inject({ url: productionRegistryPath, headers: { cookie: planner } });
+  assert.equal(productionRegistryDownload.statusCode, 200, productionRegistryDownload.payload);
+  assert.equal(productionRegistryDownload.headers['content-disposition'], 'attachment; filename="ordens-producao.json"');
+  assert.equal(productionRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(productionRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'RELEASED' },
+    ...releasedProductionOrders, truncated: false });
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
   const productionResourceRegistry = await get('/api/planning/resources', planner);
@@ -2696,6 +2704,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${openingReviewQueue}?status=PENDING`, localAccountingManager)).reconciliations.some(row => row.id === openingEvidenceId));
   assert.equal((await get(`${openingReviewQueue}?status=INVALID`, localAccountingManager, 400)).code, 'INVALID_OPENING_STOCK_RECONCILIATION_STATUS');
   await get(`${openingReviewQueue}?status=APPROVED`, warehouse, 403);
+  const openingQueueExport = `${openingReviewQueue}/export?status=APPROVED`;
+  await get(openingQueueExport, warehouse, 403);
+  const openingQueueDownload = await app.inject({ url: openingQueueExport, headers: { cookie: localAccountingManager } });
+  assert.equal(openingQueueDownload.statusCode, 200, openingQueueDownload.payload);
+  assert.equal(openingQueueDownload.headers['content-disposition'], 'attachment; filename="fila-conferencias-estoque-inicial.json"');
+  assert.equal(openingQueueDownload.headers['cache-control'], 'private, no-store');
+  const summarizedOpeningReviews = approvedOpeningReviews.reconciliations.map(({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt }) =>
+    ({ id, batchId, cutoffDate, differenceCount, status, createdAt, reviewedAt }));
+  assert.deepEqual(openingQueueDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' },
+    reconciliations: summarizedOpeningReviews, truncated: approvedOpeningReviews.truncated });
   const openingExportPath = `${stockReconciliationPath}/export`;
   await get(openingExportPath, requester, 403);
   const openingReconciliations = await get(stockReconciliationPath, localAccountingManager);
@@ -3326,6 +3344,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${loadsUrl}?status=DRAFT`, dispatcher)).loads.some(row => row.id === stagedLoad.json().load.id));
   assert.equal((await get(`${loadsUrl}?status=INVALID`, dispatcher, 400)).code, 'INVALID_TRANSPORT_LOAD_STATUS');
   await get(`${loadsUrl}?status=RELEASED`, requester, 403);
+  const loadRegistryPath = `${loadsUrl}/export?status=RELEASED`;
+  await get(loadRegistryPath, requester, 403);
+  const loadRegistryDownload = await app.inject({ url: loadRegistryPath, headers: { cookie: deliveryReceiver } });
+  assert.equal(loadRegistryDownload.statusCode, 200, loadRegistryDownload.payload);
+  assert.equal(loadRegistryDownload.headers['content-disposition'], 'attachment; filename="cargas-transporte.json"');
+  assert.equal(loadRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(loadRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'RELEASED' }, ...releasedLoads });
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
   const transportListPath = '/api/transport/records';

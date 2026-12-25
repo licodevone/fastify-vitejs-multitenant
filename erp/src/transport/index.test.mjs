@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord,
   listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
-import { actOnTransportLoad, createTransportLoad, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
+import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from './freight-contracts.mjs';
 import { exportCarrierPerformance, getCarrierPerformance } from './carrier-performance.mjs';
@@ -427,5 +427,14 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.deepEqual(await listTransportLoads(db, external, { status: 'CANCELLED' }), { loads: [], truncated: false });
     await assert.rejects(listTransportLoads(db, receiver, { status: 'READY' }), { code: 'INVALID_TRANSPORT_LOAD_STATUS' });
     await assert.rejects(listTransportLoads(db, actor('warehouse'), { status: 'DRAFT' }), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
+    assert.deepEqual(await exportTransportLoadRegistry(db, receiver), { schemaVersion: 1, filters: { status: null }, ...all });
+    assert.deepEqual(await exportTransportLoadRegistry(db, receiver, { status: 'CANCELLED' }), {
+      schemaVersion: 1, filters: { status: 'CANCELLED' }, ...cancelled,
+    });
+    assert.deepEqual(await exportTransportLoadRegistry(db, other, { status: 'CANCELLED' }), {
+      schemaVersion: 1, filters: { status: 'CANCELLED' }, loads: [], truncated: false,
+    });
+    await assert.rejects(exportTransportLoadRegistry(db, receiver, { status: 'READY' }), { code: 'INVALID_TRANSPORT_LOAD_STATUS' });
+    await assert.rejects(exportTransportLoadRegistry(db, actor('warehouse')), { code: 'TRANSPORT_LOAD_ACCESS_DENIED' });
   });
 });

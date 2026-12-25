@@ -15,7 +15,8 @@ import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
-import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './index.mjs';
+import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
+  listProductionOrders } from './index.mjs';
 import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
@@ -109,6 +110,18 @@ test('ordens congelam a estrutura e concluem com consumo at√¥mico, saldo dispon√
       assert.deepEqual(await listProductionOrders(client, other, { status: 'COMPLETED' }), []);
       await assert.rejects(listProductionOrders(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
       await assert.rejects(listProductionOrders(client, { ...planner, role: 'requester' }, { status: 'COMPLETED' }),
+        { code: 'PRODUCTION_ACCESS_DENIED' });
+      assert.deepEqual(await exportProductionOrderRegistry(client, planner), {
+        schemaVersion: 1, filters: { status: null }, orders: latest, truncated: true,
+      });
+      assert.deepEqual(await exportProductionOrderRegistry(client, planner, { status: 'COMPLETED' }), {
+        schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [legacyOrder], truncated: false,
+      });
+      assert.deepEqual(await exportProductionOrderRegistry(client, other, { status: 'COMPLETED' }), {
+        schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [], truncated: false,
+      });
+      await assert.rejects(exportProductionOrderRegistry(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
+      await assert.rejects(exportProductionOrderRegistry(client, { ...planner, role: 'requester' }),
         { code: 'PRODUCTION_ACCESS_DENIED' });
     } finally {
       await client.query('ROLLBACK');

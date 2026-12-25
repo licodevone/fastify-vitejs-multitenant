@@ -113,6 +113,11 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
       const { reconciliations, truncated } = await api(path + query);
       output.replaceChildren();
       if (batch) output.append(downloadReport(batch));
+      else {
+        const download = element('a', 'Baixar resumo deste recorte em JSON', 'secondary');
+        download.href = `${path}/export${query}`;
+        output.append(download);
+      }
       if (batch && actor.role === 'warehouse' && !reconciliations.some(row => row.status !== 'REJECTED')) output.append(button(
         'Registrar conferência do lote', () => openOperationalForm('Registrar conferência de estoque inicial', path, [
           { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } }, reason,

@@ -205,10 +205,13 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function show({ loads, truncated }) {
+  function show({ loads, truncated }, query = "") {
     results.replaceChildren(loads.length ? makeTable(["Carga", "Transportadora", "Expedições", "Situação", "Ações"], loads.map(loadRow))
       : element("p", "Nenhuma carga neste recorte da filial."));
     if (truncated) results.append(element("p", "Exibindo as cargas mais recentes neste recorte."));
+    const download = element("a", "Baixar este recorte de cargas em JSON", "secondary");
+    download.href = `${base}/export${query}`;
+    results.append(download);
   }
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -218,7 +221,7 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
     submit.disabled = true;
     status.textContent = "Consultando cargas…";
     try {
-      show(await api(`${base}${query}`));
+      show(await api(`${base}${query}`), query);
       status.textContent = "";
     } catch (error) {
       status.textContent = error.message;

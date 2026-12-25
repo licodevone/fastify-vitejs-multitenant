@@ -22,7 +22,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAs
 import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, exportMaterialPlan } from './planning/materials.mjs';
-import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
+import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
@@ -829,6 +829,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/production/orders', async request => ({
     orders: await listProductionOrders(pool, requireActor(request), { status: request.query.status }),
   }));
+  app.get('/api/production/orders/export', async (request, reply) => {
+    const report = await exportProductionOrderRegistry(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="ordens-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/production/orders/:id/input-cost-preview', async request => {
     const actor = requireActor(request);
     const scenario = bodyObject(request);

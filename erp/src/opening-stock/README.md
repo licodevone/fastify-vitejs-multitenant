@@ -20,4 +20,6 @@ A gerência contábil revisa a conferência de forma independente de quem criou,
 
 `GET /api/stock/opening-reconciliations` aceita o filtro opcional `status` (`PENDING`, `APPROVED` ou `REJECTED`). A fila filtra antes do limite de 100 registros e informa truncamento no recorte. A consulta e o download por lote continuam apresentando o histórico do lote.
 
+A gerência contábil pode baixar o resumo da fila em `GET /api/stock/opening-reconciliations/export`. O JSON versionado mantém o filtro, a ordenação e o indicador de truncamento da consulta. Cada entrada inclui os identificadores da conferência e do lote, a data de corte, a situação, a contagem de divergências e as datas de registro e revisão.
+
 O painel permite baixar a conferência de um lote aplicado em `GET /api/stock/opening-batches/:id/reconciliations/export`. O JSON com `schemaVersion: 1` e `batchId` usa as permissões, a ordenação e os limites da consulta por lote. Preserva as quantidades e os identificadores de movimento como texto, a contagem de diferenças e os sinais de truncamento das conferências e das linhas.

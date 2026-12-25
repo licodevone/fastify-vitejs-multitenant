@@ -76,6 +76,11 @@ export async function listTransportLoads(db, actor, { status } = {}) {
   return { loads: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportTransportLoadRegistry(db, actor, { status } = {}) {
+  const report = await listTransportLoads(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+}
+
 export async function getTransportLoad(db, actor, id) {
   const scoped = scope(actor);
   if (!validId(id)) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_LOAD_NOT_FOUND');

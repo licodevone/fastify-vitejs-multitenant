@@ -1056,9 +1056,11 @@ function renderProductionOrders() {
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  const show = orders => {
+  const show = (orders, query = "") => {
+    const download = element("a", "Baixar este recorte de ordens em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     output.replaceChildren(orders.length ? makeTable(["Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
-      : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"));
+      : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"), download);
     feedback.textContent = orders.length === 100 ? "Exibindo até 100 ordens." : "";
   };
   filters.addEventListener("submit", async event => {
@@ -1070,7 +1072,7 @@ function renderProductionOrders() {
     feedback.textContent = "Consultando ordens de produção…";
     try {
       const { orders } = await api(base + query);
-      show(orders);
+      show(orders, query);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
   });
