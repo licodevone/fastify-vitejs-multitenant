@@ -274,6 +274,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${purchaseQuarantinePath}?purchaseId=${id}&status=HELD`, controller)).holds.some(hold => hold.id === heldReceipt.json().hold.id));
   assert.equal((await get(`${purchaseQuarantinePath}?status=INVALID`, controller, 400)).code, 'PURCHASE_QUARANTINE_INVALID_STATUS');
   await get(`${purchaseQuarantinePath}?status=RELEASED`, requester, 403);
+  const quarantineRegistryPath = `${purchaseQuarantinePath}/export?purchaseId=${id}&status=RELEASED`;
+  await get(quarantineRegistryPath, requester, 403);
+  const quarantineFile = await app.inject({ url: quarantineRegistryPath, headers: { cookie: controller } });
+  assert.equal(quarantineFile.statusCode, 200, quarantineFile.payload);
+  assert.equal(quarantineFile.headers['content-disposition'], 'attachment; filename="retencoes-compras.json"');
+  assert.equal(quarantineFile.headers['cache-control'], 'private, no-store');
+  const minimalHolds = releasedHolds.holds.map(({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }) =>
+    ({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }));
+  assert.deepEqual(quarantineFile.json(), { schemaVersion: 1, filters: { purchaseId: id, status: 'RELEASED' },
+    holds: minimalHolds, truncated: releasedHolds.truncated });
   const supplierSamplingPath = `${purchaseQuarantinePath}/sampling-report?sku=CAIXA`;
   await get(supplierSamplingPath, requester, 403);
   const supplierSampling = await get(supplierSamplingPath, receivingQualityManager);
@@ -3092,6 +3102,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${proposalsUrl}?status=PENDING`, planner)).proposals.some(row => row.id === proposal.id));
   assert.equal((await get(`${proposalsUrl}?status=INVALID`, planner, 400)).code, 'INVALID_REPLENISHMENT_STATUS');
   await get(`${proposalsUrl}?status=APPROVED`, requester, 403);
+  const replenishmentRegistryPath = `${proposalsUrl}/export?status=APPROVED`;
+  await get(replenishmentRegistryPath, requester, 403);
+  const replenishmentRegistryFile = await app.inject({ url: replenishmentRegistryPath, headers: { cookie: planner } });
+  assert.equal(replenishmentRegistryFile.statusCode, 200, replenishmentRegistryFile.payload);
+  assert.equal(replenishmentRegistryFile.headers['content-disposition'], 'attachment; filename="propostas-reposicao.json"');
+  assert.equal(replenishmentRegistryFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(replenishmentRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedReplenishment });
   const buildLine = proposal.plan.suggestions.findIndex(row => row.action === 'MANUFACTURE' && row.sku === 'KIT') + 1;
   assert.ok(buildLine > 0);
   const conversionUrl = proposalsUrl + '/' + proposal.id + '/production-orders';
@@ -3819,6 +3836,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedCustodyReleases = await get(`${custodyReleasePath}?status=APPROVED`, remoteController);
   assert.ok(approvedCustodyReleases.releases.some(row => row.id === custodyApproval.json().release.id));
   assert.ok(approvedCustodyReleases.releases.every(row => row.status === 'APPROVED'));
+  const releasesRegistryPath = `${custodyReleasePath}/export?status=APPROVED`;
+  await get(releasesRegistryPath, requester, 403);
+  const releasesRegistryFile = await app.inject({ url: releasesRegistryPath, headers: { cookie: remoteController } });
+  assert.equal(releasesRegistryFile.statusCode, 200, releasesRegistryFile.payload);
+  assert.equal(releasesRegistryFile.headers['content-disposition'], 'attachment; filename="liberacoes-custodia.json"');
+  assert.equal(releasesRegistryFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(releasesRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCustodyReleases });
   assert.ok(!(await get(`${custodyReleasePath}?status=PENDING`, receivingWarehouse)).releases.some(row => row.id === custodyApproval.json().release.id));
   assert.equal((await get(`${custodyReleasePath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_RELEASE_STATUS');
   await get(`${custodyReleasePath}?status=APPROVED`, requester, 403);

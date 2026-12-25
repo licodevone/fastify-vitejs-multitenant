@@ -41,6 +41,8 @@ A gerência da mesma filial revisa a proposta com justificativa. A decisão é �
 
 `GET /api/planning/proposals` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. A consulta filtra na filial ativa antes do limite de 100. A listagem geral prioriza as pendentes de revisão e o indicador de truncamento se refere à consulta efetuada.
 
+`GET /api/planning/proposals/export` baixa o mesmo recorte em JSON versionado. O arquivo inclui `filters.status`, as propostas com seus cenários, sugestões e vínculos de produção, e `truncated`. O painel usa a situação da última consulta concluída no link de download.
+
 Depois da aprovação, o planejador pode converter uma sugestão de fabricação da própria filial em uma ordem em rascunho. Envie `lineNumber` e `reason` para `POST /api/planning/proposals/:id/production-orders`. O número da linha começa em 1 e corresponde à posição em `plan.suggestions`. O SKU e a quantidade vêm da proposta congelada, e a ordem registra a estrutura ativa no momento da conversão. A resposta associa a linha ao identificador da ordem. A lista de propostas inclui os vínculos em `productionConversions`, com autor, data e justificativa. A aprovação e a conversão preservam o processo de liberação da ordem. Cada linha pode gerar uma única ordem, mesmo sob concorrência. As sugestões de compra seguem para tratamento separado.
 A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitante as sugestões de compra já aprovadas na própria filial, com o número estável de cada linha e os vínculos já registrados. O solicitante seleciona o fornecedor cadastrado, informa preço unitário em unidades mínimas da moeda e justifica a conversão em `POST /api/planning/proposals/:id/purchases`. A moeda padrão é BRL.
 

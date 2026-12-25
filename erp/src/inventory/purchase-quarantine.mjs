@@ -5,13 +5,15 @@ import { stockPosition } from '../platform/stock.mjs';
 const roles = ['quality_inspector', 'quality_manager', 'controller', 'warehouse'];
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const pageSize = 100;
-const projection = `SELECT hold.id, hold.purchase_id AS "purchaseId", hold.receipt_id AS "receiptId", hold.sku,
-    hold.quantity::double precision AS quantity, hold.evidence_reference AS "evidenceReference", hold.reason,
-    hold.created_by AS "createdBy", hold.created_at AS "createdAt",
+const registryColumns = `hold.id, hold.purchase_id AS "purchaseId", hold.sku, hold.quantity::double precision AS quantity,
+    hold.created_at AS "createdAt",
     CASE WHEN release.hold_id IS NULL THEN 'HELD' ELSE 'RELEASED' END AS status,
-    release.released_by AS "releasedBy", release.released_at AS "releasedAt", release.release_reason AS "releaseReason"
-  FROM erp_purchase_quarantine hold LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
+    release.released_at AS "releasedAt"`;
+const registrySource = `FROM erp_purchase_quarantine hold LEFT JOIN erp_purchase_quarantine_release release ON release.hold_id = hold.id
   WHERE hold.company_id = $1 AND hold.branch_id = $2`;
+const projection = `SELECT ${registryColumns}, hold.receipt_id AS "receiptId", hold.evidence_reference AS "evidenceReference", hold.reason,
+    hold.created_by AS "createdBy", release.released_by AS "releasedBy", release.release_reason AS "releaseReason"
+  ${registrySource}`;
 const sampleProjection = `SELECT sample.id, sample.revision, sample.sample_size::text AS "sampleSize",
     sample.max_defective::text AS "maxDefective", sample.defective_count::text AS "defectiveCount", sample.method,
     sample.evidence_reference AS "evidenceReference", sample.created_by AS "createdBy", sample.created_at AS "createdAt",
@@ -63,18 +65,27 @@ export async function listPurchaseQuarantineCandidates(db, actor) {
   return { receipts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listPurchaseQuarantines(db, actor, purchaseId, { status } = {}) {
+async function readPurchaseQuarantines(db, actor, purchaseId, status, select) {
   const params = scope(actor);
-  const id = purchaseId === undefined ? null : identifier(purchaseId);
+  const id = purchaseId === undefined ? null : identifier(purchaseId).toLowerCase();
   if (status !== undefined && !['HELD', 'RELEASED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as retenções.', 'PURCHASE_QUARANTINE_INVALID_STATUS');
   }
   const held = status === undefined ? null : status === 'HELD';
   if (id) await findPurchase(db, [...params, id]);
-  const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR hold.purchase_id = $3)
+  const { rows } = await db.query(`${select} AND ($3::uuid IS NULL OR hold.purchase_id = $3)
     AND ($4::boolean IS NULL OR (release.hold_id IS NULL) = $4)
     ORDER BY hold.created_at DESC, hold.id DESC LIMIT $5`, [...params, id, held, pageSize + 1]);
-  return { holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  return { filters: { purchaseId: id, status: status ?? null }, holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listPurchaseQuarantines(db, actor, purchaseId, { status } = {}) {
+  const { holds, truncated } = await readPurchaseQuarantines(db, actor, purchaseId, status, projection);
+  return { holds, truncated };
+}
+
+export async function exportPurchaseQuarantineRegistry(db, actor, purchaseId, { status } = {}) {
+  return { schemaVersion: 1, ...await readPurchaseQuarantines(db, actor, purchaseId, status, `SELECT ${registryColumns} ${registrySource}`) };
 }
 
 export async function listPurchaseQuarantineSuppliers(db, actor) {

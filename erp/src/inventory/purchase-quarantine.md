@@ -8,6 +8,8 @@ O saldo físico e os lançamentos do recebimento são preservados durante a rete
 
 `GET /api/quality/purchase-quarantine` aceita os filtros opcionais `purchaseId` e `status` (`HELD` ou `RELEASED`). A consulta aplica os filtros antes do limite de 100 retenções e preserva o escopo da filial. O painel permite combinar os dois filtros.
 
+O painel baixa o recorte consultado por `GET /api/quality/purchase-quarantine/export`. O JSON versionado mantém os filtros, o indicador de truncamento, os identificadores da retenção e da compra, o SKU, a quantidade, a situação e as datas de registro e liberação. Autoria, justificativas e referências de recebimento e evidência ficam na consulta operacional.
+
 A inspeção pode registrar uma amostra com tamanho, limite de unidades com defeito, unidades encontradas com defeito, método e evidência. A gerência revisa cada amostra com identidade distinta da autoria. Uma amostra acima do limite pode receber parecer de rejeição. A reinspeção exige evidência diferente, tamanho igual ou maior e limite igual ou menor, com preservação de todas as revisões.
 
 Retenções com amostragem iniciada exigem que a revisão mais recente esteja aprovada para seguir à liberação. A aprovação da amostra mantém a retenção ativa. O fluxo anterior de liberação continua disponível quando não há amostra registrada. O critério informado representa a conferência interna aplicada àquela retenção. A migração `125-purchase-quarantine-sampling.sql` persiste as amostras e decisões em tabelas de histórico.

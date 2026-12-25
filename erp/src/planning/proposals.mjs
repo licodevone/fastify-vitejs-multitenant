@@ -58,6 +58,11 @@ export async function listReplenishmentProposals(db, actor, { status } = {}) {
   return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
+export async function exportReplenishmentProposals(db, actor, { status } = {}) {
+  const registry = await listReplenishmentProposals(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+}
+
 export async function createReplenishmentProposal(client, actor, payload, calculatePlan) {
   authorize(actor, ['manufacturing_planner']);
   const { asOf, demands, policies = [], scheduledReceipts = [] } = payload;

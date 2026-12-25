@@ -129,6 +129,10 @@ async function reviewRequest(client, actor, id, purpose, { decision, reason } = 
 }
 
 export const listCustodyReleases = (db, actor, filters) => listRequests(db, actor, 'RELEASE', 'releases', filters);
+export async function exportCustodyReleases(db, actor, { status } = {}) {
+  const report = await listCustodyReleases(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+}
 export const createCustodyRelease = (client, actor, input) => createRequest(client, actor, 'RELEASE', input);
 export const reviewCustodyRelease = (client, actor, id, input) => reviewRequest(client, actor, id, 'RELEASE', input);
 

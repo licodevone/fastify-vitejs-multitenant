@@ -8,7 +8,7 @@ import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingR
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
-import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -271,6 +271,21 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   const releasedPage = await listPurchaseQuarantines(pool, manager, id, { status: 'RELEASED' });
   assert.ok(releasedPage.holds.some(row => row.id === hold.id));
   assert.equal(releasedPage.truncated, false);
+  const releasedRegistry = await exportPurchaseQuarantineRegistry(pool, manager, id.toUpperCase(), { status: 'RELEASED' });
+  const minimized = releasedPage.holds.map(({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }) =>
+    ({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }));
+  assert.deepEqual(releasedRegistry, { schemaVersion: 1, filters: { purchaseId: id, status: 'RELEASED' },
+    holds: minimized, truncated: false });
+  const activeRegistry = await exportPurchaseQuarantineRegistry(pool, manager, id, { status: 'HELD' });
+  assert.equal(activeRegistry.truncated, true);
+  assert.equal(activeRegistry.holds.length, 100);
+  assert.ok(activeRegistry.holds.every(row => row.status === 'HELD' && row.quantity === 1 && row.releasedAt === null));
+  assert.deepEqual(await exportPurchaseQuarantineRegistry(pool, outsider), {
+    schemaVersion: 1, filters: { purchaseId: null, status: null }, holds: [], truncated: false,
+  });
+  await assert.rejects(exportPurchaseQuarantineRegistry(pool, outsider, id), { code: 'PURCHASE_NOT_FOUND' });
+  await assert.rejects(exportPurchaseQuarantineRegistry(pool, operator), { code: 'PURCHASE_QUARANTINE_ACCESS_DENIED' });
+  await assert.rejects(exportPurchaseQuarantineRegistry(pool, manager, id, { status: 'UNKNOWN' }), { code: 'PURCHASE_QUARANTINE_INVALID_STATUS' });
 });
 
 test('resumo CSV preserva delimitadores e neutraliza fórmulas em identificadores e texto', async () => {

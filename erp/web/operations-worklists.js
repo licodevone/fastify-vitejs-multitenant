@@ -40,6 +40,10 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       : element("p", "Nenhuma proposta neste recorte da filial."));
     if (truncated) output.append(element("p", selected ? "Exibindo até 100 propostas nesta situação."
       : "Exibindo até 100 propostas, com prioridade para as pendentes de revisão."));
+    const download = element("a", "Baixar este recorte de propostas em JSON", "secondary");
+    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    download.href = `${base}/export${query}`;
+    output.append(download);
   }
   filters.addEventListener("submit", async event => {
     event.preventDefault();
@@ -835,6 +839,10 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
               states[release.status] ?? release.status, release.reviewReason ?? release.reason, actions];
           })) : element("p", "Nenhuma liberação neste recorte da filial."));
         if (truncated) releaseOutput.append(element("p", "Exibindo as solicitações de liberação mais recentes."));
+        const download = element("a", "Baixar liberações em JSON", "secondary");
+        const query = selectedReleaseStatus ? `?${new URLSearchParams({ status: selectedReleaseStatus })}` : "";
+        download.href = `${releasePath}/export${query}`;
+        releaseOutput.append(download);
       }
       async function consultReleases(status) {
         if (submit.disabled) return;
@@ -1007,6 +1015,9 @@ export function renderPurchaseQuarantine({ actor, api, element, field, button, m
       output.append(rows.length ? makeTable(["Compra", "Recebimento", "SKU", "Quantidade", "Evidência", "Situação", "Data", "Justificativa", "Ação"], rows)
         : element("p", "Nenhuma retenção neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo as retenções mais recentes."));
+      const download = element("a", "Baixar este recorte de retenções em JSON", "secondary");
+      download.href = `${path}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

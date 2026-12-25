@@ -13,13 +13,13 @@ import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEsc
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
-import { createPurchaseQuarantine, createPurchaseQuarantineSample, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
-import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssue, createCustodyRelease, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
@@ -56,7 +56,7 @@ import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBackt
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -108,6 +108,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     });
   }
   app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId, { status: request.query.status }));
+  app.get(`${quarantinePath}/export`, async (request, reply) => {
+    const { purchaseId, status } = request.query;
+    const report = await exportPurchaseQuarantineRegistry(pool, requireActor(request), purchaseId, { status });
+    return reply.header('Content-Disposition', 'attachment; filename="retencoes-compras.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
   app.get(`${quarantinePath}/suppliers`, async request => listPurchaseQuarantineSuppliers(pool, requireActor(request)));
   app.get(`${quarantinePath}/sampling-report`, async request => listPurchaseQuarantineSamplingReport(pool, requireActor(request), request.query));
@@ -267,6 +273,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const custodyReleasePath = '/api/stock/transferred-lots/releases';
   app.get(custodyReleasePath, async request => listCustodyReleases(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${custodyReleasePath}/export`, async (request, reply) => {
+    const report = await exportCustodyReleases(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="liberacoes-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(custodyReleasePath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -879,6 +890,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/planning/proposals/export', async (request, reply) => {
+    const report = await exportReplenishmentProposals(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="propostas-reposicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/planning/proposals/purchases', async request => listReplenishmentPurchaseProposals(pool, requireActor(request)));
   app.get('/api/planning/proposals/purchases/export', async (request, reply) => {
     const report = await exportReplenishmentPurchaseProposals(pool, requireActor(request));

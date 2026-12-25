@@ -54,6 +54,8 @@ O armazém também pode solicitar a baixa física de um lote em custódia pelo a
 
 `GET /api/stock/transferred-lots/releases` também aceita `status` com `PENDING`, `APPROVED` ou `REJECTED`, aplicado antes do limite de 100 solicitações da filial. O painel usa o filtro para consultar o histórico de liberações.
 
+`GET /api/stock/transferred-lots/releases/export` baixa a mesma fila em JSON, com `schemaVersion`, `filters.status` e o indicador `truncated`. As quantidades são registradas como texto decimal.
+
 Lotes com validade registrada ou com bloqueio de qualidade na origem permanecem protegidos. A aprovação confere novamente as restrições e o saldo. O registro conserva a solicitação, o parecer e as parcelas, e nunca altera os comprovantes originais. A liberação mantém a rastreabilidade da transição no histórico. As movimentações posteriores de unidades liberadas seguem o estoque genérico.
 
 ### Estorno de baixa com retorno físico conferido

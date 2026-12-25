@@ -6,7 +6,7 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
-import { createCustodyIssue, createCustodyRelease, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssue, createCustodyRelease, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
@@ -1002,6 +1002,10 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal((await listCustodyReleases(db, receiver)).releases[0].status, 'APPROVED');
     assert.deepEqual((await listCustodyReleases(db, origin, { status: 'APPROVED' })).releases, []);
     await assert.rejects(listCustodyReleases(db, receiver, { status: '' }), { code: 'INVALID_CUSTODY_RELEASE_STATUS' });
+    assert.deepEqual(await exportCustodyReleases(db, origin, { status: 'APPROVED' }),
+      { schemaVersion: 1, filters: { status: 'APPROVED' }, releases: [], truncated: false });
+    await assert.rejects(exportCustodyReleases(db, { ...receiver, role: 'requester' }), { code: 'CUSTODY_RELEASE_ACCESS_DENIED' });
+    await assert.rejects(exportCustodyReleases(db, receiver, { status: '' }), { code: 'INVALID_CUSTODY_RELEASE_STATUS' });
     const discardReleaseQueue = new Error('Descartar liberações sintéticas');
     await assert.rejects(transaction(db, async client => {
       const laterReleaseIds = Array.from({ length: 101 }, () => randomUUID());
@@ -1013,9 +1017,12 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
       const unfiltered = await listCustodyReleases(client, reviewer);
       assert.equal(unfiltered.truncated, true);
       assert.ok(!unfiltered.releases.some(row => row.id === record.id));
+      assert.deepEqual(await exportCustodyReleases(client, reviewer), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
       const approved = await listCustodyReleases(client, reviewer, { status: 'APPROVED' });
       assert.ok(approved.releases.some(row => row.id === record.id));
       assert.ok(approved.releases.every(row => row.status === 'APPROVED'));
+      assert.deepEqual(await exportCustodyReleases(client, reviewer, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
       assert.deepEqual(await listCustodyReleases(client, reviewer, { status: 'REJECTED' }), { releases: [], truncated: false });
       throw discardReleaseQueue;
     }), discardReleaseQueue);

@@ -6,7 +6,8 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentPurchaseProposals, listReplenishmentProposals,
+import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, exportReplenishmentProposals,
+  exportReplenishmentPurchaseProposals, listReplenishmentProposals,
   listReplenishmentPurchaseProposals, reviewReplenishmentProposal } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -198,5 +199,13 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.deepEqual(await listReplenishmentProposals(pool, remote, { status: success.value.status }), { proposals: [], truncated: false });
     await assert.rejects(listReplenishmentProposals(pool, manager, { status: 'ALL' }), { code: 'INVALID_REPLENISHMENT_STATUS' });
     await assert.rejects(listReplenishmentProposals(pool, requester, { status: 'PENDING' }), { statusCode: 403 });
+    const selection = { status: success.value.status };
+    assert.deepEqual(await exportReplenishmentProposals(pool, manager), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
+    assert.deepEqual(await exportReplenishmentProposals(pool, planner, selection), { schemaVersion: 1, filters: selection, ...reviewed });
+    assert.deepEqual(await exportReplenishmentProposals(pool, remote, selection), {
+      schemaVersion: 1, filters: selection, proposals: [], truncated: false,
+    });
+    await assert.rejects(exportReplenishmentProposals(pool, manager, { status: 'ALL' }), { code: 'INVALID_REPLENISHMENT_STATUS' });
+    await assert.rejects(exportReplenishmentProposals(pool, requester, selection), { statusCode: 403 });
   });
 });
