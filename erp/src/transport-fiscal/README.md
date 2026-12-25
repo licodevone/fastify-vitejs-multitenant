@@ -10,6 +10,8 @@ Para uma futura integração, consulte os manuais e notas técnicas vigentes do 
 
 `GET /api/fiscal/transport/previews` aceita `status=DRAFT|APPROVED|RETURNED` e `transportId` opcionais. A consulta aplica os filtros antes do limite de 100 registros e calcula a versão mais recente do modelo considerando todo o histórico do transporte. O painel permite consultar as versões por situação.
 
+`GET /api/fiscal/transport/previews/export` baixa um JSON versionado com os mesmos campos, filtros e permissões da lista. O arquivo indica quando o recorte ultrapassa 100 versões. O download no painel usa a situação da última consulta concluída.
+
 ## Dossiê interno por carga
 
 O dossiê consulta a carga, as expedições vinculadas e a revisão mais recente de cada modelo por transporte em uma única leitura. O acesso é restrito aos perfis fiscais de transporte da filial. A listagem destaca cargas de filiais brasileiras e preserva associações históricas de cargas canceladas no detalhe.

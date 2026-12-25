@@ -137,5 +137,9 @@ export const createCustodyRelease = (client, actor, input) => createRequest(clie
 export const reviewCustodyRelease = (client, actor, id, input) => reviewRequest(client, actor, id, 'RELEASE', input);
 
 export const listCustodyIssues = (db, actor, filters) => listRequests(db, actor, 'ISSUE', 'issues', filters);
+export async function exportCustodyIssues(db, actor, { status } = {}) {
+  const report = await listCustodyIssues(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+}
 export const createCustodyIssue = (client, actor, input) => createRequest(client, actor, 'ISSUE', input);
 export const reviewCustodyIssue = (client, actor, id, input) => reviewRequest(client, actor, id, 'ISSUE', input);

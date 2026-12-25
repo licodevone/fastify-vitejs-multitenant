@@ -1,5 +1,6 @@
 const labels = { NO_RECORDED_TIME: 'Sem apontamento de tempo', WITH_RECORDED_TIME: 'Com tempo apontado' };
 const lifecycleLabels = { NOT_STARTED: 'Sem início registrado', IN_PROGRESS: 'Em execução', FINISHED: 'Encerrada' };
+const path = '/api/production/route-execution/worklist';
 
 export function renderProductionRouteWorklist({ actor, api, element, field, button, makeTable, openOperationalForm }) {
   const section = element('details', undefined, 'accounting-section');
@@ -38,7 +39,8 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
     try {
       const params = new URLSearchParams();
       for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
-      const { steps, truncated } = await api(`/api/production/route-execution/worklist?${params}`);
+      const query = params.size ? `?${params}` : '';
+      const { steps, truncated } = await api(`${path}${query}`);
       output.replaceChildren(steps.length ? makeTable([
         'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação da etapa', 'Ação',
       ], steps.map(step => [orderReference(step.orderId), step.sku, step.routingRevision,
@@ -46,6 +48,9 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
         lifecycleLabels[step.lifecycleStatus], stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 50 etapas. Use os filtros para refinar a consulta.'));
+      const download = element('a', 'Baixar este recorte de etapas em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

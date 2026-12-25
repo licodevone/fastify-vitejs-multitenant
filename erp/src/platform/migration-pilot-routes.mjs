@@ -19,7 +19,7 @@ import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingR
 import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
-import { createCustodyIssue, createCustodyRelease, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
@@ -33,7 +33,7 @@ import { exportCustodyReconciliation, listCustodyReconciliation } from '../inven
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
 import { createCrossBorderEvidence, exportCrossBorderEvidence, getCrossBorderEvidence, listCrossBorderEvidence, reviewCrossBorderEvidence } from '../localization/cross-border-evidence.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
-import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
+import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
@@ -62,7 +62,7 @@ import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, g
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
-import { createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
+import { createTransportFiscalPreview, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales }) {
@@ -295,6 +295,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const custodyIssuePath = '/api/stock/transferred-lots/issues';
   app.get(custodyIssuePath, async request => listCustodyIssues(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${custodyIssuePath}/export`, async (request, reply) => {
+    const report = await exportCustodyIssues(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="baixas-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(custodyIssuePath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -581,6 +586,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/production/route-execution/worklist', async request => listRouteExecutionWorklist(pool, requireActor(request), request.query));
+  app.get('/api/production/route-execution/worklist/export', async (request, reply) => {
+    const report = await exportRouteExecutionWorklist(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="fila-etapas-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/production/orders/:id/route-execution', async request => getRouteExecution(
     pool, requireActor(request), request.params.id, { cursor: request.query.cursor },
   ));
@@ -1307,6 +1317,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       transportId: request.query.transportId, status: request.query.status,
     }),
   }));
+  app.get('/api/fiscal/transport/previews/export', async (request, reply) => {
+    const { transportId, status } = request.query;
+    const report = await exportTransportFiscalPreviews(pool, requireActor(request), { transportId, status });
+    return reply.header('Content-Disposition', 'attachment; filename="previas-fiscais-transporte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/fiscal/transport/previews/:id', async request => ({ preview: await getTransportFiscalPreview(pool, requireActor(request), request.params.id) }));
   app.post('/api/fiscal/transport/previews', async (request, reply) => {
     const actor = requireActor(request);

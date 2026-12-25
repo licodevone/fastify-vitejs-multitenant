@@ -297,10 +297,12 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   const output = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
-  function show(previews) {
+  function show(previews, query = '') {
+    const download = element('a', 'Baixar este recorte de prévias em JSON', 'secondary');
+    download.href = `${base}/export${query}`;
     output.replaceChildren(previews.length
       ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'], previews.map(renderRow))
-      : element('p', 'Nenhuma pré-conferência neste recorte da filial.'));
+      : element('p', 'Nenhuma pré-conferência neste recorte da filial.'), download);
     notice.textContent = previews.length === 100 ? 'Exibindo até 100 prévias.' : '';
   }
   form.addEventListener('submit', async event => {
@@ -312,7 +314,7 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     notice.textContent = 'Consultando prévias…';
     try {
       const { previews } = await api(base + query);
-      show(previews);
+      show(previews, query);
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }
   });

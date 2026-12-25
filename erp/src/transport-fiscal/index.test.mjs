@@ -8,7 +8,7 @@ import { actOnTransportRecord, createTransportRecord } from '../transport/index.
 import { actOnTransportLoad, createTransportLoad } from '../transport/loads.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from './load-packets.mjs';
 import {
-  createTransportFiscalPreview, getTransportFiscalPreview, listTransportFiscalPreviews,
+  createTransportFiscalPreview, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews,
   listTransportFiscalSources, reviewTransportFiscalPreview,
 } from './index.mjs';
 
@@ -104,6 +104,17 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     assert.ok(unfiltered.every(preview => preview.status === 'DRAFT'));
     const approvedPreviews = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id, status: 'APPROVED' });
     assert.deepEqual(approvedPreviews.map(preview => [preview.id, preview.isLatest]), [[revised.id, false]]);
+    assert.deepEqual(await exportTransportFiscalPreviews(db, preparer, { transportId: actual.id.toUpperCase(), status: 'APPROVED' }), {
+      schemaVersion: 1, filters: { transportId: actual.id, status: 'APPROVED' }, previews: approvedPreviews, truncated: false,
+    });
+    assert.deepEqual(await exportTransportFiscalPreviews(db, preparer, { transportId: actual.id }), {
+      schemaVersion: 1, filters: { transportId: actual.id, status: null }, previews: unfiltered, truncated: true,
+    });
+    assert.deepEqual((await exportTransportFiscalPreviews(db, other, { status: 'APPROVED' })).previews, []);
+    await assert.rejects(exportTransportFiscalPreviews(db, { ...reviewer, role: 'warehouse' }),
+      { code: 'TRANSPORT_FISCAL_ACCESS_DENIED' });
+    await assert.rejects(exportTransportFiscalPreviews(db, reviewer, { status: 'INVALID' }),
+      { code: 'INVALID_TRANSPORT_FISCAL_STATUS' });
     const returnedPreviews = await listTransportFiscalPreviews(db, reviewer, { status: 'RETURNED' });
     assert.deepEqual(returnedPreviews.map(preview => preview.id), [current.id]);
     assert.deepEqual(await listTransportFiscalPreviews(db, preparer, { transportId: foreign.id, status: 'APPROVED' }), []);

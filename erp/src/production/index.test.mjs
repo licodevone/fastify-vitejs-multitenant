@@ -6,7 +6,7 @@ import pg from 'pg';
 import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/index.mjs';
 import { actOnManufacturingRouting, createManufacturingRouting, exportManufacturingRoutings, listManufacturingRoutings } from '../manufacturing/routings.mjs';
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
-import { createCustodyIssue, createCustodyRelease, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
+import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
@@ -17,7 +17,8 @@ import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matc
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
   listProductionOrders } from './index.mjs';
-import { actOnRouteStep, exportRouteExecution, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from './route-execution.mjs';
+import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist,
+  recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from './lot-stock.mjs';
 
@@ -482,6 +483,17 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: 1,
     });
     assert.deepEqual(selectedStep, { steps: [visible[1]], truncated: false });
+    assert.deepEqual(await exportRouteExecutionWorklist(db, planner, {
+      sku: 'AA', orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: '1',
+    }), {
+      schemaVersion: 1, filters: { sku: 'AA', orderId: order.id, stepSequence: 2, status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: 1 },
+      ...selectedStep,
+    });
+    const otherRegistry = await exportRouteExecutionWorklist(db, other);
+    assert.deepEqual(otherRegistry.steps, []);
+    assert.deepEqual(otherRegistry.filters, { sku: null, orderId: null, stepSequence: null, status: null, lifecycleStatus: null, limit: 50 });
+    await assert.rejects(exportRouteExecutionWorklist(db, { ...planner, role: 'requester' }), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
+    await assert.rejects(exportRouteExecutionWorklist(db, planner, { limit: 51 }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     assert.deepEqual(await worklist({ orderId: randomUUID(), stepSequence: 2 }), { steps: [], truncated: false });
     assert.deepEqual(await listRouteExecutionWorklist(db, other, { orderId: order.id, stepSequence: 2 }), { steps: [], truncated: false });
     await assert.rejects(stepAction(manager, 1, 'start'), { code: 'ROUTE_EXECUTION_ACCESS_DENIED' });
@@ -493,6 +505,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const limited = await worklist({ status: 'NO_RECORDED_TIME', limit: '1' });
     assert.equal(limited.steps.length, 1);
     assert.equal(limited.truncated, true);
+    assert.deepEqual(await exportRouteExecutionWorklist(db, planner, { sku: 'AA', status: 'NO_RECORDED_TIME', limit: '1' }), {
+      schemaVersion: 1,
+      filters: { sku: 'AA', orderId: null, stepSequence: null, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 1 },
+      ...limited,
+    });
     assert.deepEqual(await listRouteExecutionWorklist(db, other), { steps: [], truncated: false });
     assert.deepEqual(await worklist({ sku: 'SEM-ORDENS' }), { steps: [], truncated: false });
     await assert.rejects(record(other, payload), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
@@ -1201,6 +1218,12 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       const approvedIssues = await listCustodyIssues(client, reviewer, { status: 'APPROVED' });
       assert.ok(approvedIssues.issues.some(row => row.id === issue.id));
       assert.ok(approvedIssues.issues.every(row => row.status === 'APPROVED'));
+      assert.deepEqual(await exportCustodyIssues(client, reviewer, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedIssues });
+      assert.deepEqual(await exportCustodyIssues(client, reviewer),
+        { schemaVersion: 1, filters: { status: null }, ...unfiltered });
+      assert.ok(!(await exportCustodyIssues(client, origin, { status: 'APPROVED' })).issues.some(row => row.id === issue.id));
+      await assert.rejects(exportCustodyIssues(client, reviewer, { status: '' }), { code: 'INVALID_CUSTODY_ISSUE_STATUS' });
       throw rollback;
     }), rollback);
   });

@@ -45,6 +45,9 @@ export function renderCustodyIssues({ api, actor, element, field, button, makeTa
       output.replaceChildren(tools, rows.length ? makeTable(['SKU', 'Lote', 'Origem', 'Quantidade', 'Evidência', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma baixa encontrada neste recorte da filial.'));
       if (truncated || lotsTruncated) output.append(element('p', 'A lista exibe até 100 solicitações e até 100 lotes.'));
+      const download = element('a', 'Baixar baixas de custódia em JSON', 'secondary');
+      download.href = `${base}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally {

@@ -90,7 +90,7 @@ export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) 
   return { schemaVersion: 1, orderId: orderId.toLowerCase(), filters: { cursor: cursor ?? null }, ...report };
 }
 
-export async function listRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, limit = pageSize } = {}) {
+async function readRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, limit = pageSize } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
@@ -135,7 +135,21 @@ export async function listRouteExecutionWorklist(db, actor, { sku, orderId, step
       AND ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR "lifecycleStatus" = $7)
     ORDER BY released_at, "orderId", "stepSequence" LIMIT $8`,
   [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1]);
-  return { steps: rows.slice(0, size), truncated: rows.length > size };
+  return {
+    filters: { sku: sku ?? null, orderId: orderId?.toLowerCase() ?? null, stepSequence: sequence ?? null,
+      status: status ?? null, lifecycleStatus: lifecycleStatus ?? null, limit: size },
+    steps: rows.slice(0, size), truncated: rows.length > size,
+  };
+}
+
+export async function listRouteExecutionWorklist(db, actor, selection) {
+  const { steps, truncated } = await readRouteExecutionWorklist(db, actor, selection);
+  return { steps, truncated };
+}
+
+export async function exportRouteExecutionWorklist(db, actor, selection) {
+  const report = await readRouteExecutionWorklist(db, actor, selection);
+  return { schemaVersion: 1, ...report };
 }
 
 export async function actOnRouteStep(client, actor, orderId, stepSequence, action, { reason } = {}) {

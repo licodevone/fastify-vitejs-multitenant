@@ -929,6 +929,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const routeUnrecorded = await get(`${routeWorklist}&status=NO_RECORDED_TIME`, planner);
   assert.ok(routeUnrecorded.steps.some(row => row.orderId === production.id && row.stepSequence === 1 && row.actualMinutes === '0'));
   const scopedRoute = await get(`${routeWorklist}&orderId=${production.id}&stepSequence=1&status=NO_RECORDED_TIME`, planner);
+  const executionQueueExport = `/api/production/route-execution/worklist/export?sku=KIT&orderId=${production.id}&stepSequence=1&status=NO_RECORDED_TIME`;
+  await get(executionQueueExport, requester, 403);
+  const executionQueueFile = await app.inject({ url: executionQueueExport, headers: { cookie: planner } });
+  assert.equal(executionQueueFile.statusCode, 200, executionQueueFile.payload);
+  assert.equal(executionQueueFile.headers['content-disposition'], 'attachment; filename="fila-etapas-producao.json"');
+  assert.equal(executionQueueFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(executionQueueFile.json(), { schemaVersion: 1,
+    filters: { sku: 'KIT', orderId: production.id, stepSequence: 1, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 50 }, ...scopedRoute });
   assert.deepEqual(scopedRoute.steps.map(row => [row.orderId, row.stepSequence]), [[production.id, 1]]);
   assert.deepEqual((await get(`${routeWorklist}&orderId=${randomUUID()}`, planner)).steps, []);
   await get(`${routeWorklist}&stepSequence=0`, planner, 400);
@@ -2859,6 +2867,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${fiscalPreviewsPath}?transportId=${transportId}&status=DRAFT`, transportFiscalPreparer)).previews, []);
   assert.equal((await get(`${fiscalPreviewsPath}?status=INVALID`, transportFiscalReviewer, 400)).code, 'INVALID_TRANSPORT_FISCAL_STATUS');
   await get(`${fiscalPreviewsPath}?status=APPROVED`, requester, 403);
+  const fiscalPreviewRegistry = `${fiscalPreviewsPath}/export?transportId=${transportId}&status=APPROVED`;
+  await get(fiscalPreviewRegistry, requester, 403);
+  const fiscalPreviewFile = await app.inject({ url: fiscalPreviewRegistry, headers: { cookie: transportFiscalReviewer } });
+  assert.equal(fiscalPreviewFile.statusCode, 200, fiscalPreviewFile.payload);
+  assert.equal(fiscalPreviewFile.headers['content-disposition'], 'attachment; filename="previas-fiscais-transporte.json"');
+  assert.equal(fiscalPreviewFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fiscalPreviewFile.json(), { schemaVersion: 1, filters: { transportId, status: 'APPROVED' }, ...approvedFiscalPreviews, truncated: false });
 
   const accountingOpeningUrl = '/api/accounting/opening-balances';
   const accountingOpening = await post(controller, accountingOpeningUrl, {
@@ -4173,6 +4188,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedCustodyIssues = await get(`${custodyIssuePath}?status=APPROVED`, receivingWarehouse);
   assert.ok(approvedCustodyIssues.issues.some(row => row.id === issueRequest.json().issue.id));
   assert.ok(approvedCustodyIssues.issues.every(row => row.status === 'APPROVED'));
+  const issueRegistryExport = `${custodyIssuePath}/export?status=APPROVED`;
+  await get(issueRegistryExport, requester, 403);
+  const issueRegistryFile = await app.inject({ url: issueRegistryExport, headers: { cookie: receivingWarehouse } });
+  assert.equal(issueRegistryFile.statusCode, 200, issueRegistryFile.payload);
+  assert.equal(issueRegistryFile.headers['content-disposition'], 'attachment; filename="baixas-custodia.json"');
+  assert.equal(issueRegistryFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(issueRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCustodyIssues });
   assert.ok(!(await get(`${custodyIssuePath}?status=PENDING`, remoteController)).issues.some(row => row.id === issueRequest.json().issue.id));
   assert.equal((await get(`${custodyIssuePath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_ISSUE_STATUS');
   await get(`${custodyIssuePath}?status=APPROVED`, requester, 403);
