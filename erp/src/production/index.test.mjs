@@ -8,7 +8,7 @@ import { actOnManufacturingRouting, createManufacturingRouting, exportManufactur
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
-import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
+import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
@@ -1171,9 +1171,17 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       assert.equal(general.truncated, true);
       assert.ok(general.reversals.every(row => row.status === 'PENDING'));
       const list = status => listCustodyIssueReversals(client, receiver, { status });
-      assert.deepEqual((await list('APPROVED')).reversals.map(row => row.id), [approvedCandidate.id]);
+      const approved = await list('APPROVED');
+      assert.deepEqual(approved.reversals.map(row => row.id), [approvedCandidate.id]);
       assert.deepEqual((await list('REJECTED')).reversals.map(row => row.id), [rejected.id]);
-      assert.deepEqual((await list('APPROVED')).eligibleIssues, general.eligibleIssues);
+      assert.deepEqual(approved.eligibleIssues, general.eligibleIssues);
+      assert.deepEqual(await exportCustodyIssueReversals(client, receiver, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
+      assert.deepEqual(await exportCustodyIssueReversals(client, receiver),
+        { schemaVersion: 1, filters: { status: null }, ...general });
+      assert.deepEqual((await exportCustodyIssueReversals(client, { ...receiver, branchId: 'outside' })).reversals, []);
+      await assert.rejects(exportCustodyIssueReversals(client, { ...receiver, role: 'requester' }),
+        { code: 'CUSTODY_ISSUE_REVERSAL_ACCESS_DENIED' });
       assert.deepEqual((await listCustodyIssueReversals(client, { ...receiver, branchId: 'outside' }, { status: 'APPROVED' })).reversals, []);
       await assert.rejects(list(''), { code: 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS' });
       throw discardQueue;

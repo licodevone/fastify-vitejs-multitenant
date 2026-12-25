@@ -158,10 +158,12 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show(drafts) {
+  function show(drafts, query = "") {
+    const download = element("a", "Baixar metadados das preparações em JSON", "secondary");
+    download.href = `${base}/export${query}`;
     output.replaceChildren(drafts.length
       ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], drafts.map(renderRow))
-      : element("p", "Nenhuma preparação neste recorte da filial."));
+      : element("p", "Nenhuma preparação neste recorte da filial."), download);
     feedback.textContent = drafts.length === 100 ? "Exibindo até 100 preparações." : "";
   }
   filters.addEventListener("submit", async event => {
@@ -173,7 +175,7 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
     feedback.textContent = "Consultando preparações…";
     try {
       const { drafts } = await api(base + query);
-      show(drafts);
+      show(drafts, query);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
   });

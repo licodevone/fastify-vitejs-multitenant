@@ -90,6 +90,7 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
       states[draft.status] ?? draft.status, tools];
   };
   const results = element('div');
+  const downloadDrafts = element('a', 'Baixar metadados das preparações em JSON', 'secondary');
   const notice = element('p');
   notice.setAttribute('role', 'status');
   const filters = element('form', undefined, 'filter');
@@ -97,11 +98,12 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   submit.type = 'submit';
   filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }), submit);
 
-  function showDrafts(drafts) {
+  function showDrafts(drafts, query = '') {
     results.replaceChildren(drafts.length
       ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
       : element('p', 'Nenhuma preparação neste recorte da filial.'));
     notice.textContent = drafts.length === 100 ? 'Exibindo até 100 preparações.' : '';
+    downloadDrafts.href = `${base}/drafts/export${query}`;
   }
 
   filters.addEventListener('submit', async event => {
@@ -113,7 +115,7 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     notice.textContent = 'Consultando preparações…';
     try {
       const { drafts } = await api(base + query);
-      showDrafts(drafts);
+      showDrafts(drafts, query);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
@@ -122,7 +124,7 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   });
   showDrafts(data.drafts);
   container.replaceChildren(heading, element('p', 'Preparação interna com dados de teste. Os perfis declarados não confirmam integração com o município.'),
-    filters, notice, results);
+    filters, notice, results, downloadDrafts);
   if (data.profiles.length) container.append(element('h3', 'Perfis municipais cadastrados'),
     makeTable(['Município', 'Código', 'Emissor declarado', 'Modelo', 'Versão'], data.profiles.map(profile => [profile.municipalityName,
       profile.municipalityCode, profile.authorityLabel, models[profile.integrationModel], profile.version])));

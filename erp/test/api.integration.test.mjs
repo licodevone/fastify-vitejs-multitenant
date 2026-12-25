@@ -2453,6 +2453,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${fiscalListPath}?saleId=${domesticId}&status=DRAFT`, billing)).drafts, []);
   assert.equal((await get(`${fiscalListPath}?status=INVALID`, billing, 400)).code, 'INVALID_FISCAL_OUT_STATUS');
   await get(`${fiscalListPath}?status=READY`, requester, 403);
+  const outboundRegistryPath = `${fiscalListPath}/export?saleId=${domesticId}&status=READY`;
+  await get(outboundRegistryPath, requester, 403);
+  const outboundRegistryFile = await app.inject({ url: outboundRegistryPath, headers: { cookie: billing } });
+  assert.equal(outboundRegistryFile.statusCode, 200, outboundRegistryFile.payload);
+  assert.equal(outboundRegistryFile.headers['content-disposition'], 'attachment; filename="rascunhos-fiscais-saida.json"');
+  assert.equal(outboundRegistryFile.headers['cache-control'], 'private, no-store');
+  const outboundMetadata = readyFiscalDrafts.drafts.map(({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }) =>
+    ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }));
+  assert.deepEqual(outboundRegistryFile.json(), { schemaVersion: 1, filters: { saleId: domesticId, status: 'READY' }, drafts: outboundMetadata, truncated: false });
 
   const privacyUrl = '/api/privacy/requests';
   const requestBody = { externalReference: randomUUID(), requestType: 'ACCESS', receivedDate: '2026-12-20' };
@@ -2526,6 +2535,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pendingMunicipalDrafts.profiles, readyMunicipalDrafts.profiles);
   assert.equal((await get(`${serviceUrl}?status=INVALID`, billing, 400)).code, 'INVALID_SERVICE_FISCAL_STATUS');
   await get(`${serviceUrl}?status=READY`, requester, 403);
+  const serviceDraftRegistryPath = `${serviceUrl}/drafts/export?status=READY`;
+  await get(serviceDraftRegistryPath, requester, 403);
+  const serviceDraftRegistryFile = await app.inject({ url: serviceDraftRegistryPath, headers: { cookie: billing } });
+  assert.equal(serviceDraftRegistryFile.statusCode, 200, serviceDraftRegistryFile.payload);
+  assert.equal(serviceDraftRegistryFile.headers['content-disposition'], 'attachment; filename="preparacoes-fiscais-servicos.json"');
+  assert.equal(serviceDraftRegistryFile.headers['cache-control'], 'private, no-store');
+  const serviceDraftMetadata = readyMunicipalDrafts.drafts.map(({ id, status, performedOn, profile, environment, verification, createdAt, reviewedAt, cancelledAt }) => ({
+    id, status, performedOn, municipalityCode: profile.municipalityCode, profileVersion: profile.version,
+    integrationModel: profile.integrationModel, environment, verification, createdAt, reviewedAt, cancelledAt,
+  }));
+  assert.deepEqual(serviceDraftRegistryFile.json(), { schemaVersion: 1, filters: { status: 'READY' }, drafts: serviceDraftMetadata, truncated: false });
   const serviceProfilesExportPath = `${serviceUrl}/profiles/export`;
   await get(serviceProfilesExportPath, requester, 403);
   const serviceProfilesDownload = await app.inject({ url: serviceProfilesExportPath, headers: { cookie: billing } });
@@ -4217,6 +4237,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${issueReversalPath}?status=PENDING`, receivingWarehouse)).reversals.some(row => row.id === issueReversal.json().reversal.id));
   assert.equal((await get(`${issueReversalPath}?status=INVALID`, remoteController, 400)).code, 'INVALID_CUSTODY_ISSUE_REVERSAL_STATUS');
   await get(`${issueReversalPath}?status=APPROVED`, requester, 403);
+  const reversalRegistryPath = `${issueReversalPath}/export?status=APPROVED`;
+  await get(reversalRegistryPath, requester, 403);
+  const reversalRegistryFile = await app.inject({ url: reversalRegistryPath, headers: { cookie: remoteController } });
+  assert.equal(reversalRegistryFile.statusCode, 200, reversalRegistryFile.payload);
+  assert.equal(reversalRegistryFile.headers['content-disposition'], 'attachment; filename="estornos-baixas-custodia.json"');
+  assert.equal(reversalRegistryFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(reversalRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCustodyReversals });
   const { lots: restoredTrace } = await get(`/api/stock/transferred-lots/trace?${new URLSearchParams(issueLotSelection)}`, receivingWarehouse);
   assert.deepEqual([restoredTrace[0].issuedQuantity, restoredTrace[0].reversedQuantity, restoredTrace[0].protectedQuantity], ['0', '1', '1']);
   const restoredPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku);

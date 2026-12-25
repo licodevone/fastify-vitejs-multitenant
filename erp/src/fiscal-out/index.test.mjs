@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão e preserva o histórico', { skip: !url }, async t => {
@@ -97,4 +97,17 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   assert.deepEqual(await listOutboundFiscalDrafts(db, external, { status: 'CANCELLED' }), []);
   await assert.rejects(listOutboundFiscalDrafts(db, reviewer, { status: '' }), { code: 'INVALID_FISCAL_OUT_STATUS' });
   await assert.rejects(listOutboundFiscalDrafts(db, { ...reviewer, role: 'requester' }, { status: 'DRAFT' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
+  const selection = { saleId: sale.id.toUpperCase(), status: 'CANCELLED' };
+  const metadata = ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }) =>
+    ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt });
+  assert.deepEqual(await exportOutboundFiscalDraftRegistry(db, reviewer, selection), {
+    schemaVersion: 1, filters: { ...selection, saleId: sale.id }, drafts: [metadata(cancelled)], truncated: false,
+  });
+  assert.deepEqual(await exportOutboundFiscalDraftRegistry(db, biller, { saleId: sale.id }), {
+    schemaVersion: 1, filters: { saleId: sale.id, status: null }, drafts: recent.map(metadata), truncated: true,
+  });
+  assert.deepEqual((await exportOutboundFiscalDraftRegistry(db, remote, selection)).drafts, []);
+  assert.deepEqual((await exportOutboundFiscalDraftRegistry(db, external, selection)).drafts, []);
+  await assert.rejects(exportOutboundFiscalDraftRegistry(db, reviewer, { status: '' }), { code: 'INVALID_FISCAL_OUT_STATUS' });
+  await assert.rejects(exportOutboundFiscalDraftRegistry(db, { ...reviewer, role: 'requester' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
 });

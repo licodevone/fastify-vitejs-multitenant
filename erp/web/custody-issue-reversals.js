@@ -41,6 +41,9 @@ export function renderCustodyIssueReversals({ api, actor, element, field, button
       output.replaceChildren(tools, rows.length ? makeTable(['SKU', 'Lote', 'Baixa', 'Quantidade', 'Evidência', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhum estorno encontrado neste recorte da filial.'));
       if (truncated) output.append(element('p', 'A consulta exibe até 100 estornos e até 100 baixas elegíveis.'));
+      const download = element('a', 'Baixar este recorte de estornos em JSON', 'secondary');
+      download.href = `${base}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally {

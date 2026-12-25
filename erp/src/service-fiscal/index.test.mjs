@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalProfiles, listServiceFiscalRegistry } from './index.mjs';
+import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts,
+  exportServiceFiscalProfiles, listServiceFiscalRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('simulação de serviços fixa versão municipal, cliente de cadastro e trilha de revisão', { skip: !url }, async t => {
@@ -99,4 +100,21 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.deepEqual(await listServiceFiscalRegistry(db, remote, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
   assert.deepEqual(await listServiceFiscalRegistry(db, external, { status: 'CANCELLED' }), { profiles: [], drafts: [] });
   await assert.rejects(listServiceFiscalRegistry(db, biller, { status: '' }), { code: 'INVALID_SERVICE_FISCAL_STATUS' });
+
+  const metadata = ({ id, status, performedOn, profile, environment, verification, createdAt, reviewedAt, cancelledAt }) => ({
+    id, status, performedOn, municipalityCode: profile.municipalityCode, profileVersion: profile.version,
+    integrationModel: profile.integrationModel, environment, verification, createdAt, reviewedAt, cancelledAt,
+  });
+  assert.deepEqual(await exportServiceFiscalDrafts(db, biller), {
+    schemaVersion: 1, filters: { status: null }, drafts: unfiltered.drafts.map(metadata), truncated: true,
+  });
+  const filters = { status: 'CANCELLED' };
+  assert.deepEqual(await exportServiceFiscalDrafts(db, reviewer, filters), {
+    schemaVersion: 1, filters, drafts: cancelled.drafts.map(metadata), truncated: false,
+  });
+  for (const actor of [remote, external]) {
+    assert.deepEqual(await exportServiceFiscalDrafts(db, actor, filters), { schemaVersion: 1, filters, drafts: [], truncated: false });
+  }
+  await assert.rejects(exportServiceFiscalDrafts(db, { ...biller, role: 'requester' }), { code: 'SERVICE_FISCAL_ACCESS_DENIED' });
+  await assert.rejects(exportServiceFiscalDrafts(db, reviewer, { status: '' }), { code: 'INVALID_SERVICE_FISCAL_STATUS' });
 });

@@ -66,6 +66,8 @@ O armazém registra a evidência de devolução integral da baixa aprovada. A re
 
 `GET /api/stock/transferred-lots/issue-reversals` lista os estornos da filial e aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 solicitações. As baixas elegíveis para solicitar estorno continuam sujeitas ao próprio limite de 100.
 
+O painel baixa a última consulta em JSON versionado por `GET /api/stock/transferred-lots/issue-reversals/export`. O arquivo inclui o filtro de situação, os estornos, as baixas elegíveis e o indicador de truncamento, com as mesmas permissões por filial e quantidades inteiras em texto.
+
 ### Conferência de custódia no destino
 
 `GET /api/stock/transferred-lots/reconciliation` confere por SKU os comprovantes de recebimento, as alocações das liberações e baixas aprovadas, os movimentos de baixa e estorno e o total protegido em relação ao saldo físico livre da filial. Aceita `sku` e `limit` de 1 a 100. A consulta mantém no recorte lotes com custódia esgotada e prioriza os SKUs com divergências.

@@ -69,6 +69,11 @@ export async function listCustodyIssueReversals(db, actor, { status } = {}) {
     truncated: reversals.length > pageSize || eligibleIssues.length > pageSize };
 }
 
+export async function exportCustodyIssueReversals(db, actor, { status } = {}) {
+  const report = await listCustodyIssueReversals(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+}
+
 export async function createCustodyIssueReversal(client, actor, { issueId, evidenceReference, reason } = {}) {
   const params = scope(actor, ['warehouse']);
   issueId = identifier(issueId);

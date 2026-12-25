@@ -5,6 +5,9 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const draftStatuses = new Set(['DRAFT', 'READY', 'CANCELLED']);
+const draftRegistryLimit = 100;
+const draftRegistryColumns = `id, sale_id AS "saleId", status, environment, created_at AS "createdAt",
+  reviewed_at AS "reviewedAt", cancelled_at AS "cancelledAt"`;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de preparação fiscal.', 'FISCAL_OUT_ACCESS_DENIED');
@@ -80,18 +83,28 @@ async function readOrigin(client, actor, saleId, invoiceId) {
   };
 }
 
-export async function listOutboundFiscalDrafts(db, actor, { saleId, status } = {}) {
+async function readOutboundFiscalDrafts(db, actor, { saleId, status } = {}, columns, limit) {
   authorize(actor, ['billing', 'fiscal_reviewer']);
-  if (saleId !== undefined) identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND');
+  const selectedSale = saleId === undefined ? null : identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND').toLowerCase();
   if (status !== undefined && !draftStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de saída.', 'INVALID_FISCAL_OUT_STATUS');
   }
   const { rows } = await db.query(
-    `SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2
+    `SELECT ${columns} FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2
        AND ($3::uuid IS NULL OR sale_id = $3) AND ($4::text IS NULL OR status = $4)
-     ORDER BY created_at DESC, id DESC LIMIT 100`, [actor.companyId, actor.branchId, saleId ?? null, status ?? null],
+     ORDER BY created_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, selectedSale, status ?? null, limit],
   );
+  return { rows, filters: { saleId: selectedSale, status: status ?? null } };
+}
+
+export async function listOutboundFiscalDrafts(db, actor, selection) {
+  const { rows } = await readOutboundFiscalDrafts(db, actor, selection, '*', draftRegistryLimit);
   return rows.map(expose);
+}
+
+export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
+  const { rows, filters } = await readOutboundFiscalDrafts(db, actor, selection, draftRegistryColumns, draftRegistryLimit + 1);
+  return { schemaVersion: 1, filters, drafts: rows.slice(0, draftRegistryLimit), truncated: rows.length > draftRegistryLimit };
 }
 
 export async function listEligibleOutboundInvoices(db, actor) {

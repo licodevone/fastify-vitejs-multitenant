@@ -20,7 +20,7 @@ import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, lis
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
-import { createCustodyIssueReversal, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
+import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
@@ -317,6 +317,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const custodyIssueReversalPath = '/api/stock/transferred-lots/issue-reversals';
   app.get(custodyIssueReversalPath, async request => listCustodyIssueReversals(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${custodyIssueReversalPath}/export`, async (request, reply) => {
+    const report = await exportCustodyIssueReversals(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="estornos-baixas-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(custodyIssueReversalPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

@@ -6,4 +6,6 @@ A revisão fiscal de outro responsável repete as verificações antes de marcar
 
 O painel filtra as preparações por situação. `GET /api/fiscal/outbound/drafts` aceita `status=DRAFT`, `status=READY` ou `status=CANCELLED`, combinável com `saleId`. A consulta aplica ambos os filtros antes do limite de 100 registros da filial. Com `status` omitido, a consulta inclui todas as situações. Valor inválido retorna 400.
 
+O painel baixa os metadados do último recorte consultado em JSON versionado pela rota `GET /api/fiscal/outbound/drafts/export`. Com as mesmas permissões e filtros da lista, o arquivo inclui os identificadores da preparação e da venda, situação, ambiente, datas do fluxo e indicador de truncamento quando há mais de 100 resultados. A projeção exclui dados do cliente, referências de fatura, conteúdo comercial e justificativas.
+
 Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.

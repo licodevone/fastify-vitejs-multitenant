@@ -1,7 +1,7 @@
 import { importBankStatement, listBankStatementEntries } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
-import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
@@ -14,7 +14,8 @@ import { createRolloutException, exportRolloutExceptions, listRolloutExceptions,
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
-import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalProfiles, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
+import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
+  listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
@@ -163,6 +164,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/fiscal/outbound/drafts', async request => ({
     drafts: await listOutboundFiscalDrafts(pool, requireActor(request), { saleId: request.query.saleId, status: request.query.status }),
   }));
+  app.get('/api/fiscal/outbound/drafts/export', async (request, reply) => {
+    const { saleId, status } = request.query;
+    const report = await exportOutboundFiscalDraftRegistry(pool, requireActor(request), { saleId, status });
+    return reply.header('Content-Disposition', 'attachment; filename="rascunhos-fiscais-saida.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/fiscal/outbound/drafts', async (request, reply) => {
     const actor = requireActor(request);
     const { saleId, invoiceId } = bodyObject(request);
@@ -208,6 +215,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/fiscal/services/drafts/export', async (request, reply) => {
+    const report = await exportServiceFiscalDrafts(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="preparacoes-fiscais-servicos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/fiscal/services/profiles/export', async (request, reply) => {
     const report = await exportServiceFiscalProfiles(pool, requireActor(request));
     return reply.header('Content-Disposition', 'attachment; filename="perfis-municipais-servicos-teste.json"')

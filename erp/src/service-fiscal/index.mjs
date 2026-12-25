@@ -6,6 +6,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const models = ['NATIONAL_SANDBOX', 'MUNICIPAL_SANDBOX'];
+const draftLimit = 100;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação fiscal de serviços.', 'SERVICE_FISCAL_ACCESS_DENIED');
@@ -47,9 +48,14 @@ const profiles = `SELECT profile.*, NOT EXISTS (SELECT 1 FROM erp_service_fiscal
   WHERE newer.company_id = profile.company_id AND newer.branch_id = profile.branch_id
     AND newer.municipality_code = profile.municipality_code AND newer.version > profile.version
 ) AS current FROM erp_service_fiscal_profile profile`;
-const drafts = `SELECT draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile
-  FROM erp_service_fiscal_draft draft JOIN erp_service_fiscal_profile profile
+const draftSource = `FROM erp_service_fiscal_draft draft JOIN erp_service_fiscal_profile profile
   ON profile.company_id = draft.company_id AND profile.branch_id = draft.branch_id AND profile.id = draft.profile_id`;
+const drafts = `SELECT draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile
+  ${draftSource}`;
+const draftMetadata = `SELECT draft.id, draft.status, to_char(draft.performed_on, 'YYYY-MM-DD') AS "performedOn",
+  profile.municipality_code AS "municipalityCode", profile.version AS "profileVersion", profile.integration_model AS "integrationModel",
+  draft.environment, draft.verification, draft.created_at AS "createdAt", draft.reviewed_at AS "reviewedAt", draft.cancelled_at AS "cancelledAt"
+  ${draftSource}`;
 
 async function lockMunicipality(client, actor, municipalityCode) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))',
@@ -89,18 +95,33 @@ async function listServiceFiscalProfiles(db, scope) {
   return rows.map(profileRow);
 }
 
-export async function listServiceFiscalRegistry(db, actor, { status } = {}) {
+function registryScope(actor, status) {
   authorize(actor, ['billing', 'fiscal_reviewer']);
   if (status !== undefined && !['DRAFT', 'READY', 'CANCELLED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de serviços.', 'INVALID_SERVICE_FISCAL_STATUS');
   }
-  const args = [actor.companyId, actor.branchId];
-  const available = await listServiceFiscalProfiles(db, args);
-  const registry = await db.query(
-    `${drafts} WHERE draft.company_id = $1 AND draft.branch_id = $2
-     AND ($3::text IS NULL OR draft.status = $3) ORDER BY draft.created_at DESC, draft.id DESC LIMIT 100`, [...args, status ?? null],
+  return [actor.companyId, actor.branchId];
+}
+
+async function readDraftRegistry(db, projection, scope, status, limit) {
+  const { rows } = await db.query(
+    `${projection} WHERE draft.company_id = $1 AND draft.branch_id = $2
+     AND ($3::text IS NULL OR draft.status = $3) ORDER BY draft.created_at DESC, draft.id DESC LIMIT $4`,
+    [...scope, status ?? null, limit],
   );
-  return { profiles: available, drafts: registry.rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+  return rows;
+}
+
+export async function listServiceFiscalRegistry(db, actor, { status } = {}) {
+  const args = registryScope(actor, status);
+  const available = await listServiceFiscalProfiles(db, args);
+  const rows = await readDraftRegistry(db, drafts, args, status, draftLimit);
+  return { profiles: available, drafts: rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+}
+
+export async function exportServiceFiscalDrafts(db, actor, { status } = {}) {
+  const rows = await readDraftRegistry(db, draftMetadata, registryScope(actor, status), status, draftLimit + 1);
+  return { schemaVersion: 1, filters: { status: status ?? null }, drafts: rows.slice(0, draftLimit), truncated: rows.length > draftLimit };
 }
 
 export async function exportServiceFiscalProfiles(db, actor) {
