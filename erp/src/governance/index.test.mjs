@@ -39,6 +39,8 @@ test('valida papéis, limites, atribuição e dados de entrada antes de consulta
     { code: 'CONTROL_TEST_SCHEDULE_ACCESS_DENIED' });
   await assert.rejects(exportOverdueControlTestSchedules(noQueries, owner, { period: '2020-13' }),
     { code: 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD' });
+  await assert.rejects(exportOverdueControlTestSchedules(noQueries, owner, { riskId: 'outro-risco' }),
+    { code: 'CONTROL_TEST_SCHEDULE_INVALID_RISK' });
 });
 
 test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir revisão concorrente', { skip: !testUrl }, async t => {
@@ -372,24 +374,45 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual((await overdue()).schedules.map(item => item.id), [absent.id]);
     assert.deepEqual((await overdue(query, outsider)).schedules, []);
     assert.deepEqual((await overdue(query, { ...reviewer, companyId: 'b' })).schedules, []);
+
   });
 
+  const originalOpenIds = (await listRisks(db, reviewer, { status: 'OPEN' })).risks.map(row => row.id);
   const syntheticIds = Array.from({ length: 101 }, (_, index) => `abcdef12-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+  const expectedOpenIds = [...originalOpenIds, ...syntheticIds].sort();
   await db.query(`INSERT INTO erp_risk_register (id, company_id, branch_id, title, description, likelihood, impact, owner_id, reviewer_id)
     SELECT id, 'a', 'sp', 'Risco de teste', 'Conferência de paginação', 4, 3, 'owner', 'reviewer' FROM unnest($1::uuid[]) AS ids(id)`,
   [syntheticIds]);
   const first = await listRisks(db, reviewer, { status: 'OPEN' });
   assert.equal(first.risks.length, 100);
-  assert.equal(first.nextCursor, syntheticIds[99]);
+  assert.deepEqual(first.risks.map(row => row.id), expectedOpenIds.slice(0, 100));
+  assert.equal(first.nextCursor, expectedOpenIds[99]);
   assert.deepEqual(await exportRisks(db, reviewer, { status: 'OPEN' }), {
     schemaVersion: 1, filters: { status: 'OPEN', cursor: null }, ...first,
   });
   const nextFilters = { status: 'OPEN', cursor: first.nextCursor.toUpperCase() };
   const last = await exportRisks(db, reviewer, nextFilters);
   assert.deepEqual(last.filters, { status: 'OPEN', cursor: first.nextCursor });
-  assert.deepEqual(last.risks.map(row => row.id), [syntheticIds[100]]);
+  assert.deepEqual(last.risks.map(row => row.id), expectedOpenIds.slice(100));
   assert.equal(last.nextCursor, null);
   assert.deepEqual((await exportRisks(db, outsider)).risks, []);
   assert.deepEqual((await exportRisks(db, { ...reviewer, companyId: 'b' })).risks, []);
   await assert.rejects(exportRisks(db, { ...reviewer, role: 'requester' }), { code: 'RISK_ACCESS_DENIED' });
+
+  await t.test('filtra programações vencidas pelo risco no escopo antes do limite', async () => {
+    const otherRisk = await transaction(db, client => createRisk(client, owner, { ...draft, title: 'Outro risco em atraso' }, { people: [reviewer] }));
+    const olderSchedule = await transaction(db, client => createControlTestSchedule(client, owner, otherRisk.id, {
+      controlCode: 'ATRASO-OUTRO', period: '2019-12', reason: 'Teste de outro risco', evidenceReference: 'TESTE-OUTRO',
+    }));
+    await transaction(db, client => reviewControlTestSchedule(client, reviewer, otherRisk.id, olderSchedule.id,
+      { decision: 'approve', note: 'Programação conferida.' }));
+    const overdue = (options, actor = reviewer) => listOverdueControlTestSchedules(db, actor, options);
+    const riskFilters = { riskId: risk.id.toUpperCase(), status: 'AWAITING_TEST', limit: 1 };
+    assert.deepEqual((await overdue({ status: riskFilters.status, limit: 1 })).schedules.map(item => item.id), [olderSchedule.id]);
+    const riskReport = await overdue(riskFilters);
+    assert.deepEqual(riskReport.schedules.map(item => item.riskId), [risk.id]);
+    assert.deepEqual(await exportOverdueControlTestSchedules(db, reviewer, riskFilters),
+      { schemaVersion: 1, ...riskReport, filters: { ...riskFilters, riskId: risk.id, period: null } });
+    assert.deepEqual((await overdue(riskFilters, outsider)).schedules, []);
+  });
 });

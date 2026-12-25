@@ -163,6 +163,30 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.deepEqual((await listMaintenanceWorkOrderWorklist(db, tech)).workOrders.map(row => row.id), [parallel.id]);
   await assert.rejects(db.query('DELETE FROM erp_maintenance_order_history'), /append-only/);
 
+  await t.test('filtra a situação do cadastro antes do limite e mantém o cursor no mesmo recorte', async () => {
+    const remote = { ...tech, branchId: 'rj' };
+    await db.query(`INSERT INTO erp_maintenance_order (id, company_id, branch_id, asset_code, type, summary, requested_by)
+      SELECT lpad(to_hex(n), 32, '0')::uuid, 'a', 'rj', 'M-01', 'corrective', 'Solicitação de teste', 'planner'
+      FROM generate_series(1, 101) AS n`);
+    await db.query(`INSERT INTO erp_maintenance_order
+      (id, company_id, branch_id, asset_code, type, summary, status, requested_by, finished_by, finished_at)
+      SELECT lpad(to_hex(n), 32, '0')::uuid, 'a', 'rj', CASE WHEN n = 102 THEN 'Z-001' ELSE 'M-01' END,
+        'corrective', 'Cancelamento de teste', 'CANCELLED', 'planner', 'planner', now() + interval '1 minute'
+      FROM generate_series(102, 203) AS n`);
+    const filter = { status: 'CANCELLED', assetCode: 'M-01' };
+    const firstPage = await listWorkOrders(db, remote, filter);
+    assert.equal(firstPage.workOrders.length, 100);
+    assert.ok(firstPage.workOrders.every(row => row.status === filter.status && row.assetCode === filter.assetCode));
+    assert.equal(firstPage.nextCursor, firstPage.workOrders.at(-1).id);
+    const secondPage = await listWorkOrders(db, remote, { ...filter, cursor: firstPage.nextCursor });
+    assert.deepEqual(secondPage.workOrders.map(row => row.id), ['00000000-0000-0000-0000-0000000000cb']);
+    assert.equal(secondPage.nextCursor, null);
+    assert.deepEqual((await listWorkOrders(db, tech, { status: 'CANCELLED' })).workOrders.map(row => row.id), [next.id]);
+    assert.deepEqual(await listWorkOrders(db, { ...remote, companyId: 'b' }, filter), { workOrders: [], nextCursor: null });
+    await assert.rejects(listWorkOrders(db, remote, { status: '' }), { code: 'INVALID_MAINTENANCE_ORDER_STATUS' });
+    await assert.rejects(listWorkOrders(db, remote, { ...filter, cursor: 'bad-cursor' }), { code: 'INVALID_CURSOR' });
+  });
+
   await t.test('gera uma ocorrência preventiva por data local e preserva histórico sob concorrência', async () => {
     const input = { assetCode: 'M-01', summary: 'Inspecionar a lubrificação', firstDueOn: '2020-07-01', intervalDays: 7 };
     const createPlan = (actor, data = input) => transaction(db, client => createMaintenancePlan(client, actor, data));

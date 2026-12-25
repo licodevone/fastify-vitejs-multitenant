@@ -8,6 +8,7 @@ const utcFormat = /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 const planner = 'maintenance_planner';
 const technician = 'maintenance_technician';
 const pageSize = 100;
+const workOrderStatuses = ['REQUESTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'];
 const workOrderPriorities = ['ACTIVE_DOWNTIME', 'IN_PROGRESS', 'REQUESTED'];
 const assets = 'code, name, description, created_by AS "createdBy", created_at AS "createdAt"';
 const orders = `id, asset_code AS "assetCode", type, summary, status, downtime, requested_at AS "requestedAt",
@@ -91,13 +92,17 @@ export async function createAsset(client, actor, input) {
   return asset;
 }
 
-export async function listWorkOrders(db, actor, { assetCode = null, cursor = null } = {}) {
+export async function listWorkOrders(db, actor, { assetCode = null, cursor = null, status } = {}) {
   requireRole(actor, planner, technician);
+  if (status !== undefined && !workOrderStatuses.includes(status)) {
+    fail(400, 'Situação de ordem de manutenção inválida.', 'INVALID_MAINTENANCE_ORDER_STATUS');
+  }
   const { rows } = await db.query(
     `SELECT ${orders} FROM erp_maintenance_order
-     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3) AND ($4::uuid IS NULL OR id > $4)
-     ORDER BY id LIMIT $5`, [actor.companyId, actor.branchId, assetCode === null ? null : code(assetCode),
-      cursor === null ? null : orderId(cursor, 400), pageSize + 1],
+     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR asset_code = $3)
+       AND ($4::uuid IS NULL OR id > $4) AND ($5::text IS NULL OR status = $5)
+     ORDER BY id LIMIT $6`, [actor.companyId, actor.branchId, assetCode === null ? null : code(assetCode),
+      cursor === null ? null : orderId(cursor, 400), status ?? null, pageSize + 1],
   );
   return { workOrders: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
 }

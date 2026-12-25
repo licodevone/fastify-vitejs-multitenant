@@ -426,11 +426,13 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { cost };
   });
   const laborCostPath = '/api/projects/:id/labor-costs';
-  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, { status: request.query.status }));
+  app.get(laborCostPath, async request => listProjectLaborCosts(pool, requireActor(request), request.params.id, {
+    status: request.query.status, period: request.query.period,
+  }));
   app.get(`${laborCostPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const { status } = request.query;
-    const report = await transaction(pool, client => exportProjectLaborCosts(client, actor, request.params.id, { status }),
+    const { status, period } = request.query;
+    const report = await transaction(pool, client => exportProjectLaborCosts(client, actor, request.params.id, { status, period }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="apuracoes-mao-de-obra-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
@@ -928,7 +930,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.code(201).send({ asset });
   });
   app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
-    { cursor: request.query.cursor, assetCode: request.query.assetCode }));
+    { cursor: request.query.cursor, assetCode: request.query.assetCode, status: request.query.status }));
   app.get('/api/maintenance/orders/worklist', async request => listMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query));
   app.get('/api/maintenance/orders/worklist/export', async (request, reply) => {
     const report = await exportMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query);

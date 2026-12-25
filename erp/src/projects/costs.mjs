@@ -35,39 +35,47 @@ function exactRate(value) {
   return BigInt(raw);
 }
 
+function periodStart(period) {
+  if (typeof period !== 'string' || !month.test(period)) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_LABOR_COST_INVALID_PERIOD');
+  }
+  return `${period}-01`;
+}
+
 async function getProject(db, keys) {
   const { rows: [project] } = await db.query('SELECT currency FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3', keys);
   if (!project) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   return project;
 }
 
-export async function listProjectLaborCosts(db, actor, projectId, { status } = {}) {
+export async function listProjectLaborCosts(db, actor, projectId, { status, period } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a apuração de custo do projeto.', 'PROJECT_LABOR_COST_INVALID_STATUS');
   }
+  const date = period === undefined ? null : periodStart(period);
   await getProject(db, keys);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_project_labor_cost
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3
       AND ($4::text IS NULL OR status = $4)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $5`, [...keys, status ?? null, pageSize + 1]);
+      AND ($5::date IS NULL OR period = $5)
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $6`, [...keys, status ?? null, date, pageSize + 1]);
   return { costs: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportProjectLaborCosts(db, actor, projectId, { status } = {}) {
-  const report = await listProjectLaborCosts(db, actor, projectId, { status });
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters: { status: status ?? null }, ...report };
+export async function exportProjectLaborCosts(db, actor, projectId, { status, period } = {}) {
+  const report = await listProjectLaborCosts(db, actor, projectId, { status, period });
+  const filters = { status: status ?? null };
+  if (period !== undefined) filters.period = period;
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), filters, ...report };
 }
 
 export async function createProjectLaborCost(client, actor, projectId, { period, hourlyRateMinor, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
-  if (typeof period !== 'string' || !month.test(period)) {
-    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_LABOR_COST_INVALID_PERIOD');
-  }
+  const date = periodStart(period);
   const rate = exactRate(hourlyRateMinor);
   const justification = explanation(reason);
   const { currency } = await getProject(client, keys);
-  const date = `${period}-01`;
   const { rows: entries } = await client.query(`SELECT id, minutes FROM erp_project_time
     WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND status = 'APPROVED'
       AND work_date >= $4::date AND work_date < $4::date + interval '1 month'

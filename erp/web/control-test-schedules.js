@@ -1,4 +1,4 @@
-function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment) {
+function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment, risks) {
   const path = '/api/governance/control-test-schedules/overdue';
   const details = element('details');
   const form = element('form', undefined, 'filter');
@@ -6,16 +6,25 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment)
   output.setAttribute('aria-live', 'polite');
   const search = element('button', 'Consultar atrasos', 'secondary');
   search.type = 'submit';
+  const riskFilter = field('riskId', 'Identificador do risco', { optional: true, maxLength: 36 });
+  const riskSuggestions = element('datalist');
+  riskSuggestions.id = 'overdue-control-risk-suggestions';
+  for (const risk of risks) {
+    const option = element('option', risk.title);
+    option.value = risk.id;
+    riskSuggestions.append(option);
+  }
+  riskFilter.querySelector('input').setAttribute('list', riskSuggestions.id);
   form.append(field('period', 'Competência', { type: 'month', optional: true }), field('status', 'Situação do teste', {
     optional: true, choices: [['', 'Todas'], ...['AWAITING_TEST', 'IN_REVIEW', 'REWORK'].map(status => [status, fulfillment[status]])],
-  }), search);
+  }), riskFilter, riskSuggestions, search);
   let loaded = false;
   async function load() {
     if (search.disabled) return;
     search.disabled = true;
     output.textContent = 'Consultando atrasos…';
     try {
-      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       const { asOf, timeZone, schedules, truncated } = await api(`${path}?${params}`);
       const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue, fulfillment[row.fulfillment]]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
@@ -98,6 +107,6 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
     ])));
     section.append(source);
   }
-  section.append(form, output, renderOverdueSchedules({ api, element, field, makeTable }, fulfillment));
+  section.append(form, output, renderOverdueSchedules({ api, element, field, makeTable }, fulfillment, data.risks ?? []));
   return section;
 }

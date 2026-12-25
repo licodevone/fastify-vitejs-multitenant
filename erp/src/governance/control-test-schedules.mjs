@@ -77,9 +77,12 @@ export async function exportControlTestSchedules(db, actor, { period, status } =
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function listOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {
+export async function listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
+  if (riskId !== undefined && (typeof riskId !== 'string' || !uuid.test(riskId))) {
+    fail(400, 'Informe um identificador válido de risco.', 'CONTROL_TEST_SCHEDULE_INVALID_RISK');
+  }
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((status !== undefined && !overdueStatuses.includes(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de atraso válida e um limite de 1 a 100.', 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_FILTER');
@@ -95,26 +98,29 @@ export async function listOverdueControlTestSchedules(db, actor, { period, statu
       SELECT name, (statement_timestamp() AT TIME ZONE name)::date AS day FROM zone
     ), candidates AS (
       ${projection} AND schedule.status = 'APPROVED' AND ($3::date IS NULL OR schedule.period = $3)
+        AND ($4::uuid IS NULL OR schedule.risk_id = $4)
         AND schedule.period < (SELECT date_trunc('month', day)::date FROM clock)
     ), page AS (
       SELECT candidates.*, to_char(due.day, 'YYYY-MM-DD') AS "dueOn", clock.day - due.day AS "daysOverdue"
       FROM candidates CROSS JOIN clock CROSS JOIN LATERAL (
         SELECT ((period || '-01')::date + interval '1 month')::date - 1 AS day
       ) due
-      WHERE fulfillment <> 'TEST_REVIEWED' AND ($4::text IS NULL OR fulfillment = $4)
-      ORDER BY period, id LIMIT $5
+      WHERE fulfillment <> 'TEST_REVIEWED' AND ($5::text IS NULL OR fulfillment = $5)
+      ORDER BY period, id LIMIT $6
     )
     SELECT to_char(day, 'YYYY-MM-DD') AS "asOf", name AS "timeZone",
       coalesce((SELECT jsonb_agg(page ORDER BY period, id) FROM page), '[]') AS schedules
-    FROM clock`, [...keys, date, status ?? null, size + 1]);
+    FROM clock`, [...keys, date, riskId ?? null, status ?? null, size + 1]);
   if (!result) fail(404, 'Filial não encontrada no escopo do perfil.', 'CONTROL_TEST_SCHEDULE_BRANCH_NOT_FOUND');
   const { schedules, ...clock } = result;
   return { ...clock, schedules: schedules.slice(0, size), truncated: schedules.length > size };
 }
 
-export async function exportOverdueControlTestSchedules(db, actor, { period, status, limit = pageSize } = {}) {
-  const report = await listOverdueControlTestSchedules(db, actor, { period, status, limit });
-  return { schemaVersion: 1, ...report, filters: { period: period ?? null, status: status ?? null, limit: Number(limit) } };
+export async function exportOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize } = {}) {
+  const report = await listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit });
+  const filters = { period: period ?? null, status: status ?? null, limit: Number(limit) };
+  if (riskId !== undefined) filters.riskId = riskId.toLowerCase();
+  return { schemaVersion: 1, ...report, filters };
 }
 
 export async function createControlTestSchedule(client, actor, riskId, input = {}) {

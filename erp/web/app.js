@@ -1224,7 +1224,7 @@ function renderMaintenance(container) {
   const actionLabels = { create: "Solicitação", start: "Início", finish: "Conclusão", cancel: "Cancelamento" };
   const history = element("section", undefined, "accounting-section");
   history.setAttribute("aria-live", "polite");
-  const rows = orders.workOrders.map(order => {
+  const orderRow = order => {
     const controls = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(order.id)}`;
     const actions = `${path}/actions`;
@@ -1255,9 +1255,49 @@ function renderMaintenance(container) {
     }
     return [order.assetCode, order.type === "preventive" ? "Preventiva" : "Corretiva", order.summary, states[order.status],
       order.status === "IN_PROGRESS" && order.downtime ? "Indisponível" : "—", controls];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar ordens de manutenção", "secondary");
+  submit.type = "submit";
+  form.append(field("assetCode", "Código do ativo", { optional: true }),
+    field("status", "Situação da ordem", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  const results = element("div");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  let selection = new URLSearchParams();
+  let orderCursor = orders.nextCursor;
+  const more = button("Carregar mais ordens", () => loadOrders(selection, orderCursor));
+  function showOrders(page, append = false) {
+    if (!append) results.replaceChildren();
+    results.append(page.workOrders.length
+      ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], page.workOrders.map(orderRow))
+      : element("p", "Nenhuma ordem de manutenção neste recorte.", "empty"));
+    orderCursor = page.nextCursor;
+    more.hidden = !orderCursor;
+  }
+  async function loadOrders(params, cursor = null) {
+    if (submit.disabled) return;
+    submit.disabled = more.disabled = true;
+    const query = new URLSearchParams(params);
+    if (cursor) query.set("cursor", cursor);
+    try {
+      const page = await api(query.size ? `${base}?${query}` : base);
+      showOrders(page, Boolean(cursor));
+      selection = params;
+      notice.textContent = `Ordens nesta página: ${page.workOrders.length}.`;
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = more.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const entries = [...new FormData(form)].map(([name, value]) => [name, value.trim()]);
+    void loadOrders(new URLSearchParams(entries.filter(([, value]) => value)));
   });
-  work.append(rows.length ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], rows)
-    : element("p", "Nenhuma ordem de manutenção nesta filial.", "empty"));
+  showOrders(orders);
+  work.append(form, notice, results, more);
   container.replaceChildren(...sections, renderMaintenanceAssetLinks(assetLinks, assets.assets, eligibleAssets, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
   }), renderMaintenanceOrderWorklist({ api, element, field, makeTable, activityDate }), renderMaintenancePlanCoverage({ api, element, field, makeTable }),
@@ -1487,13 +1527,14 @@ function renderProjectLaborCosts(project) {
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar apurações", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  filters.append(field("period", "Competência", { type: "month", optional: true }),
+    field("status", "Situação da apuração", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
   details.append(element("summary", "Apuração de mão de obra"), filters, output);
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   async function load() {
     if (submit.disabled) return;
-    const selected = new FormData(filters).get("status");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando apurações…";
     try {

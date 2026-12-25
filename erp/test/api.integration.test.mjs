@@ -1113,6 +1113,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const requested = await post(maintenancePlanner, maintenanceUrl, { assetCode: 'MONT-01', type: 'corrective', summary: 'Inspecionar ferramenta' });
   assert.equal(requested.statusCode, 201, requested.payload);
   const workOrder = `${maintenanceUrl}/${requested.json().order.id}`;
+  const requestedOrders = await get(`${maintenanceUrl}?status=REQUESTED&assetCode=MONT-01`, technician);
+  assert.ok(requestedOrders.workOrders.some(order => order.id === requested.json().order.id));
+  assert.ok(requestedOrders.workOrders.every(order => order.assetCode === 'MONT-01' && order.status === 'REQUESTED'));
+  assert.ok(!(await get(`${maintenanceUrl}?status=COMPLETED&assetCode=MONT-01`, technician)).workOrders.some(order => order.id === requested.json().order.id));
+  assert.equal((await get(`${maintenanceUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_ORDER_STATUS');
+  await get(`${maintenanceUrl}?status=REQUESTED`, requester, 403);
   const partsUrl = `${workOrder}/parts`;
   const reservedPart = await post(maintenancePlanner, partsUrl, { sku: 'CAIXA', quantity: 1, reason: 'Peça para o ajuste' });
   assert.equal(reservedPart.statusCode, 201, reservedPart.payload);
@@ -1322,6 +1328,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`${laborCostPath}?status=PENDING`, controller)).costs, []);
   assert.equal((await get(`${laborCostPath}?status=INVALID`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_STATUS');
   await get(`${laborCostPath}?status=APPROVED`, projectMember, 403);
+  const laborCostsInPeriod = await get(`${laborCostPath}?status=APPROVED&period=2026-12`, projectManager);
+  assert.deepEqual(laborCostsInPeriod.costs, approvedLaborCosts.costs);
+  assert.deepEqual((await get(`${laborCostPath}?status=APPROVED&period=2026-11`, projectManager)).costs, []);
+  assert.deepEqual(await get(`${laborCostExportPath}&period=2026-12`, projectManager),
+    { ...(await get(laborCostExportPath, projectManager)), filters: { status: 'APPROVED', period: '2026-12' } });
+  assert.equal((await get(`${laborCostPath}?period=2026-13`, controller, 400)).code, 'PROJECT_LABOR_COST_INVALID_PERIOD');
   const indirectCostPath = `${projectUrl}/indirect-costs`;
   const indirectCost = await post(projectManager, indirectCostPath, { period: '2026-12', currency: 'BRL', amountMinor: '9007199254740993',
     evidenceReference: 'DOC-INDIRETO-01', reason: 'Rateio documentado da infraestrutura' });
@@ -1781,6 +1793,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(overdueControlsDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(overdueControlsDownload.json(), { schemaVersion: 1, ...overdueSchedules,
     filters: { period: '2025-01', status: 'AWAITING_TEST', limit: 100 } });
+  const scheduledRiskId = registeredRisk.json().risk.id;
+  const overdueByRisk = await get(`${overdueSchedulesPath}?period=2025-01&status=AWAITING_TEST&riskId=${scheduledRiskId}`, controller);
+  assert.deepEqual(overdueByRisk.schedules.map(row => row.id), [historicalScheduleId]);
+  assert.deepEqual(await get(`${overdueControlsExportPath}&riskId=${scheduledRiskId}`, controller),
+    { schemaVersion: 1, ...overdueByRisk, filters: { period: '2025-01', status: 'AWAITING_TEST', limit: 100, riskId: scheduledRiskId } });
+  assert.equal((await get(`${overdueSchedulesPath}?riskId=INVALID`, controller, 400)).code, 'CONTROL_TEST_SCHEDULE_INVALID_RISK');
   const controlRecurrencePath = `${riskPath}/control-test-recurrences`;
   const recurrence = await post(riskOwner, controlRecurrencePath, { scheduleId: plannedTestId, intervalMonths: 1,
     endsIn: '2027-03', reason: 'Programar conferências mensais adicionais' });
