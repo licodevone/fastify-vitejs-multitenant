@@ -142,10 +142,10 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
         const postingPath = `${path}/${kind}`;
         detail.textContent = "Consultando contabilizações…";
         try {
-          const { postings, truncated } = await api(postingPath);
+          const registry = await api(postingPath);
           if (selection !== current) return;
           detail.replaceChildren(element("h3", `${label} · ${asset.assetTag}`));
-          const alreadyRequested = postings.some(row => row.status !== "REJECTED");
+          const alreadyRequested = registry.postings.some(row => row.status !== "REJECTED");
           const canRequest = kind === "depreciation" || (!alreadyRequested && (disposal || asset.status === "ACTIVE"));
           if (actor.role === "asset_manager" && canRequest) {
             const title = disposal ? "Solicitar baixa contábil" : acquisition ? "Solicitar capitalização por aporte" : "Solicitar depreciação do mês";
@@ -164,7 +164,15 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
                 acquisition ? `Use o documento do aporte ocorrido em ${asset.acquisitionDate}.` : "A revisão usa o valor da projeção na competência indicada.",
               acquisition ? { sourceType: "CAPITAL_CONTRIBUTION" } : {})));
           }
-          const rows = postings.map(posting => {
+          const postingForm = element("form", undefined, "filter");
+          const postingSubmit = element("button", "Consultar lançamentos", "secondary");
+          postingSubmit.type = "submit";
+          postingForm.append(field("status", "Situação do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(postingStates)] }), postingSubmit);
+          const result = element("div");
+          const notice = element("p");
+          notice.setAttribute("role", "status");
+          detail.append(postingForm, notice, result);
+          const postingRow = posting => {
             const actions = element("div", undefined, "filter");
             if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
@@ -178,19 +186,41 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
             ];
             return [...figures,
               postingStates[posting.status], posting.reviewReason ?? posting.reason, posting.postedEntryId ?? "—", actions];
-          });
+          };
           const columns = disposal ? ["Data da baixa", "Custo", "Depreciação acumulada", "Valor contábil", "Conta do ativo", "Conta de depreciação", "Conta de perda"]
             : [...(acquisition ? ["Data de aquisição", "Documento de aporte"] : ["Competência"]), "Valor", "Débito", "Crédito"];
-          detail.append(rows.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], rows)
-            : element("p", "Nenhuma solicitação de contabilização deste ativo."));
-          if (truncated) detail.append(element("p", "Exibindo as solicitações mais recentes."));
           const dossier = {
             depreciation: ["depreciação", "depreciacao"], acquisition: ["aquisição", "aquisicao"], disposal: ["baixa", "baixa"],
           }[kind];
-          const download = element("a", `Baixar dossiê de ${dossier[0]} em JSON`, "secondary");
-          download.href = `${postingPath}/export`;
-          download.download = `dossie-${dossier[1]}-patrimonial.json`;
-          detail.append(download);
+          function show({ postings, truncated }, query = "") {
+            const download = element("a", `Baixar dossiê de ${dossier[0]} em JSON`, "secondary");
+            download.href = `${postingPath}/export${query}`;
+            download.download = `dossie-${dossier[1]}-patrimonial.json`;
+            result.replaceChildren(postings.length ? makeTable([...columns, "Situação", "Justificativa", "Lançamento", "Ações"], postings.map(postingRow))
+              : element("p", "Nenhuma solicitação de contabilização neste recorte."));
+            if (truncated) result.append(element("p", "Exibindo as solicitações mais recentes."));
+            result.append(download);
+          }
+          postingForm.addEventListener("submit", async event => {
+            event.preventDefault();
+            if (postingSubmit.disabled) return;
+            postingSubmit.disabled = true;
+            const status = new FormData(postingForm).get("status");
+            const query = status ? `?${new URLSearchParams({ status })}` : "";
+            notice.textContent = "Consultando contabilizações…";
+            try {
+              const report = await api(`${postingPath}${query}`);
+              if (selection === current) {
+                show(report, query);
+                notice.textContent = "";
+              }
+            } catch (error) {
+              if (selection === current) notice.textContent = error.message;
+            } finally {
+              postingSubmit.disabled = false;
+            }
+          });
+          show(registry);
         } catch (error) { if (selection === current) detail.textContent = error.message; }
       }));
     }

@@ -185,21 +185,21 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/assets/:id/disposal/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportAssetDisposal(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportAssetDisposal(client, actor, request.params.id, { status: request.query.status }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-baixa-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/:id/acquisition/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportAssetAcquisition(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportAssetAcquisition(client, actor, request.params.id, { status: request.query.status }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-aquisicao-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/:id/depreciation/export', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportAssetDepreciation(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportAssetDepreciation(client, actor, request.params.id, { status: request.query.status }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="dossie-depreciacao-patrimonial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
@@ -211,7 +211,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   ]) {
     const path = `/api/assets/:id/${kind}`;
     const module = `asset-${kind}`;
-    app.get(path, async request => list(pool, requireActor(request), request.params.id));
+    app.get(path, async request => list(pool, requireActor(request), request.params.id, { status: request.query.status }));
     app.post(path, async (request, reply) => {
       const actor = requireActor(request);
       const { id } = request.params;

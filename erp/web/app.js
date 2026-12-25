@@ -1267,11 +1267,13 @@ function renderMaintenance(container) {
   let selection = new URLSearchParams();
   let orderCursor = orders.nextCursor;
   const more = button("Carregar mais ordens", () => loadOrders(selection, orderCursor));
-  function showOrders(page, append = false) {
+  function showOrders(page, query = new URLSearchParams(), append = false) {
     if (!append) results.replaceChildren();
+    const downloadPage = element("a", "Baixar esta página de ordens em JSON", "secondary");
+    downloadPage.href = query.size ? `${base}/export?${query}` : `${base}/export`;
     results.append(page.workOrders.length
       ? makeTable(["Ativo", "Tipo", "Serviço", "Situação", "Disponibilidade", "Ações"], page.workOrders.map(orderRow))
-      : element("p", "Nenhuma ordem de manutenção neste recorte.", "empty"));
+      : element("p", "Nenhuma ordem de manutenção neste recorte.", "empty"), downloadPage);
     orderCursor = page.nextCursor;
     more.hidden = !orderCursor;
   }
@@ -1282,7 +1284,7 @@ function renderMaintenance(container) {
     if (cursor) query.set("cursor", cursor);
     try {
       const page = await api(query.size ? `${base}?${query}` : base);
-      showOrders(page, Boolean(cursor));
+      showOrders(page, query, Boolean(cursor));
       selection = params;
       notice.textContent = `Ordens nesta página: ${page.workOrders.length}.`;
     } catch (error) {
@@ -1327,7 +1329,9 @@ function renderProjects(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
-  function showProjects(projects) {
+  const download = element("a", "Baixar este recorte de projetos em JSON", "secondary");
+  function showProjects(projects, query = "") {
+    download.href = `${base}/export${query}`;
     results.replaceChildren(...(projects.length ? projects.map(renderProject)
       : [element("p", "Nenhum projeto neste recorte da filial.", "empty")]));
   }
@@ -1339,7 +1343,7 @@ function renderProjects(container) {
     submit.disabled = true;
     try {
       const { projects } = await api(`${base}${query}`);
-      showProjects(projects);
+      showProjects(projects, query);
       status.textContent = `Projetos exibidos: ${projects.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -1348,7 +1352,7 @@ function renderProjects(container) {
     }
   });
   showProjects(state.projects);
-  container.append(form, status, results);
+  container.append(form, status, download, results);
 
   function renderProject(project) {
     const path = `${base}/${encodeURIComponent(project.id)}`;

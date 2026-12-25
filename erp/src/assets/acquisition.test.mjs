@@ -77,6 +77,12 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   assert.equal(posting.reviewReason, 'Documento e contas conferidos');
   assert.equal(posting.status, 'APPROVED');
   assert.equal(posting.postedEntryId, String(entries[0].id));
+  assert.deepEqual(await exportAssetAcquisition(db, registrar, accepted.assetId, { status: 'APPROVED' }),
+    { ...report, filters: { status: 'APPROVED' } });
+  assert.deepEqual(await listAssetAcquisition(db, registrar, accepted.assetId, { status: 'PENDING' }),
+    { postings: [], truncated: false });
+  await assert.rejects(listAssetAcquisition(db, registrar, accepted.assetId, { status: 'INVALID' }),
+    { code: 'INVALID_ASSET_POSTING_STATUS' });
   const otherBranch = winner === 0 ? 'horizonte-mg' : 'horizonte-sp';
   const otherAsset = winner === 0 ? other : asset;
   await assert.rejects(exportAssetAcquisition(db, actor('asset_registrar', otherBranch), accepted.assetId), { code: 'ASSET_NOT_FOUND' });

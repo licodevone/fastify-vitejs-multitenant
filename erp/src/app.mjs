@@ -17,14 +17,14 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from '
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, exportMaterialPlan } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
-import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
+import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspections,
   recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
@@ -299,6 +299,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/projects', async request => ({ projects: await listProjects(pool, requireActor(request), { q: request.query.q }) }));
+  app.get('/api/projects/export', async (request, reply) => {
+    const report = await exportProjectPortfolio(pool, requireActor(request), { q: request.query.q });
+    return reply.header('Content-Disposition', 'attachment; filename="carteira-projetos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
     const evidence = await exportProjectFinancialOverview(pool, requireActor(request), request.params.id, request.query);
@@ -931,6 +936,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get('/api/maintenance/orders', async request => listWorkOrders(pool, requireActor(request),
     { cursor: request.query.cursor, assetCode: request.query.assetCode, status: request.query.status }));
+  app.get('/api/maintenance/orders/export', async (request, reply) => {
+    const { cursor, assetCode, status } = request.query;
+    const report = await exportMaintenanceOrders(pool, requireActor(request), { cursor, assetCode, status });
+    return reply.header('Content-Disposition', 'attachment; filename="ordens-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/maintenance/orders/worklist', async request => listMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query));
   app.get('/api/maintenance/orders/worklist/export', async (request, reply) => {
     const report = await exportMaintenanceWorkOrderWorklist(pool, requireActor(request), request.query);

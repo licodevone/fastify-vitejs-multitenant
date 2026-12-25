@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
-  listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrderWorklist,
+  getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
@@ -181,8 +181,17 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const secondPage = await listWorkOrders(db, remote, { ...filter, cursor: firstPage.nextCursor });
     assert.deepEqual(secondPage.workOrders.map(row => row.id), ['00000000-0000-0000-0000-0000000000cb']);
     assert.equal(secondPage.nextCursor, null);
+    assert.deepEqual(await exportMaintenanceOrders(db, remote, filter),
+      { schemaVersion: 1, filters: { ...filter, cursor: null }, ...firstPage });
+    assert.deepEqual(await exportMaintenanceOrders(db, remote, { ...filter, assetCode: ' M-01 ', cursor: firstPage.nextCursor.toUpperCase() }),
+      { schemaVersion: 1, filters: { ...filter, cursor: firstPage.nextCursor }, ...secondPage });
+    assert.deepEqual(await exportMaintenanceOrders(db, remote), {
+      schemaVersion: 1, filters: { assetCode: null, cursor: null, status: null }, ...await listWorkOrders(db, remote),
+    });
     assert.deepEqual((await listWorkOrders(db, tech, { status: 'CANCELLED' })).workOrders.map(row => row.id), [next.id]);
     assert.deepEqual(await listWorkOrders(db, { ...remote, companyId: 'b' }, filter), { workOrders: [], nextCursor: null });
+    assert.deepEqual((await exportMaintenanceOrders(db, { ...remote, companyId: 'b' }, filter)).workOrders, []);
+    await assert.rejects(exportMaintenanceOrders(db, { ...remote, role: 'requester' }, filter), { code: 'MAINTENANCE_ACCESS_DENIED' });
     await assert.rejects(listWorkOrders(db, remote, { status: '' }), { code: 'INVALID_MAINTENANCE_ORDER_STATUS' });
     await assert.rejects(listWorkOrders(db, remote, { ...filter, cursor: 'bad-cursor' }), { code: 'INVALID_CURSOR' });
   });

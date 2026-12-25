@@ -5,6 +5,18 @@ import { parseProjectSearch } from './search.mjs';
 
 const roles = ['project_manager', 'project_member', 'controller'];
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const portfolioLimit = 100;
+const projectSummaryColumns = `project.id, project.name, project.budget_minor, project.currency,
+  to_char(project.due_date, 'YYYY-MM-DD') AS date_text, totals.approved_minutes`;
+const projectDetailColumns = `project.description, project.created_by, project.created_at, totals.entry_count,
+  ARRAY(SELECT to_jsonb(milestone) || jsonb_build_object('date_text', to_char(milestone.due_date, 'YYYY-MM-DD'))
+    FROM erp_project_milestone milestone WHERE milestone.company_id = project.company_id
+      AND milestone.branch_id = project.branch_id AND milestone.project_id = project.id
+    ORDER BY milestone.due_date, milestone.id) AS milestones,
+  ARRAY(SELECT to_jsonb(entry) || jsonb_build_object('date_text', to_char(entry.work_date, 'YYYY-MM-DD'))
+    FROM erp_project_time entry WHERE entry.company_id = project.company_id AND entry.branch_id = project.branch_id
+      AND entry.project_id = project.id AND ($3::text IS NULL OR entry.submitted_by = $3)
+    ORDER BY entry.submitted_at DESC, entry.id DESC LIMIT 100) AS entries`;
 
 function authorize(actor, allowed) {
   if (!allowed.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de projetos.', 'PROJECT_ACCESS_DENIED');
@@ -31,11 +43,18 @@ function iso(timestamp) {
   return timestamp === null ? null : new Date(timestamp).toISOString();
 }
 
+function projectSummary(row, approvedMinutes = '0') {
+  return {
+    id: row.id, name: row.name,
+    budgetMinor: Number(row.budget_minor), currency: row.currency, dueDate: row.date_text,
+    approvedMinutes,
+  };
+}
+
 function projectRow(row, milestones = [], timeEntries = [], approvedMinutes = '0', timeEntryCount = '0') {
   return {
-    id: row.id, name: row.name, description: row.description,
-    budgetMinor: Number(row.budget_minor), currency: row.currency, dueDate: row.date_text,
-    createdBy: row.created_by, createdAt: iso(row.created_at), milestones, timeEntries, approvedMinutes, timeEntryCount,
+    ...projectSummary(row, approvedMinutes), description: row.description,
+    createdBy: row.created_by, createdAt: iso(row.created_at), milestones, timeEntries, timeEntryCount,
   };
 }
 
@@ -51,34 +70,41 @@ function timeRow(row) {
   };
 }
 
-export async function listProjects(db, actor, { q = '' } = {}) {
+async function readProjectSearch(db, actor, q, includeDetails) {
   authorize(actor, roles);
   const { term, projectId } = parseProjectSearch(q, 'INVALID_PROJECT_SEARCH');
+  const columns = includeDetails ? `${projectSummaryColumns}, ${projectDetailColumns}` : projectSummaryColumns;
+  const count = includeDetails ? ', count(*)::text AS entry_count' : '';
   const { rows } = await db.query(
-    `SELECT project.*, to_char(project.due_date, 'YYYY-MM-DD') AS date_text,
-       ARRAY(SELECT to_jsonb(milestone) || jsonb_build_object('date_text', to_char(milestone.due_date, 'YYYY-MM-DD'))
-         FROM erp_project_milestone milestone WHERE milestone.company_id = project.company_id
-           AND milestone.branch_id = project.branch_id AND milestone.project_id = project.id
-         ORDER BY milestone.due_date, milestone.id) AS milestones,
-       ARRAY(SELECT to_jsonb(entry) || jsonb_build_object('date_text', to_char(entry.work_date, 'YYYY-MM-DD'))
-         FROM erp_project_time entry WHERE entry.company_id = project.company_id AND entry.branch_id = project.branch_id
-           AND entry.project_id = project.id AND ($3::text IS NULL OR entry.submitted_by = $3)
-         ORDER BY entry.submitted_at DESC, entry.id DESC LIMIT 100) AS entries,
-       totals.approved_minutes, totals.entry_count
+    `SELECT ${columns}
      FROM erp_project project
      CROSS JOIN LATERAL (
-       SELECT COALESCE(sum(entry.minutes) FILTER (WHERE entry.status = 'APPROVED'), 0)::text AS approved_minutes,
-              count(*)::text AS entry_count
+       SELECT COALESCE(sum(entry.minutes) FILTER (WHERE entry.status = 'APPROVED'), 0)::text AS approved_minutes${count}
        FROM erp_project_time entry WHERE entry.company_id = project.company_id AND entry.branch_id = project.branch_id
          AND entry.project_id = project.id AND ($3::text IS NULL OR entry.submitted_by = $3)
      ) totals
      WHERE project.company_id = $1 AND project.branch_id = $2
        AND (($5::uuid IS NOT NULL AND project.id = $5)
          OR ($5::uuid IS NULL AND ($4 = '' OR strpos(lower(project.name), lower($4)) > 0)))
-     ORDER BY project.created_at DESC, project.id DESC LIMIT 100`,
-    [actor.companyId, actor.branchId, actor.role === 'project_member' ? actor.id : null, term, projectId],
+     ORDER BY project.created_at DESC, project.id DESC LIMIT $6`,
+    [actor.companyId, actor.branchId, actor.role === 'project_member' ? actor.id : null,
+      term, projectId, includeDetails ? portfolioLimit : portfolioLimit + 1],
   );
+  return { rows, term };
+}
+
+export async function listProjects(db, actor, { q = '' } = {}) {
+  const { rows } = await readProjectSearch(db, actor, q, true);
   return rows.map(row => projectRow(row, row.milestones.map(milestoneRow), row.entries.map(timeRow), row.approved_minutes, row.entry_count));
+}
+
+export async function exportProjectPortfolio(db, actor, { q = '' } = {}) {
+  const { rows, term } = await readProjectSearch(db, actor, q, false);
+  return {
+    schemaVersion: 1, filters: { q: term || null },
+    projects: rows.slice(0, portfolioLimit).map(row => projectSummary(row, row.approved_minutes)),
+    truncated: rows.length > portfolioLimit,
+  };
 }
 
 export async function createProject(client, actor, { name, description, budgetMinor, currency = 'BRL', dueDate }) {

@@ -67,6 +67,12 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   assert.equal(evidence.reviewedBy, reviewer.id);
   assert.equal(evidence.reviewReason, 'Contas e projeção conferidas');
   assert.equal(evidence.postedEntryId, String(entries[0].id));
+  assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id, { status: 'APPROVED' }),
+    { ...dossier, filters: { status: 'APPROVED' } });
+  assert.deepEqual(await listAssetDepreciation(db, reviewer, asset.id, { status: 'REJECTED' }),
+    { postings: [], truncated: false });
+  await assert.rejects(exportAssetDepreciation(db, reviewer, asset.id, { status: 'INVALID' }),
+    { code: 'INVALID_ASSET_POSTING_STATUS' });
   await assert.rejects(exportAssetDepreciation(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id), { code: 'ASSET_NOT_FOUND' });
   await assert.rejects(exportAssetDepreciation(db, forRole('requester'), asset.id), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
   assert.equal((await reconcileLedger(db, reviewer, { period: data.period })).balanced, true);

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { addProjectMilestone, createProject, listProjects, reviewProjectTime, submitProjectTime } from './index.mjs';
+import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('projetos isolam filial e apontamentos, somam minutos exatos e bloqueiam revisão dupla', { skip: !url }, async t => {
@@ -77,4 +77,19 @@ test('projetos isolam filial e apontamentos, somam minutos exatos e bloqueiam re
   assert.equal(memberProject.timeEntryCount, '1');
   await assert.rejects(listProjects(db, manager, { q: 'a'.repeat(121) }), { code: 'INVALID_PROJECT_SEARCH' });
   await assert.rejects(listProjects(db, { ...manager, role: 'purchaser' }, { q: project.id }), { code: 'PROJECT_ACCESS_DENIED' });
+  const selectedPortfolio = await exportProjectPortfolio(db, manager, { q: '  IMPLANTAÇÃO ' });
+  assert.deepEqual(selectedPortfolio, { schemaVersion: 1, filters: { q: 'IMPLANTAÇÃO' }, truncated: false,
+    projects: [second, project].map(({ id, name, budgetMinor, currency, dueDate }) =>
+      ({ id, name, budgetMinor, currency, dueDate, approvedMinutes: id === project.id ? '127' : '0' })),
+  });
+  const allProjects = await exportProjectPortfolio(db, manager);
+  assert.equal(allProjects.truncated, true);
+  assert.deepEqual(allProjects.filters, { q: null });
+  assert.deepEqual(allProjects.projects.map(row => row.id), (await listProjects(db, manager)).map(row => row.id));
+  assert.deepEqual((await exportProjectPortfolio(db, colleague, { q: project.id })).projects,
+    [{ ...selectedPortfolio.projects[1], approvedMinutes: '0' }]);
+  assert.deepEqual((await exportProjectPortfolio(db, scoped, { q: project.id })).projects, []);
+  assert.deepEqual((await exportProjectPortfolio(db, external, { q: project.id })).projects, []);
+  await assert.rejects(exportProjectPortfolio(db, manager, { q: 'a'.repeat(121) }), { code: 'INVALID_PROJECT_SEARCH' });
+  await assert.rejects(exportProjectPortfolio(db, { ...manager, role: 'purchaser' }), { code: 'PROJECT_ACCESS_DENIED' });
 });

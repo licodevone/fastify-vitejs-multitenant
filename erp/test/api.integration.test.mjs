@@ -1119,6 +1119,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${maintenanceUrl}?status=COMPLETED&assetCode=MONT-01`, technician)).workOrders.some(order => order.id === requested.json().order.id));
   assert.equal((await get(`${maintenanceUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_ORDER_STATUS');
   await get(`${maintenanceUrl}?status=REQUESTED`, requester, 403);
+  const ordersRegistryPath = `${maintenanceUrl}/export?status=REQUESTED&assetCode=MONT-01`;
+  await get(ordersRegistryPath, requester, 403);
+  const ordersRegistryFile = await app.inject({ url: ordersRegistryPath, headers: { cookie: technician } });
+  assert.equal(ordersRegistryFile.statusCode, 200, ordersRegistryFile.payload);
+  assert.equal(ordersRegistryFile.headers['content-disposition'], 'attachment; filename="ordens-manutencao.json"');
+  assert.equal(ordersRegistryFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(ordersRegistryFile.json(), { schemaVersion: 1, filters: { assetCode: 'MONT-01', status: 'REQUESTED', cursor: null }, ...requestedOrders });
   const partsUrl = `${workOrder}/parts`;
   const reservedPart = await post(maintenancePlanner, partsUrl, { sku: 'CAIXA', quantity: 1, reason: 'Peça para o ajuste' });
   assert.equal(reservedPart.statusCode, 201, reservedPart.payload);
@@ -1300,6 +1307,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const projectId = projectRes.json().project.id;
   const projectByName = await get(`/api/projects?${new URLSearchParams({ q: 'IMPLANTAÇÃO' })}`, projectMember);
   assert.deepEqual(projectByName.projects.map(row => row.id), [projectId]);
+  const portfolioExportPath = `/api/projects/export?${new URLSearchParams({ q: 'IMPLANTAÇÃO' })}`;
+  await get(portfolioExportPath, requester, 403);
+  const portfolioFile = await app.inject({ url: portfolioExportPath, headers: { cookie: projectMember } });
+  assert.equal(portfolioFile.statusCode, 200, portfolioFile.payload);
+  assert.equal(portfolioFile.headers['content-disposition'], 'attachment; filename="carteira-projetos.json"');
+  assert.equal(portfolioFile.headers['cache-control'], 'private, no-store');
+  const portfolio = projectByName.projects.map(({ id, name, budgetMinor, currency, dueDate, approvedMinutes }) =>
+    ({ id, name, budgetMinor, currency, dueDate, approvedMinutes }));
+  assert.deepEqual(portfolioFile.json(), { schemaVersion: 1, filters: { q: 'IMPLANTAÇÃO' }, projects: portfolio, truncated: false });
   assert.deepEqual(await get(`/api/projects?q=${projectId}`, projectMember), projectByName);
   assert.deepEqual(await get('/api/projects?q=nao-ha-esse-projeto', projectMember), { projects: [] });
   await get(`/api/projects?q=${projectId}`, requester, 403);
@@ -2046,6 +2062,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(disposalDownload.headers['content-disposition'], 'attachment; filename="dossie-baixa-patrimonial.json"');
   assert.equal(disposalDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(disposalDownload.json(), { schemaVersion: 1, assetId: fixedAssetId, ...disposalReport });
+  for (const [path, approved] of [[depreciationPath, approvedDepreciation], [acquisitionPath, approvedCapitalization], [disposalPath, approvedDisposal]]) {
+    const filteredPostings = await get(`${path}?status=APPROVED`, assetManager);
+    assert.ok(filteredPostings.postings.some(row => row.id === approved.json().posting.id));
+    assert.ok(filteredPostings.postings.every(row => row.status === 'APPROVED'));
+    assert.ok(!(await get(`${path}?status=PENDING`, assetManager)).postings.some(row => row.id === approved.json().posting.id));
+    assert.deepEqual(await get(`${path}/export?status=APPROVED`, assetManager),
+      { schemaVersion: 1, assetId: fixedAssetId, filters: { status: 'APPROVED' }, ...filteredPostings });
+    assert.equal((await get(`${path}/export?status=INVALID`, assetManager, 400)).code, 'INVALID_ASSET_POSTING_STATUS');
+  }
   const disposalLedger = await get('/api/accounting/ledger?period=2026-11', controller);
   assert.equal(disposalLedger.entries.find(row => row.module === 'asset_disposal').lines.find(line => line.account === '1.46').creditMinor, '10001');
   assert.equal((await get('/api/accounting/reconciliation?period=2026-11', controller)).balanced, true);

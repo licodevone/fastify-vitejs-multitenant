@@ -8,6 +8,8 @@ Planejadores e técnicos consultam os ativos da empresa e filial atuais, em pág
 
 `GET /api/maintenance/orders` aceita `status` com os valores `REQUESTED`, `IN_PROGRESS`, `COMPLETED` e `CANCELLED`. A situação pode ser combinada com `assetCode` e com o `cursor` da página anterior. Planejadores e técnicos consultam até 100 ordens por página, no escopo da empresa e da filial.
 
+`GET /api/maintenance/orders/export` baixa a página do cadastro em JSON com `schemaVersion: 1`, os filtros aplicados, `workOrders` e `nextCursor`. A exportação usa as mesmas permissões, filtros e ordenação da consulta e reflete o cadastro no momento do download.
+
 ## Fila de ordens abertas
 
 `GET /api/maintenance/orders/worklist` lista ordens solicitadas e em andamento da filial para planejamento e manutenção. A fila ordena primeiro as indisponibilidades ativas, depois as demais ordens em andamento e, por fim, as solicitadas. Em cada grupo, a solicitação mais antiga aparece primeiro. A consulta aceita os filtros `type` e `priority`, `limit` entre 1 e 100 e `cursor` retornado na página anterior. A data prevista exibida vem do cadastro da ordem.

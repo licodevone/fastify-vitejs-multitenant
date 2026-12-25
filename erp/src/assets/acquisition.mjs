@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
-import { getAsset } from './index.mjs';
+import { assetPostingStatusFilter, getAsset } from './index.mjs';
 
 const readers = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -45,17 +45,19 @@ async function checkAccounts(client, companyId, debitAccount, creditAccount) {
   }
 }
 
-export async function listAssetAcquisition(db, actor, assetId) {
+export async function listAssetAcquisition(db, actor, assetId, { status } = {}) {
   const params = scope(actor);
+  const statusFilter = assetPostingStatusFilter(status);
   await getAsset(db, actor, assetId);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_acquisition
-    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 ORDER BY created_at DESC, id DESC LIMIT 101`, [...params, assetId]);
+    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND ($4::text IS NULL OR status = $4)
+    ORDER BY created_at DESC, id DESC LIMIT 101`, [...params, assetId, statusFilter]);
   return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
-export async function exportAssetAcquisition(db, actor, assetId) {
-  const report = await listAssetAcquisition(db, actor, assetId);
-  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...report };
+export async function exportAssetAcquisition(db, actor, assetId, { status } = {}) {
+  const report = await listAssetAcquisition(db, actor, assetId, { status });
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
 }
 
 export async function createAssetAcquisition(client, actor, assetId, { sourceType, sourceReference, debitAccount, creditAccount, reason } = {}) {

@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['asset_registrar', 'asset_manager', 'accounting_manager']);
 const statuses = new Set(['DRAFT', 'ACTIVE', 'DISPOSED']);
 const registryLimit = 100;
+const postingStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const actions = new Map([
   ['activate', { from: 'DRAFT', to: 'ACTIVE' }],
   ['dispose', { from: 'ACTIVE', to: 'DISPOSED' }],
@@ -100,6 +101,12 @@ async function event(client, assetId, actor, action, previous, next, effectiveDa
     `INSERT INTO erp_fixed_asset_event (asset_id, actor_id, action, previous_status, next_status, effective_date, reason)
      VALUES ($1, $2, $3, $4, $5, $6, $7)`, [assetId, actor.id, action, previous, next, effectiveDate, reason],
   );
+}
+
+export function assetPostingStatusFilter(status) {
+  if (status === undefined) return null;
+  if (!postingStatuses.has(status)) fail(400, 'Informe uma situação válida para os lançamentos patrimoniais.', 'INVALID_ASSET_POSTING_STATUS');
+  return status;
 }
 
 async function readAssetRegistry(db, actor, { status, q = '' } = {}) {

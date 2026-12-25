@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
-import { getAsset, projectDepreciation } from './index.mjs';
+import { assetPostingStatusFilter, getAsset, projectDepreciation } from './index.mjs';
 
 const readers = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -81,17 +81,19 @@ async function disposalBasis(client, parameters, asset, lossAccount) {
     assetAccount: acquisition.account, accumulatedAccount: contraAccount, lossAccount: loss, lines };
 }
 
-export async function listAssetDisposal(db, actor, assetId) {
+export async function listAssetDisposal(db, actor, assetId, { status } = {}) {
   const parameters = scope(actor);
+  const statusFilter = assetPostingStatusFilter(status);
   await getAsset(db, actor, assetId);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_asset_disposal WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3
-    ORDER BY created_at DESC, id DESC LIMIT 101`, [...parameters, assetId]);
+    AND ($4::text IS NULL OR status = $4)
+    ORDER BY created_at DESC, id DESC LIMIT 101`, [...parameters, assetId, statusFilter]);
   return { postings: rows.slice(0, 100), truncated: rows.length > 100 };
 }
 
-export async function exportAssetDisposal(db, actor, assetId) {
-  const report = await listAssetDisposal(db, actor, assetId);
-  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...report };
+export async function exportAssetDisposal(db, actor, assetId, { status } = {}) {
+  const report = await listAssetDisposal(db, actor, assetId, { status });
+  return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
 }
 
 export async function createAssetDisposal(client, actor, assetId, input = {}) {

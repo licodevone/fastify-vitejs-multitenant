@@ -95,6 +95,12 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     [manager.id, 'Baixa sem receita conforme termo de descarte', entries[0].id]);
   assert.deepEqual([denied.id, denied.status, denied.reviewReason, denied.postedEntryId],
     [rejected.id, 'REJECTED', rejectionReason, null]);
+  const rejectedOnly = await listAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' });
+  assert.deepEqual(rejectedOnly, { postings: [denied], truncated: false });
+  assert.deepEqual(await exportAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' }),
+    { schemaVersion: 1, assetId: asset.id, filters: { status: 'REJECTED' }, ...rejectedOnly });
+  await assert.rejects(exportAssetDisposal(db, registrar, asset.id, { status: 'INVALID' }),
+    { code: 'INVALID_ASSET_POSTING_STATUS' });
 
   const otherAsset = await transaction(db, client => createAsset(client, registrar, {
     assetTag: 'DISP-02', name: 'Outro ativo', acquisitionDate: '2026-01-05', acquisitionAmountMinor: 1000,

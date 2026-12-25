@@ -37,3 +37,5 @@ A gestão patrimonial solicita a baixa contábil depois da baixa operacional de 
 A aprovação por um gestor contábil independente confere a base e lança, na data da baixa e em competência aberta, o crédito da conta original do ativo e os débitos da depreciação acumulada e da perda aplicáveis. A conciliação usa o registro aprovado. A rejeição permite encaminhar outra solicitação. Baixas com receita exigem um fluxo próprio.
 
 O painel de baixa contábil permite baixar o dossiê de um ativo em `GET /api/assets/:id/disposal/export`. O JSON com `schemaVersion: 1` inclui o identificador do ativo e as mesmas propostas da consulta, com justificativas, decisões, autoria, valores em unidades monetárias mínimas e identificação do lançamento aprovado. O arquivo respeita as permissões da consulta e sinaliza com `truncated` quando há mais de 100 propostas.
+
+Os históricos de capitalização por aporte, depreciação e baixa aceitam o parâmetro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 lançamentos e acompanha a exportação, onde aparece em `filters.status`.
