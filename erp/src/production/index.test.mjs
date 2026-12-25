@@ -936,9 +936,15 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const received = await command(receiver, transfer.id, 'receive');
     assert.equal(received.status, 'RECEIVED');
     assert.deepEqual(received.receivedItems, [{ ...lot, quantity: 2 }]);
-    assert.deepEqual((await listTransferredLotCustody(db, receiver)).lots,
+    const custody = await listTransferredLotCustody(db, receiver);
+    assert.deepEqual(custody.lots,
       [{ ...lot, originBranchId: origin.branchId, reportId: counted.reportId, quantity: '2', expiresOn: '2099-01-01',
         expiredAtDestination: false, qualityHeld: false }]);
+    assert.deepEqual(await listTransferredLotCustody(db, receiver, { sku: ` ${lot.sku.toLowerCase()} ` }), custody);
+    assert.deepEqual(await listTransferredLotCustody(db, receiver, { sku: 'SKU-SEM-CUSTODIA' }), { lots: [], truncated: false });
+    assert.deepEqual(await listTransferredLotCustody(db, origin, { sku: lot.sku }), { lots: [], truncated: false });
+    await assert.rejects(listTransferredLotCustody(db, receiver, { sku: '%' }), { code: 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU' });
+    await assert.rejects(listTransferredLotCustody(db, { ...receiver, role: 'requester' }, { sku: lot.sku }), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
     assert.deepEqual((await listTransferredLotCustody(db, origin)).lots, []);
     assert.equal((await listStock(db, receiver, { includeLotStock: true })).find(row => row.sku === lot.sku).lotTracked, 2);
     await assert.rejects(transaction(db, client => moveStock(client, receiver, 'fixture', randomUUID(),

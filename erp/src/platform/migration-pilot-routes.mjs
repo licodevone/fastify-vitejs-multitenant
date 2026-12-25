@@ -107,7 +107,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       return { action };
     });
   }
-  app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId));
+  app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId, { status: request.query.status }));
   app.get(`${quarantinePath}/candidates`, async request => listPurchaseQuarantineCandidates(pool, requireActor(request)));
   app.get(`${quarantinePath}/suppliers`, async request => listPurchaseQuarantineSuppliers(pool, requireActor(request)));
   app.get(`${quarantinePath}/sampling-report`, async request => listPurchaseQuarantineSamplingReport(pool, requireActor(request), request.query));
@@ -252,7 +252,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="transferencias-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request)));
+  app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request), { sku: request.query.sku }));
   app.get('/api/stock/transferred-lots/trace', async request => getTransferredLotTrace(pool, requireActor(request), request.query));
   app.get('/api/stock/transferred-lots/trace/export', async (request, reply) => {
     const report = await exportTransferredLotTrace(pool, requireActor(request), request.query);

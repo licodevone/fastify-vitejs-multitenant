@@ -152,7 +152,12 @@ async function dispatchLots(client, actor, id, items, reason) {
   }
 }
 
-export async function listTransferredLotCustody(db, actor) {
+export async function listTransferredLotCustody(db, actor, { sku } = {}) {
+  const params = scope(actor, ['warehouse', 'controller']);
+  const product = typeof sku === 'string' ? sku.trim().toUpperCase() : '';
+  if (sku !== undefined && !skuPattern.test(product)) {
+    fail(400, 'Informe um SKU válido para consultar os lotes em custódia.', 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU');
+  }
   const { rows } = await db.query(`SELECT custody.sku, custody.lot_code AS "lotCode", transfer.origin_branch_id AS "originBranchId",
       dispatch.report_id AS "reportId", sum(custody.available)::text AS quantity, to_char(expiry.expires_on, 'YYYY-MM-DD') AS "expiresOn",
       coalesce(expiry.expires_on < erp_lot_business_date($1, $2), false) AS "expiredAtDestination",
@@ -162,9 +167,10 @@ export async function listTransferredLotCustody(db, actor) {
     JOIN erp_stock_transfer transfer ON transfer.id = custody.transfer_id
     LEFT JOIN erp_production_lot_expiry expiry ON expiry.report_id = dispatch.report_id
     WHERE custody.company_id = $1 AND custody.branch_id = $2 AND custody.available > 0
+      AND ($3::text IS NULL OR custody.sku = $3)
     GROUP BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id, expiry.expires_on
-    ORDER BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id LIMIT $3`,
-  [...scope(actor, ['warehouse', 'controller']), pageSize + 1]);
+    ORDER BY custody.sku, custody.lot_code, transfer.origin_branch_id, dispatch.report_id LIMIT $4`,
+  [...params, product || null, pageSize + 1]);
   return { lots: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

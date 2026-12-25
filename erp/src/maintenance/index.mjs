@@ -59,25 +59,32 @@ async function appendHistory(client, actor, previous, next, action, reason) {
   );
 }
 
-async function readAssetPage(db, actor, cursor) {
+async function readAssetPage(db, actor, { cursor = null, q = '' }) {
   requireRole(actor, planner, technician);
   const normalizedCursor = cursor === null ? null : code(cursor);
+  if (typeof q !== 'string' || q.includes('\0') || q.trim().length > 160) {
+    fail(400, 'Informe até 160 caracteres do nome ou código do ativo.', 'INVALID_MAINTENANCE_ASSET_SEARCH');
+  }
+  const term = q.trim().normalize('NFC');
   const { rows } = await db.query(
     `SELECT ${assets} FROM erp_maintenance_asset WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR code > $3)
-     ORDER BY code LIMIT $4`, [actor.companyId, actor.branchId, normalizedCursor, pageSize + 1],
+       AND ($4 = '' OR strpos(lower(code), lower($4)) > 0 OR strpos(lower(name), lower($4)) > 0)
+     ORDER BY code LIMIT $5`, [actor.companyId, actor.branchId, normalizedCursor, term, pageSize + 1],
   );
   const page = { assets: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
-  return { cursor: normalizedCursor, page };
+  const filters = { cursor: normalizedCursor };
+  if (term) filters.q = term;
+  return { filters, page };
 }
 
-export async function listAssets(db, actor, { cursor = null } = {}) {
-  const { page } = await readAssetPage(db, actor, cursor);
+export async function listAssets(db, actor, selection = {}) {
+  const { page } = await readAssetPage(db, actor, selection);
   return page;
 }
 
-export async function exportMaintenanceAssets(db, actor, { cursor = null } = {}) {
-  const { cursor: normalizedCursor, page } = await readAssetPage(db, actor, cursor);
-  return { schemaVersion: 1, filters: { cursor: normalizedCursor }, ...page };
+export async function exportMaintenanceAssets(db, actor, selection = {}) {
+  const { filters, page } = await readAssetPage(db, actor, selection);
+  return { schemaVersion: 1, filters, ...page };
 }
 
 export async function createAsset(client, actor, input) {

@@ -161,6 +161,11 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal(concurrentReviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(concurrentReviews.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_SAMPLE_ALREADY_REVIEWED');
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].status, 'HELD');
+  assert.deepEqual((await listPurchaseQuarantines(pool, manager, id, { status: 'HELD' })).holds.map(row => row.id), [hold.id]);
+  assert.deepEqual(await listPurchaseQuarantines(pool, manager, id, { status: 'RELEASED' }), { holds: [], truncated: false });
+  assert.deepEqual(await listPurchaseQuarantines(pool, outsider, undefined, { status: 'HELD' }), { holds: [], truncated: false });
+  await assert.rejects(listPurchaseQuarantines(pool, outsider, id, { status: 'HELD' }), { code: 'PURCHASE_NOT_FOUND' });
+  await assert.rejects(listPurchaseQuarantines(null, manager, undefined, { status: 'UNKNOWN' }), { code: 'PURCHASE_QUARANTINE_INVALID_STATUS' });
   const { samples } = await listPurchaseQuarantineSamples(pool, manager, id, hold.id);
   assert.deepEqual(samples.map(row => [row.revision, row.defectiveCount, row.status]), [[2, '0', 'APPROVED'], [1, '2', 'REJECTED']]);
   const currentSamplingReport = await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'CAIXA', limit: '1' });
@@ -186,6 +191,8 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.equal(released.find(result => result.status === 'fulfilled').value.status, 'RELEASED');
   assert.equal(released.find(result => result.status === 'rejected').reason.code, 'PURCHASE_QUARANTINE_ALREADY_RELEASED');
   assert.equal((await listPurchaseQuarantines(pool, manager, id)).holds[0].releasedBy, manager.id);
+  assert.deepEqual((await listPurchaseQuarantines(pool, manager, id, { status: 'RELEASED' })).holds.map(row => row.id), [hold.id]);
+  assert.deepEqual(await listPurchaseQuarantines(pool, manager, id, { status: 'HELD' }), { holds: [], truncated: false });
   const releasedDossier = await dossier(manager);
   assert.equal(releasedDossier.retention.status, 'RELEASED');
   assert.equal(releasedDossier.retention.releasedBy, manager.id);
@@ -252,6 +259,18 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.doesNotMatch(filteredCsv.csv, /ETIQUETA/);
   assert.equal((await exportSupplierCorrectiveActionSummary(pool, outsider)).csv.split('\r\n').length, 2);
   await assert.rejects(exportSupplierCorrectiveActionSummary(pool, operator), { code: 'SUPPLIER_CORRECTIVE_ACCESS_DENIED' });
+
+  await pool.query(`INSERT INTO erp_purchase_quarantine
+    (id,purchase_id,company_id,branch_id,receipt_id,sku,quantity,evidence_reference,reason,created_by,created_at)
+    SELECT i, $1, 'horizonte', 'horizonte-sp', 'REC-01', 'CAIXA', 1, 'PAG-01', 'Amostra para paginação', $2,
+      clock_timestamp() + interval '1 minute' FROM unnest($3::uuid[]) AS i`,
+    [id, inspector.id, Array.from({ length: 101 }, () => randomUUID())]);
+  const unfiltered = await listPurchaseQuarantines(pool, manager, id);
+  assert.equal(unfiltered.truncated, true);
+  assert.ok(!unfiltered.holds.some(row => row.id === hold.id));
+  const releasedPage = await listPurchaseQuarantines(pool, manager, id, { status: 'RELEASED' });
+  assert.ok(releasedPage.holds.some(row => row.id === hold.id));
+  assert.equal(releasedPage.truncated, false);
 });
 
 test('resumo CSV preserva delimitadores e neutraliza fórmulas em identificadores e texto', async () => {

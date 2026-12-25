@@ -268,6 +268,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedQuality.heldQuantity, '0');
   assert.equal(releasedQuality.releasedQuantity, '1');
   assert.equal((await get(`${purchaseQuarantinePath}?purchaseId=${id}`, controller)).holds[0].status, 'RELEASED');
+  const releasedHolds = await get(`${purchaseQuarantinePath}?purchaseId=${id}&status=RELEASED`, controller);
+  assert.ok(releasedHolds.holds.some(hold => hold.id === heldReceipt.json().hold.id));
+  assert.ok(releasedHolds.holds.every(hold => hold.status === 'RELEASED'));
+  assert.ok(!(await get(`${purchaseQuarantinePath}?purchaseId=${id}&status=HELD`, controller)).holds.some(hold => hold.id === heldReceipt.json().hold.id));
+  assert.equal((await get(`${purchaseQuarantinePath}?status=INVALID`, controller, 400)).code, 'PURCHASE_QUARANTINE_INVALID_STATUS');
+  await get(`${purchaseQuarantinePath}?status=RELEASED`, requester, 403);
   const supplierSamplingPath = `${purchaseQuarantinePath}/sampling-report?sku=CAIXA`;
   await get(supplierSamplingPath, requester, 403);
   const supplierSampling = await get(supplierSamplingPath, receivingQualityManager);
@@ -1109,6 +1115,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(assetDownload.headers['cache-control'], 'private, no-store');
   assert.ok(assetPage.assets.some(row => row.code === 'MONT-01'));
   assert.deepEqual(assetDownload.json(), { schemaVersion: 1, filters: { cursor: null }, ...assetPage });
+  const selectedMaintenanceAssets = await get(`${assetRegistry}?q=mont-01`, technician);
+  assert.deepEqual(selectedMaintenanceAssets.assets.map(row => row.code), ['MONT-01']);
+  assert.deepEqual(await get(`${assetRegistry}/export?q=mont-01`, technician),
+    { schemaVersion: 1, filters: { cursor: null, q: 'mont-01' }, ...selectedMaintenanceAssets });
+  assert.equal((await get(`${assetRegistry}?q=%00`, technician, 400)).code, 'INVALID_MAINTENANCE_ASSET_SEARCH');
   const maintenanceUrl = '/api/maintenance/orders';
   const requested = await post(maintenancePlanner, maintenanceUrl, { assetCode: 'MONT-01', type: 'corrective', summary: 'Inspecionar ferramenta' });
   assert.equal(requested.statusCode, 201, requested.payload);
@@ -3787,6 +3798,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(transferDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(transferDownload.json(), { schemaVersion: 1, filters: { status: 'RECEIVED' }, ...receivedTransfers });
   const custody = await get('/api/stock/transferred-lots', receivingWarehouse);
+  const filteredCustody = await get('/api/stock/transferred-lots?sku=kit', receivingWarehouse);
+  assert.deepEqual(filteredCustody.lots, custody.lots.filter(row => row.sku === 'KIT'));
+  assert.deepEqual((await get('/api/stock/transferred-lots?sku=SEM-CUSTODIA', receivingWarehouse)).lots, []);
+  assert.equal((await get('/api/stock/transferred-lots?sku=%00', receivingWarehouse, 400)).code, 'INVALID_TRANSFERRED_LOT_CUSTODY_SKU');
+  await get('/api/stock/transferred-lots?sku=KIT', requester, 403);
   const custodyLot = custody.lots.find(row => row.lotCode === lotSelection.lotCode);
   assert.equal(custodyLot.quantity, '1');
   assert.equal((await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === 'KIT').lotTracked, 1);

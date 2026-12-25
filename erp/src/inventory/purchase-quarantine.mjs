@@ -63,12 +63,17 @@ export async function listPurchaseQuarantineCandidates(db, actor) {
   return { receipts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listPurchaseQuarantines(db, actor, purchaseId) {
+export async function listPurchaseQuarantines(db, actor, purchaseId, { status } = {}) {
   const params = scope(actor);
   const id = purchaseId === undefined ? null : identifier(purchaseId);
+  if (status !== undefined && !['HELD', 'RELEASED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as retenções.', 'PURCHASE_QUARANTINE_INVALID_STATUS');
+  }
+  const held = status === undefined ? null : status === 'HELD';
   if (id) await findPurchase(db, [...params, id]);
   const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR hold.purchase_id = $3)
-    ORDER BY hold.created_at DESC, hold.id DESC LIMIT $4`, [...params, id, pageSize + 1]);
+    AND ($4::boolean IS NULL OR (release.hold_id IS NULL) = $4)
+    ORDER BY hold.created_at DESC, hold.id DESC LIMIT $5`, [...params, id, held, pageSize + 1]);
   return { holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

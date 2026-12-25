@@ -32,6 +32,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
   for (const cursor of [' ', ['M-01']]) {
     await assert.rejects(exportMaintenanceAssets(null, tech, { cursor }), { statusCode: 400, code: 'INVALID_MAINTENANCE_INPUT' });
   }
+  for (const q of [null, ['Máquina'], 'a'.repeat(161), '\0']) {
+    await assert.rejects(exportMaintenanceAssets(null, tech, { q }), { statusCode: 400, code: 'INVALID_MAINTENANCE_ASSET_SEARCH' });
+  }
   await assert.rejects(createWorkOrder(null, planner, { ...order, type: 'other' }), { code: 'INVALID_MAINTENANCE_TYPE' });
   // A client stub fails if invoked because a malformed calendar day must fail before querying.
   await assert.rejects(createWorkOrder({ query() { throw new Error('consulta inesperada'); } }, planner,
@@ -109,6 +112,21 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await exportMaintenanceAssets(db, { ...tech, companyId: 'b' }), {
       schemaVersion: 1, filters: { cursor: null }, assets: [], nextCursor: null,
     });
+    await createAsset(db, exportPlanner, { code: 'ZZ-101', name: 'Ativo 100% auxiliar' });
+    const matching = await listAssets(db, exportTech, { q: 'ATIVO' });
+    assert.equal(matching.assets.length, 100);
+    assert.equal(matching.nextCursor, 'Z-100');
+    const selection = { q: '  ATIVO  ', cursor: matching.nextCursor };
+    const matchingNext = await listAssets(db, exportTech, selection);
+    assert.deepEqual(matchingNext.assets.map(row => row.code), ['ZZ-101']);
+    assert.equal(matchingNext.nextCursor, null);
+    assert.deepEqual(await exportMaintenanceAssets(db, exportTech, selection), {
+      schemaVersion: 1, filters: { q: 'ATIVO', cursor: 'Z-100' }, ...matchingNext,
+    });
+    assert.deepEqual((await listAssets(db, exportTech, { q: '%' })).assets.map(row => row.code), ['ZZ-101']);
+    assert.deepEqual((await listAssets(db, exportTech, { q: 'm-01' })).assets.map(row => row.code), [asset.code]);
+    assert.deepEqual((await listAssets(db, exportTech, { q: 'MÁQUINA'.normalize('NFD') })).assets.map(row => row.code), [asset.code]);
+    assert.deepEqual((await listAssets(db, tech, { q: 'auxiliar' })).assets, []);
   });
   const create = (data = order) => transaction(db, client => createWorkOrder(client, planner, data));
   const act = (person, id, action, body) => transaction(db, client => applyWorkOrderAction(client, person, id, action, body));

@@ -921,9 +921,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { inspection };
   });
 
-  app.get('/api/maintenance/assets', async request => listAssets(pool, requireActor(request), { cursor: request.query.cursor }));
+  const maintenanceAssetFilters = ({ query }) => ({ cursor: query.cursor, q: query.q });
+  app.get('/api/maintenance/assets', async request => listAssets(pool, requireActor(request), maintenanceAssetFilters(request)));
   app.get('/api/maintenance/assets/export', async (request, reply) => {
-    const result = await exportMaintenanceAssets(pool, requireActor(request), { cursor: request.query.cursor });
+    const result = await exportMaintenanceAssets(pool, requireActor(request), maintenanceAssetFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="ativos-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(result);
   });

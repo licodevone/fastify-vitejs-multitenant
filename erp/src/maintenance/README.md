@@ -4,6 +4,8 @@
 
 Planejadores e técnicos consultam os ativos da empresa e filial atuais, em páginas de até 100 registros ordenados por código. `GET /api/maintenance/assets/export` baixa a página consultada como `ativos-manutencao.json`. O arquivo contém `schemaVersion: 1`, `filters.cursor` normalizado, `assets` e `nextCursor`. O painel envia o cursor da página exibida e a rota consulta os dados novamente no momento do download, com as mesmas permissões da listagem.
 
+A consulta e a exportação aceitam `q` para buscar um trecho literal do nome ou código, sem distinção entre maiúsculas e minúsculas. O filtro é aplicado antes do limite e pode ser combinado com `cursor`. O arquivo inclui `filters.q` quando o termo normalizado está preenchido.
+
 ## Cadastro de ordens
 
 `GET /api/maintenance/orders` aceita `status` com os valores `REQUESTED`, `IN_PROGRESS`, `COMPLETED` e `CANCELLED`. A situação pode ser combinada com `assetCode` e com o `cursor` da página anterior. Planejadores e técnicos consultam até 100 ordens por página, no escopo da empresa e da filial.

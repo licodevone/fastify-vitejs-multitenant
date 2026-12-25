@@ -38,6 +38,8 @@ Cada item da transferência admite um código de lote junto ao SKU. A expediçã
 
 Cada recebimento confirma a combinação de SKU e lote. O saldo recebido entra em custódia identificada na filial de destino e aparece entre as unidades protegidas. A consulta apresenta lote, validade e origem.
 
+`GET /api/stock/transferred-lots` aceita o filtro opcional `sku`, comparado pelo código completo após remover espaços das pontas e converter para maiúsculas. O painel aplica o filtro antes do limite de 100 resultados na filial de destino. As quantidades continuam em texto, e `truncated` indica quando o recorte tem mais de 100 lotes.
+
 `GET /api/stock/transferred-lots/trace/export` baixa a rastreabilidade por `sku` e `lotCode` em JSON com `schemaVersion: 1`. O arquivo usa os filtros da última consulta do painel e os dados vigentes na filial de destino. Preserva as quantidades em texto, até 25 origens e até 50 eventos de cada tipo por origem, com os indicadores de truncamento e os totais do histórico.
 
 ### Liberação revisada de custódia

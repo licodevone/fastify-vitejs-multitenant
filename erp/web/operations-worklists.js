@@ -721,7 +721,8 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
 
 export function renderStockTransfers({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = "/api/stock/transfers";
-  const releasePath = "/api/stock/transferred-lots/releases";
+  const custodyPath = "/api/stock/transferred-lots";
+  const releasePath = `${custodyPath}/releases`;
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -735,7 +736,9 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const warehouse = actor.role === "warehouse";
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let selectedStatus = "";
+  let selectedCustodySku = "";
   let selectedReleaseStatus = "";
+  const custodyUrl = sku => sku ? `${custodyPath}?${new URLSearchParams({ sku })}` : custodyPath;
   filters.addEventListener("submit", event => {
     event.preventDefault();
     if (search.disabled) return;
@@ -750,7 +753,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     try {
       const query = selectedStatus ? `?${new URLSearchParams({ status: selectedStatus })}` : "";
       const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
-        api(`${path}${query}`), api("/api/stock/transferred-lots"), api(releasePath),
+        api(`${path}${query}`), api(custodyUrl(selectedCustodySku)), api(releasePath),
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
@@ -776,17 +779,41 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       const download = element("a", "Baixar este recorte de transferências em JSON", "secondary");
       download.href = `${path}/export${query}`;
       output.append(download);
-      if (custody.lots.length) output.append(element("h4", "Lotes em custódia nesta filial"),
+      const custodyForm = element("form", undefined, "filter");
+      const custodySubmit = element("button", "Consultar lotes em custódia", "secondary");
+      custodySubmit.type = "submit";
+      custodyForm.append(field("sku", "SKU em custódia", { optional: true, maxLength: 80, value: selectedCustodySku }), custodySubmit);
+      const custodyOutput = element("div");
+      custodyOutput.setAttribute("aria-live", "polite");
+      output.append(element("h4", "Lotes em custódia nesta filial"),
         element("p", "A liberação mediante conferência disponibiliza a quantidade como estoque genérico. Lotes com validade registrada ou bloqueio de qualidade permanecem em custódia."),
-        makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], custody.lots.map(lot => [
+        custodyForm, custodyOutput);
+      function showCustody({ lots, truncated }) {
+        custodyOutput.replaceChildren(lots.length ? makeTable(["SKU", "Lote", "Filial de origem", "Quantidade", "Validade", "Qualidade", "Ação"], lots.map(lot => [
           lot.sku, lot.lotCode, lot.originBranchId, lot.quantity, lot.expiresOn ?? "—", lot.qualityHeld ? "Bloqueado" : "Sem bloqueio",
           warehouse && !lot.expiresOn && !lot.qualityHeld && !releaseRegistry.releases.some(release => release.reportId === lot.reportId && release.status === "PENDING")
             ? button("Solicitar liberação", () => openOperationalForm("Solicitar liberação para estoque genérico", releasePath, [
               { name: "quantity", label: `Quantidade (até ${lot.quantity})`, options: { maxLength: 19, value: lot.quantity } },
               { name: "evidenceReference", label: "Referência da conferência física", options: { maxLength: 160 } }, reason,
             ], `Lote ${lot.lotCode} de ${lot.originBranchId}. A liberação exige revisão independente.`, { reportId: lot.reportId })) : "—",
-        ])));
-      if (custody.truncated) output.append(element("p", "Exibindo um recorte dos lotes em custódia."));
+        ])) : element("p", "Nenhum lote em custódia neste recorte."));
+        if (truncated) custodyOutput.append(element("p", "Exibindo um recorte dos lotes em custódia."));
+      }
+      custodyForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (custodySubmit.disabled) return;
+        const sku = new FormData(custodyForm).get("sku").trim();
+        custodySubmit.disabled = true;
+        try {
+          const report = await api(custodyUrl(sku));
+          if (!custodyForm.isConnected) return;
+          selectedCustodySku = sku;
+          showCustody(report);
+        } catch (error) {
+          custodyOutput.replaceChildren(element("p", error.message));
+        } finally { custodySubmit.disabled = false; }
+      });
+      showCustody(custody);
       const states = { PENDING: "Em revisão", APPROVED: "Liberada", REJECTED: "Rejeitada" };
       const releaseForm = element("form", undefined, "filter");
       const submit = element("button", "Consultar liberações", "secondary");
@@ -911,12 +938,18 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   return details;
 }
 
-export function renderPurchaseQuarantine({ actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderPurchaseQuarantine({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = "/api/quality/purchase-quarantine";
   const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar retenções", "secondary");
+  submit.type = "submit";
+  form.append(field("purchaseId", "Identificador completo da compra", { optional: true, maxLength: 36 }),
+    field("status", "Situação da retenção", { optional: true, choices: [["", "Todas"], ["HELD", "Retida"], ["RELEASED", "Liberada"]] }), submit);
+  const receiving = element("div");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Retenção de itens recebidos para inspeção"), output);
+  details.append(element("summary", "Retenção de itens recebidos para inspeção"), receiving, form, output);
   const indicators = element("details");
   const indicatorOutput = element("div");
   indicatorOutput.setAttribute("aria-live", "polite");
@@ -941,13 +974,15 @@ export function renderPurchaseQuarantine({ actor, api, element, button, makeTabl
     finally { delete indicators.dataset.loading; }
   });
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
-    details.dataset.loading = "true";
+  let loaded = false;
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Consultando retenções…";
     try {
+      const query = params.size ? `?${params}` : "";
       const [{ holds, truncated }, candidates] = await Promise.all([
-        api(path), actor.role === "quality_inspector" ? api(`${path}/candidates`) : null,
+        api(`${path}${query}`), actor.role === "quality_inspector" && !loaded ? api(`${path}/candidates`) : null,
       ]);
       output.replaceChildren();
       if (candidates?.receipts.length) {
@@ -962,19 +997,29 @@ export function renderPurchaseQuarantine({ actor, api, element, button, makeTabl
             return [receipt.purchaseId.slice(0, 8).toUpperCase(), receipt.receiptId, activityDate(receipt.receivedAt), actions];
           })));
         if (candidates.truncated) receipts.append(element("p", "Exibindo os recebimentos mais recentes."));
-        output.append(receipts);
-      } else if (candidates) output.append(element("p", "Nenhum recebimento ativo elegível neste recorte."));
+        receiving.replaceChildren(receipts);
+      } else if (candidates) receiving.replaceChildren(element("p", "Nenhum recebimento ativo elegível nesta filial."));
       const rows = holds.map(hold => [hold.purchaseId.slice(0, 8).toUpperCase(), hold.receiptId, hold.sku, hold.quantity, hold.evidenceReference,
         hold.status === "HELD" ? "Retida" : "Liberada", activityDate(hold.createdAt), hold.releaseReason ?? hold.reason,
         actor.role === "quality_manager" && hold.status === "HELD" && hold.createdBy !== actor.id
           ? button("Liberar retenção", () => openOperationalForm("Liberar retenção de compra", `${path}/${encodeURIComponent(hold.purchaseId)}/${encodeURIComponent(hold.id)}/release`, [reason])) : "—",
       ]);
       output.append(rows.length ? makeTable(["Compra", "Recebimento", "SKU", "Quantidade", "Evidência", "Situação", "Data", "Justificativa", "Ação"], rows)
-        : element("p", "Nenhuma retenção registrada nesta filial."));
+        : element("p", "Nenhuma retenção neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo as retenções mais recentes."));
-      details.dataset.loaded = "true";
+      loaded = true;
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { submit.disabled = false; }
+  }
+  function selectedFilters() {
+    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(selectedFilters());
+  });
+  details.addEventListener("toggle", () => {
+    if (details.open && !loaded) void load(selectedFilters());
   });
   return details;
 }

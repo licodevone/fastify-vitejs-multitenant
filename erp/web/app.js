@@ -566,7 +566,7 @@ function renderAlternate() {
     }), renderMaintenancePartCostBasisQueue({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
     renderMaintenancePartPostingDraftQueue({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     if (canReadInventoryCounts()) container.append(renderPurchaseQuarantine({
-      actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }));
     return;
   }
@@ -1163,7 +1163,7 @@ function renderQuality(container) {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderPurchaseQuarantine({
-    actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }), renderPurchaseQuarantineSampling({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }),
   renderPurchaseQuarantineSamplingReport({ api, element, field, makeTable }), renderSupplierCorrectiveActionSummary({ api, element, field, makeTable }));
   container.append(renderSupplierCorrectiveActions({
@@ -1180,19 +1180,34 @@ function renderMaintenance(container) {
   const registry = element("div");
   const status = element("p");
   status.setAttribute("role", "status");
+  const assetSearch = element("form", undefined, "filter");
+  const assetSubmit = element("button", "Consultar ativos", "secondary");
+  assetSubmit.type = "submit";
+  assetSearch.append(field("q", "Nome ou código do ativo", { optional: true, maxLength: 160 }), assetSubmit);
   let cursor;
-  const next = button("Carregar mais ativos", async () => {
-    next.disabled = true;
+  let assetQuery = "";
+  const next = button("Carregar mais ativos", () => loadAssetPage(assetQuery, cursor));
+  async function loadAssetPage(q, after) {
+    if (assetSubmit.disabled) return;
+    assetSubmit.disabled = next.disabled = true;
     try {
-      const params = new URLSearchParams({ cursor });
-      const page = await api(`${assetBase}?${params}`);
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (after) params.set("cursor", after);
+      const page = await api(params.size ? `${assetBase}?${params}` : assetBase);
+      if (!after) registry.replaceChildren();
       appendPage(page, params);
+      assetQuery = q;
       status.textContent = `Ativos carregados nesta página: ${page.assets.length}.`;
     } catch (error) {
       status.textContent = error.message;
     } finally {
-      next.disabled = false;
+      assetSubmit.disabled = next.disabled = false;
     }
+  }
+  assetSearch.addEventListener("submit", event => {
+    event.preventDefault();
+    void loadAssetPage(new FormData(assetSearch).get("q").trim());
   });
   function appendPage(page, params) {
     const table = page.assets.length ? makeTable(["Código", "Ativo", "Descrição"],
@@ -1205,7 +1220,7 @@ function renderMaintenance(container) {
     next.hidden = !cursor;
   }
   appendPage(assets, new URLSearchParams());
-  const sections = [header, registry, next, status];
+  const sections = [header, assetSearch, registry, next, status];
   const work = element("section", undefined, "accounting-section");
   const workHeader = element("div", undefined, "panel-head");
   workHeader.append(element("h2", "Ordens de manutenção"));
