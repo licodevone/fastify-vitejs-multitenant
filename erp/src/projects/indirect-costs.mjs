@@ -39,31 +39,39 @@ async function requireProject(db, keys) {
   if (!rowCount) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
 }
 
-export async function listProjectIndirectCosts(db, actor, projectId, { period, status } = {}) {
+export async function listProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status } = {}) {
   const keys = scope(actor, projectId);
-  const date = period === undefined ? null : periodStart(period);
+  const fromDate = period === undefined ? null : periodStart(period);
+  const toDate = toPeriod === undefined ? fromDate : periodStart(toPeriod);
+  if (fromDate && toDate && fromDate > toDate) {
+    fail(400, 'A competência final deve ser igual ou posterior à inicial.', 'PROJECT_INDIRECT_COST_INVALID_PERIOD');
+  }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os custos indiretos.', 'PROJECT_INDIRECT_COST_INVALID_STATUS');
   }
   await requireProject(db, keys);
   const { rows: [result] } = await db.query(`WITH scoped AS NOT MATERIALIZED (
-      SELECT * FROM erp_project_indirect_cost WHERE ${projectScope} AND ($4::date IS NULL OR period = $4)
+      SELECT * FROM erp_project_indirect_cost WHERE ${projectScope}
+        AND ($4::date IS NULL OR period >= $4)
+        AND ($5::date IS NULL OR period <= $5)
     ), page AS (
-      SELECT ${columns} FROM scoped WHERE ($5::text IS NULL OR status = $5)
-      ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $6
+      SELECT ${columns} FROM scoped WHERE ($6::text IS NULL OR status = $6)
+      ORDER BY scoped.period DESC, created_at DESC, id DESC LIMIT $7
     ), totals AS (
       SELECT currency, sum(amount_minor)::text AS "amountMinor" FROM scoped WHERE status = 'APPROVED' GROUP BY currency
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY period DESC, "createdAt" DESC, id DESC) FROM page), '[]') AS costs,
       coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency) FROM totals), '[]') AS "approvedTotals"`,
-  [...keys, date, status ?? null, pageSize + 1]);
+  [...keys, fromDate, toDate, status ?? null, pageSize + 1]);
   return { costs: result.costs.slice(0, pageSize), approvedTotals: result.approvedTotals, truncated: result.costs.length > pageSize };
 }
 
-export async function exportProjectIndirectCosts(db, actor, projectId, { period, status } = {}) {
-  const report = await listProjectIndirectCosts(db, actor, projectId, { period, status });
+export async function exportProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status } = {}) {
+  const report = await listProjectIndirectCosts(db, actor, projectId, { period, toPeriod, status });
+  const filters = { period: period ?? null, status: status ?? null, limit: pageSize };
+  if (toPeriod !== undefined) filters.toPeriod = toPeriod;
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report,
-    filters: { period: period ?? null, status: status ?? null, limit: pageSize } };
+    filters };
 }
 
 export async function createProjectIndirectCost(client, actor, projectId, { period, currency, amountMinor, evidenceReference, reason } = {}) {

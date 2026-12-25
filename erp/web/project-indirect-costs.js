@@ -5,7 +5,8 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
   const submit = element('button', 'Consultar custos', 'secondary');
   submit.type = 'submit';
   const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovado', REJECTED: 'Rejeitado' };
-  form.append(field('period', 'Filtrar por competência', { type: 'month', optional: true }),
+  form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true }),
+    field('toPeriod', 'Competência final', { type: 'month', optional: true }),
     field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -18,7 +19,7 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
     output.textContent = 'Consultando custos indiretos…';
     try {
       const params = new URLSearchParams(new FormData(form));
-      for (const name of ['period', 'status']) if (!params.get(name)) params.delete(name);
+      for (const name of ['period', 'toPeriod', 'status']) if (!params.get(name)) params.delete(name);
       const query = params.size ? `?${params}` : '';
       const { costs, approvedTotals, truncated } = await api(`${path}${query}`);
       const rows = costs.map(cost => {

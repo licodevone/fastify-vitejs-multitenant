@@ -5,7 +5,8 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
-const partnerFields = 'id, name, tax_id AS "taxId", tax_country AS "taxCountry", kind, active, version';
+const partnerMetadataFields = 'id, tax_country AS "taxCountry", kind, active, version';
+const partnerFields = `${partnerMetadataFields}, name, tax_id AS "taxId"`;
 const productFields = 'sku, name, unit, active, version';
 
 function text(value, label, max) {
@@ -65,13 +66,22 @@ async function audit(client, actor, entity, entityId, before, after) {
   return after;
 }
 
-export async function listPartners(pool, actor, cursor = null) {
+async function readPartnerPage(pool, actor, cursor, columns) {
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   const { rows } = await pool.query(
-    `SELECT ${partnerFields} FROM erp_partner WHERE company_id = $1 AND ($2::uuid IS NULL OR id > $2)
+    `SELECT ${columns} FROM erp_partner WHERE company_id = $1 AND ($2::uuid IS NULL OR id > $2)
      ORDER BY id LIMIT 101`, [actor.companyId, cursor],
   );
   return { partners: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].id : null };
+}
+
+export async function listPartners(pool, actor, cursor = null) {
+  return readPartnerPage(pool, actor, cursor, partnerFields);
+}
+
+export async function exportPartnerRegistry(pool, actor, { cursor = null } = {}) {
+  const page = await readPartnerPage(pool, actor, cursor, partnerMetadataFields);
+  return { schemaVersion: 1, filters: { cursor: cursor?.toLowerCase() ?? null }, ...page };
 }
 
 export async function listProducts(pool, actor, cursor = null) {

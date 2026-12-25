@@ -5,6 +5,7 @@ import { moveStock } from '../platform/stock.mjs';
 const planner = 'maintenance_planner';
 const technician = 'maintenance_technician';
 const openStatuses = ['REQUESTED', 'IN_PROGRESS'];
+const partStatuses = ['RESERVED', 'CONSUMED', 'RELEASED'];
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const columns = `id, sku, quantity, status, reserved_by AS "reservedBy", reserved_at AS "reservedAt",
@@ -38,25 +39,29 @@ async function lockOrder(client, key) {
   return order;
 }
 
-export async function listMaintenanceParts(db, actor, orderId) {
+export async function listMaintenanceParts(db, actor, orderId, { status } = {}) {
   authorize(actor, [planner, technician]);
   const key = scope(actor, orderId);
+  if (status !== undefined && !partStatuses.includes(status)) {
+    fail(400, 'Informe uma situação válida para consultar as peças.', 'INVALID_MAINTENANCE_PART_STATUS');
+  }
   const { rows: [order] } = await db.query(
     `SELECT ARRAY(SELECT jsonb_build_object(
       'id', part.id, 'sku', part.sku, 'quantity', part.quantity, 'status', part.status, 'reservedBy', part.reserved_by,
       'reservedAt', part.reserved_at, 'reserveReason', part.reserve_reason, 'decidedBy', part.decided_by,
       'decidedAt', part.decided_at, 'decisionReason', part.decision_reason)
       FROM erp_maintenance_part part WHERE part.company_id = $1 AND part.branch_id = $2 AND part.order_id = $3
+      AND ($4::text IS NULL OR part.status = $4)
       ORDER BY (part.status = 'RESERVED') DESC, part.reserved_at DESC, part.id DESC LIMIT 101) AS parts
-      FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`, key,
+      FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [...key, status ?? null],
   );
   if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   return { parts: order.parts.slice(0, 100), truncated: order.parts.length > 100 };
 }
 
-export async function exportMaintenanceParts(db, actor, orderId) {
-  const report = await listMaintenanceParts(db, actor, orderId);
-  return { schemaVersion: 1, orderId: orderId.toLowerCase(), ...report };
+export async function exportMaintenanceParts(db, actor, orderId, { status } = {}) {
+  const report = await listMaintenanceParts(db, actor, orderId, { status });
+  return { schemaVersion: 1, orderId: orderId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...report };
 }
 
 export async function reserveMaintenancePart(client, actor, orderId, input = {}) {

@@ -332,7 +332,7 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
   return section;
 }
 
-export function renderMaintenanceParts(order, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderMaintenanceParts(order, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `/api/maintenance/orders/${encodeURIComponent(order.id)}/parts`;
   const reversalPath = `/api/maintenance/orders/${encodeURIComponent(order.id)}/part-reversals`;
   const details = element("details");
@@ -346,13 +346,20 @@ export function renderMaintenanceParts(order, { actor, api, element, button, mak
     { name: "quantity", label: "Quantidade", options: { type: "number", min: 1 } },
     { name: "reason", label: "Justificativa" },
   ])));
-  details.append(output);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loaded) return;
+  const labels = { RESERVED: "Reservada", CONSUMED: "Consumida", RELEASED: "Liberada" };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar peças", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da peça", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  details.append(form, output);
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const status = new FormData(form).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
     output.textContent = "Carregando peças…";
     try {
-      const [{ parts, truncated }, reversalRegistry] = await Promise.all([api(path), api(reversalPath)]);
-      const labels = { RESERVED: "Reservada", CONSUMED: "Consumida", RELEASED: "Liberada" };
+      const [{ parts, truncated }, reversalRegistry] = await Promise.all([api(path + query), api(reversalPath)]);
       const rows = parts.map(part => {
         const action = part.status !== "RESERVED" || !open ? null : planner ? "release" : order.status === "IN_PROGRESS" ? "consume" : null;
         const label = action === "release" ? "Liberar" : "Consumir";
@@ -371,16 +378,24 @@ export function renderMaintenanceParts(order, { actor, api, element, button, mak
         return [part.sku, part.quantity, labels[part.status], activityDate(part.reservedAt), part.reserveReason, part.decisionReason ?? "—", controls];
       });
       output.replaceChildren(rows.length ? makeTable(["SKU", "Quantidade", "Situação", "Reserva", "Justificativa", "Decisão", "Ações"], rows)
-        : element("p", "Nenhuma peça registrada nesta ordem."));
-      if (truncated) output.append(element("p", "Exibindo as reservas mais recentes."));
+        : element("p", "Nenhuma peça neste recorte da ordem."));
+      if (truncated) output.append(element("p", "Exibindo até 100 peças deste recorte."));
       if (reversalRegistry.reversals.length) output.append(element("h4", "Estornos de consumo"),
         maintenanceReversalTable(reversalRegistry.reversals, { actor, element, button, makeTable, openOperationalForm, activityDate }));
       if (reversalRegistry.truncated) output.append(element("p", "Exibindo as solicitações de estorno mais recentes."));
       const download = element("a", "Baixar histórico de peças em JSON", "secondary");
-      download.href = `${path}/export`;
+      download.href = `${path}/export${query}`;
       output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  details.addEventListener("toggle", () => {
+    if (details.open && !details.dataset.loaded) void load();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
   return details;
 }

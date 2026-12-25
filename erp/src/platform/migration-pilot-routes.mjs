@@ -1024,9 +1024,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return mutate(request, actor, { module: 'maintenance-plan', action, id, payload }, client => applyMaintenancePlanAction(client, actor, id, action, payload));
   });
 
-  app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id));
+  app.get('/api/maintenance/orders/:id/parts', async request => listMaintenanceParts(pool, requireActor(request), request.params.id, {
+    status: request.query.status,
+  }));
   app.get('/api/maintenance/orders/:id/parts/export', async (request, reply) => {
-    const report = await exportMaintenanceParts(pool, requireActor(request), request.params.id);
+    const report = await exportMaintenanceParts(pool, requireActor(request), request.params.id, { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="historico-pecas-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

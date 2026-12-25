@@ -48,6 +48,8 @@ Ao concluir ou cancelar a ordem, o sistema libera todas as reservas que sobraram
 
 `GET /api/maintenance/orders/:id/parts/export` baixa o histórico de peças por ordem em JSON com `schemaVersion: 1`, `orderId`, `parts` e `truncated`. O arquivo usa a consulta de até 100 registros, com prioridade para as reservas, e mantém o escopo da filial e os perfis de planejamento e execução de manutenção. Inclui as quantidades, situações, autoria, datas e justificativas de cada registro.
 
+A consulta e a exportação aceitam o parâmetro opcional `status` (`RESERVED`, `CONSUMED` ou `RELEASED`). O filtro é aplicado antes do limite e, quando informado, consta em `filters.status` no arquivo. O histórico de estornos permanece disponível no painel da ordem.
+
 ## Vínculo patrimonial
 
 O planejador de manutenção solicita a associação entre um ativo operacional e um bem patrimonial ativo da mesma filial. A gerência patrimonial decide com justificativa e identidade diferente. A aprovação exige que ambos ainda estejam disponíveis para associação. Cada equipamento e cada bem podem participar de um único vínculo atual.

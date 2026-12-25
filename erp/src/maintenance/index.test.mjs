@@ -651,6 +651,21 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(count, '0');
     await db.query("DELETE FROM erp_accounting_period WHERE company_id = 'a' AND period = $1", [`${period.period}-01`]);
     await db.query("DELETE FROM erp_accounting_policy WHERE company_id = 'a'");
+    await db.query(`INSERT INTO erp_maintenance_part
+      (id, company_id, branch_id, order_id, sku, quantity, status, reserved_by, reserved_at, reserve_reason, decided_by, decided_at, decision_reason)
+      SELECT id, 'a', 'sp', $1, $2, 1, 'RELEASED', $3, clock_timestamp() + interval '1 day', 'Reserva de teste',
+        $3, clock_timestamp() + interval '1 day', 'Liberação de teste'
+      FROM unnest($4::uuid[]) AS ids(id)`, [active.id, item.sku, planner.id, Array.from({ length: 101 }, () => randomUUID())]);
+    const listing = await listMaintenanceParts(db, tech, active.id);
+    assert.equal(listing.truncated, true);
+    assert.ok(!listing.parts.some(row => row.id === part.id));
+    const filter = { status: 'CONSUMED' };
+    const filtered = await listMaintenanceParts(db, tech, active.id, filter);
+    assert.deepEqual(filtered, { parts: [finishedParts.find(row => row.id === part.id)], truncated: false });
+    assert.deepEqual(await exportMaintenanceParts(db, planner, active.id, filter),
+      { schemaVersion: 1, orderId: active.id, filters: filter, ...filtered });
+    assert.deepEqual(await listMaintenanceParts(db, tech, active.id, { status: 'RESERVED' }), { parts: [], truncated: false });
+    await assert.rejects(listMaintenanceParts(db, tech, active.id, { status: 'INVALID' }), { code: 'INVALID_MAINTENANCE_PART_STATUS' });
   });
 
   await t.test('prioriza prazos locais e mantém visíveis as ordens abertas de planos pausados', async () => {

@@ -1243,7 +1243,7 @@ function renderMaintenance(container) {
     const controls = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(order.id)}`;
     const actions = `${path}/actions`;
-    controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
+    controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartPostingPreview(order, { api, element, makeTable }));
@@ -2709,16 +2709,15 @@ function renderCatalogSection(type) {
     record.active ? "Ativo" : "Inativo", record.version,
   ]);
   section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão"], rows) : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
-  if (!partner) {
-    const downloads = element("div", undefined, "filter");
-    for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {
-      const link = element("a", `Baixar página ${index + 1} de produtos em JSON`, "secondary");
-      const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
-      link.href = `/api/catalog/products/export${query}`;
-      downloads.append(link);
-    }
-    section.append(downloads);
+  const downloads = element("div", undefined, "filter");
+  const exportLabel = partner ? "metadados de parceiros" : "produtos";
+  for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {
+    const link = element("a", `Baixar página ${index + 1} de ${exportLabel} em JSON`, "secondary");
+    const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+    link.href = `/api/catalog/${type}/export${query}`;
+    downloads.append(link);
   }
+  section.append(downloads);
   if (data.nextCursor) {
     const more = button(`Carregar mais ${label.toLowerCase()}`, async () => {
       more.disabled = true;
@@ -2726,7 +2725,7 @@ function renderCatalogSection(type) {
         const next = await api(`/api/catalog/${type}?cursor=${encodeURIComponent(data.nextCursor)}`);
         if (!section.isConnected || state.catalog[type] !== data) return;
         state.catalog[type] = { [type]: [...data[type], ...next[type]], nextCursor: next.nextCursor,
-          ...(!partner ? { pageCursors: [...(data.pageCursors ?? [null]), data.nextCursor] } : {}) };
+          pageCursors: [...(data.pageCursors ?? [null]), data.nextCursor] };
         const updated = renderCatalogSection(type);
         section.replaceWith(updated);
         updated.querySelector("h3").tabIndex = -1;

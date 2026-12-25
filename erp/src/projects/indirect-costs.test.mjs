@@ -81,6 +81,19 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   assert.equal(approvedPage.truncated, false);
   assert.equal(approvedPage.costs.length, 3);
   assert.deepEqual(approvedPage.approvedTotals, filtered.approvedTotals);
+  const range = { period, toPeriod: '2027-06', status: 'APPROVED' };
+  const rangePage = await listProjectIndirectCosts(db, reviewer, project.id, range);
+  assert.deepEqual(rangePage.costs.map(row => row.period), ['2027-06', period, period, period]);
+  assert.deepEqual(rangePage.approvedTotals, [{ currency: 'BRL', amountMinor: (total + 1n).toString() },
+    { currency: 'EUR', amountMinor: '35' }]);
+  assert.deepEqual(await exportProjectIndirectCosts(db, reviewer, project.id, range), {
+    schemaVersion: 1, projectId: project.id, ...rangePage, filters: { ...range, limit: 100 },
+  });
+  assert.deepEqual(await listProjectIndirectCosts(db, reviewer, project.id, { toPeriod: period, status: 'APPROVED' }), approvedPage);
+  for (const toPeriod of ['2027-03', '2027-13']) {
+    await assert.rejects(listProjectIndirectCosts(db, reviewer, project.id, { period, toPeriod }),
+      { code: 'PROJECT_INDIRECT_COST_INVALID_PERIOD' });
+  }
   const exported = await exportProjectIndirectCosts(db, reviewer, project.id.toUpperCase(), { period, status: 'PENDING' });
   assert.deepEqual(JSON.parse(JSON.stringify(exported)), {
     schemaVersion: 1, projectId: project.id, ...pendingPage, filters: { period, status: 'PENDING', limit: 100 },

@@ -390,6 +390,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const revised = await post(masterData, partnerRevisions, { name: 'Fornecedor alterado', version: 1 });
   assert.equal(revised.statusCode, 200, revised.payload);
   assert.equal(revised.json().partner.version, 2);
+  const partnerList = await get('/api/catalog/partners', otherBranch);
+  const partnersFile = await app.inject({ url: '/api/catalog/partners/export', headers: { cookie: otherBranch } });
+  assert.equal(partnersFile.statusCode, 200, partnersFile.payload);
+  assert.equal(partnersFile.headers['content-disposition'], 'attachment; filename="metadados-parceiros.json"');
+  assert.equal(partnersFile.headers['cache-control'], 'private, no-store');
+  const partnerMetadata = partnerList.partners.map(({ id, taxCountry, kind, active, version }) => ({ id, taxCountry, kind, active, version }));
+  assert.deepEqual(partnersFile.json(), { schemaVersion: 1, filters: { cursor: null }, partners: partnerMetadata, nextCursor: partnerList.nextCursor });
   const productResponse = await post(masterData, '/api/catalog/products', { sku: 'CX-01', name: 'Caixa', unit: 'UN' });
   assert.equal(productResponse.statusCode, 201, productResponse.payload);
   const products = await app.inject({ url: '/api/catalog/products', headers: { cookie: otherBranch } });
@@ -1199,6 +1206,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenancePartsDownload.headers['cache-control'], 'private, no-store');
   assert.ok(maintenancePartsRegistry.parts.some(row => row.id === consumedPart.json().part.id && row.status === 'CONSUMED'));
   assert.deepEqual(maintenancePartsDownload.json(), { schemaVersion: 1, orderId: requested.json().order.id, ...maintenancePartsRegistry });
+  const consumedMaintenanceParts = await get(`${partsUrl}?status=CONSUMED`, technician);
+  assert.deepEqual(consumedMaintenanceParts.parts.map(row => row.id), [consumedPart.json().part.id]);
+  assert.deepEqual(await get(`${maintenancePartsExportPath}?status=CONSUMED`, technician),
+    { schemaVersion: 1, orderId: requested.json().order.id, filters: { status: 'CONSUMED' }, ...consumedMaintenanceParts });
+  assert.equal((await get(`${partsUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_PART_STATUS');
   const maintenanceCostPath = `${workOrder}/part-cost-evidence`;
   await get(maintenanceCostPath, requester, 403);
   const chargedPiece = (await get(maintenanceCostPath, maintenancePlanner)).rows.find(row => row.sku === 'CAIXA');
@@ -1417,6 +1429,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(indirectCostDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(indirectCostDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...pendingIndirectCosts,
     filters: { period: '2026-12', status: 'PENDING', limit: 100 } });
+  const indirectRangeQuery = 'period=2026-11&toPeriod=2027-01&status=APPROVED';
+  const indirectCostRange = await get(`${indirectCostPath}?${indirectRangeQuery}`, controller);
+  assert.deepEqual(indirectCostRange.costs.map(row => row.id), [indirectCost.json().cost.id]);
+  assert.deepEqual(indirectCostRange.approvedTotals, pendingIndirectCosts.approvedTotals);
+  assert.deepEqual(await get(`${indirectCostPath}/export?${indirectRangeQuery}`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, ...indirectCostRange,
+      filters: { period: '2026-11', toPeriod: '2027-01', status: 'APPROVED', limit: 100 } });
+  assert.equal((await get(`${indirectCostPath}?period=2027-01&toPeriod=2026-12`, controller, 400)).code, 'PROJECT_INDIRECT_COST_INVALID_PERIOD');
   const projectContractPath = `${projectUrl}/contract`;
   const createdProjectContract = await post(projectManager, projectContractPath, {
     reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
