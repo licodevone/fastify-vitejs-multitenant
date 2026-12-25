@@ -35,7 +35,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   }
 
   app.get('/api/bank/statements', async request => ({
-    entries: await listBankStatementEntries(pool, requireActor(request), { accountCode: request.query.accountCode }),
+    entries: await listBankStatementEntries(pool, requireActor(request), {
+      accountCode: request.query.accountCode, reference: request.query.reference,
+    }),
   }));
   app.get('/api/bank/reconciliation-worklist', async request => {
     const { asOf, currency, direction, source, accountCode, ageBucket, limit } = request.query;

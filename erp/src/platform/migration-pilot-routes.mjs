@@ -40,10 +40,10 @@ import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePla
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
-import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
+import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
-import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
+import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
   listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
@@ -1044,6 +1044,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { status } = request.query;
     return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor, { status }), { consistentSnapshot: true });
   });
+  app.get('/api/maintenance/part-posting-drafts/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const { status } = request.query;
+    const report = await transaction(pool, client => exportMaintenancePartPostingDraftQueue(client, actor, { status }), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-propostas-partidas-pecas.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(partPostingDraftPath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listMaintenancePartPostingDrafts(client, actor, request.params.id, request.query), { consistentSnapshot: true });
@@ -1100,6 +1107,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const partCostBasisPath = '/api/maintenance/orders/:id/part-cost-basis';
   app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/maintenance/part-cost-basis/export', async (request, reply) => {
+    const report = await exportMaintenancePartCostBasisQueue(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-bases-custo-pecas-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(partCostBasisPath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listMaintenancePartCostBasis(client, actor, request.params.id), { consistentSnapshot: true });

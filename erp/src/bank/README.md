@@ -4,6 +4,8 @@ A tesouraria importa um lote JSON de até 100 lançamentos com código e rótulo
 
 A tesouraria e o controle consultam a filial. O controle vincula um débito ao pagamento registrado de uma compra ou a um reembolso de venda, ou vincula um crédito ao recebimento de uma venda, quando moeda e valor coincidem. Cada lançamento e documento financeiro admite um vínculo ativo. O extrato distingue o reembolso pelo campo `matchedRefundId`. O vínculo e a trilha no documento são gravados na mesma transação.
 
+A consulta `GET /api/bank/statements` aceita os filtros opcionais `accountCode` e `reference`. O painel permite combiná-los para localizar linhas de uma conta por trecho literal da referência, sem distinção de maiúsculas e minúsculas. Os filtros são aplicados no escopo da filial antes do limite de 100 linhas.
+
 O controle pode desfazer a conciliação de recebimentos e reembolsos de vendas com versão e justificativa. O lançamento importado volta a ficar disponível, e o vínculo anterior permanece no histórico do documento. O razão preserva o lançamento financeiro original.
 
 A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos e reembolsos de clientes sem conciliação e pagamentos de fornecedores ainda registrados e pendentes. A data de referência inclui registros com data efetiva até aquele dia e define a idade em dias corridos. Recebimentos, reembolsos e pagamentos usam o fuso contábil cadastrado para a empresa. O extrato mantém a data bancária informada na importação. A situação de conciliação corresponde à consulta atual, inclusive quando a data de referência é anterior.

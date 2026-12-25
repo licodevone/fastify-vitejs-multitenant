@@ -80,6 +80,8 @@ O histórico distingue a base vigente de uma quantidade alterada por estorno ou 
 
 A controladoria pode filtrar `GET /api/maintenance/part-cost-basis` por `status=PENDING`, `APPROVED`, `REJECTED` ou `ALL`. Sem filtro, a fila mostra as propostas pendentes. A consulta aplica a situação antes do limite de 100 registros e mantém a ordem de criação e o escopo da filial.
 
+`GET /api/maintenance/part-cost-basis/export` baixa esse mesmo recorte em JSON versionado. O arquivo registra a situação aplicada, sinaliza truncamento e preserva as quantidades e os valores em unidades monetárias mínimas como texto.
+
 ## Prévia contábil de peças
 
 `GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas.
@@ -101,6 +103,8 @@ O planejamento de manutenção registra uma proposta por SKU em `POST /api/maint
 A controladoria consulta `GET /api/maintenance/part-posting-drafts` e decide em `POST /api/maintenance/orders/:id/part-posting-drafts/:draftId/review`. A decisão exige outra identidade e justificativa. A aprovação confere novamente a proposta contra os dados vigentes. A rejeição encerra propostas desatualizadas. A consulta por ordem sinaliza quando os dados mudaram, com o histórico da decisão preservado. O lançamento no razão ocorrerá em etapa própria.
 
 Na fila, **Conferir proposta** compara a evidência original com o estado da competência, do consumo conciliado, da base e das contas no momento da consulta. A tela oferece rejeição para pendências desatualizadas e apresenta o histórico de propostas da mesma ordem. A controladoria também pode consultar uma ordem pelo identificador completo após a saída da fila. `GET /api/maintenance/orders/:id/part-posting-drafts?draftId=<uuid>` retorna a proposta selecionada e a evidência atual no escopo da ordem, mesmo quando a proposta antecede as 100 mais recentes do histórico.
+
+O painel baixa a fila em JSON por `GET /api/maintenance/part-posting-drafts/export`. O arquivo registra a situação consultada, as propostas na mesma ordem da listagem e a indicação de truncamento. A exportação mantém o escopo da filial, a autorização da controladoria e os valores exatos da evidência congelada.
 
 A fila da filial aceita `status=PENDING|APPROVED|REJECTED|ALL` e aplica o filtro antes do limite de 100 propostas. Sem o parâmetro, lista as pendências. A lista por ordem mantém o histórico da ordem.
 

@@ -158,6 +158,11 @@ export async function listMaintenancePartPostingDraftQueue(db, actor, { status =
   return { drafts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING' } = {}) {
+  const report = await listMaintenancePartPostingDraftQueue(db, actor, { status });
+  return { schemaVersion: 1, filters: { status }, ...report };
+}
+
 export async function createMaintenancePartPostingDraft(client, actor, orderId, input = {}) {
   const keys = scopedOrder(actor, orderId, ['maintenance_planner']);
   const sku = requiredText(input.sku, 'o SKU', 120);

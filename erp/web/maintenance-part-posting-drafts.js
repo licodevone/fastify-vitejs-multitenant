@@ -208,6 +208,11 @@ function renderPanel(order, options) {
       output.append(renderDraftTable(drafts, lookup ? { ...options, inspect: lookup.inspect } : options));
       if (drafts.length) output.append(element('p', 'Valores em unidades monetárias mínimas. As partidas propostas aguardam uma etapa própria para lançamento no razão.'));
       if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
+      if (lookup) {
+        const download = element('a', 'Baixar fila de propostas em JSON', 'secondary');
+        download.href = `${path}/export${query}`;
+        output.append(download);
+      }
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   }

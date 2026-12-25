@@ -1238,6 +1238,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedBasisQueue = await get(`${costQueuePath}?status=APPROVED`, controller);
   assert.ok(approvedBasisQueue.entries.some(row => row.id === costBasisId));
   assert.ok(approvedBasisQueue.entries.every(row => row.status === 'APPROVED'));
+  const basisQueueExport = `${costQueuePath}/export?status=APPROVED`;
+  await get(basisQueueExport, warehouse, 403);
+  const basisQueueFile = await app.inject({ url: basisQueueExport, headers: { cookie: controller } });
+  assert.equal(basisQueueFile.statusCode, 200, basisQueueFile.payload);
+  assert.equal(basisQueueFile.headers['content-disposition'], 'attachment; filename="fila-bases-custo-pecas-manutencao.json"');
+  assert.equal(basisQueueFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(basisQueueFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedBasisQueue });
   assert.equal((await get(`${costQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
   await get(`${costQueuePath}?status=ALL`, warehouse, 403);
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
@@ -1305,6 +1312,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(postingDraftQueuePath, controller)).drafts.some(row => row.id === draftPartPostingId));
   assert.equal((await get(`${postingDraftQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
   await get(`${postingDraftQueuePath}?status=APPROVED`, maintenancePlanner, 403);
+  const postingQueueExport = `${postingDraftQueuePath}/export?status=APPROVED`;
+  await get(postingQueueExport, maintenancePlanner, 403);
+  const postingQueueFile = await app.inject({ url: postingQueueExport, headers: { cookie: controller } });
+  assert.equal(postingQueueFile.statusCode, 200, postingQueueFile.payload);
+  assert.equal(postingQueueFile.headers['content-disposition'], 'attachment; filename="fila-propostas-partidas-pecas.json"');
+  assert.equal(postingQueueFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(postingQueueFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedPostingDrafts });
   const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
     await get(selectedPartPostingPath, controller);
   assert.equal(approvedReadiness.status, 'BLOCKED');
@@ -2257,6 +2271,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEntries = bankImport.json().imported.entries;
   const wrongEntry = bankEntries.find(row => row.amountMinor === 2001);
   const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
+  const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
+  assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
+  assert.deepEqual((await get(`${bankUrl}?reference=sem-essa-referencia`, controller)).entries, []);
+  assert.equal((await get(`${bankUrl}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
+  await get(`${bankUrl}?reference=p-extrato`, requester, 403);
   const unmatched = await linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: wrongEntry.id });
   assert.equal(unmatched.statusCode, 409, unmatched.payload);
   const bankMatched = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));

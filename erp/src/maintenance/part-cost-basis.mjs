@@ -79,6 +79,11 @@ export async function listMaintenancePartCostBasisQueue(db, actor, { status = 'P
   return { entries: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING' } = {}) {
+  const report = await listMaintenancePartCostBasisQueue(db, actor, { status });
+  return { schemaVersion: 1, filters: { status }, ...report };
+}
+
 export async function createMaintenancePartCostBasis(client, actor, orderId, input = {}) {
   const keys = orderScope(actor, orderId, ['maintenance_planner']);
   const sku = requiredText(input.sku, 'o SKU', 120);

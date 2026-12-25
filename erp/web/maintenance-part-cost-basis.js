@@ -51,6 +51,11 @@ function renderPanel(order, options) {
       output.append(renderEntries(entries, options));
       if (entries.length) output.append(element('p', 'Os valores estão em unidades monetárias mínimas e servem à apuração interna.'));
       if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
+      if (!order) {
+        const download = element('a', 'Baixar fila de bases de custo em JSON', 'secondary');
+        download.href = `${path}/export${query}`;
+        output.append(download);
+      }
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   }

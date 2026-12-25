@@ -14,9 +14,9 @@ import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMain
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
-import { createMaintenancePartCostBasis, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
+import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
-import { createMaintenancePartPostingDraft, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
+import { createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
   compareMaintenancePartValuationScenario, reviewMaintenancePartPostingDraft } from './part-posting-drafts.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -514,6 +514,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual((await postingDraftQueue('APPROVED')).drafts.map(row => row.id), [approvedDraft.id]);
     assert.deepEqual((await postingDraftQueue('REJECTED')).drafts.map(row => row.id), [rejectedDraft.id]);
     assert.deepEqual((await postingDraftQueue('ALL')).drafts.map(row => row.id), [rejectedDraft.id, approvedDraft.id]);
+    for (const status of [undefined, 'APPROVED', 'REJECTED', 'ALL']) {
+      assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, { status }), {
+        schemaVersion: 1, filters: { status: status ?? 'PENDING' }, ...await postingDraftQueue(status),
+      });
+    }
+    assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, { status: 'APPROVED' }),
+      { schemaVersion: 1, filters: { status: 'APPROVED' }, drafts: [], truncated: false });
+    await assert.rejects(exportMaintenancePartPostingDraftQueue(db, tech, { status: 'ALL' }), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
+    await assert.rejects(exportMaintenancePartPostingDraftQueue(db, controller, { status: '' }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS', statusCode: 400 });
     assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, { status: 'APPROVED' })).drafts, []);
     await assert.rejects(postingDraftQueue(''), { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS', statusCode: 400 });
     await assert.rejects(listMaintenancePartPostingDraftQueue(db, tech, { status: 'ALL' }), { code: 'MAINTENANCE_PART_POSTING_DRAFT_DENIED' });
@@ -603,6 +613,13 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual((await listQueue()).entries, []);
     const approved = await listQueue('APPROVED');
     assert.deepEqual(approved.entries.map(row => [row.id, row.costMinor]), [[basis.id, '27021597764222979']]);
+    const exportQueue = (actor, status) => exportMaintenancePartCostBasisQueue(db, actor, { status });
+    assert.deepEqual(await exportQueue(controller, 'APPROVED'), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approved });
+    assert.deepEqual(await exportQueue(controller), { schemaVersion: 1, filters: { status: 'PENDING' }, entries: [], truncated: false });
+    assert.deepEqual(await exportQueue({ ...controller, branchId: 'mg' }, 'ALL'),
+      { schemaVersion: 1, filters: { status: 'ALL' }, entries: [], truncated: false });
+    await assert.rejects(exportQueue(planner, 'APPROVED'), { code: 'MAINTENANCE_PART_BASIS_DENIED' });
+    await assert.rejects(exportQueue(controller, 'OPEN'), { code: 'MAINTENANCE_PART_BASIS_INVALID_STATUS' });
     assert.deepEqual((await listQueue('REJECTED')).entries.map(row => row.id), [updatedBasis.id]);
     assert.deepEqual((await listQueue('ALL')).entries.map(row => row.id), [basis.id, updatedBasis.id]);
     assert.deepEqual(await listMaintenancePartCostBasisQueue(db, { ...controller, branchId: 'mg' }, { status: 'ALL' }),

@@ -32,6 +32,30 @@ async function bankFixture(t) {
   return { db, treasury, controller, remote, external };
 }
 
+test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: 250 };
+  const add = (actor, accountCode, entries) => transaction(db, client =>
+    importBankStatement(client, actor, { accountCode, accountLabel: accountCode, entries }));
+  const { entries: [expected] } = await add(treasury, 'B01', [{ ...base, reference: 'Conciliação %_ 01' }]);
+  await add(treasury, 'B01', Array.from({ length: 100 }, (_, index) => ({
+    ...base, postedOn: '2026-12-20', reference: `CONCILIAÇÃO AA ${index}`,
+  })));
+  await add(treasury, 'B02', [{ ...base, reference: 'Conciliação %_ 01' }]);
+  await add({ ...treasury, branchId: 'other' }, 'B01', [{ ...base, reference: 'Conciliação %_ 01' }]);
+  await add({ ...treasury, companyId: 'other' }, 'B01', [{ ...base, reference: 'Conciliação %_ 01' }]);
+
+  assert.equal((await listBankStatementEntries(db, controller, { accountCode: 'B01' })).some(row => row.id === expected.id), false);
+  const query = { accountCode: 'B01', reference: '  CONCILIAÇÃO %_  ' };
+  assert.deepEqual((await listBankStatementEntries(db, controller, query)).map(row => row.id), [expected.id]);
+  assert.ok((await listBankStatementEntries(db, remote, query)).every(row => row.id !== expected.id));
+  assert.ok((await listBankStatementEntries(db, external, query)).every(row => row.id !== expected.id));
+  assert.equal((await listBankStatementEntries(db, controller, { reference: '%_' })).length, 2);
+  await assert.rejects(listBankStatementEntries(db, controller, { reference: 'x'.repeat(121) }),
+    { code: 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH' });
+  await assert.rejects(listBankStatementEntries(db, { ...controller, role: 'requester' }, query), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+});
+
 test('desconcilia débito de compra uma vez, preserva o diário e protege vínculos refeitos', { skip: !url }, async t => {
   const { db, treasury, controller, remote } = await bankFixture(t);
   const store = createPurchaseStore(db);

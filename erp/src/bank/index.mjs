@@ -52,12 +52,17 @@ const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS poste
     JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
       AND account.id = entry.account_id`;
 
-export async function listBankStatementEntries(db, actor, { accountCode } = {}) {
+export async function listBankStatementEntries(db, actor, { accountCode, reference } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
+  if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
+    fail(400, 'Informe até 120 caracteres da referência do extrato.', 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
+  }
+  const term = reference?.trim().normalize('NFC') || null;
   const { rows } = await db.query(
     `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
-     ORDER BY entry.posted_on DESC, entry.id DESC LIMIT 100`, [actor.companyId, actor.branchId, accountCode ?? null],
+       AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
+     ORDER BY entry.posted_on DESC, entry.id DESC LIMIT 100`, [actor.companyId, actor.branchId, accountCode ?? null, term],
   );
   return rows.map(expose);
 }

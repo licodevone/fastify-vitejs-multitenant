@@ -1,12 +1,12 @@
 export function renderBank(container, context) {
-  const { data, actor, element, button, makeTable, accountingMoney, openOperationalForm } = context;
+  const { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm } = context;
   const base = "/api/bank/statements";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Extratos da filial"));
   if (actor.role === "treasury") header.append(button("Importar arquivo JSON", () => openOperationalForm("Importar extrato normalizado", base, [
     { name: "statement", label: "Arquivo JSON do extrato", jsonFile: true, options: { type: "file" } },
   ], "Inclua accountCode, accountLabel e entries. Cada linha usa reference, postedOn (AAAA-MM-DD), currency, direction (DEBIT ou CREDIT) e amountMinor.")));
-  const rows = data.entries.map(entry => {
+  const entryRow = entry => {
     const matched = entry.matchedPurchaseId || entry.matchedSaleId;
     let control = matched ? "Conciliado" : "—";
     if (actor.role === "controller" && entry.matchedPurchaseId) {
@@ -53,9 +53,39 @@ export function renderBank(container, context) {
     }
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control];
+  };
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar extratos", "secondary");
+  submit.type = "submit";
+  form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), submit);
+  const output = element("div");
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  function show(entries) {
+    output.replaceChildren(entries.length
+      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], entries.map(entryRow))
+      : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (params.has("accountCode")) params.set("accountCode", params.get("accountCode").toUpperCase());
+    submit.disabled = true;
+    notice.textContent = "Consultando extratos…";
+    try {
+      const { entries } = await api(params.size ? `${base}?${params}` : base);
+      show(entries);
+      notice.textContent = `Linhas exibidas: ${entries.length}.`;
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
   });
-  container.replaceChildren(header, rows.length ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], rows)
-    : element("p", "Nenhum extrato importado nesta filial.", "empty"), renderBankWorklist(context));
+  show(data.entries);
+  container.replaceChildren(header, form, notice, output, renderBankWorklist(context));
 }
 
 function renderBankWorklist({ api, element, field, makeTable, accountingMoney }) {
