@@ -44,4 +44,6 @@ O campo `failureStreaks` reúne intervalos completos consecutivos com pelo menos
 
 O campo `coverageGaps` reúne períodos de intervalos completos consecutivos sem amostras persistidas. Inclui `count`, até os 20 períodos mais recentes em `recent`, `truncated` e o maior período em `longest` (nulo se a cobertura for completa), com preferência pelo mais recente em caso de empate. Cada período tem início inclusivo, término exclusivo e quantidade de intervalos. A janela parcial tem cobertura própria. A presença de amostra depende do tráfego observado e da persistência das contagens da filial.
 
+O campo `trafficPeaks` indica o intervalo completo com mais respostas (`busiest`) e o de maior proporção de respostas 5xx (`highestServerErrorRate`). Empates favorecem o intervalo mais recente. Cada resultado é nulo quando não há amostra correspondente no período. O painel e a exportação mostram os contadores exatos do intervalo selecionado.
+
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.

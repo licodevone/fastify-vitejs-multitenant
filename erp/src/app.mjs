@@ -33,7 +33,7 @@ import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
-  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
+  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment, verifyCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
@@ -1369,6 +1369,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
+  app.get('/api/quality/inspections/:id/treatment-evidence', async (request, reply) => {
+    const report = await verifyCorrectiveTreatment(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="evidencia-tratamento-corretivo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/quality/inspections/:id/specification-comparison', async (request, reply) => {
     const report = await compareInspectionSpecification(pool, requireActor(request), request.params.id);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-especificacao-inspecao.json"');

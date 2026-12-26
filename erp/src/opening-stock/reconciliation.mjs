@@ -6,6 +6,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'controller', 'accounting_manager'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const evidenceCauses = new Set(['MISSING_MOVEMENT', 'UNEXPECTED_MOVEMENT', 'MULTIPLE_MOVEMENTS', 'QUANTITY_MISMATCH', 'RESERVATION_MISMATCH']);
 const queueFields = `record.id, record.batch_id AS "batchId",
   to_char(record.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate", record.difference_count AS "differenceCount",
   COALESCE(review.status, 'PENDING') AS status, record.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
@@ -69,11 +70,18 @@ async function snapshot(db, params) {
   return { differenceCount: rows[0].differences, rowsTruncated: rows[0].truncated, rows: rows.map(({ differences, truncated, ...row }) => row) };
 }
 
-export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku, result, cursor, limit = 50 } = {}) {
+export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku, result, cursor, limit = 50, cause, diagnostics } = {}) {
   const key = [...scope(actor), identifier(batchId).toLowerCase()];
   if (result !== undefined && !['MATCHED', 'MISSING', 'MISMATCHED', 'UNEXPECTED'].includes(result)) {
     fail(400, 'Selecione um resultado válido para o confronto.', 'INVALID_OPENING_STOCK_EVIDENCE_RESULT');
   }
+  if (cause !== undefined && !evidenceCauses.has(cause)) {
+    fail(400, 'Selecione uma causa válida para o confronto.', 'INVALID_OPENING_STOCK_EVIDENCE_CAUSE');
+  }
+  if (diagnostics !== undefined && diagnostics !== '1') {
+    fail(400, 'Informe diagnóstico igual a 1 para incluir as causas.', 'INVALID_OPENING_STOCK_EVIDENCE_DIAGNOSTICS');
+  }
+  const includeCauses = diagnostics === '1' || cause !== undefined;
   const selectedSku = sku === undefined ? null : requiredText(sku, 'o SKU', 120);
   const afterSku = cursor === undefined ? null : requiredText(cursor, 'o cursor', 120);
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
@@ -81,8 +89,17 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
     fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_OPENING_STOCK_EVIDENCE_LIMIT');
   }
   const { reference, cutoffDate } = await getBatch(db, key);
-  const { rows: [report] } = await db.query(`${evidenceQuery}, filtered AS (
-      SELECT * FROM compared WHERE ($4::text IS NULL OR sku = $4) AND ($5::text IS NULL OR result = $5)
+  const { rows: [report] } = await db.query(`${evidenceQuery}, diagnosed AS (
+      SELECT compared.*, CASE WHEN $9::boolean THEN array_remove(ARRAY[
+        CASE WHEN result = 'MISSING' THEN 'MISSING_MOVEMENT' END,
+        CASE WHEN result = 'UNEXPECTED' THEN 'UNEXPECTED_MOVEMENT' END,
+        CASE WHEN "movementCount"::bigint > 1 THEN 'MULTIPLE_MOVEMENTS' END,
+        CASE WHEN "expectedQuantity"::numeric <> "actualQuantity"::numeric THEN 'QUANTITY_MISMATCH' END,
+        CASE WHEN "reservedDelta"::numeric <> 0 THEN 'RESERVATION_MISMATCH' END
+      ], NULL) END AS causes FROM compared
+    ), filtered AS (
+      SELECT * FROM diagnosed WHERE ($4::text IS NULL OR sku = $4) AND ($5::text IS NULL OR result = $5)
+        AND ($8::text IS NULL OR $8 = ANY(causes))
     ), page AS (
       SELECT * FROM filtered WHERE ($6::text IS NULL OR sku COLLATE "C" > $6)
       ORDER BY sku COLLATE "C" LIMIT $7
@@ -93,11 +110,16 @@ export async function readOpeningStockCurrentEvidence(db, actor, batchId, { sku,
       'mismatched', count(*) FILTER (WHERE result = 'MISMATCHED')::text,
       'unexpected', count(*) FILTER (WHERE result = 'UNEXPECTED')::text,
       'filteredCount', (SELECT count(*)::text FROM filtered)
-    ) AS summary, ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku COLLATE "C") AS rows
-    FROM compared`, [...key, selectedSku, result ?? null, afterSku, size + 1]);
+    ) AS summary,
+    CASE WHEN $9 THEN (SELECT coalesce(jsonb_object_agg(cause, count), '{}'::jsonb)
+      FROM (SELECT cause, count(*)::text FROM diagnosed CROSS JOIN LATERAL unnest(causes) AS cause GROUP BY cause) counts)
+    END AS "causeCounts",
+    ARRAY(SELECT CASE WHEN $9 THEN to_jsonb(page) ELSE to_jsonb(page) - 'causes' END FROM page ORDER BY sku COLLATE "C") AS rows
+    FROM compared`, [...key, selectedSku, result ?? null, afterSku, size + 1, cause ?? null, includeCauses]);
   const rows = report.rows.slice(0, size);
   return { schemaVersion: 1, batchId: key[2], reference, cutoffDate,
-    filters: { sku: selectedSku, result: result ?? null, cursor: afterSku, limit: size }, summary: report.summary,
+    filters: { sku: selectedSku, result: result ?? null, cursor: afterSku, limit: size, ...(includeCauses ? { cause: cause ?? null } : {}) },
+    summary: report.summary, ...(includeCauses ? { causeCounts: report.causeCounts } : {}),
     rows, nextCursor: report.rows.length > size ? rows.at(-1).sku : null };
 }
 

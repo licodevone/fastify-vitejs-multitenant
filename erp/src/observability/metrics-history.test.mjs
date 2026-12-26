@@ -114,6 +114,7 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   assert.equal(outsideHistory.coverage.missingIntervals, 288);
   assert.equal(outsideHistory.coverage.partialInterval.observed, false);
   const noSampleEnd = outsideHistory.coverage.partialInterval.windowStart;
+  assert.deepEqual(outsideHistory.trafficPeaks, { busiest: null, highestServerErrorRate: null });
   const noSampleGap = { startAt: new Date(Date.parse(noSampleEnd) - 86400000).toISOString(), endBefore: noSampleEnd, intervalCount: 288 };
   assert.deepEqual(outsideHistory.coverageGaps, { count: 1, truncated: false, recent: [noSampleGap], longest: noSampleGap });
   assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [old])).rows[0].remaining, 0);
@@ -159,6 +160,16 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
       await client.query("INSERT INTO erp_operational_metric_sample VALUES ('outside','main',$1,$2,1,0,0)", [at(7), randomUUID()]);
       assert.deepEqual((await listOperationalMetricsHistory(client, outside, { hours: 1 })).coverageGaps,
         { count: 0, truncated: false, recent: [], longest: null });
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT 'outside', 'main', $1::timestamptz - offset_number * interval '5 minutes', $2::uuid, requests, errors, errors
+        FROM (VALUES (0, 900719925474099500::bigint, 50), (9, 2, 1), (3, 2, 1)) fixture(offset_number, requests, errors)`,
+      [start, randomUUID()]);
+      const { busiest, highestServerErrorRate } = (await listOperationalMetricsHistory(client, outside, { hours: 1 })).trafficPeaks;
+      assert.equal(Date.parse(busiest.windowStart), Date.parse(at(1)));
+      assert.equal(busiest.requestCount, '90071992547409916');
+      assert.equal(Date.parse(highestServerErrorRate.windowStart), Date.parse(at(3)));
+      assert.equal(highestServerErrorRate.requestCount, '3');
+      assert.equal(highestServerErrorRate.serverErrorCount, '1');
     } finally {
       await client.query('ROLLBACK');
       client.release();

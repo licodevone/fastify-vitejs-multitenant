@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { parseProjectSearch } from './search.mjs';
 
 const pageSize = 100;
@@ -23,7 +24,8 @@ export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}
   return { projects: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-async function readProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName } = {}) {
+async function readProjectMilestoneDeadlines(db, actor,
+  { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName, limit, cursor } = {}) {
   requirePortfolioRead(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
@@ -33,6 +35,15 @@ async function readProjectMilestoneDeadlines(db, actor, { days = 30, status = 'A
   if (milestoneName !== undefined && (typeof milestoneName !== 'string' || !milestoneName.trim()
     || milestoneName.trim().length > 120 || milestoneName.includes('\0'))) {
     fail(400, 'Informe até 120 caracteres do nome do marco.', 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 marcos.', 'INVALID_PROJECT_MILESTONE_DEADLINE_LIMIT');
+  }
+  const position = typeof cursor === 'string' && cursor.length === 47 ? cursor.split('|') : [];
+  const [cursorDate, cursorId] = position;
+  if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(cursorDate) || !identifier.test(cursorId))) {
+    fail(400, 'Informe um cursor válido para a fila de marcos.', 'INVALID_PROJECT_MILESTONE_DEADLINE_CURSOR');
   }
   const name = milestoneName?.trim();
   const id = milestoneId?.toLowerCase();
@@ -70,7 +81,8 @@ async function readProjectMilestoneDeadlines(db, actor, { days = 30, status = 'A
              count(*) FILTER (WHERE "deadlineStatus" = 'UPCOMING' AND "acceptanceStatus" <> 'APPROVED')::text AS upcoming
       FROM filtered GROUP BY "projectId", "projectName"
     ), page AS (
-      SELECT * FROM filtered ORDER BY due_date, id LIMIT $5
+      SELECT * FROM filtered WHERE ($10::date IS NULL OR (due_date, id) > ($10::date, $11::uuid))
+      ORDER BY due_date, id LIMIT $5
     ), details AS (
       SELECT page.id, page.name, page."projectId", page."projectName", to_char(page.due_date, 'YYYY-MM-DD') AS "dueOn",
              page."daysUntilDue", page."deadlineStatus", page."acceptanceStatus", page."acceptanceId", page."acceptedAt",
@@ -97,15 +109,30 @@ async function readProjectMilestoneDeadlines(db, actor, { days = 30, status = 'A
     )
     SELECT time_zone AS "timeZone", to_char(as_of, 'YYYY-MM-DD') AS "asOf",
       to_char(as_of + $3::integer, 'YYYY-MM-DD') AS through,
+      ($11::uuid IS NULL OR EXISTS (
+        SELECT 1 FROM erp_project_milestone mark
+        WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.id = $11 AND mark.due_date = $10
+          AND ($7::uuid IS NULL OR mark.project_id = $7)
+      )) AS "cursorFound",
       coalesce((SELECT jsonb_agg(to_jsonb(project_summary) ORDER BY "projectName" COLLATE "C", "projectId")
         FROM project_summary), '[]') AS "projectSummary",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
-    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance, projectId ?? null, id ?? null, name ?? null]);
+    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, size + 1, acceptance, projectId ?? null, id ?? null,
+    name ?? null, cursorDate ?? null, cursorId ?? null]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
-  const { milestones, ...window } = result;
+  const { milestones, cursorFound, ...window } = result;
+  if (!cursorFound) {
+    fail(400, 'Informe um cursor da filial e do projeto consultados.', 'INVALID_PROJECT_MILESTONE_DEADLINE_CURSOR');
+  }
+  const page = milestones.slice(0, size);
+  const truncated = milestones.length > size;
+  const last = page.at(-1);
   const filters = { days: horizon, status, acceptance, projectId: projectId?.toLowerCase() ?? null,
-    ...(id === undefined ? {} : { milestoneId: id }), ...(name === undefined ? {} : { milestoneName: name }) };
-  return { filters, report: { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize } };
+    ...(id === undefined ? {} : { milestoneId: id }), ...(name === undefined ? {} : { milestoneName: name }),
+    ...(cursor === undefined ? {} : { cursor: `${cursorDate}|${cursorId.toLowerCase()}` }),
+    ...(limit === undefined ? {} : { limit: size }) };
+  return { filters, report: { ...window, days: horizon, status, acceptance, milestones: page, truncated,
+    nextCursor: truncated ? `${last.dueOn}|${last.id}` : null } };
 }
 
 export async function listProjectMilestoneDeadlines(db, actor, selection) {

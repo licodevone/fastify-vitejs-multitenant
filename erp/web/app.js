@@ -1387,6 +1387,14 @@ function renderQuality(container) {
   function treatmentHistory(inspectionPath) {
     const details = element("details");
     const output = element("div");
+    const evidencePath = `${inspectionPath}/treatment-evidence`;
+    const issueLabels = { EVENT_TIME_OUT_OF_ORDER: "Datas dos eventos fora de sequência",
+      UNEXPECTED_TRANSITION: "Mudança de situação fora de sequência", OPENING_AUTHOR_MISMATCH: "Autor da abertura diferente do inspetor",
+      RESOLUTION_OWNER_MISMATCH: "Resolução registrada por pessoa diferente do responsável atribuído",
+      TREATMENT_RESULT_MISMATCH: "Tratamento incompatível com o resultado da inspeção",
+      TREATMENT_STATUS_MISMATCH: "Situação atual diferente da situação registrada na trilha",
+      ASSIGNMENT_SNAPSHOT_MISMATCH: "Atribuição atual diferente da atribuição registrada na trilha",
+      RESOLUTION_SNAPSHOT_MISMATCH: "Resolução atual diferente da resolução registrada na trilha" };
     output.setAttribute("aria-live", "polite");
     details.append(element("summary", "Ver histórico do tratamento"), output);
     let loading = false;
@@ -1395,13 +1403,19 @@ function renderQuality(container) {
       loading = true;
       output.textContent = "Consultando histórico do tratamento…";
       try {
-        const { inspection: { treatmentHistory: events } } = await api(inspectionPath);
-        output.replaceChildren(events.length
+        const { events, issues, assignmentCount, minutesToResolve } = await api(evidencePath);
+        const download = element("a", "Baixar evidência do tratamento em JSON", "secondary");
+        download.href = `${evidencePath}?download=1`;
+        const findings = element("ul");
+        for (const issue of issues) findings.append(element("li", issueLabels[issue] ?? issue));
+        output.replaceChildren(issues.length ? findings : element("p", "A trilha corresponde ao registro atual do tratamento."),
+          element("p", `${assignmentCount} atribuição(ões) registrada(s).${minutesToResolve === null ? "" : ` ${minutesToResolve} minuto(s) completos entre a abertura e a resolução.`}`),
+          events.length
           ? makeTable(["Evento", "Registrado em", "Autor", "Responsável", "Registro"], events.map(event => [
             treatmentEventLabels[event.action] ?? event.action, activityDate(event.occurredAt), showPerson(event.actorId),
             showPerson(event.ownerId), event.note ?? "—",
           ]))
-          : element("p", "Nenhum evento de tratamento registrado."));
+          : element("p", "Nenhum evento de tratamento registrado."), download);
       } catch (error) {
         output.textContent = error.message;
       } finally {
@@ -2909,7 +2923,7 @@ function renderOperationalMetricsHistory() {
     output.textContent = "Consultando métricas…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps } = await api(`${path}?${query}`);
+      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps, trafficPeaks } = await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -2922,6 +2936,14 @@ function renderOperationalMetricsHistory() {
         makeTable(["Respostas", "Erros 4xx", "Erros 5xx", "Intervalos com erros 5xx"], [
           [completeTotals.requestCount, completeTotals.clientErrorCount, completeTotals.serverErrorCount, completeTotals.intervalsWithServerErrors],
         ]));
+      const peaks = [["Maior volume", trafficPeaks.busiest], ["Maior proporção de erros 5xx", trafficPeaks.highestServerErrorRate]]
+        .filter(([, row]) => row);
+      if (peaks.length) {
+        output.append(element("h4", "Picos em intervalos completos"),
+          makeTable(["Critério", "Início do intervalo", "Respostas", "Erros 5xx"], peaks.map(([label, row]) => [
+            label, activityDate(row.windowStart), row.requestCount, row.serverErrorCount,
+          ])));
+      }
       if (failureStreaks.recent.length) {
         output.append(element("h4", "Sequências de intervalos com erros 5xx"),
           element("p", failureStreaks.truncated ? `Exibindo as 20 sequências mais recentes de ${failureStreaks.count} encontradas.`

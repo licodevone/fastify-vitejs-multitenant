@@ -56,6 +56,7 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
+  result.tabIndex = -1;
   let loaded = false;
 
   function evidenceDetail(title, evidence) {
@@ -67,18 +68,35 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     return detail;
   }
 
-  async function load() {
+  function readFilters() {
+    const params = new URLSearchParams(new FormData(filters));
+    for (const key of ['projectId', 'milestoneId', 'milestoneName']) {
+      const value = params.get(key)?.trim();
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+    return params;
+  }
+
+  function pageButton(label, selection, cursor) {
+    const button = element('button', label, 'secondary');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      const page = new URLSearchParams(selection);
+      if (cursor) page.set('cursor', cursor);
+      else page.delete('cursor');
+      await load(page);
+      result.focus();
+    });
+    return button;
+  }
+
+  async function load(params = readFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
     result.textContent = 'Consultando prazos…';
     try {
-      const params = new URLSearchParams(new FormData(filters));
-      for (const key of ['projectId', 'milestoneId', 'milestoneName']) {
-        const value = params.get(key)?.trim();
-        if (value) params.set(key, value);
-        else params.delete(key);
-      }
-      const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`${deadlinesPath}?${params}`);
+      const { asOf, through, timeZone, milestones, projectSummary, nextCursor } = await api(`${deadlinesPath}?${params}`);
       const rows = milestones.map(row => {
         const { pending, approved, rejected } = row.measurementCounts;
         const evidence = element('div');
@@ -103,11 +121,14 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
       }
       result.append(rows.length ? makeTable(['Projeto', 'Marco', 'Data limite', 'Prazo', 'Aceite', 'Medições em análise', 'Aprovadas', 'Rejeitadas', 'Evidências'], rows)
         : element('p', 'Nenhum marco no recorte.'));
-      if (truncated) result.append(element('p', `Exibindo os primeiros ${rows.length} marcos por data. Use os filtros para refinar a consulta.`));
-      const download = element('a', 'Baixar fila de marcos em JSON', 'secondary');
+      const controls = element('div', undefined, 'filter');
+      if (params.has('cursor')) controls.append(pageButton('Primeira página', params));
+      if (nextCursor) controls.append(pageButton('Próxima página', params, nextCursor));
+      const download = element('a', 'Baixar esta página de marcos em JSON', 'secondary');
       download.href = `${deadlinesPath}/export?${params}`;
       download.download = 'fila-marcos-projetos.json';
-      result.append(download);
+      controls.append(download);
+      result.append(controls);
       loaded = true;
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }

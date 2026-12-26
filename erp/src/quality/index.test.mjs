@@ -8,7 +8,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
-  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment, verifyCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -140,6 +140,27 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(resolved.treatment.resolvedBy, alternate.id);
   assert.equal(resolved.result, 'FAIL');
   assert.deepEqual(resolved.treatmentHistory.map(event => event.action), ['OPEN', 'ASSIGN', 'ASSIGN', 'RESOLVE']);
+  await t.test('verifica as transições e confronta os responsáveis e registros com o tratamento atual', async () => {
+    const evidence = await verifyCorrectiveTreatment(db, inspector, tested.id);
+    assert.equal(evidence.status, 'RESOLVED');
+    assert.equal(evidence.assignmentCount, 2);
+    const elapsed = Date.parse(resolved.treatmentHistory.at(-1).occurredAt) - Date.parse(resolved.treatmentHistory[0].occurredAt);
+    assert.equal(evidence.minutesToResolve, Math.floor(elapsed / 60000));
+    assert.deepEqual(evidence.issues, []);
+    assert.deepEqual(evidence.events, resolved.treatmentHistory);
+    await assert.rejects(verifyCorrectiveTreatment(db, manufacturer, tested.id), { code: 'QUALITY_ACCESS_DENIED' });
+    await assert.rejects(verifyCorrectiveTreatment(db, other, tested.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+    await assert.rejects(verifyCorrectiveTreatment(db, external, tested.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+    await transaction(db, async client => {
+      await client.query('SAVEPOINT treatment_evidence_fixture');
+      await client.query("DELETE FROM erp_quality_treatment_event WHERE inspection_id = $1 AND action = 'OPEN'", [tested.id]);
+      await client.query("UPDATE erp_quality_treatment SET resolution = 'Evidência divergente' WHERE inspection_id = $1", [tested.id]);
+      const inconsistent = await verifyCorrectiveTreatment(client, manager, tested.id);
+      assert.deepEqual(inconsistent.issues, ['UNEXPECTED_TRANSITION', 'RESOLUTION_SNAPSHOT_MISMATCH']);
+      assert.equal(inconsistent.minutesToResolve, null);
+      await client.query('ROLLBACK TO SAVEPOINT treatment_evidence_fixture');
+    });
+  });
   await assert.rejects(assign(manager, owner), { code: 'QUALITY_TREATMENT_RESOLVED' });
 
   const passed = await record(inspector, second.id, { defectiveQuantity: 0 });

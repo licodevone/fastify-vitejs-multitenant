@@ -1871,6 +1871,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assigned = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-sp-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(assigned.statusCode, 200, assigned.payload);
   const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
+  const treatmentEvidencePath = `${qualityUrl}/${inspected.id}/treatment-evidence`;
+  const treatmentEvidence = await get(treatmentEvidencePath, qualityManager);
+  assert.equal(treatmentEvidence.status, 'RESOLVED');
+  assert.deepEqual(treatmentEvidence.issues, []);
+  assert.deepEqual(treatmentEvidence.events.map(event => event.action), ['OPEN', 'ASSIGN', 'RESOLVE']);
+  await get(treatmentEvidencePath, requester, 403);
+  const treatmentEvidenceFile = await app.inject({ url: `${treatmentEvidencePath}?download=1`, headers: { cookie: qualityManager } });
+  assert.equal(treatmentEvidenceFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(treatmentEvidenceFile.json(), treatmentEvidence);
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
   assert.equal(resolved.json().inspection.treatment.pendingDays, null);
@@ -2519,6 +2528,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const scopedDeadlines = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}`, controller);
   assert.deepEqual(scopedDeadlines.milestones.map(row => row.id), [milestone.json().milestone.id]);
   assert.deepEqual(scopedDeadlines.projectSummary.map(row => row.projectId), [projectRes.json().project.id]);
+  const beyondMilestone = encodeURIComponent(`${portfolioDeadline.dueOn}|${portfolioDeadline.id}`);
+  const nextDeadlines = await get(`${projectDeadlinesPath}&acceptance=APPROVED&projectId=${projectRes.json().project.id}&limit=1&cursor=${beyondMilestone}`, controller);
+  assert.deepEqual(nextDeadlines.milestones, []);
+  assert.equal(nextDeadlines.nextCursor, null);
+  assert.deepEqual(nextDeadlines.projectSummary, scopedDeadlines.projectSummary);
   const projectDeadlinesExportPath = `/api/projects/milestone-deadlines/export?days=90&acceptance=APPROVED&projectId=${projectRes.json().project.id}`;
   await get(projectDeadlinesExportPath, projectMember, 403);
   const projectDeadlinesDownload = await app.inject({ url: projectDeadlinesExportPath, headers: { cookie: controller } });
@@ -5072,6 +5086,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const cutEvidenceFile = await app.inject({ url: `${cutEvidencePath}&download=1`, headers: { cookie: controller } });
   assert.equal(cutEvidenceFile.headers['content-disposition'], 'attachment; filename="evidencia-atual-estoque-inicial.json"');
   assert.deepEqual(cutEvidenceFile.json(), cutEvidence);
+  const cutDiagnosis = await get(`${cutEvidencePath}&diagnostics=1`, warehouse);
+  assert.deepEqual(cutDiagnosis.causeCounts, {});
+  assert.deepEqual(cutDiagnosis.rows[0].causes, []);
+  assert.deepEqual(await get(`${cutEvidencePath}&diagnostics=1&download=1`, controller), cutDiagnosis);
   const openingStockRegistry = await get(openingUrl, controller);
   const openingStockExportPath = `${openingUrl}/export`;
   await get(openingStockExportPath, requester, 403);
@@ -7258,6 +7276,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(exportedHistory.schemaVersion, 1);
   assert.equal(exportedHistory.hours, 1);
   const completeBuckets = exportedHistory.buckets.filter(row => Date.parse(row.windowStart) < Date.parse(exportedHistory.coverage.partialInterval.windowStart));
+  const { busiest, highestServerErrorRate } = exportedHistory.trafficPeaks;
+  assert.equal(busiest === null, !completeBuckets.some(row => BigInt(row.requestCount) > 0n));
+  assert.equal(highestServerErrorRate === null, !completeBuckets.some(row => BigInt(row.serverErrorCount) > 0n));
+  if (busiest) assert.ok(completeBuckets.some(row => row.windowStart === busiest.windowStart));
+  if (highestServerErrorRate) assert.ok(completeBuckets.some(row => row.windowStart === highestServerErrorRate.windowStart));
   assert.deepEqual(exportedHistory.completeTotals, {
     requestCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.requestCount), 0n)),
     clientErrorCount: String(completeBuckets.reduce((sum, row) => sum + BigInt(row.clientErrorCount), 0n)),

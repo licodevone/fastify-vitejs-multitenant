@@ -136,3 +136,7 @@ node scripts/bench-purchases.mjs 48 8 mixed --duration-seconds=60
 O JSON registra a duração solicitada e medida, as rodadas concluídas, o total de requisições e as métricas e verificações por rodada. Os limites opcionais de latência continuam valendo para todas as rodadas. O ensaio usa PostgreSQL local e tráfego sintético em processo.
 
 Em 26 de dezembro de 2026, um ensaio com duração mínima de 60 segundos, 96 requisições por rodada e concorrência 12 concluiu 132 rodadas e 12.672 requisições em 60,46 segundos. As verificações de escopo, idempotência e auditoria passaram em todas as rodadas. Cada uma das três filiais terminou com 1.057 compras e 1.057 ações de criação auditadas, incluindo a compra de preparação.
+
+### Ensaio misto de dois minutos
+
+Em 26 de dezembro de 2026, `node scripts/bench-purchases.mjs 600 24 mixed --duration-seconds=120` completou 44 rodadas e 26.400 requisições em 122,19 segundos após a preparação, com PostgreSQL local. As rodadas tiveram p99 entre 42,00 e 348,80 ms. Todas passaram nas verificações funcionais, com 6.600 pares idempotentes e 2.201 compras e ações de criação auditadas em cada filial, incluindo a preparação. A execução compartilhou a máquina com verificações de desenvolvimento. Os dados e a carga foram sintéticos.

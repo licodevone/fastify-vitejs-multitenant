@@ -138,6 +138,24 @@ function summarizeCoverageGaps(buckets, partialStart, requestedIntervals) {
   return { count: gaps.length, truncated: gaps.length > coverageGapLimit, recent: gaps.slice(-coverageGapLimit).reverse(), longest };
 }
 
+function summarizeTrafficPeaks(buckets, partialStart) {
+  let busiest = null;
+  let highestServerErrorRate = null;
+  const end = partialStart.getTime();
+  for (const bucket of buckets) {
+    if (Date.parse(bucket.windowStart) >= end) break;
+    const requests = BigInt(bucket.requestCount);
+    const failures = BigInt(bucket.serverErrorCount);
+    if (requests === 0n) continue;
+    if (!busiest || requests >= BigInt(busiest.requestCount)) busiest = bucket;
+    if (failures > 0n && (!highestServerErrorRate ||
+      failures * BigInt(highestServerErrorRate.requestCount) >= BigInt(highestServerErrorRate.serverErrorCount) * requests)) {
+      highestServerErrorRate = bucket;
+    }
+  }
+  return { busiest, highestServerErrorRate };
+}
+
 export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
@@ -172,6 +190,7 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   const { asOf, buckets, completeTotals, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
   return { hours, maxHours, asOf, completeTotals, buckets, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
+    trafficPeaks: summarizeTrafficPeaks(buckets, partialStart),
     coverageGaps: summarizeCoverageGaps(buckets, partialStart, requestedIntervals), coverage: {
     intervalMinutes: bucketMinutes,
     requestedIntervals,

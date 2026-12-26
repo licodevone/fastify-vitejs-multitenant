@@ -27,6 +27,14 @@ test('protege a fila e valida o recorte antes de consultar o banco', async () =>
     await assert.rejects(listProjectMilestoneDeadlines(null, manager, { projectId }),
       { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
   }
+  for (const limit of ['', '101', 1.5, ['2']]) {
+    await assert.rejects(listProjectMilestoneDeadlines(null, manager, { limit }),
+      { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_LIMIT' });
+  }
+  for (const cursor of [[], `2026-02-30|${randomUUID()}`, '2026-12-01|invalid']) {
+    await assert.rejects(listProjectMilestoneDeadlines(null, manager, { cursor }),
+      { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_CURSOR' });
+  }
   await assert.rejects(searchMilestoneDeadlineProjects(null, { ...manager, role: 'project_member' }),
     { code: 'PROJECT_MILESTONE_DEADLINE_ACCESS_DENIED' });
   for (const q of ['x'.repeat(121), ['projeto'], 'x\0']) {
@@ -103,6 +111,8 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.deepEqual(external.projectSummary.map(row => row.projectId), [outside.id]);
   const acceptance = await transaction(db, client => requestMilestoneAcceptance(client, manager, project.id, past.id,
     { measurementId: approved.id, evidenceReference: 'TERMO-01', reason: 'Solicitar aceite formal' }));
+  const beforeDecision = await listProjectMilestoneDeadlines(db, manager, { limit: 1, projectId: project.id });
+  assert.equal(beforeDecision.milestones[0].id, past.id);
   const pendingAcceptance = await listProjectMilestoneDeadlines(db, reviewer, { acceptance: 'PENDING' });
   assert.deepEqual(pendingAcceptance.milestones.map(row => row.id), [past.id]);
   assert.deepEqual(pendingAcceptance.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
@@ -115,6 +125,9 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.ok(accepted.milestones[0].acceptedAt);
   assert.deepEqual(accepted.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '0',
     awaitingAcceptance: '0', accepted: '1', overdue: '0', dueToday: '0', upcoming: '0' }]);
+  const afterDecision = await listProjectMilestoneDeadlines(db, manager,
+    { projectId: project.id, days: 1, acceptance: 'OPEN', cursor: beforeDecision.nextCursor });
+  assert.deepEqual(afterDecision.milestones.map(row => row.id), [current.id, next.id]);
 
   const crowded = await buildProject(manager, 'Outro projeto');
   await db.query(`INSERT INTO erp_project_milestone (id, company_id, branch_id, project_id, name, due_date, created_by)
@@ -161,6 +174,23 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
     schemaVersion: 1, ...otherBranch,
     filters: { projectId: outside.id, days: 30, status: 'ALL', acceptance: 'ALL' },
   });
+  const continuation = { projectId: crowded.id, days: 1, acceptance: 'OPEN', limit: '5', cursor: crowdedOnly.nextCursor.toUpperCase() };
+  const lastPage = await listProjectMilestoneDeadlines(db, manager, continuation);
+  assert.equal(lastPage.milestones.length, 5);
+  assert.equal(lastPage.nextCursor, null);
+  assert.deepEqual(lastPage.projectSummary, crowdedOnly.projectSummary);
+  const allIds = [...crowdedOnly.milestones, ...lastPage.milestones].map(row => row.id);
+  assert.equal(new Set(allIds).size, 105);
+  assert.deepEqual(allIds, allIds.toSorted());
+  assert.deepEqual(await exportProjectMilestoneDeadlines(db, manager, continuation), {
+    schemaVersion: 1, ...lastPage,
+    filters: { ...continuation, status: 'ALL', limit: 5, cursor: crowdedOnly.nextCursor },
+  });
+  for (const position of [{ cursor: `${dates.today}|${foreignMark.id}` },
+    { cursor: `${dates.today}|${crowdedOnly.milestones.at(-1).id}` }, { cursor: crowdedOnly.nextCursor, projectId: project.id }]) {
+    await assert.rejects(listProjectMilestoneDeadlines(db, manager, position),
+      { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_CURSOR' });
+  }
 
   await db.query(`INSERT INTO erp_project (id, company_id, branch_id, name, budget_minor, currency, due_date, created_by)
     SELECT gen_random_uuid(), $1, $2, 'Apoio ' || n, 1000, 'BRL', $3, $4 FROM generate_series(1, 101) AS n`,

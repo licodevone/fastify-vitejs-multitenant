@@ -152,6 +152,8 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
   details.append(element('summary', batch ? `Conferência do lote ${batch.reference}` : 'Conferência de saldos iniciais de estoque'));
   const labels = { PENDING: 'Em revisão', APPROVED: 'Conferida', REJECTED: 'Rejeitada' };
   const results = { MATCHED: 'Conferida', MISSING: 'Movimento ausente', MISMATCHED: 'Divergente', UNEXPECTED: 'Movimento adicional' };
+  const causes = { MISSING_MOVEMENT: 'Movimento ausente', UNEXPECTED_MOVEMENT: 'Movimento para SKU fora do lote',
+    MULTIPLE_MOVEMENTS: 'Mais de um movimento', QUANTITY_MISMATCH: 'Quantidade divergente', RESERVATION_MISMATCH: 'Reserva divergente' };
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   function showCurrentEvidence(id) {
     const evidencePath = `${base}/${encodeURIComponent(id)}/current-evidence`;
@@ -162,21 +164,25 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     submit.type = 'submit';
     panel.setAttribute('aria-live', 'polite');
     form.append(field('sku', 'SKU exato', { optional: true, maxLength: 120 }),
-      field('result', 'Resultado por SKU', { optional: true, choices: [['', 'Todos'], ...Object.entries(results)] }), submit);
+      field('result', 'Resultado por SKU', { optional: true, choices: [['', 'Todos'], ...Object.entries(results)] }),
+      field('cause', 'Causa da divergência', { optional: true, choices: [['', 'Todas'], ...Object.entries(causes)] }), submit);
     async function loadEvidence(params) {
       if (submit.disabled) return;
       submit.disabled = true;
       panel.textContent = 'Consultando movimentos da abertura…';
       try {
-        const { summary, rows, nextCursor } = await api(`${evidencePath}?${params}`);
+        params.set('diagnostics', '1');
+        const { summary, causeCounts, rows, nextCursor } = await api(`${evidencePath}?${params}`);
         const download = element('a', 'Baixar página da evidência em JSON', 'secondary');
         download.href = `${evidencePath}?${params}&download=1`;
         panel.replaceChildren(
           makeTable(['SKUs no lote e nos movimentos', 'Conferidos', 'Ausentes', 'Divergentes', 'Adicionais', 'No recorte'],
             [[summary.total, summary.matched, summary.missing, summary.mismatched, summary.unexpected, summary.filteredCount]]),
-          rows.length ? makeTable(['SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimentos', 'Resultado'],
+          element('p', 'Causas em todo o lote. Um SKU pode ter mais de uma causa.'),
+          makeTable(['Causa', 'SKUs'], Object.entries(causes).map(([code, label]) => [label, causeCounts[code] ?? '0'])),
+          rows.length ? makeTable(['SKU', 'Esperado', 'Registrado', 'Reservado', 'Movimentos', 'Resultado', 'Causas'],
             rows.map(row => [row.sku, row.expectedQuantity ?? '—', row.actualQuantity ?? '—',
-              row.reservedDelta ?? '—', row.movementCount, results[row.result]]))
+              row.reservedDelta ?? '—', row.movementCount, results[row.result], row.causes.map(code => causes[code]).join(' · ') || '—']))
             : element('p', 'Nenhum SKU nesta página.'),
           download,
         );

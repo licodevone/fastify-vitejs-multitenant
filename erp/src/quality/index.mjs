@@ -82,6 +82,61 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
+export async function verifyCorrectiveTreatment(db, actor, id) {
+  const { id: inspectionId, result, treatment, inspectorId, treatmentHistory: events } = await getInspection(db, actor, id);
+  const issues = new Set();
+  let expectedStatus = null;
+  let assignment;
+  let resolution;
+  let assignmentCount = 0;
+  let previousTime = -Infinity;
+
+  for (const event of events) {
+    const time = Date.parse(event.occurredAt);
+    if (!Number.isFinite(time) || time < previousTime) issues.add('EVENT_TIME_OUT_OF_ORDER');
+    previousTime = time;
+    switch (event.action) {
+      case 'OPEN':
+        if (expectedStatus !== null) issues.add('UNEXPECTED_TRANSITION');
+        if (event.actorId !== inspectorId) issues.add('OPENING_AUTHOR_MISMATCH');
+        expectedStatus = 'OPEN';
+        break;
+      case 'ASSIGN':
+        if (!['OPEN', 'ASSIGNED'].includes(expectedStatus)) issues.add('UNEXPECTED_TRANSITION');
+        assignment = event;
+        assignmentCount++;
+        expectedStatus = 'ASSIGNED';
+        break;
+      case 'RESOLVE':
+        if (expectedStatus !== 'ASSIGNED') issues.add('UNEXPECTED_TRANSITION');
+        if (!assignment || event.actorId !== assignment.ownerId || event.ownerId !== assignment.ownerId) {
+          issues.add('RESOLUTION_OWNER_MISMATCH');
+        }
+        resolution = event;
+        expectedStatus = 'RESOLVED';
+        break;
+    }
+  }
+
+  const status = treatment?.status ?? null;
+  if (Boolean(treatment) !== (result === 'FAIL')) issues.add('TREATMENT_RESULT_MISMATCH');
+  if (status !== expectedStatus) issues.add('TREATMENT_STATUS_MISMATCH');
+  if (assignment && (assignment.actorId !== treatment?.assignedBy || assignment.ownerId !== treatment?.ownerId
+      || assignment.note !== treatment?.actionPlan || Date.parse(assignment.occurredAt) < Date.parse(treatment.assignedAt))) {
+    issues.add('ASSIGNMENT_SNAPSHOT_MISMATCH');
+  }
+  if (resolution && (resolution.actorId !== treatment?.resolvedBy || resolution.note !== treatment?.resolution
+      || Date.parse(resolution.occurredAt) < Date.parse(treatment.resolvedAt))) {
+    issues.add('RESOLUTION_SNAPSHOT_MISMATCH');
+  }
+  const elapsedMinutes = (start, end) => {
+    const elapsed = Date.parse(end?.occurredAt) - Date.parse(start?.occurredAt);
+    return Number.isFinite(elapsed) && elapsed >= 0 ? Math.floor(elapsed / 60000) : null;
+  };
+  return { schemaVersion: 1, inspectionId, status, assignmentCount, issues: [...issues], events,
+    minutesToResolve: status === 'RESOLVED' && !issues.size ? elapsedMinutes(events[0], resolution) : null };
+}
+
 export async function compareInspectionSpecification(db, actor, id) {
   authorize(actor);
   const { rows: [row] } = await db.query(`SELECT i.id, i.sku, i.inspected_quantity, i.defective_quantity, i.result,
