@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityBankOpening, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+import { compareLiquidityBankOpening, compareLiquidityBankOpenings, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanExclusions, exportLiquidityPlanScenario, getLiquidityPlanDay, getLiquidityPlanExclusions, listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
@@ -102,6 +102,25 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       { code: 'INVALID_LIQUIDITY_BANK_BASELINE_DATE' });
     await assert.rejects(compareLiquidityBankOpening(pool, controller, plan.id, { ...bankSelection, accountCode: 'DESCONHECIDA' }),
       { code: 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND' });
+    await pool.query(`INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
+      VALUES (gen_random_uuid(),'comp1','sp','C-02','Segunda conta',$1),
+        (gen_random_uuid(),'comp1','mg','C-03','Conta exclusiva de MG',$1)`, [treasury.id]);
+    const portfolio = { baselineOn: bankSelection.baselineOn, accounts: [
+      { accountCode: bankSelection.accountCode, baselineMinor: '-100' }, { accountCode: 'C-02', baselineMinor: '9007199254740999' },
+    ] };
+    const multiple = await compareLiquidityBankOpenings(pool, controller, plan.id, portfolio);
+    assert.deepEqual(multiple.accounts.map(row => [row.account.code, row.entryCount, row.calculatedOpeningMinor]), [
+      ['C-01', '3', '18014398509481872'], ['C-02', '0', '9007199254740999'],
+    ]);
+    assert.deepEqual(multiple.totals, { baselineMinor: '9007199254740899', entryCount: '3',
+      creditMinor: '18014398509481982', debitMinor: '10', netMinor: '18014398509481972', calculatedOpeningMinor: '27021597764222871' });
+    assert.equal(multiple.differenceMinor, '18014398509481872');
+    await assert.rejects(compareLiquidityBankOpenings(pool, controller, plan.id, { ...portfolio, accounts: [
+      ...portfolio.accounts, { accountCode: 'C-01', baselineMinor: '0' },
+    ] }), { code: 'DUPLICATE_LIQUIDITY_BANK_ACCOUNT' });
+    await assert.rejects(compareLiquidityBankOpenings(pool, controller, plan.id, { ...portfolio, accounts: [
+      ...portfolio.accounts, { accountCode: 'C-03', baselineMinor: '0' },
+    ] }), { code: 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND' });
     const report = await projectLiquidityPlan(pool, controller, plan.id);
     assert.deepEqual(await exportLiquidityPlanDossier(pool, treasury, plan.id), { schemaVersion: 1, plan: report.plan });
     const { projection } = report;

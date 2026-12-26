@@ -862,7 +862,7 @@ function renderCorrectionSources({ path, month, api, element, field, button, mak
   return details;
 }
 
-export function renderLiquidityPlans({ actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderLiquidityPlans({ actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm, downloadJson }) {
   const path = "/api/treasury/liquidity-plans";
   const details = element("details", undefined, "accounting-section");
   const output = element("div");
@@ -930,33 +930,50 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     const form = element("form", undefined, "filter");
     const submit = element("button", "Conferir saldo de abertura", "secondary");
     submit.type = "submit";
-    form.append(field("accountCode", "Código da conta no extrato", { maxLength: 32 }),
-      field("baselineOn", "Data do saldo de fechamento informado", { type: "date" }),
-      field("baselineMinor", "Saldo informado em unidades mínimas", { maxLength: 31 }), submit);
+    const entries = element("div");
+    const add = button("Adicionar conta", () => appendAccount(true));
+    function appendAccount(removable) {
+      if (entries.childElementCount >= 30) return;
+      const entry = element("fieldset");
+      entry.append(element("legend", "Conta de extrato"), field("accountCode", "Código interno", { maxLength: 32 }),
+        field("baselineMinor", "Saldo informado em unidades mínimas", { maxLength: 31 }));
+      if (removable) entry.append(button("Remover esta conta", () => {
+        entry.remove();
+        add.disabled = false;
+        add.focus();
+      }));
+      entries.append(entry);
+      add.disabled = entries.childElementCount >= 30;
+      if (removable) entry.querySelector("input").focus();
+    }
+    appendAccount(false);
+    form.append(field("baselineOn", "Data do fechamento informado", { type: "date" }), entries, add, submit);
     const result = element("div");
     result.setAttribute("aria-live", "polite");
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (submit.disabled) return;
-      const params = new URLSearchParams(new FormData(form));
-      const endpoint = `${path}/${encodeURIComponent(plan.id)}/bank-opening`;
+      const formData = new FormData(form);
+      const balances = formData.getAll("baselineMinor");
+      const accounts = formData.getAll("accountCode").map((accountCode, index) => ({ accountCode, baselineMinor: balances[index].trim() }));
+      const endpoint = `${path}/${encodeURIComponent(plan.id)}/bank-opening/accounts`;
       submit.disabled = true;
       result.textContent = "Conferindo os lançamentos do extrato…";
       try {
-        const report = await api(`${endpoint}?${params}`);
+        const report = await api(endpoint, { baselineOn: formData.get("baselineOn"), accounts });
         if (current !== version) return;
         const amount = value => accountingMoney(value, plan.currency);
-        const download = element("a", "Baixar conferência em JSON", "secondary");
-        download.href = `${endpoint}?${params}&download=1`;
-        result.replaceChildren(element("p", `${report.account.code} · ${report.account.label} · ${report.entryCount} lançamentos importados`),
-          makeTable(["Saldo informado", "Créditos", "Débitos", "Abertura calculada para a conta", "Abertura do plano", "Diferença"],
-            [[report.baselineMinor, report.creditMinor, report.debitMinor, report.calculatedOpeningMinor, report.planOpeningMinor,
-              report.differenceMinor].map(amount)]), download);
+        result.replaceChildren(makeTable(["Conta", "Lançamentos importados", "Saldo informado", "Créditos", "Débitos", "Abertura calculada"],
+          report.accounts.map(row => [`${row.account.code} · ${row.account.label}`, row.entryCount,
+            ...[row.baselineMinor, row.creditMinor, row.debitMinor, row.calculatedOpeningMinor].map(amount)])),
+        makeTable(["Abertura calculada das contas", "Abertura do plano", "Diferença"],
+          [[report.totals.calculatedOpeningMinor, report.planOpeningMinor, report.differenceMinor].map(amount)]),
+        button("Baixar conferência em JSON", () => downloadJson(element, report, "conferencia-abertura-liquidez.json")));
       } catch (error) { if (current === version) result.textContent = error.message; }
       finally { submit.disabled = false; }
     });
-    section.append(element("summary", "Conferir a abertura com uma conta de extrato"),
-      element("p", "A comparação usa o fechamento informado e os lançamentos importados depois dessa data e antes do início do plano."), form, result);
+    section.append(element("summary", "Conferir a abertura com contas de extrato"),
+      element("p", "Informe o fechamento das contas na mesma data. A comparação soma somente as contas selecionadas e usa os lançamentos importados antes do início do plano."), form, result);
     return section;
   }
 

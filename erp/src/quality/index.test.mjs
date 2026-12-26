@@ -12,6 +12,8 @@ import { assignCorrectiveTreatment, exportQualityInspections, getInspection, lis
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
+const summaryOfInspection = row => [{ result: row.result, treatmentStatus: row.treatment?.status ?? null, inspectionCount: '1',
+  inspectedQuantity: String(row.inspectedQuantity), defectiveQuantity: String(row.defectiveQuantity), oldestInspectedAt: row.inspectedAt.toISOString() }];
 test('inspeção de ordem concluída, tratamento auditável e isolamento por filial', { skip: !url }, async t => {
   const schema = `erp_quality_test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: url });
@@ -142,18 +144,18 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(list.length, 1);
     assert.equal(list[0].treatment.status, 'RESOLVED');
     assert.deepEqual(await exportQualityInspections(db, owner, selection), {
-      schemaVersion: 1, filters: selection, inspections: list, truncated: false,
+      schemaVersion: 1, filters: selection, inspections: list, truncated: false, summary: summaryOfInspection(list[0]),
     });
     const treatmentFilters = { ...selection, treatmentStatus: 'RESOLVED', sku: 'AA', treatmentOwnerId: alternate.id };
     assert.deepEqual(await exportQualityInspections(db, owner, treatmentFilters), {
-      schemaVersion: 1, filters: treatmentFilters, inspections: list, truncated: false,
+      schemaVersion: 1, filters: treatmentFilters, inspections: list, truncated: false, summary: summaryOfInspection(list[0]),
     });
     assert.deepEqual(await listInspections(db, other, treatmentFilters), []);
     assert.deepEqual(await listInspections(db, owner, { ...treatmentFilters, result: 'PASS' }), []);
     await assert.rejects(listInspections(null, owner, { treatmentStatus: 'PENDING' }), { code: 'INVALID_QUALITY_TREATMENT_STATUS' });
     await assert.rejects(listInspections(null, owner, { treatmentOwnerId: ['responsavel'] }), { code: 'INVALID_QUALITY_TREATMENT_OWNER_FILTER' });
     await assert.rejects(listInspections(null, owner, { sku: '\0' }), { code: 'INVALID_QUALITY_INSPECTION_SKU' });
-    const emptyExport = { schemaVersion: 1, filters: { productionOrderId: null, result: null }, inspections: [], truncated: false };
+    const emptyExport = { schemaVersion: 1, filters: { productionOrderId: null, result: null }, inspections: [], truncated: false, summary: [] };
     assert.deepEqual(await exportQualityInspections(db, other), emptyExport);
     assert.deepEqual(await exportQualityInspections(db, external), emptyExport);
     await assert.rejects(exportQualityInspections(db, planner, selection), { code: 'QUALITY_ACCESS_DENIED' });
@@ -265,7 +267,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     ) INSERT INTO erp_quality_inspection (
       id, company_id, branch_id, production_order_id, sku, produced_quantity, inspected_quantity,
       defective_quantity, inspector_id, inspected_at
-    ) SELECT gen_random_uuid(), company_id, branch_id, id, sku, produced_quantity, 1, 0, $2,
+    ) SELECT gen_random_uuid(), company_id, branch_id, id, sku, 9007199254740991, 9007199254740991, 0, $2,
         (SELECT date_trunc('second', max(inspected_at)) FROM erp_quality_inspection) + interval '1.000001 seconds'
       FROM orders`, [second.id, inspector.id]);
 
@@ -289,7 +291,17 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(lastPage.inspections.length, 2);
     assert.ok(lastPage.inspections.every(row => row.result === 'PASS' && !latest.some(prior => prior.id === row.id)));
     assert.equal(lastPage.nextCursor, null);
-    assert.deepEqual(await listInspectionPage(db, other, nextSelection), { inspections: [], truncated: false, nextCursor: null });
+    const older = lastPage.inspections.at(-1);
+    const expectedSummary = [{ result: 'PASS', treatmentStatus: null, inspectionCount: '102',
+      defectiveQuantity: String(lastPage.inspections.reduce((total, row) => total + BigInt(row.defectiveQuantity), 0n)),
+      inspectedQuantity: (100n * BigInt(Number.MAX_SAFE_INTEGER)
+        + lastPage.inspections.reduce((total, row) => total + BigInt(row.inspectedQuantity), 0n)).toString(),
+      oldestInspectedAt: older.inspectedAt.toISOString() }];
+    for (const page of [firstPage, secondPage, lastPage, approved]) assert.deepEqual(page.summary, expectedSummary);
+    assert.deepEqual(await listInspectionPage(db, inspector, { ...selection,
+      cursor: `${older.inspectedAt.toISOString().replace('Z', '000Z')}|${older.id}` }),
+    { inspections: [], truncated: false, nextCursor: null, summary: expectedSummary });
+    assert.deepEqual(await listInspectionPage(db, other, nextSelection), { inspections: [], truncated: false, nextCursor: null, summary: [] });
     await assert.rejects(listInspectionPage(null, inspector, { limit: '50\n' }), { code: 'INVALID_QUALITY_INSPECTION_LIMIT' });
     await assert.rejects(listInspectionPage(null, inspector, { cursor: 'inválido' }), { code: 'INVALID_QUALITY_INSPECTION_CURSOR' });
     const rejected = await exportQualityInspections(db, inspector, { result: 'FAIL' });
@@ -301,6 +313,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual(exact.map(row => row.id), [tested.id]);
     assert.deepEqual(await exportQualityInspections(db, inspector, documentFilters), {
       schemaVersion: 1, filters: { ...documentFilters, inspectionId: tested.id }, inspections: exact, truncated: false,
+      summary: summaryOfInspection(exact[0]),
     });
     assert.deepEqual(await listInspections(db, inspector, { ...documentFilters, productionOrderId: second.id }), []);
     assert.deepEqual(await listInspections(db, other, documentFilters), []);
@@ -327,6 +340,7 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.deepEqual(day.map(row => row.id), [firstInspected]);
     assert.deepEqual(await exportQualityInspections(db, owner, selection), {
       schemaVersion: 1, filters: { productionOrderId: null, result: null, ...selection }, inspections: day, truncated: false,
+      summary: summaryOfInspection(day[0]),
     });
     const followingDay = await listInspections(db, inspector, { inspectedFrom: '2000-01-02', inspectedTo: '2000-01-02' });
     assert.deepEqual(followingDay.map(row => row.id), [secondInspected]);

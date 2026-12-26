@@ -148,32 +148,51 @@ async function approvedPlan(db, actor, id) {
   return plan;
 }
 
-export async function compareLiquidityBankOpening(db, actor, id, { accountCode, baselineOn, baselineMinor } = {}) {
+export async function compareLiquidityBankOpenings(db, actor, id, { baselineOn, accounts } = {}) {
   const plan = await approvedPlan(db, actor, id);
-  const normalizedCode = typeof accountCode === 'string' ? accountCode.trim().toUpperCase() : '';
-  if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(normalizedCode)) {
-    fail(400, 'Informe o código interno da conta do extrato.', 'INVALID_LIQUIDITY_BANK_ACCOUNT');
+  if (!Array.isArray(accounts) || accounts.length < 1 || accounts.length > 30) {
+    fail(400, 'Informe de 1 a 30 contas de extrato.', 'INVALID_LIQUIDITY_BANK_ACCOUNTS');
   }
   if (!isBusinessDate(baselineOn) || baselineOn >= plan.asOf) {
     fail(400, 'Informe uma data de saldo bancário anterior ao início do plano.', 'INVALID_LIQUIDITY_BANK_BASELINE_DATE');
   }
-  const baseline = amount(baselineMinor, true);
-  const { rows: [statement] } = await db.query(`SELECT account.code, account.label, count(entry.id)::text AS "entryCount",
+  const baselines = new Map();
+  for (const account of accounts) {
+    const code = typeof account?.accountCode === 'string' ? account.accountCode.trim().toUpperCase() : '';
+    if (!/^[A-Z0-9][A-Z0-9._-]{0,31}$/.test(code)) {
+      fail(400, 'Informe o código interno da conta do extrato.', 'INVALID_LIQUIDITY_BANK_ACCOUNT');
+    }
+    if (baselines.has(code)) fail(400, 'Informe cada conta de extrato uma única vez.', 'DUPLICATE_LIQUIDITY_BANK_ACCOUNT');
+    baselines.set(code, amount(account.baselineMinor, true));
+  }
+  const { rows } = await db.query(`SELECT account.code, account.label, count(entry.id)::text AS "entryCount",
       coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'CREDIT'), 0)::text AS "creditMinor",
       coalesce(sum(entry.amount_minor) FILTER (WHERE entry.direction = 'DEBIT'), 0)::text AS "debitMinor"
     FROM erp_bank_statement_account account LEFT JOIN erp_bank_statement_entry entry
       ON (entry.company_id, entry.branch_id, entry.account_id) = (account.company_id, account.branch_id, account.id)
       AND entry.currency = $4 AND entry.posted_on > $5::date AND entry.posted_on < $6::date
-    WHERE account.company_id = $1 AND account.branch_id = $2 AND account.code = $3
-    GROUP BY account.id`, [...scope(actor), normalizedCode, plan.currency, baselineOn, plan.asOf]);
-  if (!statement) fail(404, 'Conta de extrato não encontrada nesta filial.', 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND');
-  const { code, label, entryCount, creditMinor, debitMinor } = statement;
-  const net = BigInt(creditMinor) - BigInt(debitMinor);
-  const calculated = BigInt(baseline) + net;
-  return { schemaVersion: 1, basis: 'DECLARED_CLOSING_AND_IMPORTED_ENTRIES', planId: plan.id, currency: plan.currency,
-    account: { code, label }, baselineOn, baselineMinor: baseline, planAsOf: plan.asOf, entryCount,
-    creditMinor, debitMinor, netMinor: String(net), calculatedOpeningMinor: String(calculated), planOpeningMinor: plan.openingMinor,
-    differenceMinor: String(calculated - BigInt(plan.openingMinor)) };
+    WHERE account.company_id = $1 AND account.branch_id = $2 AND account.code = ANY($3::text[])
+    GROUP BY account.id`, [...scope(actor), [...baselines.keys()], plan.currency, baselineOn, plan.asOf]);
+  if (rows.length !== baselines.size) fail(404, 'Conta de extrato não encontrada nesta filial.', 'LIQUIDITY_BANK_ACCOUNT_NOT_FOUND');
+  const statements = new Map(rows.map(row => [row.code, row]));
+  const evidence = [...baselines].map(([code, baselineMinor]) => {
+    const { label, entryCount, creditMinor, debitMinor } = statements.get(code);
+    const net = BigInt(creditMinor) - BigInt(debitMinor);
+    return { account: { code, label }, baselineMinor, entryCount, creditMinor, debitMinor, netMinor: String(net),
+      calculatedOpeningMinor: String(BigInt(baselineMinor) + net) };
+  });
+  const columns = ['baselineMinor', 'entryCount', 'creditMinor', 'debitMinor', 'netMinor', 'calculatedOpeningMinor'];
+  const totals = Object.fromEntries(columns.map(key => [key, String(evidence.reduce((sum, row) => sum + BigInt(row[key]), 0n))]));
+  return { schemaVersion: 1, basis: 'DECLARED_CLOSING_AND_IMPORTED_ENTRIES', planId: plan.id, currency: plan.currency, baselineOn,
+    planAsOf: plan.asOf, accounts: evidence, totals, planOpeningMinor: plan.openingMinor,
+    differenceMinor: String(BigInt(totals.calculatedOpeningMinor) - BigInt(plan.openingMinor)) };
+}
+
+export async function compareLiquidityBankOpening(db, actor, id, { accountCode, baselineOn, baselineMinor } = {}) {
+  const { accounts, totals, ...report } = await compareLiquidityBankOpenings(db, actor, id, {
+    baselineOn, accounts: [{ accountCode, baselineMinor }],
+  });
+  return { ...report, ...totals, account: accounts[0].account };
 }
 
 const exclusionReasons = new Set(['BLOCKED', 'UNDATED', 'AFTER_HORIZON']);

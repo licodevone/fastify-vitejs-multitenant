@@ -129,8 +129,8 @@ async function readInspectionList(db, actor, {
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
   const { rows } = await db.query(
-    `SELECT ${inspectionColumns},
-       to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
+    `WITH selected AS (
+     SELECT i.id, i.result, i.inspected_quantity, i.defective_quantity, i.inspected_at, t.status AS treatment_status
      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::uuid IS NULL OR i.production_order_id = $3)
        AND ($4::text IS NULL OR i.result = $4)
@@ -139,15 +139,28 @@ async function readInspectionList(db, actor, {
        AND ($9::date IS NULL OR i.inspected_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
        AND ($10::date IS NULL OR i.inspected_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
        AND ($11::uuid IS NULL OR i.id = $11)
-       AND ($12::timestamptz IS NULL OR (i.inspected_at, i.id) < ($12::timestamptz, $13::uuid))
-     ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
+    ), page AS (
+      SELECT id FROM selected
+      WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
+      ORDER BY inspected_at DESC, id DESC LIMIT $5
+    ), totals AS (
+      SELECT result, treatment_status AS "treatmentStatus", count(*)::text AS "inspectionCount",
+        sum(inspected_quantity)::text AS "inspectedQuantity", sum(defective_quantity)::text AS "defectiveQuantity",
+        to_char(min(inspected_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "oldestInspectedAt"
+      FROM selected GROUP BY result, treatment_status
+    )
+    SELECT ${inspectionColumns}, report.summary,
+       to_char(i.inspected_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
+    FROM (SELECT coalesce(jsonb_agg(to_jsonb(totals) ORDER BY result, "treatmentStatus"), '[]'::jsonb) summary FROM totals) report
+    LEFT JOIN page ON true LEFT JOIN erp_quality_inspection i ON i.id = page.id
+    LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id ORDER BY i.inspected_at DESC, i.id DESC`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
-  return { filters, inspections: rows.slice(0, pageSize).map(inspection), truncated,
+  return { filters, inspections: rows[0].id ? rows.slice(0, pageSize).map(inspection) : [], truncated, summary: rows[0].summary,
     ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) };
 }
 
@@ -157,8 +170,8 @@ export async function listInspections(db, actor, selection) {
 }
 
 export async function listInspectionPage(db, actor, selection) {
-  const { inspections, truncated, nextCursor } = await readInspectionList(db, actor, selection);
-  return { inspections, ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
+  const { inspections, truncated, nextCursor, summary } = await readInspectionList(db, actor, selection);
+  return { inspections, summary, ...(nextCursor === undefined ? {} : { truncated, nextCursor }) };
 }
 
 export async function exportQualityInspections(db, actor, selection) {

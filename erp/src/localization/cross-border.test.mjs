@@ -132,6 +132,17 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       currentReady: false, currentIssues: ['PARTNER_VERSION_CHANGED'], changedSections: ['PARTNER', 'CHECKS'], canApprove: false,
     });
     assert.ok(!JSON.stringify(comparison).includes('Parceiro português'));
+    await db.query(`UPDATE erp_sales_order SET snapshot = jsonb_set(snapshot, '{totalMinor}', to_jsonb($2::numeric))
+      WHERE id = $1`, [payload.sourceId, '9007199254740996']);
+    const detailed = await compareCrossBorderEvidence(db, reviewer, stale.id, { details: true });
+    assert.deepEqual(detailed.detail, {
+      changes: [{ section: 'SOURCE', field: 'totalMinor', before: '9007199254740995', after: '9007199254740996' },
+        { section: 'PARTNER', field: 'version', before: 1, after: 2 }],
+      addedIssues: ['PARTNER_VERSION_CHANGED'], removedIssues: [],
+    });
+    assert.deepEqual(detailed.changedSections, ['SOURCE', 'PARTNER', 'CHECKS']);
+    await db.query(`UPDATE erp_sales_order SET snapshot = jsonb_set(snapshot, '{totalMinor}', to_jsonb($2::numeric))
+      WHERE id = $1`, [payload.sourceId, '9007199254740995']);
     await assert.rejects(review(reviewer, stale.id, 'approve'), { code: 'CROSS_BORDER_EVIDENCE_STALE' });
     assert.deepEqual(await exportCrossBorderEvidence(db, creator, record.id), exported);
     await db.query('UPDATE erp_partner SET version = 1 WHERE id = $1', [portuguesePartner]);
@@ -199,6 +210,7 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
       schemaVersion: 1, evidenceId: unavailableOrigin.id, reviewStatus: 'DRAFT', capturedReady: false,
       comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [], changedSections: [], canApprove: false,
     });
+    assert.equal((await compareCrossBorderEvidence(db, reviewer, unavailableOrigin.id, { details: true })).detail, null);
   });
 
   const saved = await db.query('SELECT snapshot, updated_at FROM erp_sales_order WHERE id = $1', [payload.sourceId]);

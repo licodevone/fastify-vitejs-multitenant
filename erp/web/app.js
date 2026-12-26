@@ -1440,10 +1440,17 @@ function renderQuality(container) {
   const status = element("p");
   status.setAttribute("role", "status");
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
-  const renderInspections = records => results.replaceChildren(records.length
-    ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
-      records.map(inspectionRow))
-    : element("p", "Nenhuma inspeção neste recorte.", "empty"));
+  function renderInspections(records, summary) {
+    results.replaceChildren();
+    if (summary.length) results.append(makeTable(["Resultado", "Tratamento", "Inspeções no recorte", "Unidades inspecionadas",
+      "Unidades com defeito", "Inspeção mais antiga (UTC)"], summary.map(row => [row.result === "PASS" ? "Aprovada" : "Reprovada",
+      labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
+      row.oldestInspectedAt.slice(0, 10)])));
+    results.append(records.length
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
+        records.map(inspectionRow))
+      : element("p", "Nenhuma inspeção nesta página.", "empty"));
+  }
   const form = element("form", undefined, "filter");
   const submit = element("button", "Filtrar inspeções", "secondary");
   submit.type = "submit";
@@ -1482,10 +1489,10 @@ function renderQuality(container) {
     submit.disabled = true;
     updateNavigation();
     try {
-      const { inspections: records, nextCursor: followingCursor } = await api(`${base}?${params}`);
+      const { inspections: records, nextCursor: followingCursor, summary } = await api(`${base}?${params}`);
       currentParams = params;
       nextCursor = followingCursor;
-      renderInspections(records);
+      renderInspections(records, summary);
       status.textContent = `Inspeções exibidas: ${records.length}.`;
     } catch (error) {
       status.textContent = error.message;
@@ -1500,7 +1507,7 @@ function renderQuality(container) {
     params.set("limit", "100");
     return loadInspections(params);
   });
-  renderInspections(inspections);
+  renderInspections(inspections, state.quality.summary);
   updateNavigation();
   container.replaceChildren(heading, ...tools, form, status, results, navigation, renderQualitySpecifications(specifications, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
@@ -3797,7 +3804,7 @@ function renderTreasury(container) {
   }
   container.append(details);
   if (["treasury", "controller", "accounting_manager"].includes(state.actor.role)) container.append(renderLiquidityPlans({
-    actor: state.actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm,
+    actor: state.actor, asOf, api, element, field, button, makeTable, accountingMoney, openOperationalForm, downloadJson,
   }));
 }
 

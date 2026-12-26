@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock, stockPosition } from '../platform/stock.mjs';
 import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatches, listOpeningStockBatches, previewOpeningStock } from './index.mjs';
 import { compareOpeningStockReconciliation, createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
-  reviewOpeningStockReconciliation } from './reconciliation.mjs';
+  readOpeningStockCoverage, reviewOpeningStockReconciliation } from './reconciliation.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('saldo inicial usa aprovação segregada e bloqueia posição com histórico mesmo que retornasse a zero', { skip: !url }, async t => {
@@ -202,6 +202,39 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     await assert.rejects(review(divergent.id, difference.id, 'approve'), { code: 'OPENING_STOCK_RECONCILIATION_HAS_DIFFERENCES' });
     assert.equal((await review(divergent.id, difference.id, 'reject')).status, 'REJECTED');
 
+    const coverage = await readOpeningStockCoverage(db, checker);
+    const approvedCoverage = coverage.batches.find(row => row.batchId === applied.id);
+    assert.equal(approvedCoverage.status, 'APPROVED');
+    assert.equal(approvedCoverage.reconciliationId, captured.id);
+    const rejectedCoverage = coverage.batches.find(row => row.batchId === divergent.id);
+    assert.equal(rejectedCoverage.status, 'REJECTED');
+    assert.equal(rejectedCoverage.reconciliationId, difference.id);
+    assert.equal(rejectedCoverage.differenceCount, 1);
+    assert.ok(!coverage.batches.some(row => row.batchId === skipped.id));
+    const rejectedOnly = await readOpeningStockCoverage(db, warehouse, { status: 'REJECTED' });
+    assert.deepEqual(rejectedOnly.summary, coverage.summary);
+    assert.deepEqual(rejectedOnly.batches, [rejectedCoverage]);
+    await assert.rejects(readOpeningStockCoverage(db, { ...checker, role: 'requester' }), { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
+    await assert.rejects(readOpeningStockCoverage(db, checker, { from: '2030-01-02', to: '2030-01-01' }),
+      { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
+    await assert.rejects(readOpeningStockCoverage(db, checker, { cursor: '2030-01-01/invalid' }),
+      { code: 'INVALID_OPENING_STOCK_COVERAGE_CURSOR' });
+    await db.query(`INSERT INTO erp_opening_stock_batch
+      (id, company_id, branch_id, reference, cutoff_date, status, created_by, decided_by, decided_at, reason)
+      SELECT gen_random_uuid(), 'co', 'main', 'COBERTURA-' || n, '2030-01-01', 'APPLIED', 'warehouse', 'controller',
+        statement_timestamp(), 'Paginação do recorte' FROM generate_series(1, 51) n`);
+    const coverageSelection = { from: '2030-01-01', to: '2030-01-01', status: 'UNCHECKED' };
+    const firstPage = await readOpeningStockCoverage(db, checker, coverageSelection);
+    assert.deepEqual(firstPage.summary, { applied: '51', unchecked: '51', pending: '0', approved: '0', rejected: '0' });
+    assert.equal(firstPage.batches.length, 50);
+    assert.equal(firstPage.truncated, true);
+    const secondPage = await readOpeningStockCoverage(db, checker, { ...coverageSelection, cursor: firstPage.nextCursor });
+    assert.deepEqual(secondPage.summary, firstPage.summary);
+    assert.equal(secondPage.batches.length, 1);
+    assert.equal(secondPage.truncated, false);
+    assert.ok(firstPage.batches.every(row => row.batchId !== secondPage.batches[0].batchId));
+    assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, coverageSelection)).batches, []);
+
     const recentIds = Array.from({ length: 101 }, () => randomUUID());
     await db.query(`INSERT INTO erp_opening_stock_reconciliation
       (id, company_id, branch_id, batch_id, reference, cutoff_date, rows, difference_count,
@@ -262,6 +295,8 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
     SELECT 'co', 'main', sku, 'opening_stock', $1, 1, 0 FROM positions`, [divergent.id]);
     const limited = await request(divergent.id);
+    const pendingCoverage = await readOpeningStockCoverage(db, checker, { status: 'PENDING' });
+    assert.ok(pendingCoverage.batches.some(row => row.batchId === divergent.id && row.reconciliationId === limited.id));
     const partial = await compareOpeningStockReconciliation(db, checker, divergent.id, limited.id);
     assert.equal(partial.comparisonStatus, 'PARTIAL');
     assert.equal(partial.recorded.rowsTruncated, true);

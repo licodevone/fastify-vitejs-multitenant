@@ -15,7 +15,7 @@ import {
 } from '../consolidation/index.mjs';
 import { compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityBankOpening, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+import { compareLiquidityBankOpening, compareLiquidityBankOpenings, compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanDossier, exportLiquidityPlanExclusions, exportLiquidityPlanScenario, getLiquidityPlanDay, getLiquidityPlanExclusions,
   listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
@@ -29,6 +29,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${liquidityPath}/:id/bank-opening`, async (request, reply) => {
     const actor = requireActor(request);
     const report = await transaction(pool, client => compareLiquidityBankOpening(client, actor, request.params.id, request.query),
+      { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-abertura-liquidez.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post(`${liquidityPath}/:id/bank-opening/accounts`, async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const report = await transaction(pool, client => compareLiquidityBankOpenings(client, actor, request.params.id, payload),
       { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-abertura-liquidez.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);

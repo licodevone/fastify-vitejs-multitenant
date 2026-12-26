@@ -1674,7 +1674,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(qualitySamplePreview.statusCode, 200, qualitySamplePreview.payload);
   assert.equal(qualitySamplePreview.headers['cache-control'], 'private, no-store');
   assert.deepEqual(await get(`${qualityUrl}?productionOrderId=${production.id}&limit=1`, inspector),
-    { inspections: [], truncated: false, nextCursor: null });
+    { inspections: [], summary: [], truncated: false, nextCursor: null });
   const inspection = await post(inspector, qualityUrl, { productionOrderId: production.id, inspectedQuantity: 3, defectiveQuantity: 1 });
   assert.equal(inspection.statusCode, 201, inspection.payload);
   const inspected = inspection.json().inspection;
@@ -1685,6 +1685,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(qualitySamplePreview.json().opensCorrectiveTreatment, true);
   const inspectionQuery = `${qualityUrl}?productionOrderId=${production.id}`;
   const failedInspections = await get(`${inspectionQuery}&result=FAIL`, inspector);
+  assert.deepEqual(failedInspections.summary, [{ result: 'FAIL', treatmentStatus: 'OPEN', inspectionCount: '1',
+    inspectedQuantity: String(inspected.inspectedQuantity), defectiveQuantity: String(inspected.defectiveQuantity),
+    oldestInspectedAt: inspected.inspectedAt }]);
   const qualityPage = await get(`${inspectionQuery}&result=FAIL&limit=1`, inspector);
   assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
   const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
@@ -3452,6 +3455,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankOpeningDownload.statusCode, 200, bankOpeningDownload.payload);
   assert.equal(bankOpeningDownload.headers['content-disposition'], 'attachment; filename="conferencia-abertura-liquidez.json"');
   assert.deepEqual(bankOpeningDownload.json(), bankOpening);
+  const bankOpeningsPath = `${liquidityRecordPath}/bank-opening/accounts`;
+  const bankOpeningsInput = { baselineOn: '2026-12-19', accounts: [{ accountCode: 'TES-01', baselineMinor: '7000' }] };
+  const bankOpenings = await post(treasury, bankOpeningsPath, bankOpeningsInput);
+  assert.equal(bankOpenings.statusCode, 200, bankOpenings.payload);
+  assert.equal(bankOpenings.json().accounts[0].account.code, 'TES-01');
+  assert.equal(bankOpenings.json().totals.calculatedOpeningMinor, bankOpening.calculatedOpeningMinor);
+  const bankOpeningsDownload = await post(controller, `${bankOpeningsPath}?download=1`, bankOpeningsInput);
+  assert.equal(bankOpeningsDownload.statusCode, 200, bankOpeningsDownload.payload);
+  assert.equal(bankOpeningsDownload.headers['content-disposition'], 'attachment; filename="conferencia-abertura-liquidez.json"');
+  assert.deepEqual(bankOpeningsDownload.json(), bankOpenings.json());
+  assert.equal((await post(requester, bankOpeningsPath, bankOpeningsInput)).statusCode, 403);
   const entryDossierPath = `${bankUrl}/${bankEntries[0].id}`;
   const entryDossier = await get(entryDossierPath, controller);
   assert.equal(entryDossier.reconciliationStatus, 'UNMATCHED');
@@ -4692,6 +4706,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingDownload.headers['content-disposition'], 'attachment; filename="conferencia-estoque-inicial.json"');
   assert.equal(openingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(openingDownload.json(), { schemaVersion: 1, batchId: openingBatch.json().batch.id, ...openingReconciliations });
+  const openingCoveragePath = '/api/stock/opening-coverage?status=APPROVED';
+  await get(openingCoveragePath, requester, 403);
+  const openingCoverage = await get(openingCoveragePath, localAccountingManager);
+  assert.ok(openingCoverage.batches.some(row => row.batchId === openingBatch.json().batch.id && row.reconciliationId === openingEvidenceId
+    && row.status === 'APPROVED' && row.differenceCount === 0));
+  const openingCoverageDownload = await app.inject({ url: `${openingCoveragePath}&download=1`, headers: { cookie: warehouse } });
+  assert.equal(openingCoverageDownload.statusCode, 200, openingCoverageDownload.payload);
+  assert.equal(openingCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-abertura-estoque.json"');
+  assert.equal(openingCoverageDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(openingCoverageDownload.json(), openingCoverage);
 
   const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
     ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -6019,6 +6043,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(exchangeComparisonDownload.headers['content-disposition'], 'attachment; filename="comparacao-evidencia-brasil-portugal.json"');
   assert.equal(exchangeComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(exchangeComparisonDownload.json(), exchangeComparison);
+  const detailedExchangePath = exchangeComparisonPath + '?details=1';
+  const detailedExchange = await get(detailedExchangePath, localAccountingManager);
+  assert.deepEqual(detailedExchange, { ...exchangeComparison, detail: { changes: [], addedIssues: [], removedIssues: [] } });
+  assert.deepEqual(await get(`${detailedExchangePath}&download=1`, localAccountingManager), detailedExchange);
   const reviewedExchange = await post(localAccountingManager, savedEvidencePath + '/review', { decision: 'approve', reason: 'Cadastro e operação conferidos' });
   assert.equal(reviewedExchange.statusCode, 200, reviewedExchange.payload);
   assert.equal(reviewedExchange.json().record.status, 'APPROVED');

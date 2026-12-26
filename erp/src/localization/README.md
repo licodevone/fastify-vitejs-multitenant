@@ -14,6 +14,8 @@ A gerência contábil aprova ou devolve a captura com justificativa. Para aprova
 
 Em cada conferência, **Comparar com os dados atuais** consulta `GET /api/localization/cross-border/evidence/:id/comparison`. O painel sinaliza correspondência, alterações ou indisponibilidade do documento de origem. O JSON versionado, disponível também por `?download=1`, inclui as áreas alteradas, os códigos das pendências atuais e a elegibilidade para aprovação pelo perfil consultante. A leitura preserva as permissões da filial, e a aprovação repete a validação antes de gravar o parecer.
 
+O painel e seu download usam `details=1` para mostrar os valores capturados e atuais por campo do documento, do parceiro, da origem e do destino. Valores em unidades mínimas permanecem como texto exato. O detalhe também identifica pendências novas e resolvidas, sem incluir identificadores fiscais. Quando o documento atual estiver indisponível, `detail` é nulo.
+
 O painel consulta as evidências da filial por situação da revisão (`status=DRAFT|APPROVED|RETURNED`), tipo (`sourceKind=purchase|sales`) e UUID (`sourceId`) do documento e intervalo inclusivo da data de referência registrada (`businessFrom` e `businessTo`, em `AAAA-MM-DD`). Os filtros de `GET /api/localization/cross-border/evidence` são combináveis e se aplicam antes do limite de 100 evidências. A resposta sinaliza quando o recorte foi truncado.
 
 Os filtros `evidenceId` (UUID da evidência) e `readiness` (`READY` ou `INCOMPLETE`) também agem antes do limite. O resultado da conferência corresponde à captura registrada. O campo `summary` conta o recorte inteiro por situação e resultado da captura e representa as contagens em textos decimais.

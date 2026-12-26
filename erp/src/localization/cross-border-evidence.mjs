@@ -9,6 +9,12 @@ const registryFields = `evidence.id, COALESCE(review.status, 'DRAFT') AS status,
   evidence.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
 const evidenceDetails = `evidence.snapshot, evidence.created_by AS "createdBy", evidence.reason,
   review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason"`;
+const comparisonFields = {
+  SOURCE: ['status', 'currency', 'totalMinor', 'createdAt', 'updatedAt'],
+  PARTNER: ['id', 'name', 'country', 'version', 'versionAtLink'],
+  ORIGIN: ['country', 'jurisdiction', 'timeZone'],
+  DESTINATION: ['country', 'jurisdiction', 'timeZone'],
+};
 const scopedRecords = `FROM erp_cross_border_evidence evidence
   LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = evidence.id
   WHERE evidence.company_id = $1 AND evidence.branch_id = $2`;
@@ -119,10 +125,29 @@ async function compareSnapshot(db, actor, keys, snapshot) {
     snapshot->'issues' IS DISTINCT FROM ($4::jsonb)->'issues' AS "checksChanged"
     FROM erp_cross_border_evidence WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
   [...keys, current]);
-  return { ...comparison, currentReady: current.ready, currentIssues: current.issues.map(issue => issue.code) };
+  return { ...comparison, current, currentReady: current.ready, currentIssues: current.issues.map(issue => issue.code) };
 }
 
-export async function compareCrossBorderEvidence(db, actor, id) {
+function comparisonDetail(snapshot, current) {
+  const values = record => ({
+    SOURCE: record.source, PARTNER: record.partner,
+    ORIGIN: record.endpoints?.origin, DESTINATION: record.endpoints?.destination,
+  });
+  const captured = values(snapshot);
+  const latest = values(current);
+  const scalar = value => value instanceof Date ? value.toISOString() : value ?? null;
+  const changes = Object.entries(comparisonFields).flatMap(([section, fields]) => fields.flatMap(field => {
+    const before = scalar(captured[section]?.[field]);
+    const after = scalar(latest[section]?.[field]);
+    return before === after ? [] : [{ section, field, before, after }];
+  }));
+  const capturedIssues = new Set(snapshot.issues.map(issue => issue.code));
+  const currentIssues = new Set(current.issues.map(issue => issue.code));
+  return { changes, addedIssues: [...currentIssues].filter(code => !capturedIssues.has(code)),
+    removedIssues: [...capturedIssues].filter(code => !currentIssues.has(code)) };
+}
+
+export async function compareCrossBorderEvidence(db, actor, id, { details = false } = {}) {
   const keys = [...scope(actor), recordId(id)];
   const record = await getScopedRecord(db, keys);
   const report = { schemaVersion: 1, evidenceId: record.id, reviewStatus: record.status,
@@ -133,9 +158,9 @@ export async function compareCrossBorderEvidence(db, actor, id) {
   } catch (error) {
     if (error.code !== 'CROSS_BORDER_SOURCE_NOT_FOUND') throw error;
     return { ...report, comparisonStatus: 'SOURCE_UNAVAILABLE', currentReady: null, currentIssues: [],
-      changedSections: [], canApprove: false };
+      changedSections: [], canApprove: false, ...(details ? { detail: null } : {}) };
   }
-  const { unchanged, sourceChanged, partnerChanged, endpointsChanged, checksChanged, currentReady, currentIssues } = comparison;
+  const { unchanged, sourceChanged, partnerChanged, endpointsChanged, checksChanged, current, currentReady, currentIssues } = comparison;
   const changedSections = [];
   if (sourceChanged) changedSections.push('SOURCE');
   if (partnerChanged) changedSections.push('PARTNER');
@@ -143,7 +168,8 @@ export async function compareCrossBorderEvidence(db, actor, id) {
   if (checksChanged) changedSections.push('CHECKS');
   return { ...report, comparisonStatus: unchanged ? 'MATCHED' : 'CHANGED', currentReady, currentIssues, changedSections,
     canApprove: unchanged && record.snapshot.ready && record.status === 'DRAFT'
-      && actor.role === 'accounting_manager' && actor.id !== record.createdBy };
+      && actor.role === 'accounting_manager' && actor.id !== record.createdBy,
+    ...(details ? { detail: comparisonDetail(record.snapshot, current) } : {}) };
 }
 
 export async function createCrossBorderEvidence(client, actor, payload) {

@@ -87,7 +87,60 @@ export function renderOpeningStock(container, { data, actor, api, element, butto
     finally { search.disabled = false; }
   });
   show(data.batches);
-  container.replaceChildren(heading, section, element('h3', 'Lotes registrados'), filters, status, download, output);
+  container.replaceChildren(heading, section, renderOpeningStockCoverage({ actor, api, element, button, field, makeTable, openOperationalForm }),
+    element('h3', 'Lotes registrados'), filters, status, download, output);
+}
+
+function renderOpeningStockCoverage({ actor, api, element, button, field, makeTable, openOperationalForm }) {
+  const path = '/api/stock/opening-coverage';
+  const details = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Conferir cobertura', 'secondary');
+  submit.type = 'submit';
+  const statuses = { UNCHECKED: 'Sem conferência', PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  form.append(field('from', 'Corte inicial', { type: 'date', optional: true }), field('to', 'Corte final', { type: 'date', optional: true }),
+    field('status', 'Situação da última conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+  async function load(params = new URLSearchParams()) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando cobertura…';
+    try {
+      const { summary, batches, nextCursor } = await api(`${path}?${params}`);
+      output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
+        [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
+      output.append(batches.length ? makeTable(['Lote', 'Data de corte', 'Última conferência', 'Divergências registradas', 'Histórico'],
+        batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.differenceCount ?? '—',
+          renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
+        : element('p', 'Nenhum lote aplicado neste recorte.'));
+      const download = element('a', 'Baixar cobertura em JSON', 'secondary');
+      const exportParams = new URLSearchParams(params);
+      exportParams.set('download', '1');
+      download.href = `${path}?${exportParams}`;
+      output.append(download);
+      if (params.has('cursor')) {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        output.append(button('Primeira página', () => load(first)));
+      }
+      if (nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        output.append(button('Próxima página', () => load(next)));
+      }
+      details.dataset.loaded = 'true';
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    void load(params);
+  });
+  details.addEventListener('toggle', () => { if (details.open && !details.dataset.loaded) void load(); });
+  details.append(element('summary', 'Cobertura de conferência da abertura de estoque'), form, output);
+  return details;
 }
 
 export function renderOpeningStockReconciliations({ batch, actor, api, element, field, button, makeTable, openOperationalForm }) {
@@ -209,6 +262,7 @@ export function renderOpeningStockReconciliations({ batch, actor, api, element, 
     details.append(form);
   }
   details.append(output);
+  if (!batch) details.append(renderOpeningStockCoverage({ actor, api, element, button, field, makeTable, openOperationalForm }));
   details.addEventListener('toggle', () => {
     if (details.open && !details.dataset.loaded) void load();
   });
@@ -624,13 +678,17 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       CHANGED: 'Os dados da conferência mudaram desde o registro.',
       SOURCE_UNAVAILABLE: 'O documento de origem está indisponível nesta filial.' };
     const changedLabels = { SOURCE: 'Documento', PARTNER: 'Parceiro', ENDPOINTS: 'Origem e destino', CHECKS: 'Verificações internas' };
+    const detailSections = { SOURCE: 'Documento', PARTNER: 'Parceiro', ORIGIN: 'Origem', DESTINATION: 'Destino' };
+    const detailFields = { status: 'Situação', currency: 'Moeda', totalMinor: 'Valor em unidades mínimas', createdAt: 'Criação',
+      updatedAt: 'Atualização', id: 'Identificador', name: 'Nome', country: 'País', version: 'Versão atual',
+      versionAtLink: 'Versão vinculada', jurisdiction: 'Jurisdição', timeZone: 'Fuso horário' };
     let loadingComparison = false;
     comparison.addEventListener('toggle', async () => {
       if (!comparison.open || loadingComparison) return;
       loadingComparison = true;
       comparisonOutput.textContent = 'Comparando a evidência com os dados atuais…';
       try {
-        const { comparisonStatus, changedSections, currentIssues } = await api(`${path}/comparison`);
+        const { comparisonStatus, changedSections, currentIssues, detail } = await api(`${path}/comparison?details=1`);
         comparisonOutput.replaceChildren(element('p', resultLabels[comparisonStatus]));
         if (changedSections.length) comparisonOutput.append(element('p', `Áreas alteradas · ${changedSections.map(code => changedLabels[code]).join(', ')}`));
         if (currentIssues.length) {
@@ -638,8 +696,19 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
           issues.append(...currentIssues.map(code => element('li', crossBorderIssues[code] ?? code)));
           comparisonOutput.append(issues);
         }
+        if (detail?.changes.length) comparisonOutput.append(makeTable(['Área', 'Campo', 'Na captura', 'Na consulta'],
+          detail.changes.map(({ section, field, before, after }) => [
+            detailSections[section], detailFields[field], before ?? '—', after ?? '—',
+          ])));
+        if (detail?.addedIssues.length || detail?.removedIssues.length) {
+          const changes = element('ul');
+          for (const [label, codes] of [['Nova pendência', detail.addedIssues], ['Pendência resolvida', detail.removedIssues]]) {
+            changes.append(...codes.map(code => element('li', `${label} · ${crossBorderIssues[code] ?? code}`)));
+          }
+          comparisonOutput.append(changes);
+        }
         const download = element('a', 'Baixar comparação em JSON', 'secondary');
-        download.href = `${path}/comparison?download=1`;
+        download.href = `${path}/comparison?details=1&download=1`;
         comparisonOutput.append(download);
       } catch (error) { comparisonOutput.textContent = error.message; }
       finally { loadingComparison = false; }
