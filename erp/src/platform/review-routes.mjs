@@ -7,7 +7,7 @@ import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
-import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
+import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
@@ -345,7 +345,14 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       client => reviewEvidenceAttestation(client, actor, id, attestationId, payload));
     return { attestation };
   });
-  app.get('/api/rollout/waves/:id/parallel-run', async request => getParallelRun(pool, requireActor(request), request.params.id));
+  const parallelRunFilters = ({ query: { from, to, status } }) => ({ from, to, status });
+  app.get('/api/rollout/waves/:id/parallel-run', async request =>
+    getParallelRun(pool, requireActor(request), request.params.id, parallelRunFilters(request)));
+  app.get('/api/rollout/waves/:id/parallel-run/export', async (request, reply) => {
+    const report = await exportParallelRun(pool, requireActor(request), request.params.id, parallelRunFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="operacao-paralela.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

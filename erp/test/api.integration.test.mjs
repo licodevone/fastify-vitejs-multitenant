@@ -637,6 +637,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(requestedInvoiceForecast.currencies[0].payableMinor, '6000');
   assert.deepEqual(await get(`${cashForecastExportPath}${cashInvoiceSelection}`, treasury),
     { schemaVersion: 1, ...requestedInvoiceForecast });
+  assert.equal(requestedInvoiceForecast.documents[0].counterparty, openBill.supplier);
+  const selectedCashParty = `${cashInvoiceSelection}&${new URLSearchParams({ counterparty: openBill.supplier })}`;
+  const cashPartyForecast = (await get(`${forecastUrl}${selectedCashParty}`, treasury)).forecast;
+  assert.equal(cashPartyForecast.filters.counterparty, openBill.supplier);
+  assert.deepEqual(cashPartyForecast.documents, requestedInvoiceForecast.documents);
+  assert.deepEqual(await get(`${cashForecastExportPath}${selectedCashParty}`, treasury), { schemaVersion: 1, ...cashPartyForecast });
   const dueWindowSelection = `${cashInvoiceSelection}&dueFrom=${requestedInvoiceForecast.documents[0].dueDate}&dueTo=${requestedInvoiceForecast.documents[0].dueDate}`;
   const dueWindowForecast = (await get(`${forecastUrl}${dueWindowSelection}`, treasury)).forecast;
   assert.deepEqual(dueWindowForecast.documents, requestedInvoiceForecast.documents);
@@ -1391,6 +1397,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inspectionDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(inspectionDownload.json(), { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL' },
     ...failedInspections, truncated: false });
+  const exactQualityDocument = new URLSearchParams({ productionOrderId: production.id, inspectionId: inspected.id, sku: inspected.sku });
+  assert.deepEqual(await get(`${qualityUrl}?${exactQualityDocument}`, inspector), failedInspections);
+  assert.deepEqual(await get(`${qualityUrl}/export?${exactQualityDocument}`, inspector), {
+    schemaVersion: 1, filters: { ...Object.fromEntries(exactQualityDocument), result: null }, ...failedInspections, truncated: false,
+  });
   const correctiveUrl = `${qualityUrl}/${inspected.id}/actions`;
   const wrongOwner = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-mg-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(wrongOwner.statusCode, 400);
@@ -3387,6 +3398,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(waveRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(waveRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'IN_PROGRESS' }, ...activeWaves, truncated: false });
   const parallelRunPath = wavePath + '/parallel-run';
+  await get(parallelRunPath + '/export', requester, 403);
   const earlyCutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Validar pré-requisitos' });
   assert.equal(earlyCutover.statusCode, 409, earlyCutover.payload);
   for (const businessDate of ['2026-12-18', '2026-12-19']) {
@@ -3399,6 +3411,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const reviewedObservation = await post(rolloutApprover, observationPath + '/review', { decision: 'approve', reason: 'Totais reconciliados' });
     assert.equal(reviewedObservation.statusCode, 200, reviewedObservation.payload);
   }
+  const parallelFilters = { from: '2026-12-19', to: '2026-12-19', status: 'APPROVED' };
+  const parallelQuery = new URLSearchParams(parallelFilters);
+  const slicedParallel = await get(`${parallelRunPath}?${parallelQuery}`, rolloutApprover);
+  assert.deepEqual(slicedParallel.observations.map(row => row.businessDate), ['2026-12-19']);
+  assert.equal(slicedParallel.readiness.reviewedDays, 2);
+  assert.deepEqual(await get(`${parallelRunPath}/export?${parallelQuery}`, rolloutApprover), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: parallelFilters, ...slicedParallel,
+  });
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
   assert.equal(cutover.statusCode, 200, cutover.payload);
   assert.equal(cutover.json().cutover.observationIds.length, 2);
@@ -4059,7 +4079,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const expectedPreviewComponents = conversionPreview.json().draft.components.map(({ sku, quantity }) => {
     const position = stocksBeforeConversion.positions.find(item => item.sku === sku);
     const { onHand, reserved } = position ?? { onHand: 0, reserved: 0 };
-    return { sku, positionRecorded: Boolean(position), onHand: String(onHand), reserved: String(reserved),
+    const component = materialStructure.components.find(row => row.sku === sku);
+    return { sku, unit: 'UN', quantityPerUnit: String(component.quantity), positionRecorded: Boolean(position), onHand: String(onHand), reserved: String(reserved),
       unreserved: String(onHand - reserved), shortfall: String(Math.max(0, quantity - onHand + reserved)) };
   });
   assert.deepEqual(previewStock.components, expectedPreviewComponents);

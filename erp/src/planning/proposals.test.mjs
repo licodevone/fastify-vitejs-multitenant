@@ -120,7 +120,7 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await assert.rejects(convert(planner), { code: 'PRODUCTION_BOM_UNAVAILABLE' });
     assert.equal((await preview()).blocker.code, 'PRODUCTION_BOM_UNAVAILABLE');
 
-    await pool.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('horizonte', 'KIT', 'Kit', 'UN'), ('horizonte', 'CAIXA', 'Caixa', 'UN')");
+    await pool.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('horizonte', 'KIT', 'Kit', 'UN'), ('horizonte', 'CAIXA', 'Caixa', 'CX')");
     const bill = await transaction(pool, client => createBillOfMaterials(client, planner, {
       sku: 'KIT', components: [{ sku: 'CAIXA', quantity: 2 }],
     }));
@@ -129,7 +129,7 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(beforeStock.draft.routing, null);
     assert.deepEqual(beforeStock.stock, {
       branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
-      components: [{ sku: 'CAIXA', positionRecorded: false, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' }],
+      components: [{ sku: 'CAIXA', unit: 'CX', quantityPerUnit: '2', positionRecorded: false, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' }],
       summary: { covered: 0, shortWithPosition: 0, withoutPosition: 1 },
     });
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM erp_stock_position')).rows[0].count, 0);
@@ -151,13 +151,13 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
       branchId: planner.branchId, proposalReference: proposal.reference, schedule: { dueDate, releaseDate },
       ready: true, blocker: null, draft: expectedDraft, stock: {
         branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
-        components: [{ sku: 'CAIXA', positionRecorded: true, onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],
+        components: [{ sku: 'CAIXA', unit: 'CX', quantityPerUnit: '2', positionRecorded: true, onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],
         summary: { covered: 0, shortWithPosition: 1, withoutPosition: 0 },
       } });
     await pool.query("UPDATE erp_stock_position SET on_hand = 0, reserved = 0 WHERE branch_id = 'horizonte-sp'");
     const zeroStock = (await preview()).stock;
     assert.deepEqual(zeroStock.components, [
-      { sku: 'CAIXA', positionRecorded: true, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' },
+      { sku: 'CAIXA', unit: 'CX', quantityPerUnit: '2', positionRecorded: true, onHand: '0', reserved: '0', unreserved: '0', shortfall: '8' },
     ]);
     assert.deepEqual(zeroStock.summary, { covered: 0, shortWithPosition: 1, withoutPosition: 0 });
     await pool.query("UPDATE erp_stock_position SET on_hand = 8 WHERE branch_id = 'horizonte-sp'");

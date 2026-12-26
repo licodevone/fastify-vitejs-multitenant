@@ -106,3 +106,5 @@ Nos itens que divergem, `details` preserva as contagens exatas e os tempos do en
 O planejamento pode solicitar uma nova conferência na própria fila quando ainda não houver uma pendente. Quando existe uma solicitação pendente, a fila traz seu identificador e o solicitante em `pendingAttestationId` e `pendingCreatedBy`. O aprovador independente pode baixar e comparar o retrato, confirmar ou devolver a solicitação diretamente na fila. Os procedimentos de implantação e autorização de corte seguem seus fluxos próprios.
 
 Na própria fila, os dois perfis podem comparar o último retrato conferido com o dossiê atual. Se também houver um retrato pendente, cada comparação aparece em um controle identificado. Os detalhes listam os nomes das lacunas novas e resolvidas e permitem baixar o resultado em JSON.
+
+A operação paralela aceita `from` e `to` como datas de negócio inclusivas e `status=PENDING|APPROVED|REJECTED` para a lista de revisões. A comparação e a exportação em `GET /api/rollout/waves/:id/parallel-run/export` usam o mesmo recorte antes do limite. A prontidão continua considerando todas as últimas revisões por dia e a autorização existente da onda.

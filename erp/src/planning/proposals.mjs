@@ -522,13 +522,16 @@ export async function previewReplenishmentSuggestion(client, actor, id, payload)
     const { proposal, input } = await readProductionSuggestion(client, actor, scope);
     const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, input);
     const { rows: stockComponents } = await client.query(`
-      SELECT component.sku, stock.sku IS NOT NULL AS "positionRecorded", COALESCE(stock.on_hand, 0)::text AS "onHand",
+      SELECT component.sku, product.unit, part.quantity::text AS "quantityPerUnit",
+        stock.sku IS NOT NULL AS "positionRecorded", COALESCE(stock.on_hand, 0)::text AS "onHand",
         COALESCE(stock.reserved, 0)::text AS reserved,
         (COALESCE(stock.on_hand, 0) - COALESCE(stock.reserved, 0))::text AS unreserved,
         GREATEST(0, component.required - COALESCE(stock.on_hand, 0) + COALESCE(stock.reserved, 0))::text AS shortfall
       FROM unnest($3::text[], $4::bigint[]) WITH ORDINALITY AS component(sku, required, position)
+      JOIN erp_bill_of_materials_component part ON part.company_id = $1 AND part.bill_id = $5 AND part.sku = component.sku
+      JOIN erp_product product ON product.company_id = part.company_id AND product.sku = component.sku
       LEFT JOIN erp_stock_position stock ON stock.company_id = $1 AND stock.branch_id = $2 AND stock.sku = component.sku
-      ORDER BY component.position`, [actor.companyId, actor.branchId, components.map(row => row.sku), components.map(row => row.quantity)]);
+      ORDER BY component.position`, [actor.companyId, actor.branchId, components.map(row => row.sku), components.map(row => row.quantity), billId]);
     return { ...report, proposalReference: proposal.reference,
       schedule: { dueDate: proposal.suggestion.dueDate ?? null, releaseDate: proposal.suggestion.releaseDate ?? null },
       ready: true, blocker: null, stock: {

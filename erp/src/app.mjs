@@ -1133,6 +1133,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
 
   app.get('/api/quality/inspectable-orders', async request => ({ orders: await listInspectableOrders(pool, requireActor(request)) }));
   const inspectionFilters = ({ query }) => ({ productionOrderId: query.productionOrderId, result: query.result,
+    inspectionId: query.inspectionId,
     sku: query.sku, treatmentStatus: query.treatmentStatus, treatmentOwnerId: query.treatmentOwnerId,
     inspectedFrom: query.inspectedFrom, inspectedTo: query.inspectedTo });
   app.get('/api/quality/inspections', async request => ({

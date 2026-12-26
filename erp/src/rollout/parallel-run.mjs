@@ -74,7 +74,10 @@ WITH wave AS (
     coalesce(array_agg(id ORDER BY "businessDate") FILTER (WHERE status = 'APPROVED' AND NOT has_difference), '{}') AS "observationIds"
   FROM daily
 ), displayed AS (
-  SELECT * FROM revisions ORDER BY "businessDate" DESC, revision DESC LIMIT 101
+  SELECT * FROM revisions
+   WHERE ($4::text IS NULL OR "businessDate" >= $4) AND ($5::text IS NULL OR "businessDate" <= $5)
+     AND ($6::text IS NULL OR status = $6)
+   ORDER BY "businessDate" DESC, revision DESC LIMIT 101
 )
 SELECT wave.status AS "waveStatus", summary.*,
   NOT EXISTS(SELECT 1 FROM erp_rollout_criterion WHERE wave_id = wave.id AND evidence_reference IS NULL)
@@ -88,8 +91,8 @@ function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
-async function snapshot(db, params) {
-  const { rows: [result] } = await db.query(runSnapshot, params);
+async function snapshot(db, params, { from, to, status } = {}) {
+  const { rows: [result] } = await db.query(runSnapshot, [...params, from ?? null, to ?? null, status ?? null]);
   if (!result) waveNotFound();
   const blockingCodes = [];
   if (result.waveStatus !== 'IN_PROGRESS') blockingCodes.push('WAVE_NOT_IN_PROGRESS');
@@ -105,9 +108,21 @@ async function snapshot(db, params) {
   };
 }
 
-export async function getParallelRun(db, actor, waveId) {
-  const { observationIds, ...result } = await snapshot(db, [...scope(actor), identifier(waveId)]);
+export async function getParallelRun(db, actor, waveId, { from, to, status } = {}) {
+  const keys = [...scope(actor), identifier(waveId)];
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
+    || (from !== undefined && to !== undefined && from > to)
+    || (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status))) {
+    fail(400, 'Informe datas de negócio em ordem e uma situação válida para a revisão.', 'INVALID_PARALLEL_RUN_FILTERS');
+  }
+  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status });
   return result;
+}
+
+export async function exportParallelRun(db, actor, waveId, filters = {}) {
+  const result = await getParallelRun(db, actor, waveId, filters);
+  const { from, to, status } = filters;
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), filters: { from: from ?? null, to: to ?? null, status: status ?? null }, ...result };
 }
 
 async function lockWave(client, params) {

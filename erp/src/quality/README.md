@@ -4,6 +4,8 @@ O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma únic
 
 `GET /api/quality/inspections` lista as 100 inspeções mais recentes da filial. O filtro opcional `result` aceita `PASS` (aprovada) ou `FAIL` (reprovada) e pode ser combinado com `productionOrderId`. Os filtros são aplicados antes do limite.
 
+`productionOrderId` e `inspectionId` buscam pelo UUID exato da ordem e da inspeção. Eles podem ser combinados entre si e com os demais filtros. O painel mostra os UUIDs completos em **Ver identificadores** e mantém a consulta no download JSON.
+
 `GET /api/quality/inspections/export` baixa a mesma lista em JSON com `schemaVersion: 1`, os filtros aplicados e `truncated: true` quando o recorte contém mais de 100 inspeções.
 
 `sku` seleciona o código exato do produto. `treatmentStatus` aceita `OPEN` (aguardando responsável), `ASSIGNED` (em tratamento) e `RESOLVED` (resolvido). Ambos podem ser combinados com resultado e ordem de produção e são aplicados antes do limite.

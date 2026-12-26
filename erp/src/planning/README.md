@@ -81,6 +81,8 @@ A prévia registra a filial e o início da transação de consulta em UTC, inclu
 
 Na fotografia agregada, `positionRecorded` distingue uma posição com saldo zero da ausência de cadastro para o insumo na filial. O quadro `summary` divide os componentes entre saldo suficiente (`covered`), saldo insuficiente em posição cadastrada (`shortWithPosition`) e posição ausente (`withoutPosition`). As três contagens correspondem à estrutura da ordem na prévia.
 
+Cada insumo também informa a unidade de medida do cadastro (`unit`) e a quantidade exigida por unidade produzida (`quantityPerUnit`), em texto inteiro, da revisão de estrutura usada na prévia. A tabela mostra esses campos ao lado da necessidade total da ordem, que continua em `draft.components[].quantity`.
+
 Quando a estrutura tem insumos cobertos e itens com falta ou sem posição, o painel permite concentrar a tabela nestes últimos. O quadro e o JSON da prévia preservam todos os insumos da consulta.
 
 A consulta `GET /api/planning/proposals/purchases` mostra ao perfil de solicitante as sugestões de compra já aprovadas na própria filial, com o número estável de cada linha e os vínculos já registrados. O solicitante seleciona o fornecedor cadastrado, informa preço unitário em unidades mínimas da moeda e justifica a conversão em `POST /api/planning/proposals/:id/purchases`. A moeda padrão é BRL.

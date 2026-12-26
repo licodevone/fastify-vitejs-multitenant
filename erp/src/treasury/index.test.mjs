@@ -74,8 +74,10 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     await pool.query(await readFile(new URL('../platform/001-initial.sql', import.meta.url), 'utf8'));
     await pool.query(await readFile(new URL('../platform/002-stock-and-sales.sql', import.meta.url), 'utf8'));
     await pool.query("INSERT INTO erp_company VALUES ('comp1','Companhia 1'),('comp2','Companhia 2'); INSERT INTO erp_branch VALUES ('comp1','sp','SP','BR-SP'),('comp1','mg','MG','BR-MG'),('comp2','sp','SP','BR-SP')");
-    const payable = { currency: 'BRL', invoices: [{ id: 'P', status: 'OPEN', paidMinor: 0, totalMinor: 100, dueDate: asOf }] };
-    const receivable = { currency: 'USD', invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: '9007199254740993', refundableMinor: 0 }] };
+    const payable = { supplier: 'Fornecedor Açúcar %_', currency: 'BRL',
+      invoices: [{ id: 'P', status: 'OPEN', paidMinor: 0, totalMinor: 100, dueDate: asOf }] };
+    const receivable = { customer: 'Cliente Norte', currency: 'USD',
+      invoices: [{ id: 'S', status: 'OPEN', outstandingMinor: '9007199254740993', refundableMinor: 0 }] };
     const purchaseId = randomUUID();
     const saleId = randomUUID();
     await pool.query("INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,'comp1','sp',$4),($2,'comp1','mg',$4),($3,'comp2','sp',$4)",
@@ -84,11 +86,21 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
       [saleId, randomUUID(), receivable]);
     const forecast = await getCashForecast(pool, treasury, { asOf });
     assert.deepEqual(forecast.documents.map(doc => doc.documentId), [purchaseId, saleId]);
+    assert.deepEqual(forecast.documents.map(doc => doc.counterparty), [payable.supplier, receivable.customer]);
     assert.deepEqual(forecast.currencies.map(row => row.netProjectedMinor), ['-100', '9007199254740993']);
     assert.deepEqual(await getCashForecast(pool, { ...treasury, role: 'accounting_manager' }, { asOf }), forecast);
     await assert.rejects(getCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });
     const exported = await exportCashForecast(pool, treasury, { asOf });
     assert.deepEqual(JSON.parse(JSON.stringify(exported)), { schemaVersion: 1, ...forecast });
+    const supplierFilters = { asOf, counterparty: '  AÇÚCAR %_ ', field: 'payableMinor', limit: 1 };
+    const supplierForecast = await getCashForecast(pool, treasury, supplierFilters);
+    assert.deepEqual(supplierForecast.documents, [forecast.documents[0]]);
+    assert.deepEqual(supplierForecast.currencies, [forecast.currencies[0]]);
+    assert.deepEqual(supplierForecast.filters, { counterparty: 'AÇÚCAR %_', field: 'payableMinor' });
+    assert.deepEqual(await exportCashForecast(pool, treasury, supplierFilters), { schemaVersion: 1, ...supplierForecast });
+    assert.deepEqual((await getCashForecast(pool, treasury, { asOf, counterparty: 'norte' })).documents, [forecast.documents[1]]);
+    assert.deepEqual((await getCashForecast(pool, treasury, { asOf, counterparty: '%NAO_VALE%' })).documents, []);
+    await assert.rejects(getCashForecast(null, treasury, { counterparty: ['norte'] }), { code: 'INVALID_FORECAST_FILTER' });
     assert.deepEqual((await exportCashForecast(pool, { ...treasury, branchId: 'mg' }, { asOf })).documents.map(doc => doc.field), ['payableMinor']);
     const filters = { asOf, currency: 'USD', bucket: 'unknownDueDate', field: 'collectibleMinor' };
     const filtered = await getCashForecast(pool, treasury, filters);

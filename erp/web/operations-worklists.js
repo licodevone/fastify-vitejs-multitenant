@@ -45,8 +45,8 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
       }
       const { draft, stock } = report;
       const positions = new Map((stock?.components ?? []).map(row => [row.sku, row]));
-      const columns = ["Componente", "Quantidade necessária"];
-      if (stock) columns.push("Saldo físico", "Reservado", "Saldo sem reserva", "Falta estimada", "Posição na filial");
+      const columns = stock ? ["Componente", "Unidade do insumo", "Por unidade produzida", "Quantidade necessária",
+        "Saldo físico", "Reservado", "Saldo sem reserva", "Falta estimada", "Posição na filial"] : ["Componente", "Quantidade necessária"];
       const componentTable = element("div");
       const reviewRows = stock ? draft.components.filter(row => {
         const position = positions.get(row.sku);
@@ -54,7 +54,7 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
       }) : [];
       const showComponents = rows => componentTable.replaceChildren(makeTable(columns, rows.map(row => {
         const position = positions.get(row.sku);
-        return stock ? [row.sku, row.quantity, position?.onHand ?? "—", position?.reserved ?? "—",
+        return stock ? [row.sku, position?.unit ?? "—", position?.quantityPerUnit ?? "—", row.quantity, position?.onHand ?? "—", position?.reserved ?? "—",
           position?.unreserved ?? "—", position?.shortfall ?? "—",
           position?.positionRecorded === undefined ? "—" : position.positionRecorded ? "Cadastrada" : "Sem posição cadastrada"]
           : [row.sku, row.quantity];

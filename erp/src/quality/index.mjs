@@ -78,7 +78,9 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo } = {}) {
+async function readInspectionList(db, actor, {
+  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
+} = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
     fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
@@ -100,6 +102,7 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
   const filters = {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
+    ...(inspectionId === undefined ? {} : { inspectionId: identifier(inspectionId).toLowerCase() }),
     ...(sku === undefined ? {} : { sku: sku.trim() }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
@@ -115,9 +118,11 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
        AND ($8::text IS NULL OR t.owner_id = $8)
        AND ($9::date IS NULL OR i.inspected_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
        AND ($10::date IS NULL OR i.inspected_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
+       AND ($11::uuid IS NULL OR i.id = $11)
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1,
-      filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null],
+      filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
+      filters.inspectionId ?? null],
   );
   return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
 }

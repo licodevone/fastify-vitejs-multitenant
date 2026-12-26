@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
-import { authorizeParallelCutover, createParallelObservation, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
+import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
@@ -322,6 +322,15 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await review(second.id);
     const blocked = await getParallelRun(db, approver, id);
     assert.ok(blocked.readiness.blockingCodes.includes('UNRESOLVED_DIFFERENCES'));
+    const parallelFilters = { from: '2025-11-15', to: '2025-11-15', status: 'APPROVED' };
+    const filtered = await getParallelRun(db, approver, id, parallelFilters);
+    assert.deepEqual(filtered.observations.map(row => row.id), [second.id]);
+    assert.deepEqual(filtered.readiness, blocked.readiness);
+    assert.deepEqual(await exportParallelRun(db, approver, id, parallelFilters),
+      { schemaVersion: 1, waveId: id, filters: parallelFilters, ...filtered });
+    await assert.rejects(getParallelRun(null, approver, id, { from: '2025-11-16', to: '2025-11-15' }),
+      { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+    await assert.rejects(exportParallelRun(db, other, id, parallelFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
     const corrected = await observe('2025-11-14', '9007199254740993');
     assert.equal(corrected.revision, 2);

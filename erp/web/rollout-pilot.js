@@ -184,7 +184,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
     section.append(element('h3', wave.name), element('p', `${statuses[wave.status] ?? wave.status}${wave.plannedStartDate ? ` · ${wave.plannedStartDate}` : ''}`),
       controls, makeTable(['Critério', 'Evidência'], Object.entries(criteria).map(([criterion, name]) => [
         name, wave.checklist.find(item => item.criterion === criterion)?.evidenceReference ?? 'Pendente',
-      ])), history, renderParallelRun(wave, path, { actor, api, element, button, makeTable, openOperationalForm, activityDate }),
+      ])), history, renderParallelRun(wave, path, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }),
       renderCutoverEvidenceBundle(path, { api, element, makeTable }),
       renderEvidenceAttestations(path, { api, actor, element, button, makeTable, openOperationalForm, activityDate }));
     return section;
@@ -222,18 +222,28 @@ export function renderRollout(container, { data, actor, api, element, field, but
   container.append(filters, notice, download, results);
 }
 
-function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderParallelRun(wave, wavePath, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/parallel-run`;
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
-  details.append(element('summary', 'Operação paralela e autorização de corte'), output);
-  details.addEventListener('toggle', async () => {
-    if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+  const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar comparações', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Data de negócio a partir de', { type: 'date', optional: true }),
+    field('to', 'Data de negócio até', { type: 'date', optional: true }),
+    field('status', 'Situação da revisão', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }), submit);
+  details.append(element('summary', 'Operação paralela e autorização de corte'), form, output);
+  async function load() {
+    if (details.dataset.loading) return;
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const suffix = query.size ? `?${query}` : '';
     details.dataset.loading = 'true';
+    submit.disabled = true;
     output.textContent = 'Consultando comparações da onda…';
     try {
-      const { observations, readiness, cutover, truncated } = await api(path);
+      const { observations, readiness, cutover, truncated } = await api(path + suffix);
       const notices = element('div', undefined, 'filter');
       const inProgress = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
       const reason = { name: 'reason', label: 'Justificativa' };
@@ -246,7 +256,6 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
         ], 'Informe cada métrica e a contagem declarada nos dois sistemas.')));
       if (actor.role === 'rollout_approver' && readiness.ready && !cutover) notices.append(button('Autorizar corte',
         () => openOperationalForm('Autorizar corte da onda', `${path}/authorize`, [reason], 'A autorização registra a decisão. A operação de corte segue seu processo externo.')));
-      const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
       const rows = observations.map(row => {
         const controls = element('div', undefined, 'filter');
         const evidence = element('details');
@@ -267,7 +276,11 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
           : `${readiness.reviewedDays} dia(s) aprovados. São necessários pelo menos ${readiness.requiredDays} dias e a conformidade de todas as comparações registradas.`;
       output.replaceChildren(element('p', readinessText), notices, rows.length
         ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Comparação', 'Justificativa', 'Ações'], rows)
-        : element('p', 'Nenhuma comparação registrada nesta onda.'));
+        : element('p', 'Nenhuma comparação no recorte consultado.'));
+      if (query.size) output.append(element('p', 'A análise de prontidão considera todas as comparações da onda.'));
+      const download = element('a', 'Baixar comparações do recorte em JSON', 'secondary');
+      download.href = `${path}/export${suffix}`;
+      output.append(download);
       if (!cutover && readiness.blockingCodes.length) {
         const blockers = {
           WAVE_NOT_IN_PROGRESS: 'A onda precisa estar em execução.',
@@ -290,7 +303,14 @@ function renderParallelRun(wave, wavePath, { actor, api, element, button, makeTa
       }
       details.dataset.loaded = 'true';
     } catch (error) { output.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally {
+      delete details.dataset.loading;
+      submit.disabled = false;
+    }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  details.addEventListener('toggle', () => {
+    if (details.open && !details.dataset.loaded) void load();
   });
   return details;
 }

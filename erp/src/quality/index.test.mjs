@@ -242,6 +242,16 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     const rejected = await exportQualityInspections(db, inspector, { result: 'FAIL' });
     assert.equal(rejected.truncated, false);
     assert.ok(rejected.inspections.some(row => row.id === tested.id));
+    assert.ok(!latest.some(row => row.id === tested.id));
+    const documentFilters = { productionOrderId: first.id, inspectionId: tested.id.toUpperCase(), result: 'FAIL', sku: 'AA' };
+    const exact = await listInspections(db, inspector, documentFilters);
+    assert.deepEqual(exact.map(row => row.id), [tested.id]);
+    assert.deepEqual(await exportQualityInspections(db, inspector, documentFilters), {
+      schemaVersion: 1, filters: { ...documentFilters, inspectionId: tested.id }, inspections: exact, truncated: false,
+    });
+    assert.deepEqual(await listInspections(db, inspector, { ...documentFilters, productionOrderId: second.id }), []);
+    assert.deepEqual(await listInspections(db, other, documentFilters), []);
+    await assert.rejects(listInspections(null, inspector, { inspectionId: 'inválida' }), { code: 'INVALID_QUALITY_IDENTIFIER' });
   });
 
   await t.test('filtra datas UTC antes do limite usando início e fim inclusivos', async () => {

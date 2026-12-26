@@ -1306,11 +1306,16 @@ function renderQuality(container) {
   const inspectionRow = inspection => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
+    const identifiers = element("details");
+    const identityFields = element("dl");
+    identityFields.append(element("dt", "UUID da ordem de produção"), element("dd", inspection.productionOrderId),
+      element("dt", "UUID da inspeção"), element("dd", inspection.id));
+    identifiers.append(element("summary", "Ver identificadores"), identityFields);
     const inspectionPath = `${base}/${encodeURIComponent(inspection.id)}`;
     const path = `${inspectionPath}/actions`;
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export`;
-    actions.append(dossier);
+    actions.append(identifiers, dossier);
     if (treatment) actions.append(treatmentHistory(inspectionPath));
     if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
@@ -1344,6 +1349,8 @@ function renderQuality(container) {
   form.append(field("result", "Resultado", { optional: true, choices: [
     ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
   ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+  field("productionOrderId", "UUID da ordem de produção", { optional: true, maxLength: 36 }),
+  field("inspectionId", "UUID da inspeção", { optional: true, maxLength: 36 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
@@ -3259,7 +3266,8 @@ function renderTreasury(container) {
     field("dueTo", "Vencimento até", { type: "date", optional: true, value: filters.dueTo ?? "" }),
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
-    field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }), search);
+    field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }),
+    field("counterparty", "Trecho do nome do fornecedor ou cliente", { optional: true, maxLength: 160, value: filters.counterparty ?? "" }), search);
   async function loadPage(selected, trigger) {
     const version = ++state.selectionVersion;
     trigger.disabled = true;
@@ -3302,8 +3310,8 @@ function renderTreasury(container) {
     view.setAttribute("aria-label", `Filtrar pela nota ou fatura ${invoiceId} do pedido ${documentId}`);
     return view;
   };
-  details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Tipo", "Vencimento", "Faixa", "Valor"],
-    documents.map((record) => [record.documentId, invoiceReference(record), forecastAmounts[record.field],
+  details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Contraparte", "Tipo", "Vencimento", "Faixa", "Valor"],
+    documents.map((record) => [record.documentId, invoiceReference(record), record.counterparty ?? "—", forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {
