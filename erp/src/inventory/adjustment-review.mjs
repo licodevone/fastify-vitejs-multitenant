@@ -11,7 +11,7 @@ const calendarBlockers = {
   CLOSED: 'ACCOUNTING_PERIOD_CLOSED',
 };
 
-function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, valuationBasis, ...adjustment }) {
+function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, valuationBasis, valuationReconciliation, ...adjustment }) {
   const blockers = [];
   if (adjustment.status !== 'ZERO_DIFFERENCE') {
     if (adjustment.status !== 'TRACE_CONFIRMED') blockers.push('PHYSICAL_TRACE_UNCONFIRMED');
@@ -23,7 +23,7 @@ function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postin
   }
   return { ...adjustment, valuationStatus: valuationBasis ? 'DOCUMENTED_COST_BASIS' : adjustment.valuationStatus, postingReadiness: {
     status: blockers.length ? 'BLOCKED' : 'NOT_REQUIRED',
-    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule, valuationBasis,
+    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule, valuationBasis, valuationReconciliation,
   } };
 }
 
@@ -96,7 +96,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       SELECT page.*, evidence.movements, to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
              CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
                   ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus",
-             rule.evidence AS "postingRule", valuation.evidence AS "valuationBasis"
+             rule.evidence AS "postingRule", valuation.evidence AS "valuationBasis", reconciliation.evidence AS "valuationReconciliation"
       FROM page CROSS JOIN bounds
       CROSS JOIN LATERAL (
         SELECT date_trunc('month', page."approvedAt" AT TIME ZONE bounds.accounting_zone)::date AS period
@@ -127,7 +127,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
               ORDER BY mov.id LIMIT 10) movement
       ) evidence
       LEFT JOIN LATERAL (
-        SELECT jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
+        SELECT basis.id, jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
           'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
           'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
           'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
@@ -138,6 +138,16 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
           AND basis.movement_id = (evidence.movements->0->>'id')::bigint
           AND basis.quantity_delta = page."expectedDelta"::bigint
       ) valuation ON true
+      LEFT JOIN LATERAL (
+        SELECT jsonb_build_object('id', record.id, 'basisId', record.basis_id, 'valuationReference', record.valuation_reference,
+          'movementId', record.movement_id::text, 'currency', record.currency, 'quantityDelta', record.quantity_delta::text,
+          'valueDeltaMinor', record.value_delta_minor::text, 'status', record.status, 'reason', record.reason,
+          'createdBy', record.created_by, 'createdAt', record.created_at,
+          'reviewedBy', record.reviewed_by, 'reviewedAt', record.reviewed_at, 'reviewReason', record.review_reason) AS evidence
+        FROM erp_inventory_adjustment_valuation_reconciliation record
+        WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = page."countId"
+          AND record.basis_id = valuation.id AND record.status = 'APPROVED'
+      ) reconciliation ON true
     )
     SELECT zone AS "timeZone", to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to",
            (SELECT jsonb_build_object('total', count(*)::text,
@@ -165,7 +175,8 @@ function validateAdjustmentPreviewRequest(actor, countId) {
   }
 }
 
-async function readTracedAdjustment(db, actor, countId) {
+export async function readTracedAdjustment(db, actor, countId) {
+  validateAdjustmentPreviewRequest(actor, countId);
   const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
   if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
   if (adjustment.status !== 'TRACE_CONFIRMED') {
@@ -189,7 +200,6 @@ export async function previewInventoryAdjustmentValuation(db, actor, countId, in
 }
 
 export async function previewInventoryAdjustmentPosting(db, actor, countId) {
-  validateAdjustmentPreviewRequest(actor, countId);
   const adjustment = await readTracedAdjustment(db, actor, countId);
   const { period, periodStatus, rule, valuationBasis } = adjustment.postingReadiness;
   if (periodStatus !== 'OPEN') {

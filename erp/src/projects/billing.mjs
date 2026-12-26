@@ -15,6 +15,8 @@ const customerStatusField = `CASE
 const effectiveCustomerJoin = `${contractCustomerAmendmentJoin}
   LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id
     AND customer.id = coalesce(contract.customer_id, amendment.customer_id)`;
+const fiscalReferenceFields = `id, reference, reason, status, created_by AS "createdBy", created_at AS "createdAt",
+  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
     measurement.reference AS "measurementReference", draft.reference, contract.currency, measurement.amount_minor::text AS "amountMinor",
     draft.reason, draft.status, draft.created_by AS "createdBy", draft.created_at AS "createdAt",
@@ -50,6 +52,12 @@ async function findDraft(db, keys, id, lock = false) {
   return draft;
 }
 
+function requireApprovedDraft(draft) {
+  if (draft.status !== 'APPROVED') {
+    fail(409, 'A conferência exige uma preparação de cobrança aprovada.', 'PROJECT_BILLING_NOT_APPROVED');
+  }
+}
+
 export async function listProjectBilling(db, actor, projectId, { status, period } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !billingStatuses.includes(status)) {
@@ -81,14 +89,19 @@ export async function exportProjectBilling(db, actor, projectId, { status, perio
     filters: { status: status ?? null, ...(period === undefined ? {} : { period }) }, ...report };
 }
 
-function fiscalBillingBlockers(customerStatus) {
+function fiscalBillingBlockers(customerStatus, approvedReference) {
   const blockers = [];
   if (customerStatus === 'MISSING') {
     blockers.push({ code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' });
   } else if (customerStatus === 'INACTIVE') {
     blockers.push({ code: 'CUSTOMER_INACTIVE', description: 'O tomador vinculado não está ativo como cliente no cadastro atual.' });
   }
-  blockers.push({ code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' });
+  if (approvedReference) {
+    blockers.push({ code: 'FISCAL_OPERATION_INTEGRATION_REQUIRED',
+      description: 'A referência declarada foi aprovada. A operação fiscal ainda exige integração com o emissor.' });
+  } else {
+    blockers.push({ code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto ainda precisa de uma referência fiscal aprovada.' });
+  }
   return blockers;
 }
 
@@ -110,7 +123,9 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   const periodStart = period === undefined ? null : `${period}-01`;
   const normalizedCursor = cursor?.toLowerCase() ?? null;
   const { rows } = await db.query(`SELECT draft.id, draft.project_id AS "projectId", draft.reference,
-      to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus"
+      to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus",
+      EXISTS (SELECT 1 FROM erp_project_billing_fiscal_reference fiscal
+        WHERE fiscal.billing_id = draft.id AND fiscal.status = 'APPROVED') AS "approvedReference"
     FROM erp_project_billing draft
     JOIN erp_project_measurement measurement ON measurement.company_id = draft.company_id
       AND measurement.branch_id = draft.branch_id AND measurement.project_id = draft.project_id
@@ -125,8 +140,8 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
       AND ($5::uuid IS NULL OR draft.id > $5)
     ORDER BY draft.id LIMIT $6`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null, normalizedCursor, size + 1]);
   const truncated = rows.length > size;
-  const page = rows.slice(0, size).map(row => ({
-    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus).map(blocker => blocker.code),
+  const page = rows.slice(0, size).map(({ approvedReference, ...row }) => ({
+    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, approvedReference).map(blocker => blocker.code),
   }));
   return {
     filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size },
@@ -141,10 +156,8 @@ export async function exportProjectBillingFiscalQueue(db, actor, filters) {
 export async function getProjectBillingReadiness(db, actor, projectId, billingId) {
   const keys = scope(actor, projectId);
   const draft = await findDraft(db, keys, billingId);
-  if (draft.status !== 'APPROVED') {
-    fail(409, 'A conferência exige uma preparação de cobrança aprovada.', 'PROJECT_BILLING_NOT_APPROVED');
-  }
-  const { rows: [{ contract, measurement, customerStatus }] } = await db.query(
+  requireApprovedDraft(draft);
+  const { rows: [{ contract, measurement, customerStatus, fiscalReference }] } = await db.query(
     `SELECT json_build_object(
        'id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
        'agreedMinor', contract.agreed_minor::text, 'customer', ${contractCustomerFields},
@@ -156,24 +169,29 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
        'reason', measurement.reason, 'createdBy', measurement.created_by, 'createdAt', measurement.created_at,
        'reviewedBy', measurement.reviewed_by, 'reviewedAt', measurement.reviewed_at, 'reviewReason', measurement.review_reason
      ) AS measurement,
-     ${customerStatusField} AS "customerStatus"
+     ${customerStatusField} AS "customerStatus",
+     (SELECT row_to_json(fiscal) FROM (
+        SELECT ${fiscalReferenceFields} FROM erp_project_billing_fiscal_reference
+        WHERE billing_id = $5 ORDER BY sequence DESC LIMIT 1
+      ) fiscal) AS "fiscalReference"
      FROM erp_project_measurement measurement
      JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
        AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
        AND contract.id = measurement.contract_id
      ${effectiveCustomerJoin}
      WHERE measurement.company_id = $1 AND measurement.branch_id = $2
-       AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId],
+       AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId, draft.id],
   );
   return {
     schemaVersion: 1,
     draft,
     contract,
     measurement,
+    fiscalReference,
     readiness: {
       fiscal: {
         status: 'BLOCKED',
-        blockers: fiscalBillingBlockers(customerStatus),
+        blockers: fiscalBillingBlockers(customerStatus, fiscalReference?.status === 'APPROVED'),
       },
       accounting: {
         status: 'BLOCKED',
@@ -183,6 +201,46 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
       },
     },
   };
+}
+
+export async function createProjectBillingFiscalReference(db, actor, projectId, billingId, { reference, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  const declaration = requiredText(reference, 'a referência interna da operação fiscal', 160);
+  const justification = requiredText(reason, 'a justificativa', 400);
+  const draft = await findDraft(db, keys, billingId);
+  requireApprovedDraft(draft);
+  const { rows: [result] } = await db.query(`INSERT INTO erp_project_billing_fiscal_reference
+      (company_id, branch_id, project_id, billing_id, id, reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+    ON CONFLICT (billing_id) WHERE status <> 'REJECTED' DO NOTHING
+    RETURNING ${fiscalReferenceFields}`, [...keys, draft.id, randomUUID(), declaration, justification, actor.id]);
+  if (!result) fail(409, 'Já existe uma referência fiscal em revisão ou aprovada para a preparação.', 'PROJECT_BILLING_FISCAL_REFERENCE_CONFLICT');
+  return result;
+}
+
+export async function reviewProjectBillingFiscalReference(db, actor, projectId, billingId, referenceId, { decision, reason } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof referenceId !== 'string' || !uuid.test(referenceId)) {
+    fail(404, 'Referência fiscal não encontrada nesta preparação.', 'PROJECT_BILLING_FISCAL_REFERENCE_NOT_FOUND');
+  }
+  if (!['approve', 'reject'].includes(decision)) {
+    fail(400, 'Informe aprovação ou rejeição da referência fiscal.', 'INVALID_PROJECT_BILLING_FISCAL_REFERENCE_DECISION');
+  }
+  const justification = requiredText(reason, 'a justificativa da revisão', 400);
+  const draft = await findDraft(db, keys, billingId);
+  requireApprovedDraft(draft);
+  const referenceKeys = [...keys, draft.id, referenceId];
+  const { rows: [current] } = await db.query(`SELECT ${fiscalReferenceFields} FROM erp_project_billing_fiscal_reference
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND billing_id = $4 AND id = $5 FOR UPDATE`, referenceKeys);
+  if (!current) fail(404, 'Referência fiscal não encontrada nesta preparação.', 'PROJECT_BILLING_FISCAL_REFERENCE_NOT_FOUND');
+  if (current.createdBy === actor.id) fail(403, 'A revisão exige pessoa distinta de quem declarou a referência.', 'PROJECT_BILLING_FISCAL_REFERENCE_SEGREGATION');
+  if (current.status !== 'PENDING') fail(409, 'A referência fiscal já recebeu uma decisão.', 'PROJECT_BILLING_FISCAL_REFERENCE_REVIEWED');
+  const status = decision === 'approve' ? 'APPROVED' : 'REJECTED';
+  const { rows: [result] } = await db.query(`UPDATE erp_project_billing_fiscal_reference
+    SET status = $6, reviewed_by = $7, reviewed_at = greatest(clock_timestamp(), created_at), review_reason = $8
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND billing_id = $4 AND id = $5
+    RETURNING ${fiscalReferenceFields}`, [...referenceKeys, status, actor.id, justification]);
+  return result;
 }
 
 export async function previewProjectBillingPosting(db, actor, projectId, billingId, { period, debitAccount, creditAccount } = {}) {

@@ -97,6 +97,8 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
             { actor, api, element, button, makeTable, activityDate, openOperationalForm }));
         const { period, periodStatus, blockers, rule, valuationBasis } = row.postingReadiness;
         if (rule) details.append(element('p', `Regra aprovada · Débito ${rule.debitAccount} · Crédito ${rule.creditAccount} · Revisão por ${rule.reviewedBy}`));
+        if (valuationBasis) details.append(renderValuationReconciliations(`${path}/${encodeURIComponent(row.countId)}/valuation-reconciliations`,
+          { actor, api, element, button, makeTable, activityDate, openOperationalForm }));
         if (row.status === 'TRACE_CONFIRMED' && rule && valuationBasis && periodStatus === 'OPEN') {
           details.append(postingScenario(row.countId));
         }
@@ -124,6 +126,56 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   section.append(element('h3', 'Conferência de ajustes de inventário'), form, output);
   void load();
   return section;
+}
+
+function renderValuationReconciliations(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm }) {
+  const details = element('details');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const fields = { MOVEMENT: 'Movimento', CURRENCY: 'Moeda', QUANTITY: 'Quantidade', AMOUNT: 'Valor' };
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  let loading = false;
+  let loaded = false;
+  details.append(element('summary', 'Conferências de referência de valoração'), output);
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loaded || loading) return;
+    loading = true;
+    output.textContent = 'Consultando referências de valoração…';
+    try {
+      const { reconciliations, truncated } = await api(path);
+      const rows = reconciliations.map(record => {
+        const controls = element('div', undefined, 'filter');
+        if (actor.role === 'controller' && record.status === 'PENDING' && record.createdBy !== actor.id) {
+          for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) {
+            if (decision === 'approve' && record.mismatches.length) continue;
+            controls.append(button(label, () => openOperationalForm(`${label} conferência da valoração`,
+              `${path}/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
+          }
+        }
+        return [record.valuationReference, record.movementId, `${record.quantityDelta}`, `${record.valueDeltaMinor} ${record.currency}`,
+          statuses[record.status], record.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
+          `${record.createdBy} · ${activityDate(record.createdAt)} · ${record.reason}`,
+          record.reviewedBy ? `${record.reviewedBy} · ${activityDate(record.reviewedAt)} · ${record.reviewReason}` : '—', controls];
+      });
+      output.replaceChildren();
+      if (actor.role === 'accounting_manager' && !reconciliations.some(record => ['PENDING', 'APPROVED'].includes(record.status))) {
+        output.append(button('Declarar referência de valoração', () => openOperationalForm('Declarar referência de valoração', path, [
+          { name: 'valuationReference', label: 'Referência da valoração', options: { maxLength: 160 } },
+          { name: 'movementId', label: 'Identificador do movimento' },
+          { name: 'currency', label: 'Moeda', options: { maxLength: 3 } },
+          { name: 'quantityDelta', label: 'Variação de quantidade com sinal' },
+          { name: 'valueDeltaMinor', label: 'Variação em unidades monetárias mínimas com sinal' }, reason,
+        ])));
+      }
+      output.append(rows.length ? makeTable(['Referência', 'Movimento', 'Variação', 'Valor em unidades mínimas', 'Situação', 'Divergências',
+        'Declaração', 'Revisão', 'Ações'], rows) : element('p', 'Nenhuma referência declarada.'));
+      if (truncated) output.append(element('p', 'Exibindo as conferências mais recentes.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return details;
 }
 
 function renderValuationBases(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm }) {

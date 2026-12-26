@@ -46,8 +46,10 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
-import { createProjectBilling, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness, listProjectBilling,
-  listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling } from './projects/billing.mjs';
+import { createInventoryAdjustmentValuationReconciliation, listInventoryAdjustmentValuationReconciliations,
+  reviewInventoryAdjustmentValuationReconciliation } from './inventory/adjustment-valuation-reconciliation.mjs';
+import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness,
+  listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -452,6 +454,25 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  const billingFiscalReferencePath = `${billingPath}/:billingId/fiscal-references`;
+  app.post(billingFiscalReferencePath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, billingId } = request.params;
+    const payload = bodyObject(request);
+    const reference = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'project-billing-fiscal-reference', action: 'create', id, billingId, payload },
+      client => createProjectBillingFiscalReference(client, actor, id, billingId, payload));
+    return reply.code(201).send({ reference });
+  });
+  app.post(`${billingFiscalReferencePath}/:referenceId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, billingId, referenceId } = request.params;
+    const payload = bodyObject(request);
+    const reference = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'project-billing-fiscal-reference', action: 'review', id, billingId, referenceId, payload },
+      client => reviewProjectBillingFiscalReference(client, actor, id, billingId, referenceId, payload));
+    return { reference };
+  });
   app.post(billingPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -733,6 +754,27 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const basis = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-basis', action: 'review', id, basisId, payload },
       client => reviewInventoryAdjustmentValuationBasis(client, actor, id, basisId, payload));
     return { basis };
+  });
+  const adjustmentReconciliationPath = '/api/stock/inventory-adjustments/:id/valuation-reconciliations';
+  app.get(adjustmentReconciliationPath, async request =>
+    listInventoryAdjustmentValuationReconciliations(pool, requireActor(request), request.params.id));
+  app.post(adjustmentReconciliationPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const reconciliation = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-valuation-reconciliation', action: 'create', id, payload },
+      client => createInventoryAdjustmentValuationReconciliation(client, actor, id, payload));
+    return reply.code(201).send({ reconciliation });
+  });
+  app.post(`${adjustmentReconciliationPath}/:reconciliationId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, reconciliationId } = request.params;
+    const payload = bodyObject(request);
+    const reconciliation = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'inventory-adjustment-valuation-reconciliation', action: 'review', id, reconciliationId, payload },
+      client => reviewInventoryAdjustmentValuationReconciliation(client, actor, id, reconciliationId, payload));
+    return { reconciliation };
   });
   const adjustmentRulePath = '/api/stock/inventory-adjustment-rules';
   app.get(adjustmentRulePath, async request => {

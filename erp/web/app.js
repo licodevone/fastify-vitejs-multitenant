@@ -838,6 +838,8 @@ function showMaterialPolicySelection(output, report, labels) {
 
 function materialSelectionLimitFields() {
   return [
+    field("secondaryObjective", "Critério de desempate (opcional)",
+      { choices: [["", "Sem critério adicional"], ...materialObjectives], optional: true }),
     field("maxLate", "Máximo de sugestões em atraso", { type: "number", min: 0, max: 50000, value: 0 }),
     field("maxPurchase", "Máximo de sugestões de compra (opcional)", { type: "number", min: 0, max: 50000, optional: true }),
   ];
@@ -845,7 +847,9 @@ function materialSelectionLimitFields() {
 
 function materialSelectionLimits(data) {
   const maxPurchase = data.get("maxPurchase");
+  const secondaryObjective = data.get("secondaryObjective");
   return { maxLateSuggestions: Number(data.get("maxLate")),
+    ...(secondaryObjective ? { secondaryObjective } : {}),
     ...(maxPurchase === "" ? {} : { maxPurchaseSuggestions: Number(maxPurchase) }) };
 }
 
@@ -1651,7 +1655,8 @@ function renderProjectBillingFiscalQueue() {
   const output = element("div");
   const customers = { ACTIVE: "Ativo", INACTIVE: "Inativo", MISSING: "Sem tomador" };
   const blockers = { CUSTOMER_NOT_LINKED: "Tomador ausente", CUSTOMER_INACTIVE: "Tomador inativo",
-    FISCAL_OPERATION_NOT_LINKED: "Operação fiscal pendente" };
+    FISCAL_OPERATION_NOT_LINKED: "Referência de operação fiscal pendente",
+    FISCAL_OPERATION_INTEGRATION_REQUIRED: "Integração fiscal pendente" };
   const submit = element("button", "Consultar fila fiscal", "secondary");
   submit.type = "submit";
   form.append(field("period", "Competência da medição", { type: "month", optional: true }),
@@ -1731,25 +1736,27 @@ function renderProjectBilling(project) {
       const rows = drafts.map(row => {
         const controls = element("div", undefined, "filter");
         if (row.status === "APPROVED") {
-          const readinessPath = `${path}/${encodeURIComponent(row.id)}/readiness`;
+          const draftPath = `${path}/${encodeURIComponent(row.id)}`;
+          const readinessPath = `${draftPath}/readiness`;
           const diagnostic = element("div");
           diagnostic.setAttribute("role", "status");
           const consult = button("Conferir prontidão", async () => {
             consult.disabled = true;
             diagnostic.textContent = "Consultando prontidão…";
             try {
-              const { readiness } = await api(readinessPath);
+              const { readiness, fiscalReference } = await api(readinessPath);
               diagnostic.replaceChildren(makeTable(["Etapa", "Pendências"], [
                 ["Emissão fiscal", readiness.fiscal.blockers.map(blocker => blocker.description).join(" · ") || "—"],
                 ["Contabilização", readiness.accounting.blockers.map(blocker => blocker.description).join(" · ") || "—"],
               ]));
+              diagnostic.append(renderBillingFiscalReference(`${draftPath}/fiscal-references`, actor, fiscalReference, reason));
             } catch (error) { diagnostic.textContent = error.message; }
             finally { consult.disabled = false; }
           });
           const download = element("a", "Baixar dossiê em JSON", "secondary");
           download.href = `${readinessPath}/export`;
           controls.append(consult, download, diagnostic);
-          if (actor.role === "controller") controls.append(renderProjectBillingPostingPreview(`${path}/${encodeURIComponent(row.id)}/posting-preview`));
+          if (actor.role === "controller") controls.append(renderProjectBillingPostingPreview(`${draftPath}/posting-preview`));
         }
         if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
@@ -1776,6 +1783,30 @@ function renderProjectBilling(project) {
     if (details.open && !loaded) void load();
   });
   return details;
+}
+
+function renderBillingFiscalReference(path, actor, reference, reason) {
+  const section = element("div");
+  const statuses = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  if (reference) {
+    section.append(makeTable(["Referência declarada", "Situação", "Declaração", "Revisão"], [[
+      reference.reference, statuses[reference.status],
+      `${reference.createdBy} · ${activityDate(reference.createdAt)} · ${reference.reason}`,
+      reference.reviewedBy ? `${reference.reviewedBy} · ${activityDate(reference.reviewedAt)} · ${reference.reviewReason}` : "—",
+    ]]));
+  }
+  if (actor.role === "project_manager" && (!reference || reference.status === "REJECTED")) {
+    section.append(button("Declarar referência fiscal", () => openOperationalForm("Declarar referência fiscal interna", path, [
+      { name: "reference", label: "Referência da operação fiscal", options: { maxLength: 160 } }, reason,
+    ])));
+  }
+  if (actor.role === "controller" && reference?.status === "PENDING" && reference.createdBy !== actor.id) {
+    for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+      section.append(button(`${label} referência`, () => openOperationalForm(`${label} referência fiscal`,
+        `${path}/${encodeURIComponent(reference.id)}/review`, [reason], "", { decision })));
+    }
+  }
+  return section;
 }
 
 function renderProjectBillingPostingPreview(path) {

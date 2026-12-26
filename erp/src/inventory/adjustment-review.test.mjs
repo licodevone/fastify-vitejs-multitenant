@@ -10,6 +10,8 @@ import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, preview
   previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
+import { createInventoryAdjustmentValuationReconciliation, listInventoryAdjustmentValuationReconciliations,
+  reviewInventoryAdjustmentValuationReconciliation } from './adjustment-valuation-reconciliation.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -55,7 +57,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
-    './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql']) {
+    './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql',
+    './182-inventory-adjustment-valuation-reconciliations.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -97,7 +100,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(report.adjustments.at(-1).movementCount, '1');
   assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
     status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
-    rule: null, valuationBasis: null,
+    rule: null, valuationBasis: null, valuationReconciliation: null,
   });
   const assumptions = { currency: ' brl ', unitCostMinor: '9007199254740993' };
   assert.deepEqual(await previewInventoryAdjustmentValuation(db, actor, trace, assumptions), {
@@ -113,7 +116,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     await assert.rejects(previewInventoryAdjustmentValuation(db, actor, id, assumptions), { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   }
   assert.deepEqual(report.adjustments.find(row => row.countId === noDifference).postingReadiness, {
-    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [], rule: null, valuationBasis: null,
+    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [], rule: null, valuationBasis: null, valuationReconciliation: null,
   });
   for (const row of report.adjustments.filter(row => [missing, diverging].includes(row.countId))) {
     assert.deepEqual(row.postingReadiness.blockers, ['PHYSICAL_TRACE_UNCONFIRMED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED']);
@@ -143,7 +146,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(closed.approvedOn, '2026-12-01');
   assert.deepEqual(closed.postingReadiness, {
     status: 'BLOCKED', period: '2026-11', periodStatus: 'CLOSED',
-    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null, valuationBasis: null,
+    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+    rule: null, valuationBasis: null, valuationReconciliation: null,
   });
   const pastPreview = await previewInventoryAdjustmentValuation(db, lisbon, closed.countId, { currency: 'EUR', unitCostMinor: '199' });
   assert.equal(pastPreview.valueDeltaMinor, '597');
@@ -211,7 +215,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_posting_rule WHERE id = $1', [first.id]), { code: '55000' });
   });
 
-  await t.test('base documental preserva valores exatos e exige rastreio e revisão independente', async () => {
+  await t.test('base documental preserva valores exatos e exige rastreio e revisão independente', async basisTest => {
     const manager = { ...actor, id: 'manager', role: 'accounting_manager' };
     const reviewer = { ...actor, id: 'reviewer' };
     const input = { ...assumptions, evidenceReference: 'CUSTO-EXTERNO-01', reason: 'Base documental da diferença' };
@@ -242,6 +246,39 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(row.valuationStatus, 'DOCUMENTED_COST_BASIS');
     assert.equal(row.postingReadiness.valuationBasis.id, proposed.id);
     assert.ok(row.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+    await basisTest.test('confere declaração exata por movimento sem liberar o lançamento', async () => {
+      const evidence = { valuationReference: 'VAL-EXTERNA-17', reason: 'Conferência da referência declarada',
+        currency: proposed.currency, movementId: proposed.movementId, quantityDelta: proposed.quantityDelta,
+        valueDeltaMinor: proposed.valueDeltaMinor };
+      const register = (claim, by = manager) => transaction(db,
+        client => createInventoryAdjustmentValuationReconciliation(client, by, trace, claim));
+      const decide = (id, decision = approve, by = reviewer) => transaction(db,
+        client => reviewInventoryAdjustmentValuationReconciliation(client, by, trace, id, decision));
+      await assert.rejects(register(evidence, reviewer), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
+      await assert.rejects(register(evidence, { ...manager, branchId: 'other' }), { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+      await assert.rejects(register({ ...evidence, valueDeltaMinor: 1 }), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT' });
+      const divergent = await register({ ...evidence, movementId: '1', currency: 'EUR', quantityDelta: '-3', valueDeltaMinor: '-1' });
+      assert.deepEqual(divergent.mismatches, ['MOVEMENT', 'CURRENCY', 'QUANTITY', 'AMOUNT']);
+      await assert.rejects(decide(divergent.id), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_MISMATCH' });
+      await decide(divergent.id, { ...approve, decision: 'reject' });
+      const matching = await register(evidence);
+      assert.equal(matching.valueDeltaMinor, '-18014398509481986');
+      assert.deepEqual(matching.mismatches, []);
+      await assert.rejects(register(evidence), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS' });
+      await assert.rejects(decide(matching.id, approve, { ...reviewer, id: manager.id }),
+        { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION' });
+      const reviewed = await decide(matching.id);
+      assert.equal(reviewed.status, 'APPROVED');
+      await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_reconciliation WHERE id = $1', [matching.id]),
+        { code: '55000' });
+      await assert.rejects(listInventoryAdjustmentValuationReconciliations(db, { ...reviewer, companyId: 'foreign' }, trace),
+        { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+      assert.deepEqual((await listInventoryAdjustmentValuationReconciliations(db, reviewer, trace)).reconciliations.map(entry =>
+        [entry.status, entry.mismatches]), [['APPROVED', []], ['REJECTED', divergent.mismatches]]);
+      const current = await diagnostic();
+      assert.equal(current.postingReadiness.valuationReconciliation.id, matching.id);
+      assert.ok(current.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+    });
     await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
       { code: 'INVENTORY_ADJUSTMENT_POSTING_RULE_REQUIRED' });
     await assert.rejects(previewInventoryAdjustmentPosting(db, { ...actor, branchId: 'other' }, trace),
@@ -273,6 +310,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     row = await diagnostic();
     assert.equal(row.status, 'DIVERGENT');
     assert.equal(row.postingReadiness.valuationBasis, null);
+    assert.equal(row.postingReadiness.valuationReconciliation, null);
     await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
       { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   });

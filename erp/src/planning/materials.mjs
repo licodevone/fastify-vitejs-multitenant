@@ -130,7 +130,7 @@ export async function compareMaterialPlans(client, actor, scenario) {
 
 export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   authorize(actor);
-  const { objective, maxLateSuggestions, maxPurchaseSuggestions, candidates } = scenario;
+  const { objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, candidates } = scenario;
   const metric = comparisonObjectives.get(objective);
   const errorCode = 'INVALID_MATERIAL_SELECTION';
   if (!metric || !isSuggestionLimit(maxLateSuggestions)
@@ -139,6 +139,10 @@ export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   }
   if (maxPurchaseSuggestions !== undefined && !isSuggestionLimit(maxPurchaseSuggestions)) {
     fail(400, 'Informe o limite de sugestões de compra entre 0 e 50.000.', errorCode);
+  }
+  const secondaryMetric = comparisonObjectives.get(secondaryObjective);
+  if (secondaryObjective !== undefined && (!secondaryMetric || secondaryObjective === objective)) {
+    fail(400, 'Informe um objetivo de desempate válido e diferente do objetivo principal.', errorCode);
   }
 
   const alternatives = new Map();
@@ -168,10 +172,14 @@ export async function selectMaterialPolicyCandidate(client, actor, scenario) {
 
   const feasible = candidateReports.filter(candidate => candidate.feasible);
   const bestScore = Math.min(...feasible.map(candidate => candidate.metrics[metric]));
-  const bestIds = feasible.filter(candidate => candidate.metrics[metric] === bestScore).map(candidate => candidate.id);
+  const primaryWinners = feasible.filter(candidate => candidate.metrics[metric] === bestScore);
+  const bestSecondaryScore = secondaryMetric && Math.min(...primaryWinners.map(candidate => candidate.metrics[secondaryMetric]));
+  const bestIds = primaryWinners.filter(candidate => !secondaryMetric || candidate.metrics[secondaryMetric] === bestSecondaryScore)
+    .map(candidate => candidate.id);
   const selectedId = bestIds.length === 1 ? bestIds[0] : null;
   return {
     schemaVersion: 1, asOf: inputs.asOf, objective, maxLateSuggestions, scenario: comparisonScenario(inputs),
+    ...(secondaryObjective === undefined ? {} : { secondaryObjective }),
     ...(maxPurchaseSuggestions === undefined ? {} : { maxPurchaseSuggestions }),
     status: selectedId ? 'SELECTED' : bestIds.length ? 'TIE' : 'INFEASIBLE',
     selectedId, bestIds, candidates: candidateReports,

@@ -58,6 +58,9 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
     { ...selection, maxPurchaseSuggestions: '0' },
     { ...selection, maxPurchaseSuggestions: null },
     { ...selection, objective: 'UNKNOWN' },
+    { ...selection, secondaryObjective: 'UNKNOWN' },
+    { ...selection, secondaryObjective: null },
+    { ...selection, secondaryObjective: selection.objective },
     { ...selection, candidates: [] },
     { ...selection, candidates: Array(9).fill(candidate) },
     { ...selection, candidates: [candidate, candidate] },
@@ -242,6 +245,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(selected.candidates[2].policyVersions, []);
   assert.deepEqual(selected.scenario, compared.scenario);
   assert.ok(!Object.hasOwn(selected, 'maxPurchaseSuggestions'));
+  assert.ok(!Object.hasOwn(selected, 'secondaryObjective'));
   assert.deepEqual(await select(planner, selectionScenario), selected);
 
   const limited = await select(planner, { ...selectionScenario, maxPurchaseSuggestions: 1 });
@@ -261,6 +265,22 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.equal(tied.status, 'TIE');
   assert.equal(tied.selectedId, null);
   assert.deepEqual(tied.bestIds, ['SLOW', 'FAST']);
+  const usingSecondaryObjective = { ...selectionScenario, maxLateSuggestions: 1, secondaryObjective: 'FEWEST_LATE_SUGGESTIONS' };
+  const tieBroken = await select(planner, usingSecondaryObjective);
+  assert.equal(tieBroken.secondaryObjective, usingSecondaryObjective.secondaryObjective);
+  assert.equal(tieBroken.status, 'SELECTED');
+  assert.equal(tieBroken.selectedId, 'FAST');
+  assert.deepEqual(tieBroken.bestIds, ['FAST']);
+  const tiedAfterBoth = await select(planner, { ...usingSecondaryObjective, candidates: [slow, fast, { ...fast, id: 'ALSO_FAST' }] });
+  assert.equal(tiedAfterBoth.status, 'TIE');
+  assert.equal(tiedAfterBoth.selectedId, null);
+  assert.deepEqual(tiedAfterBoth.bestIds, ['FAST', 'ALSO_FAST']);
+  const primaryPriority = await select(planner, { ...usingSecondaryObjective, candidates: [
+    slow, { id: 'SAFE_FAST', policies: [{ sku: 'CX-01', safetyStock: 2, leadTimeDays: 0 }] },
+  ] });
+  assert.equal(primaryPriority.candidates.find(row => row.id === 'SAFE_FAST').metrics.lateSuggestions, 0);
+  assert.equal(primaryPriority.selectedId, 'SLOW');
+  assert.equal((await select(planner, { ...usingSecondaryObjective, maxPurchaseSuggestions: 0 })).status, 'INFEASIBLE');
   const infeasible = await select(planner, { ...selectionScenario, candidates: [slow] });
   assert.equal(infeasible.status, 'INFEASIBLE');
   assert.equal(infeasible.selectedId, null);
@@ -283,6 +303,11 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   ]);
   assert.deepEqual(selectionReport, await select(planner, { ...searchScenario, candidates: generatedCandidates }));
   assert.deepEqual(await generate({ ...searchScenario, grid }), generated);
+  const searchWithSecondary = { ...searchScenario, maxLateSuggestions: 1, secondaryObjective: usingSecondaryObjective.secondaryObjective };
+  const { grid: assessedGrid, generatedCandidates: assessedCandidates, ...assessedReport } = await generate(searchWithSecondary);
+  assert.deepEqual(assessedGrid, grid);
+  assert.deepEqual(assessedReport, await select(planner, { ...searchWithSecondary, candidates: assessedCandidates }));
+  assert.equal(assessedReport.secondaryObjective, usingSecondaryObjective.secondaryObjective);
   const constrainedSearch = { ...searchScenario, maxPurchaseSuggestions: 0 };
   const { grid: constrainedGrid, generatedCandidates: constrainedCandidates, ...constrainedReport } = await generate(constrainedSearch);
   assert.equal(constrainedReport.status, 'INFEASIBLE');

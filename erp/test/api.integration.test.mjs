@@ -808,6 +808,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(generatedMaterials.statusCode, 200, generatedMaterials.payload);
   assert.deepEqual(generatedMaterials.json().grid.leadTimeDays, [0, 10]);
   assert.deepEqual(generatedMaterials.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['G1', true], ['G2', false]]);
+  const generatedWithTieBreak = await post(planner, generatedMaterialsPath, {
+    ...materialGrid, secondaryObjective: 'FEWEST_PURCHASE_SUGGESTIONS',
+  });
+  assert.equal(generatedWithTieBreak.statusCode, 200, generatedWithTieBreak.payload);
+  assert.equal(generatedWithTieBreak.json().secondaryObjective, 'FEWEST_PURCHASE_SUGGESTIONS');
+  assert.deepEqual(generatedWithTieBreak.json().bestIds, ['BASE', 'G1']);
   const purchaseLimitedMaterials = await post(planner, generatedMaterialsPath, { ...materialGrid, maxPurchaseSuggestions: 0 });
   assert.equal(purchaseLimitedMaterials.statusCode, 200, purchaseLimitedMaterials.payload);
   assert.equal(purchaseLimitedMaterials.json().status, 'INFEASIBLE');
@@ -1358,6 +1364,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { account: 'MAINTENANCE_EXPENSE', debitMinor: '2500', creditMinor: '0' },
     { account: 'INVENTORY', debitMinor: '0', creditMinor: '2500' },
   ]);
+  const valuationReconciliationPath = `/api/stock/inventory-adjustments/${count.id}/valuation-reconciliations`;
+  const valuationDeclaration = { valuationReference: 'VALORACAO-DECLARADA-01', movementId: documentedAdjustment.postingReadiness.valuationBasis.movementId,
+    currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-2500', reason: 'Referência do movimento conferido' };
+  await get(valuationReconciliationPath, warehouse, 403);
+  const proposedReconciliation = await post(localAccountingManager, valuationReconciliationPath, valuationDeclaration);
+  assert.equal(proposedReconciliation.statusCode, 201, proposedReconciliation.payload);
+  const valuationReconciliationId = proposedReconciliation.json().reconciliation.id;
+  const valuationDecision = await post(controller, `${valuationReconciliationPath}/${valuationReconciliationId}/review`,
+    { decision: 'approve', reason: 'Referência e valores conferidos' });
+  assert.equal(valuationDecision.statusCode, 200, valuationDecision.payload);
+  assert.deepEqual((await get(valuationReconciliationPath, controller)).reconciliations.map(row => [row.id, row.status, row.mismatches]),
+    [[valuationReconciliationId, 'APPROVED', []]]);
+  const reconciledPostingPreview = await get(inventoryPostingPreviewPath, controller);
+  assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
+  assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1690,6 +1711,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalQueueDownload.statusCode, 200, fiscalQueueDownload.payload);
   assert.equal(fiscalQueueDownload.headers['content-disposition'], 'attachment; filename="fila-fiscal-cobrancas-projetos.json"');
   assert.deepEqual(fiscalQueueDownload.json(), { schemaVersion: 1, ...fiscalQueue });
+  const fiscalReferencePath = `${projectBillingPath}/${preparedBilling.json().draft.id}/fiscal-references`;
+  const referenceDeclaration = { reference: 'OPERACAO-INTERNA-PROJETO-01', reason: 'Referência declarada para conferência' };
+  assert.equal((await post(projectMember, fiscalReferencePath, referenceDeclaration)).statusCode, 403);
+  const proposedFiscalReference = await post(projectManager, fiscalReferencePath, referenceDeclaration);
+  assert.equal(proposedFiscalReference.statusCode, 201, proposedFiscalReference.payload);
+  const fiscalReferenceId = proposedFiscalReference.json().reference.id;
+  const reviewedFiscalReference = await post(controller, `${fiscalReferencePath}/${fiscalReferenceId}/review`,
+    { decision: 'approve', reason: 'Referência conferida pela controladoria' });
+  assert.equal(reviewedFiscalReference.statusCode, 200, reviewedFiscalReference.payload);
+  const linkedBillingReadiness = await get(billingReadinessPath, controller);
+  assert.equal(linkedBillingReadiness.fiscalReference.id, fiscalReferenceId);
+  assert.equal(linkedBillingReadiness.readiness.fiscal.status, 'BLOCKED');
+  assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller)).rows[0].fiscalBlockerCodes,
+    ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
   const billingPostingPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/posting-preview`;
   const postingInput = { period: date, debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };
   assert.equal((await post(projectManager, billingPostingPath, postingInput)).statusCode, 403);

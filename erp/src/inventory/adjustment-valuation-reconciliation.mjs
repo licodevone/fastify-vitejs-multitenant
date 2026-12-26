@@ -1,0 +1,124 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { readTracedAdjustment } from './adjustment-review.mjs';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const columns = `record.id, record.count_id AS "countId", record.basis_id AS "basisId",
+  record.valuation_reference AS "valuationReference", record.movement_id::text AS "movementId", record.currency,
+  record.quantity_delta::text AS "quantityDelta", record.value_delta_minor::text AS "valueDeltaMinor",
+  record.reason, record.status, record.created_by AS "createdBy", record.created_at AS "createdAt",
+  record.reviewed_by AS "reviewedBy", record.reviewed_at AS "reviewedAt", record.review_reason AS "reviewReason"`;
+const comparisonFields = `basis.movement_id::text AS "basisMovementId", basis.currency AS "basisCurrency",
+  basis.quantity_delta::text AS "basisQuantityDelta", basis.value_delta_minor::text AS "basisValueDeltaMinor"`;
+const pageSize = 100;
+
+function scope(actor, countId, roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à conferência de valoração declarada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED');
+  }
+  if (typeof countId !== 'string' || !uuid.test(countId)) {
+    fail(400, 'Informe uma contagem válida.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
+  }
+  return [actor.companyId, actor.branchId, countId];
+}
+
+function requiredText(value, limit, label) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text.length > limit || text.includes('\0')) {
+    fail(400, `Informe ${label} com até ${limit} caracteres.`, 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT');
+  }
+  return text;
+}
+
+function mismatches(record, basis) {
+  return [
+    ['MOVEMENT', record.movementId, basis.movementId],
+    ['CURRENCY', record.currency, basis.currency],
+    ['QUANTITY', record.quantityDelta, basis.quantityDelta],
+    ['AMOUNT', record.valueDeltaMinor, basis.valueDeltaMinor],
+  ].filter(([, declared, expected]) => declared !== expected).map(([code]) => code);
+}
+
+function exposeComparison({ basisMovementId, basisCurrency, basisQuantityDelta, basisValueDeltaMinor, ...record }) {
+  return { ...record, mismatches: mismatches(record, {
+    movementId: basisMovementId, currency: basisCurrency, quantityDelta: basisQuantityDelta, valueDeltaMinor: basisValueDeltaMinor,
+  }) };
+}
+
+async function approvedBasis(db, actor, countId) {
+  const { postingReadiness: { valuationBasis } } = await readTracedAdjustment(db, actor, countId);
+  if (!valuationBasis) fail(409, 'A conferência exige uma base documental aprovada para o movimento atual.',
+    'INVENTORY_ADJUSTMENT_RECONCILIATION_BASIS_REQUIRED');
+  return valuationBasis;
+}
+
+export async function listInventoryAdjustmentValuationReconciliations(db, actor, countId) {
+  const keys = scope(actor, countId, ['accounting_manager', 'controller']);
+  const { rows: [report] } = await db.query(`SELECT ARRAY(
+      SELECT row_to_json(entry) FROM (
+        SELECT ${columns}, ${comparisonFields} FROM erp_inventory_adjustment_valuation_reconciliation record
+        JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
+        WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3
+        ORDER BY record.sequence DESC LIMIT $4
+      ) entry
+    ) AS reconciliations FROM erp_inventory_count
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1]);
+  if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
+  return { reconciliations: report.reconciliations.slice(0, pageSize).map(exposeComparison),
+    truncated: report.reconciliations.length > pageSize };
+}
+
+export async function createInventoryAdjustmentValuationReconciliation(client, actor, countId, input = {}) {
+  const keys = scope(actor, countId, ['accounting_manager']);
+  const valuationReference = requiredText(input.valuationReference, 160, 'a referência de valoração');
+  const reason = requiredText(input.reason, 400, 'a justificativa');
+  const { movementId, quantityDelta, valueDeltaMinor } = input;
+  const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : '';
+  if (typeof movementId !== 'string' || !/^[1-9]\d{0,18}$/.test(movementId) || !/^[A-Z]{3}$/.test(currency)
+    || typeof quantityDelta !== 'string' || !/^(?:0|-?[1-9]\d{0,15})$/.test(quantityDelta)
+    || typeof valueDeltaMinor !== 'string' || !/^(?:0|-?[1-9]\d{0,41})$/.test(valueDeltaMinor)) {
+    fail(400, 'Informe movimento e valores inteiros exatos em texto e uma moeda de três letras.',
+      'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT');
+  }
+  const basis = await approvedBasis(client, actor, countId);
+  const { rows: [record] } = await client.query(`INSERT INTO erp_inventory_adjustment_valuation_reconciliation AS record
+      (company_id, branch_id, count_id, id, basis_id, valuation_reference, movement_id, currency, quantity_delta, value_delta_minor, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+    ON CONFLICT (count_id) WHERE status IN ('PENDING', 'APPROVED') DO NOTHING RETURNING ${columns}`,
+  [...keys, randomUUID(), basis.id, valuationReference, movementId, currency, quantityDelta, valueDeltaMinor, reason, actor.id]);
+  if (!record) fail(409, 'A contagem já possui uma conferência em revisão ou aprovada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS');
+  return { ...record, mismatches: mismatches(record, basis) };
+}
+
+export async function reviewInventoryAdjustmentValuationReconciliation(client, actor, countId, reconciliationId, input = {}) {
+  const keys = scope(actor, countId, ['controller']);
+  if (typeof reconciliationId !== 'string' || !uuid.test(reconciliationId)) {
+    fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
+  }
+  if (!['approve', 'reject'].includes(input.decision)) {
+    fail(400, 'Informe aprovação ou rejeição.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DECISION');
+  }
+  const reason = requiredText(input.reason, 400, 'a justificativa');
+  const params = [...keys, reconciliationId];
+  const { rows: [stored] } = await client.query(`SELECT ${columns}, ${comparisonFields}
+    FROM erp_inventory_adjustment_valuation_reconciliation record
+    JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
+    WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = $3 AND record.id = $4
+    FOR UPDATE OF record`, params);
+  if (!stored) fail(404, 'Conferência de valoração não encontrada.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_NOT_FOUND');
+  const current = exposeComparison(stored);
+  if (current.createdBy === actor.id) fail(403, 'A conferência exige revisão independente.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION');
+  if (current.status !== 'PENDING') fail(409, 'A conferência já recebeu uma decisão.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_REVIEWED');
+  if (input.decision === 'approve') {
+    const basis = await approvedBasis(client, actor, countId);
+    if (basis.id !== current.basisId || mismatches(current, basis).length) {
+      fail(409, 'A valoração declarada diverge da base documental do movimento conferido.',
+        'INVENTORY_ADJUSTMENT_RECONCILIATION_MISMATCH');
+    }
+  }
+  const { rows: [record] } = await client.query(`UPDATE erp_inventory_adjustment_valuation_reconciliation AS record
+    SET status = $5, review_reason = $6, reviewed_by = $7, reviewed_at = greatest(clock_timestamp(), created_at)
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 RETURNING ${columns}`,
+  [...params, input.decision === 'approve' ? 'APPROVED' : 'REJECTED', reason, actor.id]);
+  return { ...record, mismatches: current.mismatches };
+}

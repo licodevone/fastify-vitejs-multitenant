@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBilling, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness,
-  listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling } from './billing.mjs';
+import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
+  getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling,
+  reviewProjectBillingFiscalReference } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -23,7 +24,8 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
     '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql',
-    './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './181-project-billing-fiscal-queue.sql']) {
+    './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './181-project-billing-fiscal-queue.sql',
+    './183-project-billing-fiscal-reference.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -113,6 +115,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(readiness.measurement.reviewedBy, reviewer.id);
   assert.equal(readiness.measurement.reviewReason, 'Aceite conferido');
   assert.equal(readiness.readiness.fiscal.status, 'BLOCKED');
+  assert.equal(readiness.fiscalReference, null);
   assert.deepEqual(readiness.readiness.fiscal.blockers.map(row => row.code), ['FISCAL_OPERATION_NOT_LINKED']);
   assert.equal(readiness.readiness.accounting.status, 'BLOCKED');
   assert.deepEqual(readiness.readiness.accounting.blockers.map(row => row.code), ['ACCOUNTING_SOURCE_NOT_INTEGRATED']);
@@ -250,5 +253,44 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
       [legacyContract.id]), { code: '55000' });
     await assert.rejects(db.query('DELETE FROM erp_project_contract_customer_amendment WHERE contract_id = $1',
       [legacyContract.id]), { code: '55000' });
+  });
+
+  await t.test('referência fiscal revisada muda a pendência da fila sem liberar emissão nem contabilização', async () => {
+    const declare = (actor = manager, billingId = replacement.id) => transaction(db, client =>
+      createProjectBillingFiscalReference(client, actor, project.id, billingId, { reference: 'OPERACAO-01', reason: 'Referência interna conferida' }));
+    const decideFiscal = (id, decision, actor = reviewer) => transaction(db, client =>
+      reviewProjectBillingFiscalReference(client, actor, project.id, replacement.id, id, { decision, reason: 'Verificação interna' }));
+    await assert.rejects(declare(reviewer), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+    await assert.rejects(declare({ ...manager, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await assert.rejects(declare(manager, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
+    const declarations = await Promise.allSettled([declare(), declare()]);
+    const first = declarations.find(result => result.status === 'fulfilled').value;
+    assert.equal(declarations.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_FISCAL_REFERENCE_CONFLICT');
+    assert.equal((await getProjectBillingReadiness(db, manager, project.id, replacement.id)).fiscalReference.status, 'PENDING');
+    await assert.rejects(decideFiscal(first.id, 'approve', { ...reviewer, id: manager.id }),
+      { code: 'PROJECT_BILLING_FISCAL_REFERENCE_SEGREGATION' });
+    await assert.rejects(decideFiscal(first.id, 'approve', { ...reviewer, branchId: 'other' }),
+      { code: 'PROJECT_BILLING_NOT_FOUND' });
+    assert.equal((await decideFiscal(first.id, 'reject')).status, 'REJECTED');
+    const second = await declare();
+    const decisions = await Promise.allSettled([decideFiscal(second.id, 'approve'), decideFiscal(second.id, 'approve')]);
+    assert.equal(decisions.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_FISCAL_REFERENCE_REVIEWED');
+    await assert.rejects(declare(), { code: 'PROJECT_BILLING_FISCAL_REFERENCE_CONFLICT' });
+    const documented = await getProjectBillingReadiness(db, manager, project.id, replacement.id);
+    const { fiscalReference } = documented;
+    assert.deepEqual([fiscalReference.id, fiscalReference.reference, fiscalReference.createdBy, fiscalReference.reviewedBy, fiscalReference.reviewReason],
+      [second.id, 'OPERACAO-01', manager.id, reviewer.id, 'Verificação interna']);
+    assert.equal(documented.readiness.fiscal.status, 'BLOCKED');
+    assert.equal(documented.readiness.accounting.status, 'BLOCKED');
+    assert.deepEqual(documented.readiness.fiscal.blockers.map(blocker => blocker.code), ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
+    assert.equal((await preview()).status, 'BLOCKED');
+    const queue = await exportProjectBillingFiscalQueue(db, reviewer, { period: '2027-10' });
+    const row = queue.rows.find(entry => entry.id === replacement.id);
+    assert.deepEqual(row.fiscalBlockerCodes, ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
+    assert.equal(Object.hasOwn(row, 'fiscalReference'), false);
+    await assert.rejects(db.query('DELETE FROM erp_project_billing_fiscal_reference WHERE id = $1', [first.id]), { code: '55000' });
+    await assert.rejects(db.query("UPDATE erp_project_billing_fiscal_reference SET reference = 'ALTERADA' WHERE id = $1", [second.id]),
+      { code: '55000' });
   });
 });
