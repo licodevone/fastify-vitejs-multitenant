@@ -2082,7 +2082,7 @@ function renderProjectStaffing(project) {
   submit.type = "submit";
   filters.append(field("status", "Situação da alocação", { optional: true, choices: [
     ["", "Todas"], ["ALLOCATED", "Alocada"], ["RELEASED", "Liberada"],
-  ] }), submit);
+  ] }), field("plannedOn", "Data planejada", { type: "date", optional: true }), submit);
   const result = element("div");
   result.setAttribute("aria-live", "polite");
   const manager = state.actor.role === "project_manager";
@@ -2092,10 +2092,11 @@ function renderProjectStaffing(project) {
   if (manager) details.append(renderCandidates());
   details.append(filters, result, download);
 
-  async function load(status = "") {
+  async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     result.textContent = "Consultando alocações…";
     try {
       const { allocations, truncated } = await api(`${path}${query}`);
@@ -2108,16 +2109,20 @@ function renderProjectStaffing(project) {
       result.append(rows.length ? makeTable(["Colaborador", "Código", "Início", "Fim", "Minutos semanais", "Situação", "Justificativa", "Ação"], rows)
         : element("p", "Nenhuma alocação neste recorte."));
       if (truncated) result.append(element("p", "Exibindo as alocações mais recentes."));
+      const plannedOn = params.get("plannedOn");
+      const summaryQuery = plannedOn ? `?${new URLSearchParams({ plannedOn })}` : "";
+      download.href = `${path}/summary/export${summaryQuery}`;
+      download.textContent = plannedOn ? "Baixar resumo da data por posição em JSON" : "Baixar resumo completo por posição em JSON";
       details.dataset.loaded = "true";
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   }
   details.addEventListener("toggle", () => {
-    if (details.open && !details.dataset.loaded) void load(new FormData(filters).get("status"));
+    if (details.open && !details.dataset.loaded) void load();
   });
   filters.addEventListener("submit", event => {
     event.preventDefault();
-    void load(new FormData(filters).get("status"));
+    void load();
   });
   function renderCandidates() {
     const panel = element("details");

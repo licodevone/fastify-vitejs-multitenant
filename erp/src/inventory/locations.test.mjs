@@ -100,7 +100,7 @@ test('endereços preservam o histórico por filial e registram atribuições con
   assert.deepEqual(coverage, {
     positions: [{ sku: 'A', onHand: '9007199254740991', reserved: '9007199254740990', addressStatus: 'ASSIGNED',
       locationCode: 'A-02', locationName: 'Gaveta', zone: 'A', revision: 2 }],
-    summary: { assigned: '1', unassigned: '1', total: '2' }, truncated: true,
+    summary: { assigned: '1', unassigned: '1', total: '2' }, truncated: true, nextCursor: 'A',
   });
   assert.deepEqual(await exportStockLocationCoverage(db, warehouse, { limit: '1' }), { schemaVersion: 1, ...coverage });
   const zoneCoverage = await listStockLocationCoverage(db, warehouse, { zone: ' A ', limit: 1 });
@@ -124,6 +124,14 @@ test('endereços preservam o histórico por filial e registram atribuições con
   });
   assert.deepEqual(await exportStockLocationCoverage(db, controller, { status: 'UNASSIGNED', limit: 1 }),
     { schemaVersion: 1, ...missing });
+  const next = { limit: '1', afterSku: coverage.nextCursor };
+  assert.deepEqual(await listStockLocationCoverage(db, warehouse, next), missing);
+  assert.deepEqual(await exportStockLocationCoverage(db, warehouse, next), { schemaVersion: 1, ...missing });
+  assert.deepEqual(await listStockLocationCoverage(db, warehouse, { ...next, status: 'ASSIGNED' }), { ...missing, positions: [] });
+  assert.deepEqual((await listStockLocationCoverage(db, target, next)).positions, []);
+  await assert.rejects(listStockLocationCoverage(db, warehouse, { afterSku: ['A', 'B'] }), {
+    code: 'INVALID_STOCK_LOCATION_COVERAGE_CURSOR',
+  });
   const branchCoverage = await listStockLocationCoverage(db, target, { sku: 'a', status: 'ASSIGNED' });
   assert.equal(branchCoverage.positions[0].locationCode, 'A-01');
   assert.equal(branchCoverage.positions[0].onHand, '7');

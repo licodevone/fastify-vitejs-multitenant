@@ -7,7 +7,7 @@ import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
 import { createAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { createAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
-import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from './disposal.mjs';
+import { createAssetDisposal, exportAssetDisposal, exportAssetDisposalPosting, listAssetDisposal, reviewAssetDisposal } from './disposal.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -95,6 +95,12 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     [manager.id, 'Baixa sem receita conforme termo de descarte', entries[0].id]);
   assert.deepEqual([denied.id, denied.status, denied.reviewReason, denied.postedEntryId],
     [rejected.id, 'REJECTED', rejectionReason, null]);
+  const disposalDossier = await exportAssetDisposalPosting(db, registrar, asset.id, accepted.id);
+  assert.deepEqual(disposalDossier.posting, posted);
+  assert.equal(disposalDossier.ledgerEntry.id, posted.postedEntryId);
+  assert.deepEqual(disposalDossier.ledgerEntry.lines, entries[0].lines);
+  assert.deepEqual(await exportAssetDisposalPosting(db, registrar, asset.id, rejected.id),
+    { schemaVersion: 1, posting: denied, ledgerEntry: null });
   const rejectedOnly = await listAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' });
   assert.deepEqual(rejectedOnly, { postings: [denied], truncated: false });
   assert.deepEqual(await exportAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' }),
@@ -106,6 +112,7 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
     assetTag: 'DISP-02', name: 'Outro ativo', acquisitionDate: '2026-01-05', acquisitionAmountMinor: 1000,
     residualAmountMinor: 0, usefulLifeMonths: 12,
   }));
+  await assert.rejects(exportAssetDisposalPosting(db, registrar, otherAsset.id, accepted.id), { code: 'ASSET_DISPOSAL_NOT_FOUND' });
   assert.deepEqual(await exportAssetDisposal(db, registrar, otherAsset.id),
     { schemaVersion: 1, assetId: otherAsset.id, postings: [], truncated: false });
   await assert.rejects(exportAssetDisposal(db, actor('viewer'), asset.id), { code: 'ASSET_DISPOSAL_ACCESS_DENIED' });

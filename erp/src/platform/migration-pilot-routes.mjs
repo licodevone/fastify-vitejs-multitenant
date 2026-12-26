@@ -52,7 +52,8 @@ import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappin
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, exportPayrollMonthSummary,
+  getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
   listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
@@ -1476,7 +1477,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
   app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), {
     period: request.query.period, cursor: request.query.cursor, status: request.query.status,
-    reference: request.query.reference, collaboratorCode: request.query.collaboratorCode,
+    reference: request.query.reference, collaboratorCode: request.query.collaboratorCode, assignmentValidity: request.query.assignmentValidity,
   }));
   app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));
   app.get('/api/payroll/inputs/:id/export', async (request, reply) => {
@@ -1485,6 +1486,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/payroll/preview', async request => ({ preview: await previewPayrollMonth(pool, requireActor(request, { payroll: true }), { period: request.query.period }) }));
+  app.get('/api/payroll/preview/export', async (request, reply) => {
+    const report = await exportPayrollMonthSummary(pool, requireActor(request, { payroll: true }), { period: request.query.period });
+    return reply.header('Content-Disposition', 'attachment; filename="conferencia-mensal-folha.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   for (const [segment, key, create] of [['categories', 'category', createPayrollCategory], ['inputs', 'input', createPayrollInput]]) {
     app.post(`/api/payroll/${segment}`, async (request, reply) => {
       const actor = requireActor(request, { payroll: true });

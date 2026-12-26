@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
 import { assetPostingStatusFilter, getAsset, projectDepreciation } from './index.mjs';
+import { readAssetPostingDossier } from './posting-dossier.mjs';
 
 const roles = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -72,23 +73,9 @@ export async function exportAssetDepreciation(db, actor, assetId, selection) {
 }
 
 export async function exportAssetDepreciationPosting(db, actor, assetId, id) {
-  const params = scope(actor);
-  if ([assetId, id].some(value => typeof value !== 'string' || value.length !== 36 || !uuid.test(value))) {
-    fail(400, 'Informe um ativo e um lançamento de depreciação válidos.', 'INVALID_ASSET_DEPRECIATION_IDENTIFIER');
-  }
-  const { rows: [row] } = await db.query(`SELECT ${columns}, (
-      SELECT jsonb_build_object('id', entry.id::text, 'period', to_char(entry.period, 'YYYY-MM'), 'currency', entry.currency,
-        'occurredAt', entry.occurred_at, 'lines', ARRAY(SELECT jsonb_build_object('account', line.account,
-          'debitMinor', line.debit_minor::text, 'creditMinor', line.credit_minor::text)
-          FROM erp_ledger_line line WHERE line.entry_id = entry.id ORDER BY line.line_number))
-      FROM erp_ledger_entry entry WHERE posting.status = 'APPROVED' AND entry.id = posting.posted_entry_id
-        AND entry.company_id = posting.company_id AND entry.branch_id = posting.branch_id
-        AND entry.module = 'depreciation' AND entry.document_id = posting.id AND entry.source_entry_id = posting.id::text
-    ) AS "ledgerEntry" FROM erp_asset_depreciation posting
-    WHERE company_id = $1 AND branch_id = $2 AND asset_id = $3 AND id = $4`, [...params, assetId, id]);
-  if (!row) fail(404, 'Depreciação não encontrada para este ativo.', 'ASSET_DEPRECIATION_NOT_FOUND');
-  const { ledgerEntry, ...posting } = row;
-  return { schemaVersion: 1, posting, ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null };
+  return readAssetPostingDossier(db, scope(actor), assetId, id, {
+    table: 'erp_asset_depreciation', columns, module: 'depreciation', kind: 'DEPRECIATION', label: 'depreciação',
+  });
 }
 
 export async function createAssetDepreciation(client, actor, assetId, { period, debitAccount, creditAccount, reason } = {}) {

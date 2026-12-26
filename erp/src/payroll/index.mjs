@@ -20,14 +20,14 @@ const collaboratorCodes = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const quantities = /^(?:0|[1-9]\d{0,5})(?:\.\d{1,4})?$/;
 const pageSize = 100;
 const categoryFields = 'code, name, unit, created_by AS "createdBy", created_at AS "createdAt"';
+const validAssignment = '(assignment.starts_on <= revision.event_date AND (assignment.ends_on IS NULL OR assignment.ends_on > revision.event_date))';
 const inputFields = `entry.id, to_char(entry.period, 'YYYY-MM') AS period, entry.collaborator_id AS "collaboratorId",
   entry.assignment_id AS "assignmentId", entry.category_code AS "categoryCode", entry.reference, entry.owner_id AS "ownerId",
   category.name AS "categoryName", category.unit, worker.code AS "collaboratorCode", job.title AS "positionTitle",
   to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", trim_scale(revision.quantity)::text AS quantity,
   revision.note, revision.status, revision.version, revision.action, revision.acted_by AS "actedBy",
   revision.acted_at AS "actedAt", revision.review_reason AS "reviewReason",
-  (assignment.starts_on <= revision.event_date AND (assignment.ends_on IS NULL OR assignment.ends_on > revision.event_date))
-    AS "assignmentValid"`;
+  ${validAssignment} AS "assignmentValid"`;
 const lookupTables = `JOIN erp_payroll_category category ON category.company_id = entry.company_id
       AND category.branch_id = entry.branch_id AND category.code = entry.category_code
    JOIN erp_hr_assignment assignment ON assignment.id = entry.assignment_id
@@ -141,10 +141,13 @@ export async function listPayrollAssignments(db, actor, { period, cursor = null 
   return paginated(rows, 'assignments', 'assignmentId');
 }
 
-export async function listPayrollInputs(db, actor, { period, cursor = null, status, reference, collaboratorCode } = {}) {
+export async function listPayrollInputs(db, actor, { period, cursor = null, status, reference, collaboratorCode, assignmentValidity } = {}) {
   requireRead(actor);
   if (status !== undefined && !inputStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar os apontamentos.', 'PAYROLL_INVALID_STATUS');
+  }
+  if (assignmentValidity !== undefined && !['VALID', 'INVALID'].includes(assignmentValidity)) {
+    fail(400, 'Selecione uma situação válida para o vínculo.', 'PAYROLL_INVALID_ASSIGNMENT_VALIDITY');
   }
   const inputReference = reference === undefined ? null : text(reference, 'a referência completa', 80);
   const workerCode = collaboratorCode === undefined ? null : text(collaboratorCode, 'o código completo do colaborador', 32).toUpperCase();
@@ -156,9 +159,10 @@ export async function listPayrollInputs(db, actor, { period, cursor = null, stat
      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
        AND ($4::uuid IS NULL OR entry.id > $4) AND ($5::text IS NULL OR revision.status = $5)
        AND ($7::text IS NULL OR entry.reference = $7) AND ($8::text IS NULL OR worker.code = $8)
+       AND ($9::boolean IS NULL OR ${validAssignment} = $9)
      ORDER BY entry.id LIMIT $6`,
     [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), status ?? null, pageSize + 1,
-      inputReference, workerCode],
+      inputReference, workerCode, assignmentValidity === undefined ? null : assignmentValidity === 'VALID'],
   );
   return paginated(rows, 'inputs');
 }
@@ -272,14 +276,27 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
     `WITH current_inputs AS MATERIALIZED (
        SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
        WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
-     ), detail AS (SELECT * FROM current_inputs ORDER BY id LIMIT $4)
+     ), detail AS (SELECT * FROM current_inputs ORDER BY id LIMIT $4),
+     category_totals AS (
+       SELECT "categoryCode", "categoryName", unit, count(*)::int AS total,
+         count(*) FILTER (WHERE NOT "assignmentValid")::int AS "invalidAssignments",
+         count(*) FILTER (WHERE status = 'APPROVED' AND "assignmentValid")::int AS "validApproved",
+         trim_scale(coalesce(sum(quantity::numeric) FILTER (WHERE status = 'APPROVED' AND "assignmentValid"), 0))::text AS "approvedQuantity"
+       FROM current_inputs GROUP BY "categoryCode", "categoryName", unit
+     )
      SELECT jsonb_build_object('DRAFT', count(*) FILTER (WHERE status = 'DRAFT'),
        'SUBMITTED', count(*) FILTER (WHERE status = 'SUBMITTED'),
        'APPROVED', count(*) FILTER (WHERE status = 'APPROVED'), 'REJECTED', count(*) FILTER (WHERE status = 'REJECTED')) AS counts,
        coalesce((SELECT jsonb_agg(to_jsonb(detail) ORDER BY id) FROM detail), '[]') AS inputs,
+       coalesce((SELECT jsonb_agg(to_jsonb(category_totals) ORDER BY "categoryCode") FROM category_totals), '[]') AS "categoryTotals",
        count(*)::int AS total, count(*) FILTER (WHERE NOT "assignmentValid")::int AS "invalidAssignments"
      FROM current_inputs`, [actor.companyId, actor.branchId, month(period), pageSize],
   );
   return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
     ...result, truncated: result.total > result.inputs.length };
+}
+
+export async function exportPayrollMonthSummary(db, actor, selection) {
+  const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals } = await previewPayrollMonth(db, actor, selection);
+  return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals };
 }

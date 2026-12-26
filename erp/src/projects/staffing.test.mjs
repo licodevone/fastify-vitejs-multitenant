@@ -107,6 +107,27 @@ test('alocação respeita vínculo de RH, escopo, prazo e concorrência entre pr
   const released = await listProjectStaffing(db, controller, allocation.projectId, { status: 'RELEASED' });
   assert.deepEqual(released.allocations.map(({ id, status }) => ({ id, status })), [{ id: allocation.id, status: 'RELEASED' }]);
   assert.equal(released.truncated, false);
+  for (const plannedOn of [input.startsOn, input.endsOn]) {
+    const dateSelection = await listProjectStaffing(db, controller, allocation.projectId, { plannedOn });
+    assert.deepEqual(dateSelection.allocations.map(row => row.id), [allocation.id]);
+    assert.equal(dateSelection.truncated, false);
+    assert.deepEqual(await listProjectStaffing(db, controller, allocation.projectId, { plannedOn, status: 'ALLOCATED' }), {
+      allocations: [], truncated: false,
+    });
+    assert.deepEqual(await exportProjectStaffingSummary(db, controller, allocation.projectId, { plannedOn }), {
+      schemaVersion: 1, projectId: allocation.projectId, filters: { plannedOn },
+      byPosition: [{ positionTitle: 'Analista', allocatedCount: '0', releasedCount: '1', allocatedWeeklyMinutes: '0' }],
+    });
+  }
+  const plannedOn = '2027-05-20';
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedOn })).byPosition, [
+    { positionTitle: 'Analista', allocatedCount: '101', releasedCount: '0', allocatedWeeklyMinutes: '6060' },
+  ]);
+  assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedOn: '2027-05-19' })).byPosition, []);
+  await assert.rejects(listProjectStaffing(db, manager, allocation.projectId, { plannedOn: '2027-02-30' }),
+    { code: 'INVALID_PROJECT_STAFFING_PLANNED_DATE' });
+  await assert.rejects(exportProjectStaffingSummary(db, manager, allocation.projectId, { plannedOn: '' }),
+    { code: 'INVALID_PROJECT_STAFFING_PLANNED_DATE' });
   await assert.rejects(listProjectStaffing(db, manager, allocation.projectId, { status: 'UNKNOWN' }), { code: 'INVALID_PROJECT_STAFFING_STATUS' });
   await assert.rejects(listProjectStaffing(db, otherBranch, allocation.projectId, { status: 'RELEASED' }), { code: 'PROJECT_NOT_FOUND' });
   assert.deepEqual((await exportProjectStaffingSummary(db, manager, allocation.projectId)).byPosition, [

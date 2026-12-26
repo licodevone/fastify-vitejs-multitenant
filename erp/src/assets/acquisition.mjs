@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { postJournalDelta } from '../accounting/index.mjs';
 import { fail } from '../platform/errors.mjs';
 import { assetPostingStatusFilter, getAsset } from './index.mjs';
+import { readAssetPostingDossier } from './posting-dossier.mjs';
 
 const readers = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -58,6 +59,12 @@ export async function listAssetAcquisition(db, actor, assetId, { status } = {}) 
 export async function exportAssetAcquisition(db, actor, assetId, { status } = {}) {
   const report = await listAssetAcquisition(db, actor, assetId, { status });
   return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
+}
+
+export async function exportAssetAcquisitionPosting(db, actor, assetId, id) {
+  return readAssetPostingDossier(db, scope(actor), assetId, id, {
+    table: 'erp_asset_acquisition', columns, module: 'asset_acquisition', kind: 'ACQUISITION', label: 'aquisição',
+  });
 }
 
 export async function createAssetAcquisition(client, actor, assetId, { sourceType, sourceReference, debitAccount, creditAccount, reason } = {}) {

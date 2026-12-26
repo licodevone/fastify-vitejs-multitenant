@@ -573,9 +573,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { cost };
   });
   const staffingPath = '/api/projects/:id/staffing';
-  app.get(staffingPath, async request => listProjectStaffing(pool, requireActor(request), request.params.id, { status: request.query.status }));
+  app.get(staffingPath, async request => listProjectStaffing(pool, requireActor(request), request.params.id, request.query));
   app.get(`${staffingPath}/summary/export`, async (request, reply) => {
-    const report = await exportProjectStaffingSummary(pool, requireActor(request), request.params.id);
+    const report = await exportProjectStaffingSummary(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="resumo-alocacoes-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

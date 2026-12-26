@@ -2526,6 +2526,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(staffingRelease.json().allocation.status, 'RELEASED');
   const releasedStaffing = await get(`${staffingPath}?status=RELEASED`, controller);
   assert.deepEqual(releasedStaffing.allocations.map(row => row.id), [staffed.id]);
+  assert.deepEqual(await get(`${staffingPath}?status=RELEASED&plannedOn=${staffingDates.endsOn}`, controller), releasedStaffing);
+  assert.deepEqual(await get(`${staffingPath}?plannedOn=2026-12-25`, controller), { allocations: [], truncated: false });
   assert.deepEqual((await get(`${staffingPath}?status=ALLOCATED`, projectManager)).allocations, []);
   assert.equal((await get(`${staffingPath}?status=INVALID`, controller, 400)).code, 'INVALID_PROJECT_STAFFING_STATUS');
   await get(`${staffingPath}?status=RELEASED`, projectMember, 403);
@@ -2537,6 +2539,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(projectStaffingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(projectStaffingDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id,
     byPosition: [{ positionTitle: supervisor.json().position.title, allocatedCount: '0', releasedCount: '1', allocatedWeeklyMinutes: '0' }],
+  });
+  assert.deepEqual(await get(`${projectStaffingExportPath}?plannedOn=${staffingDates.endsOn}`, controller), {
+    ...projectStaffingDownload.json(), filters: { plannedOn: staffingDates.endsOn },
   });
 
   const transport = '/api/transport';
@@ -2992,6 +2997,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     assert.equal((await get(`${path}/export?status=INVALID`, assetManager, 400)).code, 'INVALID_ASSET_POSTING_STATUS');
   }
   const disposalLedger = await get('/api/accounting/ledger?period=2026-11', controller);
+  for (const [path, response, ledger, module, filename] of [
+    [acquisitionPath, approvedCapitalization, acquisitionLedger, 'asset_acquisition', 'aquisicao'],
+    [disposalPath, approvedDisposal, disposalLedger, 'asset_disposal', 'baixa'],
+  ]) {
+    const posting = response.json().posting;
+    const url = `${path}/${posting.id}/export`;
+    await get(url, budgetManager, 403);
+    const download = await app.inject({ url, headers: { cookie: assetManager } });
+    assert.equal(download.statusCode, 200, download.payload);
+    assert.equal(download.headers['content-disposition'], `attachment; filename="dossie-lancamento-${filename}.json"`);
+    assert.equal(download.headers['cache-control'], 'private, no-store');
+    const dossier = download.json();
+    assert.equal(dossier.schemaVersion, 1);
+    assert.deepEqual(dossier.posting, posting);
+    assert.equal(dossier.ledgerEntry.id, posting.postedEntryId);
+    assert.deepEqual(dossier.ledgerEntry.lines, ledger.entries.find(row => row.module === module).lines);
+  }
   assert.equal(disposalLedger.entries.find(row => row.module === 'asset_disposal').lines.find(line => line.account === '1.46').creditMinor, '10001');
   assert.equal((await get('/api/accounting/reconciliation?period=2026-11', controller)).balanced, true);
   const discontinued = await app.inject({ url: `${assetUrl}/schedule`, headers: { cookie: registrar } });
@@ -4261,6 +4283,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(payrollReport.preview.total, 1);
   assert.equal(payrollReport.preview.counts.SUBMITTED, 0);
   assert.equal(payrollReport.preview.readyForSubmission, false);
+  assert.deepEqual(await get(`${payrollInputsPath}&assignmentValidity=VALID`, payrollOfficer), approvedPayrollInputs);
+  assert.deepEqual((await get(`${payrollInputsPath}&assignmentValidity=INVALID`, payrollOfficer)).inputs, []);
+  assert.equal(payrollReport.preview.categoryTotals[0].validApproved, 1);
+  assert.equal(payrollReport.preview.categoryTotals[0].approvedQuantity, reviewedInput.json().input.quantity);
+  const payrollMonthExport = `${payrollUrl}/preview/export?period=2026-12`;
+  await get(payrollMonthExport, controller, 403);
+  const payrollMonthDownload = await app.inject({ url: payrollMonthExport, headers: { cookie: payrollOfficer } });
+  assert.equal(payrollMonthDownload.statusCode, 200, payrollMonthDownload.payload);
+  assert.equal(payrollMonthDownload.headers['content-disposition'], 'attachment; filename="conferencia-mensal-folha.json"');
+  assert.equal(payrollMonthDownload.headers['cache-control'], 'private, no-store');
+  const { inputs: payrollPreviewInputs, truncated: payrollPreviewTruncated, ...payrollSummary } = payrollReport.preview;
+  assert.deepEqual(payrollMonthDownload.json(), { schemaVersion: 1, ...payrollSummary });
 
   const transportFiscalUrl = '/api/fiscal/transport';
   const transportId = createdTransport.json().record.id;
@@ -5730,6 +5764,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(locationExport.headers['content-disposition'], 'attachment; filename="cobertura-enderecos-estoque.json"');
   assert.equal(locationExport.headers['cache-control'], 'private, no-store');
   assert.deepEqual(locationExport.json(), { schemaVersion: 1, ...stockLocationCoverage });
+  const locationAfterQuery = '?sku=CAIXA&status=ASSIGNED&zone=EXPEDICAO&afterSku=CAIXA';
+  const locationAfter = await get(`${locationsPath}/coverage${locationAfterQuery}`, warehouse);
+  assert.deepEqual(locationAfter, { ...stockLocationCoverage, positions: [] });
+  assert.deepEqual(await get(`${locationsPath}/coverage/export${locationAfterQuery}`, warehouse), { schemaVersion: 1, ...locationAfter });
   assert.equal((await stock()).onHand, originBefore - 2);
   const serialPath = '/api/stock/serials';
   const serialPayload = { sku: 'CAIXA', serial: 'SN-001', evidenceReference: 'CONTAGEM-SN-01', reason: 'Identificação conferida no armazém' };

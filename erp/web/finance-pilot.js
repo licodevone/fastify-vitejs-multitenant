@@ -223,11 +223,9 @@ export function renderFixedAssets(container, {
           detail.append(postingForm, notice, result);
           const postingRow = posting => {
             const actions = element("div", undefined, "filter");
-            if (kind === "depreciation") {
-              const download = element("a", "Baixar dossiê do lançamento em JSON", "secondary");
-              download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export`;
-              actions.append(download);
-            }
+            const download = element("a", "Baixar dossiê do lançamento em JSON", "secondary");
+            download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export`;
+            actions.append(download);
             if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
                 `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },

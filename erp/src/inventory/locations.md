@@ -12,4 +12,6 @@ A consulta `/api/stock/locations/coverage` lista posições da filial por SKU e 
 
 `GET /api/stock/locations/coverage/export` baixa `cobertura-enderecos-estoque.json` com `schemaVersion` igual a `1`, `positions`, `summary` e `truncated`. O download usa os filtros da consulta exibida no painel e resgata os dados vigentes da filial da sessão. As permissões, o limite de posições e o cálculo do resumo seguem a mesma consulta.
 
+Quando há mais posições, a consulta e a exportação retornam `nextCursor`. A página seguinte usa esse valor como `afterSku`, com os mesmos filtros e limite. O resumo continua contando todo o recorte de SKU e zona, e o download corresponde à página exibida.
+
 `GET /api/stock/locations/history/export?sku=…` baixa `historico-enderecos-estoque.json` com `schemaVersion: 1`, `filters.sku`, `assignments` e `truncated`. O histórico preserva endereço, área, autoria, data e justificativa das últimas 100 revisões do SKU na filial. O painel usa o SKU da última consulta concluída.

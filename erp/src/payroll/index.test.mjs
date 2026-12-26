@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, getPayrollInput,
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, exportPayrollMonthSummary, getPayrollInput,
   listPayrollAssignments, listPayrollInputs, previewPayrollMonth } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -98,6 +98,8 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(preview.readyForSubmission, false);
   assert.equal(preview.inputs[0].quantity, '2.75');
   assert.equal(preview.invalidAssignments, 0);
+  assert.deepEqual(preview.categoryTotals, [{ categoryCode: category.code, categoryName: category.name, unit: category.unit,
+    total: 1, invalidAssignments: 0, validApproved: 1, approvedQuantity: '2.75' }]);
   const detail = await getPayrollInput(db, officer, initial.id);
   assert.deepEqual(detail.history.map(version => version.status), ['APPROVED', 'SUBMITTED', 'DRAFT', 'REJECTED', 'SUBMITTED', 'DRAFT']);
   assert.equal(detail.history.at(-1).quantity, '2.5001');
@@ -132,6 +134,17 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(fullMonth.inputs.length, 100);
   assert.deepEqual(fullMonth.counts, { APPROVED: 1, DRAFT: 101, SUBMITTED: 0, REJECTED: 0 });
   assert.equal(fullMonth.invalidAssignments, 2);
+  assert.deepEqual(fullMonth.categoryTotals, [{ ...preview.categoryTotals[0], total: 102, invalidAssignments: 2,
+    validApproved: 0, approvedQuantity: '0' }]);
+  const { inputs, truncated, ...summary } = fullMonth;
+  assert.deepEqual(await exportPayrollMonthSummary(db, officer, { period }), { schemaVersion: 1, ...summary });
+  assert.deepEqual(await listPayrollInputs(db, officer, { period, status: 'APPROVED', assignmentValidity: 'VALID' }), { inputs: [], nextCursor: null });
+  assert.deepEqual((await listPayrollInputs(db, officer, { period, status: 'APPROVED', assignmentValidity: 'INVALID' })).inputs
+    .map(row => row.id), [initial.id]);
+  const validDrafts = await listPayrollInputs(db, officer, { period, status: 'DRAFT', assignmentValidity: 'VALID' });
+  assert.equal(validDrafts.inputs.length, 100);
+  assert.equal(validDrafts.nextCursor, null);
+  await assert.rejects(listPayrollInputs(db, officer, { period, assignmentValidity: 'ANY' }), { code: 'PAYROLL_INVALID_ASSIGNMENT_VALIDITY' });
   const first = await listPayrollInputs(db, officer, { period });
   const later = (await listPayrollInputs(db, officer, { period, cursor: first.nextCursor })).inputs.at(-1);
   const selection = { period, status: later.status, collaboratorCode: ' func-01 ', reference: later.reference };
@@ -142,4 +155,22 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   await assert.rejects(listPayrollInputs(db, officer, { ...selection, reference: '%' }), { code: 'INVALID_PAYROLL_SEARCH' });
   const otherBranch = await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, { period });
   assert.deepEqual(otherBranch.counts, { APPROVED: 0, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
+  assert.deepEqual((await exportPayrollMonthSummary(db, { ...officer, branchId: 'mg' }, { period })).categoryTotals, []);
+  assert.deepEqual((await exportPayrollMonthSummary(db, { ...officer, companyId: 'b' }, { period })).categoryTotals, []);
+  await assert.rejects(exportPayrollMonthSummary(db, { ...officer, role: 'requester' }, { period }), { code: 'PAYROLL_ACCESS_DENIED' });
+
+  const approve = async movement => transaction(db, async client => {
+    await applyPayrollAction(client, preparer, movement.id, 'submit', { version: 1 });
+    await applyPayrollAction(client, officer, movement.id, 'review', { version: 2, decision: 'approve', reason: 'Conferido' });
+  });
+  await approve(validDrafts.inputs[0]);
+  await approve(validDrafts.inputs[1]);
+  const dayCategory = { code: 'DIAS-PILOTO', unit: 'days', name: 'Dias conferidos' };
+  await transaction(db, client => createPayrollCategory(client, officer, dayCategory));
+  await approve(await create({ ...draft, eventDate: '2026-04-14', categoryCode: dayCategory.code, reference: 'D-01', quantity: '1.2' }));
+  assert.deepEqual((await previewPayrollMonth(db, officer, { period })).categoryTotals, [
+    { categoryCode: dayCategory.code, categoryName: dayCategory.name, unit: dayCategory.unit,
+      total: 1, invalidAssignments: 0, validApproved: 1, approvedQuantity: '1.2' },
+    { ...preview.categoryTotals[0], total: 102, invalidAssignments: 2, validApproved: 2, approvedQuantity: '5.0002' },
+  ]);
 });

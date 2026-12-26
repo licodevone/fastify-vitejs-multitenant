@@ -70,13 +70,16 @@ export async function exportStockLocationRegistry(db, actor, selection) {
   return { schemaVersion: 1, filters, ...registry };
 }
 
-export async function listStockLocationCoverage(db, actor, { sku, zone, status, limit = pageSize } = {}) {
+export async function listStockLocationCoverage(db, actor, { sku, zone, status, limit = pageSize, afterSku } = {}) {
   const params = scope(actor);
   const product = sku === undefined ? null : normalizedCode(sku, 'o SKU');
   const area = zone === undefined ? null : requiredText(zone, 'a zona', 80);
   const size = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((status !== undefined && !coverageStatuses.has(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de endereçamento e um limite de 1 a 100 válidos.', 'INVALID_STOCK_LOCATION_COVERAGE_FILTER');
+  }
+  if (afterSku !== undefined && (typeof afterSku !== 'string' || afterSku.includes('\0'))) {
+    fail(400, 'Informe um cursor válido para a cobertura de endereços.', 'INVALID_STOCK_LOCATION_COVERAGE_CURSOR');
   }
 
   const { rows: [result] } = await db.query(`WITH coverage AS (
@@ -90,13 +93,17 @@ export async function listStockLocationCoverage(db, actor, { sku, zone, status, 
     WHERE position.company_id = $1 AND position.branch_id = $2 AND ($3::text IS NULL OR position.sku = $3)
       AND ($4::text IS NULL OR current_location.zone COLLATE "C" = $4)
   ), page AS (
-    SELECT * FROM coverage WHERE $5::text IS NULL OR "addressStatus" = $5 ORDER BY sku COLLATE "C" LIMIT $6
+    SELECT * FROM coverage WHERE ($5::text IS NULL OR "addressStatus" = $5)
+      AND ($7::text IS NULL OR sku COLLATE "C" > $7)
+    ORDER BY sku COLLATE "C" LIMIT $6
   )
   SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY sku COLLATE "C") FROM page), '[]') AS positions,
     (SELECT jsonb_build_object('assigned', count(*) FILTER (WHERE "addressStatus" = 'ASSIGNED')::text,
       'unassigned', count(*) FILTER (WHERE "addressStatus" = 'UNASSIGNED')::text, 'total', count(*)::text) FROM coverage) AS summary`,
-  [...params, product, area, status ?? null, size + 1]);
-  return { positions: result.positions.slice(0, size), summary: result.summary, truncated: result.positions.length > size };
+  [...params, product, area, status ?? null, size + 1, afterSku ?? null]);
+  const positions = result.positions.slice(0, size);
+  const truncated = result.positions.length > size;
+  return { positions, summary: result.summary, truncated, ...(truncated ? { nextCursor: positions.at(-1).sku } : {}) };
 }
 
 export async function exportStockLocationCoverage(db, actor, filters) {

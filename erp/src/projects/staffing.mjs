@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const limit = 100;
 const allocationStatus = "CASE WHEN release.staffing_id IS NULL THEN 'ALLOCATED' ELSE 'RELEASED' END";
+const plannedOnFilter = '($4::date IS NULL OR $4::date BETWEEN staffing.starts_on AND staffing.ends_on)';
 const projection = `SELECT staffing.id, staffing.project_id AS "projectId", staffing.collaborator_id AS "collaboratorId",
     collaborator.code AS "collaboratorCode", collaborator.name AS "collaboratorName",
     to_char(staffing.starts_on, 'YYYY-MM-DD') AS "startsOn", to_char(staffing.ends_on, 'YYYY-MM-DD') AS "endsOn",
@@ -53,19 +54,28 @@ async function getAllocation(db, scope, id) {
   return row;
 }
 
-export async function listProjectStaffing(db, actor, projectId, { status } = {}) {
+function plannedDate(plannedOn) {
+  if (plannedOn !== undefined && !isBusinessDate(plannedOn)) {
+    fail(400, 'Informe uma data planejada válida no formato AAAA-MM-DD.', 'INVALID_PROJECT_STAFFING_PLANNED_DATE');
+  }
+  return plannedOn ?? null;
+}
+
+export async function listProjectStaffing(db, actor, projectId, { status, plannedOn } = {}) {
   const scope = scoped(actor, projectId);
   if (status !== undefined && !['ALLOCATED', 'RELEASED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as alocações.', 'INVALID_PROJECT_STAFFING_STATUS');
   }
+  const date = plannedDate(plannedOn);
   await findProject(db, scope);
-  const { rows } = await db.query(`${projection} AND ($4::text IS NULL OR ${allocationStatus} = $4)
-    ORDER BY staffing.created_at DESC, staffing.id DESC LIMIT $5`, [...scope, status ?? null, limit + 1]);
+  const { rows } = await db.query(`${projection} AND ${plannedOnFilter} AND ($5::text IS NULL OR ${allocationStatus} = $5)
+    ORDER BY staffing.created_at DESC, staffing.id DESC LIMIT $6`, [...scope, date, status ?? null, limit + 1]);
   return { allocations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-export async function exportProjectStaffingSummary(db, actor, projectId) {
+export async function exportProjectStaffingSummary(db, actor, projectId, { plannedOn } = {}) {
   const keys = scoped(actor, projectId);
+  const date = plannedDate(plannedOn);
   const { rows: [result] } = await db.query(`WITH positions AS (
       SELECT position.title AS "positionTitle",
         (count(*) FILTER (WHERE release.staffing_id IS NULL))::text AS "allocatedCount",
@@ -77,13 +87,13 @@ export async function exportProjectStaffingSummary(db, actor, projectId) {
       JOIN erp_hr_position position ON position.id = assignment.position_id
         AND position.company_id = assignment.company_id AND position.branch_id = assignment.branch_id
       LEFT JOIN erp_project_staffing_release release ON release.staffing_id = staffing.id
-      WHERE staffing.company_id = $1 AND staffing.branch_id = $2 AND staffing.project_id = $3
+      WHERE staffing.company_id = $1 AND staffing.branch_id = $2 AND staffing.project_id = $3 AND ${plannedOnFilter}
       GROUP BY position.title
     )
     SELECT project.id AS "projectId", coalesce((SELECT jsonb_agg(positions ORDER BY "positionTitle") FROM positions), '[]') AS "byPosition"
-    FROM erp_project project WHERE project.company_id = $1 AND project.branch_id = $2 AND project.id = $3`, keys);
+    FROM erp_project project WHERE project.company_id = $1 AND project.branch_id = $2 AND project.id = $3`, [...keys, date]);
   if (!result) fail(404, 'Projeto não encontrado.', 'PROJECT_NOT_FOUND');
-  return { schemaVersion: 1, ...result };
+  return { schemaVersion: 1, ...result, ...(date ? { filters: { plannedOn: date } } : {}) };
 }
 
 const availablePerson = `NOT EXISTS (SELECT 1 FROM erp_project_staffing staffing

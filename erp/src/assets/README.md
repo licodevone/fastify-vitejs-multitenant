@@ -42,4 +42,6 @@ A aprovação por um gestor contábil independente confere a base e lança, na d
 
 O painel de baixa contábil permite baixar o dossiê de um ativo em `GET /api/assets/:id/disposal/export`. O JSON com `schemaVersion: 1` inclui o identificador do ativo e as mesmas propostas da consulta, com justificativas, decisões, autoria, valores em unidades monetárias mínimas e identificação do lançamento aprovado. O arquivo respeita as permissões da consulta e sinaliza com `truncated` quando há mais de 100 propostas.
 
+Em cada linha da capitalização por aporte ou da baixa contábil, o painel oferece um dossiê individual em `GET /api/assets/:id/acquisition/:postingId/export` ou `GET /api/assets/:id/disposal/:postingId/export`. O JSON versionado combina a proposta e sua revisão com o lançamento aprovado, quando disponível. O vínculo é conferido por empresa, filial, módulo e UUID da proposta. As partidas do razão têm valores em unidades monetárias mínimas como texto. A consulta individual reaplica as permissões e pode localizar propostas antigas fora das primeiras 100 linhas.
+
 Os históricos de capitalização por aporte, depreciação e baixa aceitam o parâmetro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 lançamentos e acompanha a exportação, onde aparece em `filters.status`.

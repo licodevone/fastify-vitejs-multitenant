@@ -220,10 +220,13 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   const title = element('h2', 'Movimentos internos de folha');
   const form = element('form', undefined, 'filter');
   const statuses = { DRAFT: 'Rascunho', SUBMITTED: 'Em revisão', APPROVED: 'Aprovado internamente', REJECTED: 'Rejeitado' };
+  const units = { hours: 'Horas', days: 'Dias', units: 'Unidades' };
   const submit = element('button', 'Consultar movimentos', 'secondary');
   submit.type = 'submit';
   form.append(field('period', 'Competência', { type: 'month', value: initialMonth }),
     field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+    field('assignmentValidity', 'Vínculo na data do movimento', { optional: true,
+      choices: [['', 'Todos'], ['VALID', 'Dentro da vigência'], ['INVALID', 'Fora da vigência']] }),
     field('reference', 'Referência interna completa', { optional: true, maxLength: 80 }),
     field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }), submit);
   const result = element('section', undefined, 'accounting-section');
@@ -249,7 +252,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       controls.append(download);
       if (actor.role === 'payroll_officer') controls.append(button('Cadastrar categoria', () => openOperationalForm('Cadastrar categoria interna', `${base}/categories`, [
         { name: 'code', label: 'Código' }, { name: 'name', label: 'Nome' },
-        { name: 'unit', label: 'Unidade', options: { choices: [['hours', 'Horas'], ['days', 'Dias'], ['units', 'Unidades']] } },
+        { name: 'unit', label: 'Unidade', options: { choices: Object.entries(units) } },
       ])));
       if (actor.role === 'payroll_preparer' && assignments.length && categories.length) controls.append(button('Novo movimento', () => openOperationalForm('Registrar movimento de folha', `${base}/inputs`, [
         { name: 'assignment', label: 'Atribuição vigente', unpack: true, options: { choices: assignments.map(item => [
@@ -310,8 +313,17 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       const summary = makeTable(['Situação', 'Apontamentos'], [
         ...Object.entries(statuses).map(([status, label]) => [label, preview.counts[status]]),
         ['Total', preview.total],
+        ['Fora da vigência do vínculo', preview.invalidAssignments],
       ]);
+      const categorySummary = preview.categoryTotals.length
+        ? makeTable(['Categoria', 'Unidade', 'Movimentos', 'Fora da vigência do vínculo', 'Aprovados com vínculo válido', 'Quantidade aprovada com vínculo válido'],
+          preview.categoryTotals.map(row => [`${row.categoryCode} · ${row.categoryName}`, units[row.unit], row.total,
+            row.invalidAssignments, row.validApproved, row.approvedQuantity.replace('.', ',')]))
+        : element('p', 'Nenhuma categoria com movimentos nesta competência.');
+      const monthDownload = element('a', 'Baixar conferência mensal em JSON', 'secondary');
+      monthDownload.href = `${base}/preview/export?${query}`;
       result.replaceChildren(controls, element('h4', 'Resumo da competência'), summary,
+        element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }

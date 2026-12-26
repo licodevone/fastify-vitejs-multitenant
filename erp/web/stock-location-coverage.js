@@ -12,28 +12,45 @@ export function renderStockLocationCoverage({ api, element, field, makeTable }) 
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
 
-  async function load() {
+  function readFilters() {
+    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+  }
+
+  async function load(query = readFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando posições da filial…';
     try {
-      const query = new URLSearchParams();
-      for (const [key, value] of new FormData(form)) {
-        if (value.trim()) query.set(key, value.trim());
-      }
       const path = '/api/stock/locations/coverage';
       const filters = query.size ? `?${query}` : '';
-      const { positions, summary, truncated } = await api(path + filters);
+      const { positions, summary, nextCursor } = await api(path + filters);
       output.replaceChildren(element('p', `Das ${summary.total} posições no recorte de SKU e zona, ${summary.assigned} têm endereço padrão e ${summary.unassigned} estão sem endereço padrão.`),
         positions.length ? makeTable(['SKU', 'Saldo na filial', 'Reservado na filial', 'Situação', 'Endereço padrão', 'Zona', 'Revisão'],
           positions.map(row => [row.sku, row.onHand, row.reserved, statusLabels[row.addressStatus],
             row.locationCode ? `${row.locationCode} · ${row.locationName}` : '—', row.zone ?? '—', row.revision ?? '—']))
           : element('p', 'Nenhuma posição atende aos filtros.'));
-      if (truncated) output.append(element('p', 'Exibindo até 100 posições. Use os filtros para reduzir o recorte.'));
-      const download = element('a', 'Baixar cobertura em JSON', 'secondary');
+      const navigation = element('div', undefined, 'filter');
+      if (query.has('afterSku')) {
+        const first = element('button', 'Primeira página', 'secondary');
+        first.type = 'button';
+        const firstQuery = new URLSearchParams(query);
+        firstQuery.delete('afterSku');
+        first.addEventListener('click', () => void load(firstQuery));
+        navigation.append(first);
+      }
+      if (nextCursor !== undefined) {
+        const next = element('button', 'Próximas posições', 'secondary');
+        next.type = 'button';
+        const nextQuery = new URLSearchParams(query);
+        nextQuery.set('afterSku', nextCursor);
+        next.addEventListener('click', () => void load(nextQuery));
+        navigation.append(next);
+      }
+      const download = element('a', 'Baixar página da cobertura em JSON', 'secondary');
       download.href = `${path}/export${filters}`;
       download.download = 'cobertura-enderecos-estoque.json';
-      output.append(download);
+      navigation.append(download);
+      output.append(navigation);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

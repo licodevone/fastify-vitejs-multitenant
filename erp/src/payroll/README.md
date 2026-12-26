@@ -8,8 +8,12 @@ O preparador registra, corrige e submete seus apontamentos. Outro usuário, com 
 
 `GET /api/payroll/inputs` consulta os apontamentos da competência com filtros combináveis por referência interna completa (`reference`), código do colaborador (`collaboratorCode`) e situação vigente (`status`: `DRAFT`, `SUBMITTED`, `APPROVED` ou `REJECTED`). A consulta aplica os filtros antes do limite de 100 registros, e o painel mantém o recorte ao carregar as próximas páginas com `cursor`.
 
+O filtro `assignmentValidity` combina com os demais filtros. Use `VALID` para listar datas dentro da vigência atual do vínculo ou `INVALID` para localizar apontamentos fora da vigência, inclusive os que já passaram pela revisão.
+
 `GET /api/payroll/inputs/:id/export` baixa o dossiê JSON do apontamento com `schemaVersion: 1`, a revisão vigente, o histórico de até 100 revisões e o indicador de truncamento. O painel oferece o download com o mesmo escopo de filial e as mesmas permissões da consulta individual.
 
 A prévia mensal apresenta a contagem completa por situação, até 100 registros de detalhe e o total de vínculos cuja data deixou de ser válida após mudanças no RH. O painel exibe as contagens por situação e o total da competência inteira junto à lista paginada. O resumo sempre considera a competência inteira. `readyForSubmission` é sempre falso. A prévia é de conferência interna e não contém remunerações calculadas, documentos pessoais, tributos, contabilidade ou transmissão.
+
+A conferência agrega os apontamentos por categoria e unidade. Informa o total da categoria, quantos ficaram fora da vigência do vínculo e quantos estão aprovados com vínculo válido. A soma decimal textual considera os aprovados com vínculo válido, com zero quando nenhum se enquadra. `GET /api/payroll/preview/export?period=AAAA-MM` baixa o resumo agregado da filial, com `schemaVersion: 1`, sem a lista de movimentos, identificadores de colaboradores ou observações individuais.
 
 No eSocial, os eventos de remuneração ou pagamento dependem do vínculo, da natureza do fato e do leiaute aplicável. Para trabalhadores vinculados ao RGPS, o S-1200 trata de remuneração. O S-1210 trata de pagamentos de rendimentos. O S-1299 informa o encerramento dos eventos periódicos de um movimento. Aprovar um apontamento nesse piloto não produz qualquer um desses eventos. [Manual Web Geral do eSocial](https://www.gov.br/esocial/pt-br/empresas/manual-web-geral/manual-web-geral/) · [Documentação Técnica do eSocial](https://www.gov.br/esocial/pt-br/documentacao-tecnica/)

@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
+import { createAssetAcquisition, exportAssetAcquisition, exportAssetAcquisitionPosting, listAssetAcquisition, reviewAssetAcquisition } from './acquisition.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -51,6 +51,8 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   const branch = winner === 0 ? 'horizonte-sp' : 'horizonte-mg';
   const issuer = actor('asset_manager', branch);
   const independent = actor('accounting_manager', branch);
+  assert.deepEqual(await exportAssetAcquisitionPosting(db, issuer, accepted.assetId, accepted.id),
+    { schemaVersion: 1, posting: accepted, ledgerEntry: null });
   const approve = (who = independent) => transaction(db, client => reviewAssetAcquisition(client, who, accepted.assetId, accepted.id,
     { decision: 'approve', reason: 'Documento e contas conferidos' }));
   await assert.rejects(approve({ ...independent, branchId: winner === 0 ? 'horizonte-mg' : 'horizonte-sp' }), { code: 'ASSET_NOT_FOUND' });
@@ -77,6 +79,10 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   assert.equal(posting.reviewReason, 'Documento e contas conferidos');
   assert.equal(posting.status, 'APPROVED');
   assert.equal(posting.postedEntryId, String(entries[0].id));
+  const acquisitionDossier = await exportAssetAcquisitionPosting(db, registrar, accepted.assetId, accepted.id);
+  assert.deepEqual(acquisitionDossier.posting, posting);
+  assert.equal(acquisitionDossier.ledgerEntry.id, posting.postedEntryId);
+  assert.deepEqual(acquisitionDossier.ledgerEntry.lines, entries[0].lines);
   assert.deepEqual(await exportAssetAcquisition(db, registrar, accepted.assetId, { status: 'APPROVED' }),
     { ...report, filters: { status: 'APPROVED' } });
   assert.deepEqual(await listAssetAcquisition(db, registrar, accepted.assetId, { status: 'PENDING' }),
@@ -85,6 +91,8 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
     { code: 'INVALID_ASSET_POSTING_STATUS' });
   const otherBranch = winner === 0 ? 'horizonte-mg' : 'horizonte-sp';
   const otherAsset = winner === 0 ? other : asset;
+  await assert.rejects(exportAssetAcquisitionPosting(db, actor('asset_registrar', otherBranch), accepted.assetId, accepted.id),
+    { code: 'ASSET_ACQUISITION_NOT_FOUND' });
   await assert.rejects(exportAssetAcquisition(db, actor('asset_registrar', otherBranch), accepted.assetId), { code: 'ASSET_NOT_FOUND' });
   await assert.rejects(exportAssetAcquisition(db, actor('controller', branch), accepted.assetId), { code: 'ASSET_ACQUISITION_ACCESS_DENIED' });
   await assert.rejects(exportAssetAcquisition(db, registrar, 'ativo-invalido'), { code: 'INVALID_ASSET_IDENTIFIER' });
