@@ -24,7 +24,7 @@ function scope(actor, allowed = roles) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) {
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) {
     fail(400, 'Informe um identificador válido para a publicação.', 'INVALID_TAX_CATALOG_PUBLICATION');
   }
   return value;
@@ -50,23 +50,44 @@ async function findPublication(db, scopeKeys, id, lock = false) {
   return publication;
 }
 
-export async function listTaxCatalogPublications(db, actor, { ruleVersionId, status } = {}) {
+async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference } = {}) {
   const params = scope(actor);
-  const version = ruleVersionId === undefined ? null : identifier(ruleVersionId);
+  const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
+  const change = regulatoryChangeId === undefined ? undefined : identifier(regulatoryChangeId).toLowerCase();
+  const term = reference === undefined ? undefined : text(reference, 'o trecho da referência da publicação', 120);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   }
   const { rows } = await db.query(`${projection} AND ($3::uuid IS NULL OR publication.rule_version_id = $3)
     AND ($4::text IS NULL OR publication.status = $4)
-    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [...params, version, status ?? null, pageSize + 1]);
-  return { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
+    AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
+    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [...params, version, status ?? null, pageSize + 1, change ?? null, term ?? null]);
+  const filters = { ruleVersionId: version,
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term }).filter(([, value]) => value !== undefined)) };
+  return { filters, registry: { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
 }
 
-export async function exportTaxCatalogPublications(db, actor, { ruleVersionId, status } = {}) {
-  const registry = await listTaxCatalogPublications(db, actor, { ruleVersionId, status });
-  const filters = { ruleVersionId: ruleVersionId?.toLowerCase() ?? null };
-  if (status !== undefined) filters.status = status;
+export async function listTaxCatalogPublications(db, actor, selection) {
+  return (await readTaxCatalogPublications(db, actor, selection)).registry;
+}
+
+export async function exportTaxCatalogPublications(db, actor, selection) {
+  const { filters, registry } = await readTaxCatalogPublications(db, actor, selection);
   return { schemaVersion: 1, filters, ...registry };
+}
+
+export async function exportTaxCatalogPublicationDossier(db, actor, id) {
+  const params = scope(actor);
+  const { rows: [record] } = await db.query(`WITH selected AS (${projection} AND publication.id = $3)
+    SELECT selected.*, (SELECT jsonb_build_object('id', change.id, 'title', change.title, 'jurisdiction', change.jurisdiction,
+      'effectiveDate', to_char(change.effective_date, 'YYYY-MM-DD'), 'status', change.status)
+      FROM erp_regulatory_change change WHERE change.id = selected."regulatoryChangeId"
+        AND change.company_id = $1 AND change.branch_id = $2) AS "linkedRegulatoryChange"
+    FROM selected`, [...params, identifier(id)]);
+  if (!record) fail(404, 'Publicação não encontrada nesta filial.', 'TAX_CATALOG_PUBLICATION_NOT_FOUND');
+  const { linkedRegulatoryChange, ...publication } = record;
+  return { schemaVersion: 1, publication, linkedRegulatoryChange };
 }
 
 export async function createTaxCatalogPublication(client, actor, input) {

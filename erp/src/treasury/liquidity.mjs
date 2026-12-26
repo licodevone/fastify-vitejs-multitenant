@@ -22,7 +22,7 @@ function scope(actor, permitted = roles) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um plano de liquidez válido.', 'INVALID_LIQUIDITY_PLAN_ID');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(400, 'Informe um plano de liquidez válido.', 'INVALID_LIQUIDITY_PLAN_ID');
   return value;
 }
 
@@ -82,6 +82,11 @@ export async function listLiquidityPlans(db, actor, selection) {
 export async function exportLiquidityPlanRegistry(db, actor, selection) {
   const { filters, registry } = await readLiquidityPlanRegistry(db, actor, selection);
   return { schemaVersion: 1, filters, ...registry };
+}
+
+export async function exportLiquidityPlanDossier(db, actor, id) {
+  const plan = await getPlan(db, scope(actor), identifier(id));
+  return { schemaVersion: 1, plan };
 }
 
 export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {

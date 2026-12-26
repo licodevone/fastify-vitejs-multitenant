@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyPurchaseAction, exportPurchaseTimeline } from './index.mjs';
+import { applyPurchaseAction, exportPurchasePaymentDossier, exportPurchaseTimeline } from './index.mjs';
 
 const branch = { companyId: 'company-1', branchId: 'branch-1' };
 const actor = (role, scope = branch) => ({ id: role, role, ...scope });
@@ -120,6 +120,16 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   purchase = apply(purchase, 'reverse', 'controller', { ...reversal('payment', 'P2'), reference: 'BANCO-2-ESTORNO' });
   purchase = apply(purchase, 'reverse', 'controller', reversal('payment', 'P1'));
   purchase = apply(purchase, 'reverse', 'controller', reversal('invoice', 'NF-1'));
+  const dossier = exportPurchasePaymentDossier(purchase, 'P2');
+  assert.equal(dossier.payment.reversal.reference, 'BANCO-2-ESTORNO');
+  assert.equal(dossier.payment.reconciliation.reference, 'BANCO-2');
+  assert.equal(dossier.invoice.status, 'REVERSED');
+  assert.equal(dossier.registered.role, 'treasury');
+  assert.deepEqual(dossier.journal.map(({ id, reversalOf }) => [id, reversalOf]), [
+    [dossier.payment.journalId, null], [dossier.payment.reversal.journalId, dossier.payment.journalId],
+  ]);
+  assert.throws(() => exportPurchasePaymentDossier(purchase, 'P3'), { statusCode: 404 });
+  assert.throws(() => exportPurchasePaymentDossier(purchase, ['P2', 'P1']), { statusCode: 400 });
   purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-20'));
   purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-80'));
   assert.equal(purchase.status, 'APPROVED');

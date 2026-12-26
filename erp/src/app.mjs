@@ -27,7 +27,8 @@ import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegist
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
   selectMaterialPolicyCandidate } from './planning/materials.mjs';
-import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
+import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry,
+  exportProductionReportDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
@@ -66,7 +67,7 @@ import { exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
-import { exportPurchaseTimeline } from './procurement/index.mjs';
+import { exportPurchasePaymentDossier, exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
@@ -1116,6 +1117,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="ordens-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/production/orders/:id/reports/:reportId/export', async (request, reply) => {
+    const report = await exportProductionReportDossier(pool, requireActor(request), request.params.id, request.params.reportId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-apontamento-producao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/production/orders/:id/input-cost-preview', async request => {
     const actor = requireActor(request);
     const scenario = bodyObject(request);
@@ -1355,6 +1361,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     return reply.header('Content-Disposition', 'attachment; filename="historico-compra.json"')
       .header('Cache-Control', 'private, no-store').send(exportPurchaseTimeline(purchase, request.query));
+  });
+  app.get('/api/purchases/:id/payments/export', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    const report = exportPurchasePaymentDossier(purchase, request.query.paymentId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-pagamento-compra.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/purchases/:id/receipt-review', async request =>
     summarizePurchaseReceipts(await purchases.get(requireActor(request), purchaseId(request)), request.query));

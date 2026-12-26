@@ -706,6 +706,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       ], "Informe valores inteiros na moeda do plano. A projeção aplica os documentos em aberto às premissas aprovadas.")));
       const rows = plans.map(plan => {
         const controls = element("div", undefined, "filter");
+        const dossier = element("a", "Baixar premissas e parecer em JSON", "secondary");
+        dossier.href = `${path}/${encodeURIComponent(plan.id)}/export`;
+        controls.append(dossier);
         if (plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
         if (actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label, () => openOperationalForm(

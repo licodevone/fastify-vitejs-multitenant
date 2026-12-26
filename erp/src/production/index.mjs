@@ -21,20 +21,20 @@ const actions = new Map([
   ['reverse-output', { role: 'manufacturing_manager' }],
   ['cancel', { role: 'manufacturing_manager', prefix: 'cancelled', reason: 'cancellation_reason', status: 'CANCELLED' }],
 ]);
+const reportDetails = `jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind, 'lotCode', report.lot_code,
+    'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason,
+    'reversal', CASE WHEN reversal.id IS NOT NULL THEN jsonb_build_object('id', reversal.id,
+      'reversedBy', reversal.reversed_by, 'reversedAt', reversal.reversed_at, 'reason', reversal.reason) END)`;
+const reportReversal = `LEFT JOIN LATERAL (
+      SELECT id, reversed_by, reversed_at, reason FROM erp_production_loss_reversal WHERE report_id = report.id
+      UNION ALL
+      SELECT id, reversed_by, reversed_at, reason FROM erp_production_output_reversal WHERE report_id = report.id
+    ) reversal ON true`;
 const withDetails = `SELECT order_row.*,
   ARRAY(SELECT jsonb_build_object('sku', part.sku, 'quantity', part.quantity)
     FROM erp_production_order_component part
     WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id ORDER BY part.sku COLLATE "C") AS components,
-  ARRAY(SELECT jsonb_build_object('id', report.id, 'reference', report.reference, 'quantity', report.quantity, 'kind', report.kind, 'lotCode', report.lot_code,
-    'reportedBy', report.reported_by, 'reportedAt', report.reported_at, 'reason', report.reason,
-    'reversal', CASE WHEN reversal.id IS NOT NULL THEN jsonb_build_object('id', reversal.id,
-      'reversedBy', reversal.reversed_by, 'reversedAt', reversal.reversed_at, 'reason', reversal.reason) END)
-    FROM erp_production_report report
-    LEFT JOIN LATERAL (
-      SELECT id, reversed_by, reversed_at, reason FROM erp_production_loss_reversal WHERE report_id = report.id
-      UNION ALL
-      SELECT id, reversed_by, reversed_at, reason FROM erp_production_output_reversal WHERE report_id = report.id
-    ) reversal ON true
+  ARRAY(SELECT ${reportDetails} FROM erp_production_report report ${reportReversal}
     WHERE report.company_id = order_row.company_id AND report.order_id = order_row.id
     ORDER BY report.reported_at DESC, report.id DESC LIMIT 51) AS reports
   FROM erp_production_order order_row`;
@@ -96,6 +96,33 @@ export async function exportProductionOrderRegistry(db, actor, { status } = {}) 
     orders: rows.slice(0, orderPageSize).map(expose),
     truncated: rows.length > orderPageSize,
   };
+}
+
+export async function exportProductionReportDossier(db, actor, orderId, reportId) {
+  authorize(actor, readers);
+  if ([orderId, reportId].some(id => typeof id !== 'string' || id.length !== 36 || !validId.test(id))) {
+    fail(400, 'Informe uma ordem e um apontamento de produção válidos.', 'INVALID_PRODUCTION_REPORT');
+  }
+  const { rows: [dossier] } = await db.query(`SELECT order_row.id AS "orderId", order_row.sku,
+    order_row.bill_revision AS "billRevision", (order_row.routing_snapshot->>'revision')::integer AS "routingRevision",
+    ${reportDetails} AS report,
+    ARRAY(SELECT jsonb_build_object('sku', input.input_sku, 'lotCode', source.lot_code, 'quantity', input.quantity, 'reportId', source.id)
+      FROM erp_production_input_lot input JOIN erp_production_report source ON source.id = input.input_report_id
+      WHERE input.output_report_id = report.id AND input.company_id = $1 AND input.branch_id = $2
+      ORDER BY input.input_sku COLLATE "C", source.lot_code COLLATE "C") AS "inputLots",
+    ARRAY(SELECT jsonb_build_object('id', movement.id::text, 'sku', movement.sku, 'sourceType', movement.source_type,
+        'sourceId', movement.source_id, 'onHandDelta', movement.on_hand_delta::text, 'reservedDelta', movement.reserved_delta::text,
+        'occurredAt', movement.occurred_at)
+      FROM erp_stock_movement movement WHERE movement.company_id = $1 AND movement.branch_id = $2
+        AND ((movement.source_id = report.id AND movement.source_type IN ('production_order', 'production_report', 'production_loss'))
+          OR (movement.source_id = reversal.id AND movement.source_type IN ('production_loss_reversal', 'production_output_reversal')))
+      ORDER BY movement.id) AS movements
+    FROM erp_production_order order_row JOIN erp_production_report report
+      ON report.company_id = order_row.company_id AND report.order_id = order_row.id ${reportReversal}
+    WHERE order_row.company_id = $1 AND order_row.branch_id = $2 AND order_row.id = $3 AND report.id = $4`,
+  [actor.companyId, actor.branchId, orderId, reportId]);
+  if (!dossier) fail(404, 'Apontamento não encontrado nesta ordem e filial.', 'PRODUCTION_REPORT_NOT_FOUND');
+  return { schemaVersion: 1, ...dossier };
 }
 
 function normalizeLotCode(value) {

@@ -1210,7 +1210,7 @@ function renderProductionOrders() {
     }));
     if (order.reports?.length) {
       const reports = element("details");
-      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Lote", "Data", "Justificativa", "Estorno"],
+      reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Lote", "Data", "Justificativa", "Estorno", "Dossiê"],
         order.reports.map(report => {
           let reversal = report.reversal ? `${activityDate(report.reversal.reversedAt)} · ${report.reversal.reason}` : "—";
           if (!report.reversal && report.kind === "LOSS" && state.actor.role === "manufacturing_manager" && ["RELEASED", "COMPLETED"].includes(order.status)) {
@@ -1223,8 +1223,10 @@ function renderProductionOrders() {
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
               "O ERP confere o saldo do lote e a possibilidade de reverter os movimentos de insumos.", { reportId: report.id }));
           }
+          const dossier = element("a", "Baixar dossiê do apontamento em JSON", "secondary");
+          dossier.href = `${base}/${encodeURIComponent(order.id)}/reports/${encodeURIComponent(report.id)}/export`;
           return [report.reference ?? "Conclusão", report.kind === "LOSS" ? "Perda" : "Produção", report.quantity, report.lotCode ?? "—",
-            activityDate(report.reportedAt), report.reason, reversal];
+            activityDate(report.reportedAt), report.reason, reversal, dossier];
         })));
       if (order.reportHistoryTruncated) reports.append(element("p", "Exibindo os 50 apontamentos mais recentes."));
       controls.append(reports);
@@ -4098,11 +4100,13 @@ function appendOperationalRecords(section, purchase) {
     }
   }
   if (purchase.payments.length) {
-    section.append(element("h3", "Pagamentos"), makeTable(["Pagamento", "Nota", "Situação", "Valor", "Extrato"],
-      purchase.payments.map((record) => [
-        record.id, record.invoiceId, statusText(record.status), money(record.amountMinor),
-        record.reconciliation?.reference ?? "—",
-      ])));
+    section.append(element("h3", "Pagamentos"), makeTable(["Pagamento", "Nota", "Situação", "Valor", "Extrato", "Dossiê"],
+      purchase.payments.map(record => {
+        const dossier = element("a", "Baixar dossiê do pagamento em JSON", "secondary");
+        dossier.href = `/api/purchases/${encodeURIComponent(purchase.id)}/payments/export?${new URLSearchParams({ paymentId: record.id })}`;
+        return [record.id, record.invoiceId, statusText(record.status), money(record.amountMinor),
+          record.reconciliation?.reference ?? "—", dossier];
+      })));
     const reconciliationHistory = purchase.payments.flatMap(payment => (payment.reconciliationHistory ?? []).map(record => [payment.id, record]));
     if (reconciliationHistory.length) {
       const history = element("details");

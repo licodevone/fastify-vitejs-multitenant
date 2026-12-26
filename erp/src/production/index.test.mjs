@@ -16,7 +16,7 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
-  listProductionOrders } from './index.mjs';
+  exportProductionReportDossier, listProductionOrders } from './index.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist,
   recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -414,6 +414,18 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reopened.remainingQuantity, 1);
     const reversal = reopened.reports.find(report => report.id === lossId).reversal;
     assert.equal(reversal.reversedBy, manager.id);
+    const dossier = await exportProductionReportDossier(db, planner, order.id, lossId);
+    assert.equal(dossier.schemaVersion, 1);
+    assert.equal(dossier.orderId, order.id);
+    assert.equal(dossier.report.kind, 'LOSS');
+    assert.equal(dossier.report.reversal.id, reversal.id);
+    assert.deepEqual(dossier.inputLots, []);
+    assert.deepEqual(dossier.movements.map(row => [row.sku, row.sourceType, row.sourceId, row.onHandDelta]), [
+      ['BB', 'production_loss', lossId, '-3'], ['CC', 'production_loss', lossId, '-3'],
+      ['BB', 'production_loss_reversal', reversal.id, '3'], ['CC', 'production_loss_reversal', reversal.id, '3'],
+    ]);
+    await assert.rejects(exportProductionReportDossier(db, { ...planner, branchId: 'other' }, order.id, lossId), { code: 'PRODUCTION_REPORT_NOT_FOUND' });
+    await assert.rejects(exportProductionReportDossier(db, planner, randomUUID(), lossId), { code: 'PRODUCTION_REPORT_NOT_FOUND' });
     assert.deepEqual(await listStock(db, planner), before.map(position =>
       position.sku === 'AA' ? position : { ...position, onHand: position.onHand + 3 }));
     await assert.rejects(db.query('DELETE FROM erp_production_loss_reversal WHERE id = $1', [reversal.id]));
@@ -1347,6 +1359,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const { lotCode } = results.find(item => item.status === 'fulfilled').value.reports[0];
     const destination = await findProductionLot(db, planner, { sku: 'LEG', lotCode });
     assert.deepEqual(destination.inputLots, [{ ...source, quantity: 2, reportId: counted.reportId }]);
+    assert.deepEqual((await exportProductionReportDossier(db, planner, destination.orderId, destination.reportId)).inputLots, destination.inputLots);
     assert.deepEqual((await exportProductionLotDossier(db, planner, { sku: 'LEG', lotCode })).lot.inputLots, destination.inputLots);
     assert.deepEqual(destination.components, [{ sku: 'AA', quantity: 2 }]);
     const afterProduction = await getProductionLotStock(db, controller, source);

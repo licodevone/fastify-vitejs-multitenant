@@ -20,7 +20,8 @@ import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalP
   listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
-import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
+import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications, listTaxCatalogPublications,
+  reviewTaxCatalogPublication } from '../tax-rules/publications.mjs';
 import { fail } from './errors.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
@@ -172,11 +173,15 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const publicationPath = '/api/tax-rules/publications';
-  const publicationFilters = ({ query }) => ({ ruleVersionId: query.ruleVersionId, status: query.status });
-  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), publicationFilters(request)));
+  app.get(publicationPath, async request => listTaxCatalogPublications(pool, requireActor(request), request.query));
   app.get(`${publicationPath}/export`, async (request, reply) => {
-    const report = await exportTaxCatalogPublications(pool, requireActor(request), publicationFilters(request));
+    const report = await exportTaxCatalogPublications(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="publicacoes-catalogo-tributario-teste.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${publicationPath}/:id/export`, async (request, reply) => {
+    const report = await exportTaxCatalogPublicationDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-publicacao-tributaria-teste.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(publicationPath, async (request, reply) => {

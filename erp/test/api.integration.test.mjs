@@ -728,6 +728,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(liquidityDraft.statusCode, 201, liquidityDraft.payload);
   const liquidityRecordPath = `${liquidityPath}/${liquidityDraft.json().plan.id}`;
+  const liquidityPremisePath = `${liquidityRecordPath}/export`;
+  await get(liquidityPremisePath, requester, 403);
+  const liquidityPremiseFile = await app.inject({ url: liquidityPremisePath, headers: { cookie: treasury } });
+  assert.equal(liquidityPremiseFile.statusCode, 200, liquidityPremiseFile.payload);
+  assert.equal(liquidityPremiseFile.headers['content-disposition'], 'attachment; filename="dossie-plano-liquidez.json"');
+  assert.equal(liquidityPremiseFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(liquidityPremiseFile.json(), { schemaVersion: 1, plan: liquidityDraft.json().plan });
   assert.equal((await app.inject({ url: `${liquidityRecordPath}/projection`, headers: { cookie: treasury } })).statusCode, 409);
   const liquidityExportPath = `${liquidityRecordPath}/projection/export`;
   await get(liquidityExportPath, treasury, 409);
@@ -759,6 +766,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: liquidityFilters, ...filteredLiquidityPlans,
   });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
+  assert.deepEqual(await get(liquidityPremisePath, controller), { schemaVersion: 1, plan: liquidityReport.plan });
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
   assert.equal(liquidityDownload.statusCode, 200, liquidityDownload.payload);
@@ -3186,6 +3194,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(reopenedPayment.journal, bankMatched.journal);
   const relinkedPayment = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
   assert.equal(relinkedPayment.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation.version, debitUndo.version + 1);
+  const purchasePaymentPath = `/api/purchases/${linkedPurchase.id}/payments/export?paymentId=P-EXTRATO`;
+  const purchasePaymentFile = await app.inject({ url: purchasePaymentPath, headers: { cookie: treasury } });
+  assert.equal(purchasePaymentFile.statusCode, 200, purchasePaymentFile.payload);
+  assert.equal(purchasePaymentFile.headers['content-disposition'], 'attachment; filename="dossie-pagamento-compra.json"');
+  assert.equal(purchasePaymentFile.headers['cache-control'], 'private, no-store');
+  const purchasePaymentReport = purchasePaymentFile.json();
+  assert.deepEqual(purchasePaymentReport.payment, relinkedPayment.payments.find(payment => payment.id === 'P-EXTRATO'));
+  assert.equal(purchasePaymentReport.registered.role, 'treasury');
+  assert.equal(purchasePaymentReport.invoice.id, purchasePaymentReport.payment.invoiceId);
+  assert.deepEqual(purchasePaymentReport.journal.map(row => row.id), [purchasePaymentReport.payment.journalId]);
+  await get(purchasePaymentPath, otherBranch, 404);
   assert.equal((await linkedCommand(controller, 'unreconcile', debitUndo)).statusCode, 409);
   const undoMatch = { receiptId: 'RC-1', statementEntryId: creditEntry.id, version: settledSale.receipts[0].reconciliation.version,
     reason: 'Vínculo de teste desfeito após conferência' };
@@ -3493,6 +3512,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(confirmedPublications.publications.map(row => row.id), [catalogPublicationId]);
   assert.deepEqual(await get(`${publicationExportPath}&status=CONFIRMED`, controller),
     { schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId, status: 'CONFIRMED' }, ...confirmedPublications });
+  const publicationReference = 'cat-tst-01';
+  const publicationReferenceQuery = new URLSearchParams({ reference: publicationReference });
+  assert.deepEqual(await get(`${catalogPublicationPath}?${publicationReferenceQuery}`, controller), confirmedPublications);
+  assert.deepEqual(await get(`${catalogPublicationPath}/export?${publicationReferenceQuery}`, controller), {
+    schemaVersion: 1, filters: { ruleVersionId: null, reference: publicationReference }, ...confirmedPublications,
+  });
+  const catalogDossierPath = `${catalogPublicationPath}/${catalogPublicationId}/export`;
+  const catalogDossier = await app.inject({ url: catalogDossierPath, headers: { cookie: controller } });
+  assert.equal(catalogDossier.statusCode, 200, catalogDossier.payload);
+  assert.equal(catalogDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(catalogDossier.json(), { schemaVersion: 1, publication: publicationConfirmed.json().publication, linkedRegulatoryChange: null });
+  await get(catalogDossierPath, requester, 403);
   assert.equal((await get(`${catalogPublicationPath}?status=INVALID`, controller, 400)).code, 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   const taxResult = await post(controller, `${taxPath}/simulate`, { ...environment, taxDate: '2027-01-02', baseMinor: '1001' });
   assert.equal(taxResult.statusCode, 200, taxResult.payload);
@@ -4800,6 +4831,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reversedLoss.json().order.lostQuantity, 0);
   assert.equal(reversedLoss.json().order.producedQuantity, 2);
   assert.equal((await post(productionManager, lossActions + '/reverse-loss', reverseLossInput)).statusCode, 409);
+  const lossDossierPath = `${productionUrl}/${lossOrder.json().order.id}/reports/${reportId}/export`;
+  const lossDossierFile = await app.inject({ url: lossDossierPath, headers: { cookie: productionManager } });
+  assert.equal(lossDossierFile.statusCode, 200, lossDossierFile.payload);
+  assert.equal(lossDossierFile.headers['cache-control'], 'private, no-store');
+  assert.equal(lossDossierFile.headers['content-disposition'], 'attachment; filename="dossie-apontamento-producao.json"');
+  const lossDossier = lossDossierFile.json();
+  assert.deepEqual(lossDossier.report, reversedLoss.json().order.reports.find(report => report.id === reportId));
+  assert.deepEqual(lossDossier.movements.filter(row => row.sku === 'CAIXA').map(row => [row.sourceType, row.onHandDelta]),
+    [['production_loss', '-1'], ['production_loss_reversal', '1']]);
+  await get(lossDossierPath, requester, 403);
   const stockHistory = '/api/stock/movements?sku=CAIXA&from=' + date + '-01&to=9999-12-31&limit=1';
   const movementPage = await get(stockHistory, warehouse);
   assert.equal(movementPage.movements[0].sourceType, 'production_loss_reversal');

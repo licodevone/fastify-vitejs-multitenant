@@ -54,6 +54,9 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       const labels = { PENDING: "Em revisão", CONFIRMED: "Confirmada", REJECTED: "Rejeitada" };
       const publicationRow = row => {
         const tools = element("div", undefined, "filter");
+        const dossier = element("a", "Baixar dossiê da publicação em JSON", "secondary");
+        dossier.href = `${path}/${encodeURIComponent(row.id)}/export`;
+        tools.append(dossier);
         if (actor.role === "tax_rule_checker" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["confirm", "Confirmar"], ["reject", "Rejeitar"]]) tools.append(button(label, () => openOperationalForm(
             `${label} publicação de teste`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision },
@@ -64,7 +67,9 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       const form = element("form", undefined, "filter");
       const submit = element("button", "Consultar publicações", "secondary");
       submit.type = "submit";
-      form.append(field("status", "Situação da publicação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+      form.append(field("status", "Situação da publicação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+        field("reference", "Trecho da referência da publicação", { optional: true, maxLength: 120 }),
+        field("regulatoryChangeId", "UUID do registro regulatório", { optional: true, maxLength: 36 }), submit);
       const feedback = element("p");
       feedback.setAttribute("role", "status");
       const results = element("div");
@@ -81,8 +86,7 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
         event.preventDefault();
         if (submit.disabled) return;
         const params = new URLSearchParams(filters);
-        const status = new FormData(form).get("status");
-        if (status) params.set("status", status);
+        for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
         submit.disabled = true;
         feedback.textContent = "Consultando publicações…";
         try {

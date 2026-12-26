@@ -456,3 +456,14 @@ export function exportPurchaseTimeline(purchase, { action, from, to } = {}) {
   return { schemaVersion: 1, purchaseId: purchase.id, status: purchase.status,
     ...(Object.keys(filters).length ? { filters } : {}), ...(from || to ? { timeZone: 'UTC' } : {}), timeline };
 }
+
+export function exportPurchasePaymentDossier(purchase, id) {
+  const paymentId = label(id, 'Identificador do pagamento');
+  const payment = (purchase.payments ?? []).find(candidate => candidate.id === paymentId);
+  requireThat(payment, 'Pagamento não encontrado.', 404);
+  const invoice = (purchase.invoices ?? []).find(candidate => candidate.id === payment.invoiceId) ?? null;
+  const journalIds = new Set([payment.journalId, payment.reversal?.journalId].filter(Boolean));
+  const registered = (purchase.timeline ?? []).find(event => event.action === 'pay' && event.targetId === payment.id) ?? null;
+  return { schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, payment, invoice, registered,
+    journal: (purchase.journal ?? []).filter(entry => journalIds.has(entry.id)) };
+}

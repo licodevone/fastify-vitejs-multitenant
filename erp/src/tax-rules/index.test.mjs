@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from './index.mjs';
-import { createTaxCatalogPublication, exportTaxCatalogPublications, listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
+import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications,
+  listTaxCatalogPublications, reviewTaxCatalogPublication } from './publications.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const writer = { id: 'registra', companyId: 'a', role: 'tax_rule_maker' };
@@ -160,6 +161,18 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
     assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, confirmedSelection), {
       schemaVersion: 1, filters: { ruleVersionId: v1.id, status: 'CONFIRMED' }, ...confirmed,
     });
+    const publicationSearch = { reference: ' pub-03 ', regulatoryChangeId: changeId.toUpperCase() };
+    assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, publicationSearch), confirmed);
+    assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, publicationSearch), {
+      schemaVersion: 1, filters: { ruleVersionId: null, reference: 'pub-03', regulatoryChangeId: changeId }, ...confirmed,
+    });
+    assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { reference: '%' }), { publications: [], truncated: false });
+    const dossier = await exportTaxCatalogPublicationDossier(db, publishingReviewer, retry.id.toUpperCase());
+    assert.deepEqual(dossier.publication, publications[0]);
+    assert.equal(dossier.linkedRegulatoryChange.id, changeId);
+    assert.equal(dossier.linkedRegulatoryChange.jurisdiction, publications[0].jurisdiction);
+    await assert.rejects(exportTaxCatalogPublicationDossier(db, { ...publishingReviewer, branchId: 'mg' }, retry.id),
+      { code: 'TAX_CATALOG_PUBLICATION_NOT_FOUND' });
     assert.deepEqual(await listTaxCatalogPublications(db, publishingReviewer, { ...confirmedSelection, status: 'PENDING' }),
       { publications: [], truncated: false });
     assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }, confirmedSelection),

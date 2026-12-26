@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanDossier, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
   exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
@@ -23,6 +23,7 @@ test('plano rejeita perfil, data e valores inválidos antes de consultar o banco
   await assert.rejects(listLiquidityPlans(db, { ...treasury, role: 'sales' }, { status: 'APPROVED' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
   await assert.rejects(exportLiquidityPlanRegistry(db, treasury, { status: 'OPEN' }), { code: 'INVALID_LIQUIDITY_PLAN_STATUS' });
   await assert.rejects(exportLiquidityPlanRegistry(db, { ...treasury, role: 'sales' }), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
+  await assert.rejects(exportLiquidityPlanDossier(db, treasury, `${randomUUID()}\n`), { code: 'INVALID_LIQUIDITY_PLAN_ID' });
 });
 
 const connectionString = process.env.ERP_TEST_DATABASE_URL;
@@ -55,6 +56,10 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const alternative = { openingMinor: '9007199254741000', minimumMinor: '9007199254740899' };
     assert.equal(plan.openingMinor, scenario.openingMinor);
     assert.equal(plan.status, 'PENDING');
+    assert.deepEqual(await exportLiquidityPlanDossier(pool, controller, plan.id), { schemaVersion: 1, plan });
+    await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, branchId: 'mg' }, plan.id), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, companyId: 'comp2' }, plan.id), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
+    await assert.rejects(exportLiquidityPlanDossier(pool, { ...treasury, role: 'sales' }, plan.id), { code: 'LIQUIDITY_PLAN_ACCESS_DENIED' });
     await assert.rejects(create({ ...scenario, reference: 'tes-dez' }), { code: 'LIQUIDITY_PLAN_DUPLICATE_REFERENCE' });
     await assert.rejects(projectLiquidityPlan(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     await assert.rejects(exportLiquidityPlanProjection(pool, treasury, plan.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
@@ -67,6 +72,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(decisions.filter(decision => decision.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(decision => decision.status === 'rejected').reason.code, 'LIQUIDITY_PLAN_ALREADY_REVIEWED');
     const report = await projectLiquidityPlan(pool, controller, plan.id);
+    assert.deepEqual(await exportLiquidityPlanDossier(pool, treasury, plan.id), { schemaVersion: 1, plan: report.plan });
     const { projection } = report;
     assert.deepEqual(projection.days, [
       { date: '2026-12-20', inflowMinor: '0', outflowMinor: '100', closingMinor: '9007199254740899', shortfallMinor: '0' },
@@ -128,6 +134,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const rejected = await transaction(pool, client => reviewLiquidityPlan(client, controller, secondPlan.id, { decision: 'reject', reason: 'Validar saldo inicial' }));
     assert.equal(rejected.status, 'REJECTED');
     assert.equal(rejected.openingMinor, '-50');
+    assert.deepEqual(await exportLiquidityPlanDossier(pool, treasury, rejected.id), { schemaVersion: 1, plan: rejected });
     await assert.rejects(projectLiquidityPlan(pool, treasury, rejected.id), { code: 'LIQUIDITY_PLAN_NOT_APPROVED' });
     assert.deepEqual(await listLiquidityPlans(pool, { ...treasury, companyId: 'comp2' }), { plans: [], truncated: false });
     await pool.query(`INSERT INTO erp_liquidity_plan

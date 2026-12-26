@@ -11,7 +11,7 @@ import {
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
-  exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
+  exportLiquidityPlanDossier, exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -24,6 +24,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportLiquidityPlanRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="planos-liquidez.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${liquidityPath}/:id/export`, async (request, reply) => {
+    const dossier = await exportLiquidityPlanDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-plano-liquidez.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
   });
   app.get(`${liquidityPath}/:id/projection`, async request => {
     const actor = requireActor(request);
