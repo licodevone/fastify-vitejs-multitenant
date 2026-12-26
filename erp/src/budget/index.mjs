@@ -202,11 +202,14 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
-export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exceptionStatus, cursor, limit } = {}) {
+export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exceptionStatus, cursor, limit, expenseDetails } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   if (exceptionStatus !== undefined && !['MISSING', 'MISMATCH'].includes(exceptionStatus)) {
     fail(400, 'Informe uma situação válida de pendência contábil.', 'INVALID_BUDGET_INVOICE_EXCEPTION_STATUS');
+  }
+  if (expenseDetails !== undefined && expenseDetails !== '1') {
+    fail(400, 'Use expenseDetails=1 para consultar as despesas conferidas.', 'INVALID_BUDGET_EXPENSE_DETAILS');
   }
   const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
@@ -266,6 +269,14 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
       sum(line.credit_minor)::text AS "creditMinor", sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
     FROM evidence JOIN erp_ledger_line line ON line.entry_id = evidence.ledger_id
     WHERE evidence.status = 'MATCHED' GROUP BY evidence.period, line.account
+  ), expenses AS (
+    SELECT to_char(evidence.period, 'YYYY-MM') AS period, line.account, count(DISTINCT evidence.ledger_id)::text AS "invoiceCount",
+      sum(line.debit_minor)::text AS "debitMinor", sum(line.credit_minor)::text AS "creditMinor",
+      sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
+    FROM evidence JOIN erp_ledger_line line ON line.entry_id = evidence.ledger_id
+    JOIN erp_chart_account chart ON chart.company_id = $1 AND chart.code = line.account
+    WHERE evidence.status = 'MATCHED' AND evidence.line_status = 'MATCHED' AND chart.type = 'EXPENSE'
+    GROUP BY evidence.period, line.account
   ), filtered_exceptions AS (
     SELECT * FROM evidence WHERE status <> 'MATCHED' AND ($4::text IS NULL OR status = $4)
   ), exception_page AS (
@@ -278,19 +289,24 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exce
     ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY status) AS summary,
     ARRAY(SELECT to_jsonb(line_groups) FROM line_groups ORDER BY status) AS "lineVerification",
     ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY period, account) AS balances,
+    CASE WHEN $9::boolean THEN jsonb_build_object(
+      'balances', ARRAY(SELECT to_jsonb(expenses) FROM expenses ORDER BY period, account),
+      'unavailableSourceCount', (SELECT count(*)::text FROM evidence WHERE status = 'MATCHED' AND line_status = 'UNAVAILABLE')
+    ) END AS "expenseEvidence",
     ARRAY(SELECT jsonb_build_object('purchaseId', purchase_id, 'revision', revision, 'invoiceId', invoice_id,
       'invoiceMinor', expected_minor::text, 'ledgerEntryId', ledger_id::text, 'status', status, 'lineStatus', line_status)
       FROM exception_page ORDER BY purchase_id, invoice_id COLLATE "C") AS exceptions,
     CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered_exceptions) END AS "filteredCount",
     ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM invoices WHERE purchase_id = $5 AND invoice_id = $6)) AS "cursorFound"
-  FROM budget`, [actor.companyId, actor.branchId, id, exceptionStatus ?? null, afterPurchase || null, afterInvoice || null, size + 1, paged]);
+  FROM budget`, [actor.companyId, actor.branchId, id, exceptionStatus ?? null, afterPurchase || null, afterInvoice || null, size + 1, paged,
+    expenseDetails === '1']);
   assertApprovedBudget(report);
   if (!report.cursorFound) fail(400, 'Use um cursor desta dotação.', 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR');
-  const { status, cursorFound, filteredCount, exceptions: candidates, ...evidence } = report;
+  const { status, cursorFound, filteredCount, expenseEvidence, exceptions: candidates, ...evidence } = report;
   const exceptions = candidates.slice(0, size);
   const truncated = candidates.length > size;
   const last = exceptions.at(-1);
-  return { schemaVersion: 1, ...evidence, exceptions, truncated,
+  return { schemaVersion: 1, ...evidence, exceptions, truncated, ...(expenseEvidence && { expenseEvidence }),
     ...(paged ? { filteredCount, nextCursor: truncated ? `${last.purchaseId}/${last.invoiceId}` : null,
       filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size } } : {}) };
 }

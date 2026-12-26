@@ -188,8 +188,7 @@ function monthIndex(month) {
   return Number(month.slice(0, 4)) * 12 + Number(month.slice(5));
 }
 
-function compareMonthlyHistory(months) {
-  const [previous, latest] = months.filter(row => row.complete).slice(-2);
+function compareMonthlyHistory(previous, latest) {
   if (!latest) return null;
   const delta = (before, after) => String(BigInt(after ?? '0') - BigInt(before ?? '0'));
   function compareRows(before, after, key, metrics) {
@@ -208,7 +207,7 @@ function compareMonthlyHistory(months) {
   };
 }
 
-export async function getHistoricalAnalytics(db, actor, { from, to, compare } = {}) {
+export async function getHistoricalAnalytics(db, actor, { from, to, compare, baselineMonth, targetMonth } = {}) {
   if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso aos indicadores operacionais.', 'ANALYTICS_ACCESS_DENIED');
   if (typeof from !== 'string' || typeof to !== 'string' || !monthPattern.test(from) || !monthPattern.test(to)
     || from > to || monthIndex(to) - monthIndex(from) >= 24) {
@@ -217,11 +216,22 @@ export async function getHistoricalAnalytics(db, actor, { from, to, compare } = 
   if (compare !== undefined && compare !== '1') {
     fail(400, 'Use compare=1 para comparar as últimas competências completas do intervalo.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
   }
+  const explicit = baselineMonth !== undefined || targetMonth !== undefined;
+  if (explicit && (typeof baselineMonth !== 'string' || typeof targetMonth !== 'string'
+    || !monthPattern.test(baselineMonth) || !monthPattern.test(targetMonth)
+    || baselineMonth < from || targetMonth > to || baselineMonth >= targetMonth)) {
+    fail(400, 'Informe duas competências distintas, em ordem crescente e dentro do intervalo.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
+  }
   const { rows: [report] } = await db.query(historyQuery, [actor.companyId, actor.branchId, `${from}-01`, `${to}-01`]);
   if (!report) fail(404, 'Filial não encontrada.', 'ANALYTICS_BRANCH_NOT_FOUND');
   if (report.futureMonth) fail(400, 'A competência final precisa ser atual ou anterior no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_PERIOD');
+  const complete = report.months.filter(row => row.complete);
+  const selected = explicit ? [baselineMonth, targetMonth].map(month => complete.find(row => row.month === month)) : complete.slice(-2);
+  if (explicit && selected.some(row => !row)) {
+    fail(400, 'Selecione competências já concluídas no fuso da filial.', 'INVALID_ANALYTICS_HISTORY_COMPARISON');
+  }
   return { from, to, timeZone: report.timeZone, months: report.months,
-    ...(compare === '1' ? { comparison: compareMonthlyHistory(report.months) } : {}) };
+    ...(explicit || compare === '1' ? { comparison: compareMonthlyHistory(...selected) } : {}) };
 }
 
 export async function exportHistoricalAnalytics(db, actor, filter) {

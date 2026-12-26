@@ -8,6 +8,8 @@ const roles = ['asset_manager', 'asset_registrar', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const month = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const account = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
+const coverageStatuses = new Set(['MISSING', 'PENDING', 'APPROVED']);
+const assetTag = /^[A-Z0-9][A-Z0-9._-]{0,49}$/;
 const columns = `id, asset_id AS "assetId", asset_tag AS "assetTag", to_char(period, 'YYYY-MM') AS period,
   currency, amount_minor::text AS "amountMinor", debit_account AS "debitAccount", credit_account AS "creditAccount",
   status, reason, created_by AS "createdBy", created_at AS "createdAt", reviewed_by AS "reviewedBy",
@@ -65,6 +67,53 @@ async function readAssetDepreciation(db, actor, assetId, { status, period } = {}
 
 export async function listAssetDepreciation(db, actor, assetId, selection) {
   return (await readAssetDepreciation(db, actor, assetId, selection)).registry;
+}
+
+export async function readDepreciationCoverage(db, actor, { period, status, cursor } = {}) {
+  const params = scope(actor);
+  if (typeof period !== 'string' || period.length !== 7 || !month.test(period)) {
+    fail(400, 'Informe a competência da depreciação no formato AAAA-MM.', 'INVALID_ASSET_DEPRECIATION_PERIOD');
+  }
+  if (status !== undefined && !coverageStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a cobertura.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 50 || /\s/.test(cursor) || !assetTag.test(cursor))) {
+    fail(400, 'Informe uma identificação patrimonial válida para avançar.', 'INVALID_ASSET_DEPRECIATION_COVERAGE_CURSOR');
+  }
+  const { rows: [result] } = await db.query(`WITH candidates AS (
+    SELECT a.id AS "assetId", a.asset_tag AS "assetTag", a.name, a.currency,
+      a.acquisition_amount_minor - a.residual_amount_minor AS depreciable, a.useful_life_months AS life,
+      (extract(year FROM $3::date)::int - extract(year FROM a.activation_date)::int) * 12
+        + extract(month FROM $3::date)::int - extract(month FROM a.activation_date)::int AS elapsed
+    FROM erp_fixed_asset a WHERE a.company_id = $1 AND a.branch_id = $2
+      AND date_trunc('month', a.activation_date::timestamp)::date <= $3::date
+      AND (a.disposal_date IS NULL OR date_trunc('month', a.disposal_date::timestamp)::date > $3::date)
+  ), scheduled AS (
+    SELECT "assetId", "assetTag", name, currency, depreciable / life
+      + CASE WHEN elapsed < depreciable % life THEN 1 ELSE 0 END AS amount
+    FROM candidates WHERE elapsed < life
+  ), coverage AS (
+    SELECT scheduled.*, coalesce(posting.status, 'MISSING') AS status,
+      posting.id AS "postingId", posting.amount_minor::text AS "postingAmountMinor", posting.posted_entry_id::text AS "postedEntryId"
+    FROM scheduled LEFT JOIN erp_asset_depreciation posting ON posting.asset_id = scheduled."assetId"
+      AND posting.company_id = $1 AND posting.branch_id = $2 AND posting.period = $3 AND posting.status <> 'REJECTED'
+    WHERE scheduled.amount > 0
+  ), filtered AS MATERIALIZED (
+    SELECT * FROM coverage WHERE $4::text IS NULL OR status = $4
+  ), summary AS (
+    SELECT currency, status, count(*)::text AS "assetCount", sum(amount)::text AS "scheduledMinor"
+    FROM filtered GROUP BY currency, status
+  ), page AS (
+    SELECT "assetId", "assetTag", name, currency, status, amount::text AS "scheduledMinor",
+      "postingId", "postingAmountMinor", "postedEntryId"
+    FROM filtered WHERE $5::text IS NULL OR "assetTag" > $5
+    ORDER BY "assetTag" LIMIT 101
+  ) SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
+    ARRAY(SELECT to_jsonb(page) FROM page ORDER BY "assetTag") AS assets`, [...params, `${period}-01`, status ?? null, cursor ?? null]);
+  const assets = result.assets.slice(0, 100);
+  const truncated = result.assets.length > 100;
+  return { schemaVersion: 1, period, filters: { status: status ?? null, ...(cursor === undefined ? {} : { cursor }) },
+    summary: result.summary, assets, truncated, ...(truncated ? { nextCursor: assets.at(-1).assetTag } : {}) };
 }
 
 export async function exportAssetDepreciation(db, actor, assetId, selection) {

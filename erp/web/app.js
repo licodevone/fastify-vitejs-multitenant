@@ -1548,7 +1548,7 @@ function renderQuality(container) {
     return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
       inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
-      labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", showPerson(treatment?.ownerId),
+      labels[treatment?.status] ?? "—", treatment?.pendingDays ?? "—", treatment?.assignedDays ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
   const results = element("div");
@@ -1562,7 +1562,7 @@ function renderQuality(container) {
       labels[row.treatmentStatus] ?? "Sem tratamento", row.inspectionCount, row.inspectedQuantity, row.defectiveQuantity,
       row.oldestInspectedAt.slice(0, 10)])));
     results.append(records.length
-      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Responsável", "Registros", "Ações"],
+      ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Dias pendentes", "Dias na atribuição atual", "Responsável", "Registros", "Ações"],
         records.map(inspectionRow))
       : element("p", "Nenhuma inspeção nesta página.", "empty"));
   }
@@ -1599,6 +1599,7 @@ function renderQuality(container) {
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("pendingDays", "Idade mínima do tratamento pendente em dias", { optional: true, inputMode: "numeric", maxLength: 4 }),
+  field("assignedDays", "Mínimo de dias na atribuição atual", { optional: true, inputMode: "numeric", maxLength: 4 }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
   async function loadInspections(params) {
@@ -3072,14 +3073,16 @@ function renderAnalyticsHistory() {
   submit.type = "submit";
   const result = element("div");
   result.setAttribute("aria-live", "polite");
-  form.append(field("from", "Mês inicial", { type: "month", value: first }), field("to", "Mês final", { type: "month", value: month }), submit);
+  form.append(field("from", "Mês inicial", { type: "month", value: first }), field("to", "Mês final", { type: "month", value: month }),
+    field("baselineMonth", "Mês base da comparação", { type: "month", optional: true }),
+    field("targetMonth", "Mês final da comparação", { type: "month", optional: true }), submit);
   section.append(element("h3", "Histórico mensal da filial"), form, result);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
     result.textContent = "Consultando histórico…";
     try {
-      const query = new URLSearchParams(new FormData(form));
+      const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
       query.set("compare", "1");
       const { history } = await api(`/api/analytics/operations/history?${query}`);
       const download = element("a", "Baixar histórico em JSON", "secondary");

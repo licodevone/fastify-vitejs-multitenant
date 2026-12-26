@@ -216,7 +216,7 @@ function renderBudgetInvoiceLedger(budget, { api, element, field, button, makeTa
     choices: [["", "Todas"], ["MISSING", labels.MISSING], ["MISMATCH", labels.MISMATCH]] }), submit);
   const money = value => accountingMoney(value, budget.currency);
   function selection() {
-    const query = new URLSearchParams({ limit: "50" });
+    const query = new URLSearchParams({ limit: "50", expenseDetails: "1" });
     const status = new FormData(form).get("exceptionStatus");
     if (status) query.set("exceptionStatus", status);
     return query;
@@ -236,6 +236,13 @@ function renderBudgetInvoiceLedger(budget, { api, element, field, button, makeTa
         report.lineVerification.map(row => [lineLabels[row.status], row.count])));
       if (report.balances.length) output.append(makeTable(["Competência do razão", "Conta", "Débito", "Crédito", "Movimento líquido"],
         report.balances.map(row => [row.period, row.account, ...[row.debitMinor, row.creditMinor, row.netMinor].map(money)])));
+      const expenseEvidence = report.expenseEvidence;
+      output.append(element("h4", "Despesas com partidas conferidas"));
+      if (expenseEvidence.balances.length) output.append(makeTable(["Competência do razão", "Conta de despesa", "Notas", "Débito", "Crédito", "Despesa líquida"],
+        expenseEvidence.balances.map(row => [row.period, row.account, row.invoiceCount, ...[row.debitMinor, row.creditMinor, row.netMinor].map(money)])));
+      else output.append(element("p", "Nenhuma partida de despesa conferida com a origem."));
+      if (expenseEvidence.unavailableSourceCount !== "0") output.append(element("p",
+        `${expenseEvidence.unavailableSourceCount} nota(s) com totais conferidos têm partidas de origem indisponíveis.`));
       if (report.exceptions.length) output.append(makeTable(["Compra", "Revisão", "Nota", "Valor", "Lançamento", "Conferência", "Partidas"],
         report.exceptions.map(row => [row.purchaseId, row.revision, row.invoiceId, money(row.invoiceMinor), row.ledgerEntryId ?? "—",
           labels[row.status], lineLabels[row.lineStatus]])));
@@ -623,7 +630,59 @@ export function renderFixedAssets(container, {
     }
   });
   renderAssets(data.assets);
-  container.replaceChildren(heading, form, notice, result, detail);
+  container.replaceChildren(heading, renderAssetDepreciationCoverage({ api, element, field, button, makeTable, accountingMoney, initialMonth }),
+    form, notice, result, detail);
+}
+
+function renderAssetDepreciationCoverage({ api, element, field, button, makeTable, accountingMoney, initialMonth }) {
+  const path = "/api/assets/depreciation-coverage";
+  const statuses = { MISSING: "Sem solicitação vigente", PENDING: "Em revisão", APPROVED: "Contabilizada" };
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar depreciação", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência", { type: "month", value: initialMonth }),
+    field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  section.append(element("summary", "Cobertura mensal da depreciação"), form, output);
+  async function load(query) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando depreciação…";
+    try {
+      const { summary, assets, nextCursor } = await api(`${path}?${query}`);
+      output.replaceChildren(summary.length ? makeTable(["Moeda", "Situação", "Ativos", "Valor previsto"], summary.map(row =>
+        [row.currency, statuses[row.status], row.assetCount, accountingMoney(row.scheduledMinor, row.currency)]))
+        : element("p", "Nenhuma depreciação prevista neste recorte."));
+      if (assets.length) output.append(makeTable(["Identificação", "Ativo", "Previsto", "Valor da solicitação", "Situação", "Evidência"], assets.map(row => {
+        const dossier = element("a", row.postingId ? "Baixar dossiê da solicitação" : "Baixar cronograma");
+        const asset = `/api/assets/${encodeURIComponent(row.assetId)}`;
+        dossier.href = row.postingId ? `${asset}/depreciation/${encodeURIComponent(row.postingId)}/export?check=1` : `${asset}/schedule/export`;
+        return [row.assetTag, row.name, accountingMoney(row.scheduledMinor, row.currency),
+          row.postingAmountMinor === null ? "—" : accountingMoney(row.postingAmountMinor, row.currency), statuses[row.status], dossier];
+      })));
+      const download = element("a", "Baixar cobertura em JSON", "secondary");
+      download.href = `${path}?${query}&download=1`;
+      output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(query);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
+  });
+  return section;
 }
 
 export function renderConsolidation(container, options) {

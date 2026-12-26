@@ -1929,6 +1929,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(wrongOwner.statusCode, 400);
   const assigned = await post(qualityManager, `${correctiveUrl}/assign`, { ownerId: 'horizonte-sp-quality_operator', actionPlan: 'Rever montagem' });
   assert.equal(assigned.statusCode, 200, assigned.payload);
+  const assignmentAgeQuery = `?${exactQualityDocument}&assignedDays=0`;
+  const activeAssignment = await get(`${qualityUrl}${assignmentAgeQuery}`, inspector);
+  assert.equal(activeAssignment.inspections[0].treatment.assignedDays, 0);
+  assert.equal((await get(`${qualityUrl}/export${assignmentAgeQuery}`, inspector)).filters.assignedDays, 0);
   const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   const treatmentEvidencePath = `${qualityUrl}/${inspected.id}/treatment-evidence`;
   const treatmentEvidence = await get(treatmentEvidencePath, qualityManager);
@@ -1941,6 +1945,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(treatmentEvidenceFile.json(), treatmentEvidence);
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
+  assert.deepEqual((await get(`${qualityUrl}${assignmentAgeQuery}`, inspector)).inspections, []);
   assert.equal(resolved.json().inspection.treatment.pendingDays, null);
   assert.deepEqual((await get(`${qualityUrl}?${pendingQualityQuery}`, inspector)).inspections, []);
   const inspectionDayUtc = new Date(inspected.inspectedAt).toISOString().slice(0, 10);
@@ -3426,6 +3431,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetInvoiceLedger.budget.id, limit.json().budget.id);
   assert.deepEqual(budgetInvoiceLedger.summary, []);
   assert.deepEqual(budgetInvoiceLedger.lineVerification, []);
+  const budgetExpenseEvidence = await get(`${budgetInvoiceLedgerPath}?expenseDetails=1`, budgetApprover);
+  assert.deepEqual(budgetExpenseEvidence.expenseEvidence, { balances: [], unavailableSourceCount: '0' });
+  assert.deepEqual(await get(`${budgetInvoiceLedgerPath}?expenseDetails=1&download=1`, budgetApprover), budgetExpenseEvidence);
   const budgetInvoiceLedgerDownload = await app.inject({ url: `${budgetInvoiceLedgerPath}?download=1`, headers: { cookie: budgetApprover } });
   assert.equal(budgetInvoiceLedgerDownload.statusCode, 200, budgetInvoiceLedgerDownload.payload);
   assert.equal(budgetInvoiceLedgerDownload.headers['content-disposition'], 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
@@ -3524,6 +3532,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(approvedDepreciation.statusCode, 200, approvedDepreciation.payload);
   assert.equal(approvedDepreciation.json().posting.amountMinor, '3001');
+  const depreciationCoveragePath = `/api/assets/depreciation-coverage?period=${depreciationMonth}&status=APPROVED`;
+  await get(depreciationCoveragePath, budgetManager, 403);
+  const depreciationCoverage = await get(depreciationCoveragePath, assetManager);
+  assert.equal(depreciationCoverage.assets.find(row => row.assetId === fixedAssetId).scheduledMinor, '3001');
+  assert.deepEqual(await get(`${depreciationCoveragePath}&download=1`, assetManager), depreciationCoverage);
   const depreciationRegistry = await get(depreciationPath, assetManager);
   const depreciationExportPath = `${depreciationPath}/export`;
   await get(depreciationExportPath, budgetManager, 403);
@@ -7473,6 +7486,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     quality: { inspections: '0', inspectedQuantity: '0', defectiveQuantity: '0' },
     maintenance: { requestedOrders: '0' }, production: [], cash: [] });
   assert.deepEqual(await get(`${analyticsExportPath}&compare=1`, controller), { schemaVersion: 1, history: comparedAnalytics });
+  const explicitAnalyticsQuery = '&baselineMonth=2025-01&targetMonth=2025-02';
+  assert.deepEqual(await get(`${historicalPath}${explicitAnalyticsQuery}`, controller), { history: comparedAnalytics });
+  assert.deepEqual(await get(`${analyticsExportPath}${explicitAnalyticsQuery}`, controller), { schemaVersion: 1, history: comparedAnalytics });
+  assert.equal((await get(`${historicalPath}&baselineMonth=2025-01`, controller, 400)).code, 'INVALID_ANALYTICS_HISTORY_COMPARISON');
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
   const integrationCoveragePath = `${operationalAlertsPath}/integration-coverage`;

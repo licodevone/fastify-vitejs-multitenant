@@ -174,6 +174,15 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
       { currency: 'USD', purchasePaidMinor: '0', salesCollectedMinor: '18014398509481982', salesRefundedMinor: '17' },
     ] });
   assert.deepEqual(await exportHistoricalAnalytics(db, actor, compareFilter), { schemaVersion: 1, history: compared });
+  const selectedFilter = { ...filter, baselineMonth: '2025-11', targetMonth: '2026-01' };
+  const selected = await getHistoricalAnalytics(db, actor, selectedFilter);
+  assert.deepEqual(selected.months, historical.months);
+  assert.equal(selected.comparison.previousMonth, '2025-11');
+  assert.equal(selected.comparison.latestMonth, '2026-01');
+  assert.deepEqual(selected.comparison.production, [{ sku: 'SKU', producedQuantity: '18014398509481982' }]);
+  assert.deepEqual(await exportHistoricalAnalytics(db, actor, selectedFilter), { schemaVersion: 1, history: selected });
+  await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, baselineMonth: '2025-11' }),
+    { code: 'INVALID_ANALYTICS_HISTORY_COMPARISON' });
   await assert.rejects(getHistoricalAnalytics(null, actor, { ...filter, compare: 'other' }), { code: 'INVALID_ANALYTICS_HISTORY_COMPARISON' });
 
   const { rows: [calendar] } = await db.query(`SELECT to_char(statement_timestamp() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM') AS current,
@@ -183,5 +192,8 @@ test('indicadores operacionais separam filiais, estados, moedas e valores além 
   assert.deepEqual(await exportHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current }),
     { schemaVersion: 1, history: current });
   assert.equal((await getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.current, compare: '1' })).comparison, null);
+  await assert.rejects(getHistoricalAnalytics(db, actor, {
+    from: '2026-01', to: calendar.current, baselineMonth: '2026-01', targetMonth: calendar.current,
+  }), { code: 'INVALID_ANALYTICS_HISTORY_COMPARISON' });
   await assert.rejects(getHistoricalAnalytics(db, actor, { from: calendar.current, to: calendar.future }), { code: 'INVALID_ANALYTICS_HISTORY_PERIOD' });
 });

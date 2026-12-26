@@ -5,7 +5,8 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from './depreciation.mjs';
+import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation,
+  readDepreciationCoverage, reviewAssetDepreciation } from './depreciation.mjs';
 import { actOnAsset, createAsset } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -33,11 +34,15 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   }));
   await transaction(db, client => actOnAsset(client, manager, asset.id, 'activate', { effectiveDate: '2026-01-23', reason: 'Ativação conferida' }));
   const data = { period: '2026-01', debitAccount: 'DEPRECIATION_EXPENSE', creditAccount: 'ACCUMULATED_DEPRECIATION', reason: 'Depreciação de janeiro' };
+  const coverage = (filters = {}, actor = reviewer) => readDepreciationCoverage(db, actor, { period: data.period, ...filters });
+  assert.deepEqual((await coverage()).summary, [{ currency: 'BRL', status: 'MISSING', assetCount: '1', scheduledMinor: '3001' }]);
+  assert.deepEqual((await coverage({ period: '2026-02' })).summary, [{ currency: 'BRL', status: 'MISSING', assetCount: '1', scheduledMinor: '3000' }]);
   const create = (payload = data) => transaction(db, client => createAssetDepreciation(client, manager, asset.id, payload));
   await assert.rejects(create({ ...data, debitAccount: 'BANK' }), { code: 'INVALID_ASSET_DEPRECIATION_ACCOUNTS' });
   const attempts = await Promise.allSettled([create(), create()]);
   const accepted = attempts.find(result => result.status === 'fulfilled').value;
   assert.equal(accepted.amountMinor, '3001');
+  assert.equal((await coverage({ status: 'PENDING' })).assets[0].postingId, accepted.id);
   assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'ASSET_DEPRECIATION_DUPLICATE');
   await assert.rejects(listAssetDepreciation(db, { ...reviewer, branchId: 'horizonte-mg' }, asset.id), { code: 'ASSET_NOT_FOUND' });
   const approve = (actor = reviewer) => transaction(db, client => reviewAssetDepreciation(client, actor, asset.id, accepted.id,
@@ -72,6 +77,9 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   assert.equal(evidence.reviewedBy, reviewer.id);
   assert.equal(evidence.reviewReason, 'Contas e projeção conferidas');
   assert.equal(evidence.postedEntryId, String(entries[0].id));
+  const postedCoverage = await coverage({ status: 'APPROVED' });
+  assert.deepEqual(postedCoverage.summary, [{ currency: 'BRL', status: 'APPROVED', assetCount: '1', scheduledMinor: '3001' }]);
+  assert.equal(postedCoverage.assets[0].postedEntryId, evidence.postedEntryId);
   assert.deepEqual(await exportAssetDepreciation(db, reviewer, asset.id, { status: 'APPROVED' }),
     { ...dossier, filters: { status: 'APPROVED' } });
   const filters = { status: 'APPROVED', period: data.period };
@@ -95,10 +103,23 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   await assert.rejects(transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose',
     { effectiveDate: '2026-01-31', reason: 'Baixa retroativa' })), { code: 'ASSET_DISPOSAL_DEPRECIATION_CONFLICT' });
   await transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose', { effectiveDate: '2026-02-01', reason: 'Baixa em fevereiro' }));
+  assert.deepEqual((await coverage({ period: '2026-02' })).assets, []);
   await assert.rejects(create({ ...data, period: '2026-02' }), { code: 'ASSET_DEPRECIATION_NOT_SCHEDULED' });
   assert.deepEqual((await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id, { check: '1' })).ledgerCheck,
     { status: 'MATCHED', differences: [] });
   await db.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,3,'FORA_DA_PROPOSTA',1,0)", [evidence.postedEntryId]);
   assert.deepEqual((await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id, { check: '1' })).ledgerCheck,
     { status: 'DIVERGENT', differences: ['LINES'] });
+  await db.query(`INSERT INTO erp_fixed_asset (id, company_id, branch_id, asset_tag, name, currency, acquisition_date,
+    acquisition_amount_minor, residual_amount_minor, useful_life_months, status, created_by, activated_by, activation_date)
+    SELECT gen_random_uuid(), 'horizonte', 'horizonte-sp', 'PAGED-' || lpad(i::text, 3, '0'), 'Ativo', 'USD', '2026-01-01',
+      9007199254740991, 0, 1, 'ACTIVE', 'registrar', 'manager', '2026-01-01' FROM generate_series(1,101) i`);
+  const page = await coverage({ status: 'MISSING' });
+  const nextPage = await coverage({ status: 'MISSING', cursor: page.nextCursor });
+  assert.equal(page.assets.length, 100);
+  assert.deepEqual(page.summary, [{ currency: 'USD', status: 'MISSING', assetCount: '101', scheduledMinor: '909727124728840091' }]);
+  assert.deepEqual(nextPage.summary, page.summary);
+  assert.deepEqual(nextPage.assets.map(row => row.assetTag), ['PAGED-101']);
+  assert.deepEqual((await coverage({}, { ...reviewer, branchId: 'horizonte-mg' })).assets, []);
+  await assert.rejects(coverage({}, forRole('requester')), { code: 'ASSET_DEPRECIATION_ACCESS_DENIED' });
 });

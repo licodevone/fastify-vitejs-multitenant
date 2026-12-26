@@ -30,3 +30,5 @@ Ausência de movimentos aparece como contadores zerados, objetos de status vazio
 A série usa contagens e valores inteiros exatos em strings. Um mês com `hasEvents: false` indica ausência de eventos incluídos no sistema. Uma lista vazia por moeda ou SKU tem o mesmo significado para aquela dimensão. Reembolsos aparecem em medida própria. Estornos, posições bancárias e saldos por competência demandam consultas próprias.
 
 Com `compare=1`, a consulta e o JSON incluem `comparison` com a variação entre os dois meses completos mais recentes do intervalo. Cada medida é o valor do mês mais recente menos o anterior. As quantidades produzidas permanecem separadas por SKU e os movimentos de caixa por moeda. Valores ausentes em um dos meses entram como zero. Se a seleção tiver menos de duas competências completas, `comparison` é nulo.
+
+Para escolher as bases da comparação, informe `baselineMonth` e `targetMonth` juntos. Devem ser meses completos no fuso da filial, dentro do intervalo e em ordem crescente. Os meses podem ser não consecutivos. O painel e o JSON apresentam a mesma seleção.

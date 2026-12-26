@@ -26,6 +26,7 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Filial','BR-MG'), ('other','main','Matriz','BR-SP');`);
   await db.query(await readFile(new URL('../accounting/004-accounting.sql', import.meta.url), 'utf8'));
+  await db.query(await readFile(new URL('../accounting/009-chart-of-accounts.sql', import.meta.url), 'utf8'));
   const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'budget_manager' };
   const approver = { ...manager, id: 'approver', role: 'budget_approver' };
   const requester = { ...manager, id: 'requester', role: 'requester' };
@@ -143,15 +144,28 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     [['2027-01', 'ACCOUNTS_PAYABLE', '0', '40'], ['2027-01', 'PURCHASE_PRICE_VARIANCE', '0', '5'], ['2027-01', 'RECEIPT_CLEARING', '45', '0']]);
   assert.deepEqual(tracedLedger.exceptions, []);
   assert.deepEqual(tracedLedger.lineVerification, [{ status: 'MATCHED', count: '1' }]);
+  assert.equal(tracedLedger.expenseEvidence, undefined);
+  const expenses = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { expenseDetails: '1', limit: '1' });
+  assert.deepEqual(expenses.expenseEvidence, {
+    balances: [{ period: '2027-01', account: 'PURCHASE_PRICE_VARIANCE', invoiceCount: '1', debitMinor: '0', creditMinor: '5', netMinor: '-5' }],
+    unavailableSourceCount: '0',
+  });
+  assert.deepEqual((await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { expenseDetails: '1', exceptionStatus: 'MISSING' })).expenseEvidence,
+    expenses.expenseEvidence);
+  await assert.rejects(getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { expenseDetails: '0' }), { code: 'INVALID_BUDGET_EXPENSE_DETAILS' });
   await db.query("UPDATE erp_purchase SET snapshot = jsonb_set(snapshot, '{journal,0,lines,0,account}', '\"WRONG_ACCOUNT\"') WHERE id = $1", [winner.id]);
   const swappedAccount = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
   assert.equal(swappedAccount.exceptions[0].lineStatus, 'MISMATCH');
   assert.equal(swappedAccount.exceptions[0].status, 'MISMATCH');
   assert.deepEqual(swappedAccount.balances, []);
+  assert.deepEqual((await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { expenseDetails: '1' })).expenseEvidence,
+    { balances: [], unavailableSourceCount: '0' });
   await db.query("UPDATE erp_purchase SET snapshot = snapshot - 'journal' WHERE id = $1", [winner.id]);
   const historicalLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
   assert.deepEqual(historicalLedger.lineVerification, [{ status: 'UNAVAILABLE', count: '1' }]);
   assert.deepEqual(historicalLedger.balances, tracedLedger.balances);
+  assert.deepEqual((await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { expenseDetails: '1' })).expenseEvidence,
+    { balances: [], unavailableSourceCount: '1' });
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, billedSnapshot]);
   await assert.rejects(getBudgetInvoiceLedgerEvidence(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(getBudgetInvoiceLedgerEvidence(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });

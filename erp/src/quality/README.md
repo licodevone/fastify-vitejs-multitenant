@@ -18,6 +18,8 @@ O painel e o JSON agrupam o recorte completo por resultado e situação do trata
 
 `treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.
 
+`assignedDays` seleciona tratamentos em andamento com pelo menos o número informado de períodos completos de 24 horas desde a atribuição mais recente. Aceita inteiros de 0 a 3650. A reatribuição reinicia essa contagem, e o campo retorna `null` antes da primeira atribuição e após a resolução. O painel mostra os dias desde a atribuição atual junto da idade total do tratamento pendente. O filtro é aplicado ao resumo e à lista antes da paginação e é preservado na exportação JSON.
+
 `inspectedFrom` e `inspectedTo` filtram a data da inspeção em UTC no formato AAAA-MM-DD. Os dois limites são inclusivos, opcionais e combináveis com os demais filtros. O painel exibe a data UTC de cada inspeção e o JSON mantém o intervalo selecionado.
 
 `GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O painel oferece o download por inspeção.

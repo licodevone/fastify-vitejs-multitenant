@@ -14,7 +14,9 @@ const inspectionColumns = `i.id, i.company_id, i.branch_id, i.production_order_i
   t.status AS treatment_status, t.owner_id, t.action_plan, t.assigned_by, t.assigned_at,
   t.resolution, t.resolved_by, t.resolved_at,
   CASE WHEN t.status IN ('OPEN', 'ASSIGNED')
-    THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - i.inspected_at) / 86400))::int END AS pending_days`;
+    THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - i.inspected_at) / 86400))::int END AS pending_days,
+  CASE WHEN t.status = 'ASSIGNED'
+    THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - t.assigned_at) / 86400))::int END AS assigned_days`;
 
 function authorize(actor, roles = readRoles) {
   if (!roles.has(actor?.role) || !actor?.id || !actor?.companyId || !actor?.branchId) {
@@ -50,7 +52,7 @@ function inspection(row) {
     treatment: row.treatment_status === null ? null : {
       status: row.treatment_status, ownerId: row.owner_id, actionPlan: row.action_plan, assignedBy: row.assigned_by,
       assignedAt: row.assigned_at, resolution: row.resolution, resolvedBy: row.resolved_by, resolvedAt: row.resolved_at,
-      pendingDays: row.pending_days,
+      pendingDays: row.pending_days, assignedDays: row.assigned_days,
     },
   };
 }
@@ -224,7 +226,8 @@ function inspectionSku(sku) {
 }
 
 async function readInspectionList(db, actor, {
-  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, pendingDays, limit, cursor, specification,
+  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo,
+  pendingDays, assignedDays, limit, cursor, specification,
 } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
@@ -251,6 +254,11 @@ async function readInspectionList(db, actor, {
   if (minimumPendingDays !== null && (String(minimumPendingDays) !== pendingDays || !Number.isInteger(minimumPendingDays)
       || minimumPendingDays < 0 || minimumPendingDays > 3650)) {
     fail(400, 'Informe uma idade mínima entre 0 e 3650 dias para o tratamento pendente.', 'INVALID_QUALITY_PENDING_DAYS');
+  }
+  const minimumAssignedDays = assignedDays === undefined ? null : Number(assignedDays);
+  if (minimumAssignedDays !== null && (String(minimumAssignedDays) !== assignedDays || !Number.isInteger(minimumAssignedDays)
+      || minimumAssignedDays < 0 || minimumAssignedDays > 3650)) {
+    fail(400, 'Informe uma idade mínima entre 0 e 3650 dias para a atribuição atual.', 'INVALID_QUALITY_ASSIGNED_DAYS');
   }
   const pageSize = limit === undefined ? inspectionLimit : Number(limit);
   if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > inspectionLimit)) {
@@ -279,6 +287,7 @@ async function readInspectionList(db, actor, {
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
     ...(inspectedTo === undefined ? {} : { inspectedTo }),
     ...(minimumPendingDays === null ? {} : { pendingDays: minimumPendingDays }),
+    ...(minimumAssignedDays === null ? {} : { assignedDays: minimumAssignedDays }),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
@@ -297,6 +306,8 @@ async function readInspectionList(db, actor, {
          AND ($14 = 0 OR i.inspected_at <= statement_timestamp() - $14 * interval '24 hours')))
        AND (NOT $15::boolean OR i.specification_id IS NULL)
        AND ($16::uuid IS NULL OR i.specification_id = $16)
+       AND ($17::int IS NULL OR (t.status = 'ASSIGNED'
+         AND ($17 = 0 OR t.assigned_at <= statement_timestamp() - $17 * interval '24 hours')))
     ), page AS (
       SELECT id FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
@@ -315,7 +326,7 @@ async function readInspectionList(db, actor, {
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
       filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
-      defaultCriteria ? null : filters.specification ?? null],
+      defaultCriteria ? null : filters.specification ?? null, minimumAssignedDays],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
