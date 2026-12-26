@@ -5,6 +5,8 @@ const readRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correction', 'depreciation', 'asset_acquisition',
   'asset_disposal', 'result_closing', 'project_indirect_cost']);
+const ledgerEntryKinds = new Set(['UNREVERSED', 'REVERSED', 'REVERSAL']);
+const documentIdFormat = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
 
 function periodDate(period) {
@@ -174,7 +176,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };
 }
 
-async function readLedger(pool, actor, { period, module, sourceReference, account, currency, cursor, limit } = {}) {
+async function readLedger(pool, actor, { period, module, sourceReference, account, currency, documentId, entryKind, cursor, limit } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
@@ -190,6 +192,12 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
   }
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe uma moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_LEDGER_CURRENCY');
+  }
+  if (documentId !== undefined && (typeof documentId !== 'string' || documentId.length !== 36 || !documentIdFormat.test(documentId))) {
+    fail(400, 'Informe o UUID completo do documento.', 'INVALID_ACCOUNTING_LEDGER_DOCUMENT');
+  }
+  if (entryKind !== undefined && !ledgerEntryKinds.has(entryKind)) {
+    fail(400, 'Informe uma situação de estorno válida.', 'INVALID_ACCOUNTING_LEDGER_ENTRY_KIND');
   }
   if (cursor !== undefined && (typeof cursor !== 'string' || cursor !== cursor.trim()
     || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
@@ -209,6 +217,14 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
          AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM erp_ledger_line candidate
            WHERE candidate.entry_id = entry.id AND candidate.account COLLATE "C" = $6))
          AND ($7::text IS NULL OR entry.currency = $7)
+         AND ($10::uuid IS NULL OR entry.document_id = $10)
+         AND CASE WHEN $11::text IS NULL THEN true WHEN $11 = 'REVERSAL' THEN entry.reversal_of IS NOT NULL
+           ELSE entry.reversal_of IS NULL AND (($11 = 'REVERSED') = EXISTS (
+             SELECT 1 FROM erp_ledger_entry reversal
+             WHERE (reversal.company_id, reversal.branch_id, reversal.module, reversal.document_id, reversal.reversal_of) =
+               (entry.company_id, entry.branch_id, entry.module, entry.document_id, entry.source_entry_id)
+               AND reversal.period <= entry.period
+           )) END
      ), anchor AS (
        SELECT id, occurred_at FROM erp_ledger_entry
        WHERE company_id = $1 AND branch_id = $2 AND period = $3 AND id = $8::bigint
@@ -240,13 +256,14 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
             CASE WHEN $9::integer IS NOT NULL THEN (SELECT count(*)::text FROM scoped entry
               WHERE EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)) END AS total`,
     [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null,
-      cursor ?? null, paged ? size + 1 : null],
+      cursor ?? null, paged ? size + 1 : null, documentId ?? null, entryKind ?? null],
   );
   if (!result.cursorFound) fail(400, 'Informe um cursor da filial e competência consultadas.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
   const entries = paged ? result.entries.slice(0, size) : result.entries;
   const pagination = paged ? { total: result.total, nextCursor: result.entries.length > size ? entries.at(-1).id : null } : {};
   const filters = { period, module: module ?? null, sourceReference: reference || null,
     ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }),
+    ...(documentId === undefined ? {} : { documentId: documentId.toLowerCase() }), ...(entryKind === undefined ? {} : { entryKind }),
     ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit: size }) };
   return { result: { entries, balances: result.balances, ...pagination }, filters };
 }

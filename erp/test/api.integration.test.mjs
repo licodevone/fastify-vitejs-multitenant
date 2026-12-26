@@ -4685,6 +4685,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(filteredEcd.report.ledgerIntegrity, {
     ...ecdReport.ledgerIntegrity, filters: { issue: 'NO_LINES', currency: 'BRL' },
   });
+  const pagedEcd = await get(`${preflight}&limit=1`, controller);
+  assert.deepEqual(pagedEcd.report.ledgerIntegrity, {
+    ...ecdReport.ledgerIntegrity, filters: { limit: 1 }, nextCursor: null,
+  });
   assert.equal(ecdReport.openingBalances.status, 'AVAILABLE');
   assert.ok(ecdReport.openingBalances.balances.some(row => row.currency === 'BRL'));
   assert.match(ecdReport.balanceContinuity.previousPeriod, /^\d{4}-\d{2}$/);
@@ -5023,6 +5027,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(emptySupportPage.counts, { total: '1', open: '0', inProgress: '0', resolved: '0', closed: '1' });
   assert.deepEqual(await get(`${supportExportPath}?${supportCursorQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...supportFilters, cursor: issueIdForDecision, limit: 1 }, ...emptySupportPage,
+  });
+  const supportReopenQuery = `${supportQuery}&minimumReopens=0`;
+  const supportWithReopens = await get(`${supportPath}?${supportReopenQuery}`, rolloutPlanner);
+  assert.equal(supportWithReopens.issues[0].reopenCount, '0');
+  assert.equal(supportWithReopens.counts.reopenedIssues, '0');
+  assert.deepEqual(await get(`${supportExportPath}?${supportReopenQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...supportFilters, minimumReopens: 0 }, ...supportWithReopens,
   });
   const proposedContinuation = await post(rolloutPlanner, exceptionPath, continuation);
   assert.equal(proposedContinuation.statusCode, 201, proposedContinuation.payload);
@@ -5580,6 +5591,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const postedReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(postedReversal.statusCode, 200, postedReversal.payload);
   assert.equal(postedReversal.json().reversal.period, '2027-01');
+  const reversalLedgerQuery = new URLSearchParams({ period: '2027-01', module: 'result_closing',
+    documentId: resultEntries[0].documentId, entryKind: 'REVERSAL', limit: '1' });
+  const scopedReversalLedger = await get(`/api/accounting/ledger?${reversalLedgerQuery}`, controller);
+  assert.equal(scopedReversalLedger.total, String(resultEntries.length));
+  assert.ok(scopedReversalLedger.entries.every(entry => entry.reversalOf && entry.documentId === resultEntries[0].documentId));
+  assert.deepEqual(await get(`/api/accounting/ledger/export?${reversalLedgerQuery}`, controller), {
+    schemaVersion: 1, ...scopedReversalLedger,
+    filters: { ...Object.fromEntries(reversalLedgerQuery), sourceReference: null, limit: 1 },
+  });
   const proposalRegistry = await get(`${closingProposalsPath}?period=2027-01`, controller);
   const proposalExportPath = `${closingProposalsPath}/export?period=2027-01`;
   await get(proposalExportPath, warehouse, 403);
@@ -7603,6 +7623,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(custodyReportDownload.headers['content-disposition'], 'attachment; filename="conciliacao-lotes-custodia.json"');
   assert.equal(custodyReportDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(custodyReportDownload.json(), { schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50 } });
+  const firstCustodyPage = await get(`${custodyReconciliationPath}&pagination=1&limit=1`, receivingWarehouse);
+  assert.equal(firstCustodyPage.filteredCount, '1');
+  assert.equal(firstCustodyPage.nextCursor, null);
+  assert.deepEqual(firstCustodyPage.rows, [reconciledCustody]);
   assert.deepEqual(await get(`${custodyReconciliationPath}&status=MATCHED`, receivingWarehouse), custodyReconciliation);
   assert.deepEqual(await get(`${custodyReconciliationExportPath}&status=MATCHED`, receivingWarehouse), {
     schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50, status: 'MATCHED' },

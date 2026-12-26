@@ -6,6 +6,7 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
   submit.type = 'submit';
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
+  output.tabIndex = -1;
   const labels = {
     RECEIPT_MISMATCH: 'Comprovante divergente', RECEIPT_OVERDRAWN: 'Baixas acima do comprovante',
     ALLOCATION_MISMATCH: 'Alocação divergente', MOVEMENT_MISMATCH: 'Movimento físico divergente',
@@ -52,14 +53,18 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     field('status', 'Resultado da conferência', { optional: true, choices: [['', 'Todos'], ['MATCHED', 'Conferido'], ['DIVERGENT', 'Com divergências']] }),
     field('issue', 'Tipo de divergência', { optional: true, choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
   let loaded = false;
-  async function load() {
+  function selection() {
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    params.set('pagination', '1');
+    return params;
+  }
+  async function load(params = selection()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Conferindo custódia…';
-    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : '';
+    const query = `?${params}`;
     try {
-      const { rows, truncated } = await api(path + query);
+      const { rows, filteredCount, nextCursor } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
         'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
         return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
@@ -67,14 +72,28 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
           row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidencePanel(row.sku, row.issues.length > 0)];
       }))
         : element('p', 'Nenhum registro de custódia no recorte.'));
-      if (truncated) output.append(element('p', 'Refine os filtros para consultar outros registros.'));
-      const download = element('a', 'Baixar conciliação em JSON', 'secondary');
+      output.prepend(element('p', `${filteredCount} SKU(s) no recorte completo.`));
+      if (params.has('cursor')) output.append(pageControl('Primeira página', params));
+      if (nextCursor) output.append(pageControl('Próxima página', params, nextCursor));
+      const download = element('a', 'Baixar página da conciliação em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'conciliacao-lotes-custodia.json';
       output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  function pageControl(label, params, cursor) {
+    const button = element('button', label, 'secondary');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      const next = new URLSearchParams(params);
+      if (cursor) next.set('cursor', cursor);
+      else next.delete('cursor');
+      await load(next);
+      output.focus();
+    });
+    return button;
   }
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });

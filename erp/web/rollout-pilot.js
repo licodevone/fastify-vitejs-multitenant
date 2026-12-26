@@ -17,12 +17,16 @@ export function renderEcdPreflight(container, { actor, api, element, field, make
   const result = element('section', undefined, 'accounting-section');
   result.setAttribute('aria-live', 'polite');
   container.replaceChildren(title, element('p', 'O pacote interno ajuda a revisar os movimentos do razão. A transmissão da ECD exige um arquivo oficial e a validação no programa da Receita Federal.'), form, result);
-  async function load() {
-    const params = new URLSearchParams();
+  function filters() {
+    const params = new URLSearchParams({ limit: '100' });
     for (const [key, value] of new FormData(form)) {
       const selected = value.trim();
       if (selected) params.set(key, key === 'currency' ? selected.toUpperCase() : selected);
     }
+    return params;
+  }
+  async function load(params = filters(), focusIntegrity = false) {
+    if (submit.disabled) return;
     const url = `${endpoint}?${params}`;
     submit.disabled = true;
     result.textContent = 'Consultando razão e reconciliação…';
@@ -38,15 +42,34 @@ export function renderEcdPreflight(container, { actor, api, element, field, make
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
       ])));
       const integrity = report.ledgerIntegrity;
-      result.append(element('h3', 'Integridade dos lançamentos'),
+      const integrityTitle = element('h3', 'Integridade dos lançamentos');
+      result.append(integrityTitle,
         element('p', `${integrity.issueCount} de ${integrity.entryCount} lançamentos requerem conferência.`));
       if (integrity.issueSummary.length) result.append(makeTable(['Moeda', 'Pendência', 'Lançamentos no período'],
         integrity.issueSummary.map(row => [row.currency, issueLabels[row.issue], row.count])));
-      if (integrity.filters) result.append(element('p', `${integrity.filteredIssueCount} lançamentos correspondem aos filtros de integridade.`));
+      result.append(element('p', `${integrity.filteredIssueCount} lançamentos no recorte de integridade.`));
       if (integrity.issues.length) result.append(makeTable(['Lançamento', 'Origem', 'Moeda', 'Partidas', 'Débito', 'Crédito', 'Pendência'],
         integrity.issues.map(row => [row.entryId, row.module, row.currency, row.lineCount,
           accountingMoney(row.debitMinor, row.currency), accountingMoney(row.creditMinor, row.currency), issueLabels[row.issue]])));
-      if (integrity.truncated) result.append(element('p', 'Exibindo os primeiros 100 lançamentos com pendências neste recorte.'));
+      const navigation = element('div', undefined, 'filter');
+      const addPage = (label, cursor) => {
+        const button = element('button', label, 'secondary');
+        button.type = 'button';
+        button.addEventListener('click', () => {
+          const next = new URLSearchParams(params);
+          if (cursor) next.set('cursor', cursor);
+          else next.delete('cursor');
+          void load(next, true);
+        });
+        navigation.append(button);
+      };
+      if (params.has('cursor')) addPage('Primeira página de pendências');
+      if (integrity.nextCursor) addPage('Próxima página de pendências', integrity.nextCursor);
+      if (navigation.childElementCount) result.append(navigation);
+      if (focusIntegrity) {
+        integrityTitle.tabIndex = -1;
+        integrityTitle.focus();
+      }
       const balances = report.openingBalances.balances;
       result.append(element('h3', 'Saldos internos por conta'), balances.length
         ? makeTable(['Conta', 'Moeda', 'Saldo anterior', 'Abertura do mês', 'Saldo inicial', 'Movimento líquido', 'Saldo final'],
@@ -505,7 +528,8 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   ])));
   try {
     const exceptionPath = `${wavePath}/exceptions`;
-    const [initial, decisionData] = await Promise.all([api(path), api(exceptionPath)]);
+    const initialFilters = new URLSearchParams({ minimumReopens: '0' });
+    const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(exceptionPath)]);
     const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
       const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
@@ -521,7 +545,8 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
         labels[event.action] ?? event.action, activityDate(event.occurredAt), event.actorId, event.reason ?? '—', event.evidenceReference ?? '—',
       ])];
       history.append(element('summary', 'Ver histórico'), makeTable(['Ação', 'Data', 'Responsável', 'Justificativa', 'Evidência'], events));
-      return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], history, controls];
+      return [issue.reference, categories[issue.category], severities[issue.severity], issue.summary, statuses[issue.status], issue.reopenCount ?? '—',
+        history, controls];
     };
     const form = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar ocorrências', 'secondary');
@@ -529,13 +554,14 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     form.append(field('status', 'Situação da ocorrência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
       field('category', 'Categoria', { optional: true, choices: [['', 'Todas'], ...Object.entries(categories)] }),
       field('severity', 'Gravidade', { optional: true, choices: [['', 'Todas'], ...Object.entries(severities)] }),
-      field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }), submit);
+      field('reference', 'Trecho da referência', { optional: true, maxLength: 160 }),
+      field('minimumReopens', 'Mínimo de reaberturas', { type: 'number', min: 0, max: 2147483647, value: 0 }), submit);
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
     function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
-      output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed}`),
-        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], issues.map(renderIssue))
+      output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed} · Com reabertura ${counts.reopenedIssues}`),
+        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Reaberturas', 'Histórico', 'Ações'], issues.map(renderIssue))
           : element('p', 'Nenhuma ocorrência nesta página.'));
       const controls = element('div', undefined, 'filter');
       const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');
@@ -568,7 +594,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
       event.preventDefault();
       void load(new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)));
     });
-    show(initial);
+    show(initial, initialFilters);
     section.append(form, notice, output,
       renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }

@@ -12,6 +12,8 @@ O painel e o campo `ledgerIntegrity` no JSON identificam lançamentos sem partid
 
 Em `GET /api/sped/ecd/preflight`, use `issue` (`NO_LINES`, `INSUFFICIENT_LINES`, `UNBALANCED` ou `ZERO_TOTAL`), `currency` ou `entryId` para recortar os detalhes antes do limite de 100. O painel e o download apresentam o total de casos filtrados e o resumo de todo o período por moeda e tipo de pendência. Os filtros preservam o diagnóstico completo da competência.
 
+Para avançar nos detalhes, envie `ledgerIntegrity.nextCursor` como `cursor`. `limit` aceita de 1 a 100 lançamentos e o cursor pertence à filial e à competência consultadas. A ordem usa o momento do lançamento e o ID. O painel e `download=1` usam os mesmos filtros e a mesma página de pendências. O restante do pacote e as contagens de integridade continuam cobrindo a competência conforme os filtros vigentes.
+
 A continuidade do livro oficial da entidade, o mapeamento de registros e contas, as demonstrações contábeis, a assinatura e a validação oficial seguem pendentes. `readyForSubmission` é sempre falso. O artefato disponível é um JSON para conferência interna.
 
 - O portal oficial apresenta os manuais e o leiaute da ECD. O responsável contábil deve selecionar a versão e os dados aplicáveis ao caso concreto antes de preparar o arquivo. [ECD no portal SPED](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd) · [Manuais e documentos técnicos](https://www.gov.br/sped/pt-br/assuntos/escrituracoes-digitais/ecd/manuais-e-documentos-tecnicos/)

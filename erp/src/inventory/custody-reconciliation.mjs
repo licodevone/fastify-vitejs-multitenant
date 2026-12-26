@@ -2,24 +2,34 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['warehouse', 'controller']);
 const defaultLimit = 50;
+const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const issueCodes = new Set(['RECEIPT_MISMATCH', 'RECEIPT_OVERDRAWN', 'ALLOCATION_MISMATCH', 'MOVEMENT_MISMATCH',
   'CUSTODY_BALANCE_MISMATCH', 'INSUFFICIENT_PHYSICAL']);
 
-async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit, details } = {}) {
+async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit, details, pagination, cursor } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
   }
   const product = typeof sku === 'string' ? sku.trim().toUpperCase() : '';
   const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
-  if ((sku !== undefined && !/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(product)) || !Number.isInteger(size) || size < 1 || size > 100) {
+  if ((sku !== undefined && !skuPattern.test(product)) || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe um SKU válido e um limite de 1 a 100.', 'INVALID_CUSTODY_RECONCILIATION_FILTERS');
   }
   if ((status !== undefined && !['MATCHED', 'DIVERGENT'].includes(status)) || (issue !== undefined && !issueCodes.has(issue))) {
     fail(400, 'Informe situação ou código de divergência válidos para a conferência de custódia.', 'INVALID_CUSTODY_RECONCILIATION_ISSUE_FILTER');
   }
-  if (details !== undefined && (details !== '1' || !product)) {
-    fail(400, 'Informe um SKU para consultar as evidências da conferência.', 'INVALID_CUSTODY_RECONCILIATION_DETAILS');
+  if (details !== undefined && (details !== '1' || !product || pagination !== undefined || cursor !== undefined)) {
+    fail(400, 'Informe um SKU e consulte as evidências da conferência sem paginação.', 'INVALID_CUSTODY_RECONCILIATION_DETAILS');
   }
+  if (pagination !== undefined && pagination !== '1') {
+    fail(400, 'Use pagination=1 para consultar a conciliação por página.', 'INVALID_CUSTODY_RECONCILIATION_PAGINATION');
+  }
+  const [priority, afterSku, extra] = typeof cursor === 'string' && cursor.length <= 82 ? cursor.split('|') : [];
+  if (cursor !== undefined && (!['0', '1'].includes(priority) || !skuPattern.test(afterSku ?? '')
+      || afterSku.trim() !== afterSku || extra !== undefined)) {
+    fail(400, 'Informe um cursor válido para a conferência de custódia.', 'INVALID_CUSTODY_RECONCILIATION_CURSOR');
+  }
+  const paged = pagination === '1' || cursor !== undefined;
 
   const { rows } = await db.query(`WITH receipt_items AS (
     SELECT receipt.id AS receipt_id, item->>'sku' AS sku, item->>'lotCode' AS lot_code,
@@ -98,7 +108,13 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
     LEFT JOIN erp_stock_position position ON position.company_id = $1 AND position.branch_id = $2 AND position.sku = products.sku
     CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS quantity FROM erp_lot_protected_stock
       WHERE company_id = $1 AND branch_id = $2 AND sku = products.sku AND quantity > 0) all_protected
-  ) SELECT summary.*${details ? `, jsonb_build_object(
+  ), filtered AS (
+    SELECT *, CASE WHEN cardinality(issues) > 0 THEN 0 ELSE 1 END AS priority FROM summary
+    WHERE ($5::boolean IS NULL OR (cardinality(issues) > 0) = $5) AND ($6::text IS NULL OR $6 = ANY(issues))
+  ), page AS (
+    SELECT * FROM filtered WHERE $7::int IS NULL OR (sku <> $8 AND (priority, sku) > ($7::int, $8::text))
+    ORDER BY priority, sku LIMIT $4
+  ) SELECT page.*, meta."filteredCount"${details ? `, jsonb_build_object(
       'receipts', ARRAY(SELECT jsonb_build_object('receiptId', receipt_id::text, 'lotCode', lot_code, 'expectedQuantity', expected::text,
           'recordedQuantity', recorded::text, 'availableQuantity', available::text, 'quantityMismatch', conflict)
         FROM receipt_checks WHERE conflict OR available < 0 ORDER BY receipt_id, lot_code LIMIT 51),
@@ -108,17 +124,22 @@ async function readCustodyReconciliation(db, actor, { sku, status, issue, limit 
       'movements', ARRAY(SELECT jsonb_build_object('sourceId', source_id, 'sourceType', source_type, 'expectedDelta', expected::text,
           'recordedDelta', recorded::text, 'entryCount', coalesce(entries, 0)::text, 'stockOnly', stock_only)
         FROM movement_checks WHERE conflict ORDER BY source_type, source_id LIMIT 51)
-    ) AS evidence` : ''} FROM summary
-    WHERE ($5::boolean IS NULL OR (cardinality(issues) > 0) = $5) AND ($6::text IS NULL OR $6 = ANY(issues))
-    ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
-  [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null]);
+    ) AS evidence` : ''}
+    FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
+    LEFT JOIN page ON true ORDER BY page.priority, page.sku`,
+  [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null,
+    priority ?? null, afterSku ?? null, paged]);
   const filters = { sku: product || null, limit: size,
     ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }),
-    ...(details === undefined ? {} : { details }) };
-  const report = { rows: rows.slice(0, size), truncated: rows.length > size };
-  if (details && rows[0]) {
-    const { evidence, ...row } = rows[0];
-    report.rows = [row];
+    ...(details === undefined ? {} : { details }), ...(pagination === undefined ? {} : { pagination }),
+    ...(cursor === undefined ? {} : { cursor }) };
+  const page = rows[0].sku === null ? [] : rows.slice(0, size);
+  const truncated = rows.length > size;
+  const last = page.at(-1);
+  const report = { rows: page.map(({ priority, filteredCount, evidence, ...row }) => row), truncated,
+    ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? `${last.priority}|${last.sku}` : null } : {}) };
+  if (details && page.length) {
+    const { evidence } = page[0];
     report.evidence = Object.fromEntries(Object.entries(evidence).map(([kind, entries]) =>
       [kind, { entries: entries.slice(0, 50), truncated: entries.length > 50 }]));
   }

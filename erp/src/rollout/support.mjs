@@ -60,7 +60,8 @@ async function getIssue(db, cutoverId, issueId) {
   return issue;
 }
 
-async function readRolloutSupport(db, actor, waveId, { status, category, severity, reference, cursor, limit: pageLimit = limit } = {}) {
+async function readRolloutSupport(db, actor, waveId,
+  { status, category, severity, reference, cursor, limit: pageLimit = limit, minimumReopens } = {}) {
   const keys = scope(actor, waveId);
   if ((status !== undefined && !statuses.includes(status)) || (category !== undefined && !categories.includes(category))
       || (severity !== undefined && !severities.includes(severity))) {
@@ -74,6 +75,11 @@ async function readRolloutSupport(db, actor, waveId, { status, category, severit
   if (!Number.isInteger(size) || size < 1 || size > limit) {
     fail(400, 'Informe um limite entre 1 e 100 ocorrências.', 'INVALID_ROLLOUT_SUPPORT_LIMIT');
   }
+  const minimum = typeof minimumReopens === 'string' && /^(?:0|[1-9]\d{0,9})$/.test(minimumReopens)
+    ? Number(minimumReopens) : minimumReopens;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 2147483647)) {
+    fail(400, 'Informe um número inteiro e não negativo de reaberturas.', 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS');
+  }
   const { rows } = await db.query(`WITH scoped_wave AS (
       SELECT cutover.id AS cutover_id FROM erp_rollout_wave wave
       LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
@@ -82,7 +88,10 @@ async function readRolloutSupport(db, actor, waveId, { status, category, severit
       SELECT issue.created_at, issue.id FROM erp_rollout_support_issue issue
       JOIN scoped_wave ON scoped_wave.cutover_id = issue.cutover_id WHERE issue.id = $9
     ), classified AS (
-      SELECT candidate.*, coalesce(latest.status, 'OPEN') AS status
+      SELECT candidate.*, coalesce(latest.status, 'OPEN') AS status,
+        CASE WHEN $10::integer IS NOT NULL THEN (SELECT count(*)
+          FROM erp_rollout_support_issue_event event WHERE event.issue_id = candidate.id AND event.action = 'reopen')
+        END AS reopen_count
       FROM erp_rollout_support_issue candidate JOIN scoped_wave ON scoped_wave.cutover_id = candidate.cutover_id
       LEFT JOIN LATERAL (
         SELECT event.status FROM erp_rollout_support_issue_event event
@@ -91,7 +100,8 @@ async function readRolloutSupport(db, actor, waveId, { status, category, severit
       WHERE ($6::text IS NULL OR candidate.category = $6) AND ($7::text IS NULL OR candidate.severity = $7)
         AND ($8::text IS NULL OR strpos(lower(candidate.reference), lower($8)) > 0)
     ), filtered AS (
-      SELECT * FROM classified WHERE $5::text IS NULL OR status = $5
+      SELECT * FROM classified WHERE ($5::text IS NULL OR status = $5)
+        AND ($10::integer IS NULL OR reopen_count >= $10)
     ), page AS (
       SELECT * FROM filtered WHERE $9::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
       ORDER BY created_at DESC, id DESC LIMIT $4
@@ -100,18 +110,23 @@ async function readRolloutSupport(db, actor, waveId, { status, category, severit
         'open', count(*) FILTER (WHERE status = 'OPEN')::text,
         'inProgress', count(*) FILTER (WHERE status = 'IN_PROGRESS')::text,
         'resolved', count(*) FILTER (WHERE status = 'RESOLVED')::text,
-        'closed', count(*) FILTER (WHERE status = 'CLOSED')::text) AS counts
+        'closed', count(*) FILTER (WHERE status = 'CLOSED')::text)
+        || CASE WHEN $10::integer IS NOT NULL THEN jsonb_build_object(
+          'reopenedIssues', count(*) FILTER (WHERE reopen_count > 0)::text) ELSE '{}'::jsonb END AS counts
       FROM filtered
     )
-    SELECT ${fields}, counts.counts, ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    SELECT ${fields}, issue.reopen_count::text AS "reopenCount", counts.counts,
+      ($9 IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
     FROM scoped_wave CROSS JOIN counts LEFT JOIN page issue ON true ${joinedHistory}
     ORDER BY issue.created_at DESC, issue.id DESC`,
-  [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null]);
+  [...keys, size + 1, status ?? null, category ?? null, severity ?? null, search ?? null, cursor ?? null, minimum ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   if (!rows[0].cursorFound) fail(400, 'Use um cursor de ocorrência desta onda.', 'INVALID_ROLLOUT_SUPPORT_CURSOR');
-  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, ...issue }) => issue) : [];
+  const issues = rows[0].id ? rows.slice(0, size).map(({ counts, cursorFound, reopenCount, ...issue }) => ({
+    ...issue, ...(minimum === undefined ? {} : { reopenCount }),
+  })) : [];
   const filters = Object.fromEntries(Object.entries({ status, category, severity, reference: search, cursor: cursor?.toLowerCase(),
-    limit: pageLimit === limit ? undefined : size }).filter(([, value]) => value !== undefined));
+    limit: pageLimit === limit ? undefined : size, minimumReopens: minimum }).filter(([, value]) => value !== undefined));
   const truncated = rows.length > size;
   return { filters, report: { issues, truncated, counts: rows[0].counts, ...(truncated ? { nextCursor: issues.at(-1).id } : {}) } };
 }

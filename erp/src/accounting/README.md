@@ -9,6 +9,8 @@ Compras e Vendas produzem partidas dobradas dentro da operação de origem. O ra
   O filtro opcional `module` de `GET /api/accounting/ledger` aplica a mesma origem aos lançamentos e aos totais de movimentos. Aceita `purchase`, `sales`, `opening_balance`, `correction`, `depreciation`, `asset_acquisition`, `asset_disposal` ou `result_closing`. A consulta sem filtro abrange as origens da filial e competência.
 
   O parâmetro opcional `sourceReference` busca um trecho literal de até 200 caracteres na referência de origem, com distinção entre maiúsculas e minúsculas e remoção de espaços externos. Pode ser combinado com `module` e aplica o mesmo recorte aos lançamentos e aos totais.
+
+  `documentId` filtra pelo UUID completo do documento. `entryKind` aceita `UNREVERSED` para originais sem estorno até a competência consultada, `REVERSED` para originais estornados até essa competência e `REVERSAL` para os próprios estornos registrados no mês. Os filtros se aplicam às partidas completas dos lançamentos e aos totais do recorte no painel e no JSON.
   `account` seleciona lançamentos que contêm a conta exata, mantendo as contrapartidas e os totais de todas as contas dos lançamentos encontrados. `currency` seleciona a moeda exata com três letras maiúsculas. Ambos se combinam com os demais filtros e constam no JSON quando informados.
 
 - `GET /api/accounting/ledger/export` baixa em JSON versionado os lançamentos e os totais do razão. Usa a competência, os filtros e as permissões da consulta. O campo `filters` registra os critérios aplicados e usa `null` para módulo e referência ausentes. O download consulta os dados vigentes e preserva os valores inteiros em texto.

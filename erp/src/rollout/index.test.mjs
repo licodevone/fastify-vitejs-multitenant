@@ -691,6 +691,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       });
       assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, status: 'RESOLVED' }), emptySupport);
       assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, reference: '%' }), emptySupport);
+      const reopenedFilters = { ...selection, minimumReopens: '1', limit: '1' };
+      const reopenedSupport = await listRolloutSupport(db, planner, id, reopenedFilters);
+      assert.deepEqual(reopenedSupport, { ...closedSupport, issues: [{ ...listed, reopenCount: '1' }],
+        counts: { ...closedSupport.counts, reopenedIssues: '1' } });
+      assert.deepEqual(await exportRolloutSupport(db, approver, id, reopenedFilters), {
+        schemaVersion: 1, waveId: id, filters: { ...reopenedFilters, minimumReopens: 1, limit: 1 }, ...reopenedSupport,
+      });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...reopenedFilters, cursor: issue.id }), {
+        ...reopenedSupport, issues: [],
+      });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, minimumReopens: '2' }), {
+        ...emptySupport, counts: { ...emptySupport.counts, reopenedIssues: '0' },
+      });
+      await assert.rejects(listRolloutSupport(null, planner, id, { minimumReopens: '-1' }),
+        { code: 'INVALID_ROLLOUT_SUPPORT_MINIMUM_REOPENS' });
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
       await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
@@ -803,6 +818,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await exportRolloutSupport(db, planner, id, query), {
         schemaVersion: 1, waveId: id, filters: { ...query, limit: 100 }, ...next,
       });
+      const withoutReopen = await listRolloutSupport(db, planner, id, { ...query, minimumReopens: '0' });
+      assert.equal(withoutReopen.issues[0].reopenCount, '0');
+      assert.deepEqual(withoutReopen.counts, { ...first.counts, reopenedIssues: '0' });
       await assert.rejects(listRolloutSupport(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_SUPPORT_CURSOR' });
       await assert.rejects(listRolloutSupport(null, planner, id, { limit: '101' }), { code: 'INVALID_ROLLOUT_SUPPORT_LIMIT' });
       assert.equal(bundle.summary.openSevereIssues, '1');

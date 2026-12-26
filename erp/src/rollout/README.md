@@ -69,6 +69,8 @@ A fila permite avançar com `cursor` igual ao `nextCursor` devolvido pela págin
 
 A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (`status`), categoria (`category`), gravidade (`severity`) e trecho literal da referência (`reference`). Os filtros se aplicam antes do limite e a situação vem da transição mais recente de cada ocorrência. A proposta de interrupção ou retomada continua sujeita à conferência da onda inteira.
 
+`minimumReopens` filtra pelo número mínimo de reaberturas registradas no histórico da ocorrência. O valor zero inclui todas as ocorrências dos demais filtros e ativa a contagem. Com esse filtro, cada linha mostra `reopenCount`, e `counts.reopenedIssues` indica quantas ocorrências do recorte completo já foram reabertas pelo menos uma vez. O painel e o JSON mantêm essas contagens na navegação.
+
 ## Interrupção e retomada acompanhadas
 
 Em ondas com corte autorizado, o planejamento propõe interromper a operação vinculando a decisão a uma ocorrência de gravidade alta ou crítica ainda pendente de encerramento. Para propor retomada, o planejamento referencia a ocorrência da última interrupção confirmada e informa a evidência da correção. Todas as ocorrências graves da onda devem estar encerradas para confirmar a retomada.

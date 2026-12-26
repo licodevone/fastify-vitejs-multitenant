@@ -454,4 +454,27 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.equal(afterClosing.differenceMinor, realPosition.differenceMinor);
     await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, currency: 'brl' }), { code: 'INVALID_INCOME_STATEMENT_CURRENCY' });
   });
+  await t.test('filtra originais e estornos por documento sem antecipar competências futuras', async () => {
+    const documentId = randomUUID();
+    const original = post('OUT', 'BRL', 10, '2026-08-02T12:00:00Z');
+    const cancelled = post('CANCEL', 'BRL', 15, '2026-08-02T12:00:00Z');
+    const reverse = (entry, id, at) => ({ ...entry, id, occurredAt: at, reversalOf: entry.id,
+      lines: entry.lines.map(line => ({ ...line, debitMinor: line.creditMinor, creditMinor: line.debitMinor })) });
+    await withTransaction(pool, client => postJournalDelta(client, actor, { module: 'purchase', documentId, entries: [
+      original, cancelled, reverse(cancelled, 'CANCEL-REV', '2026-08-25T12:00:00Z'), reverse(original, 'OUT-REV', '2026-09-01T12:00:00Z'),
+    ] }));
+    const filters = { period: '2026-08', documentId, limit: 1 };
+    const ids = async entryKind => (await listLedger(pool, actor, { ...filters, entryKind })).entries.map(entry => entry.sourceEntryId);
+    assert.deepEqual(await ids('UNREVERSED'), ['OUT']);
+    assert.deepEqual(await ids('REVERSED'), ['CANCEL']);
+    assert.deepEqual(await ids('REVERSAL'), ['CANCEL-REV']);
+    const nextMonth = await listLedger(pool, actor, { ...filters, period: '2026-09', entryKind: 'REVERSAL' });
+    assert.deepEqual(nextMonth.entries.map(entry => entry.sourceEntryId), ['OUT-REV']);
+    const scope = { ...filters, documentId: documentId.toUpperCase(), entryKind: 'REVERSED' };
+    assert.deepEqual(await exportLedger(pool, actor, scope), { schemaVersion: 1, ...await listLedger(pool, actor, scope),
+      filters: { ...scope, documentId, module: null, sourceReference: null } });
+    assert.deepEqual((await listLedger(pool, { ...actor, branchId: 'mg' }, scope)).entries, []);
+    await assert.rejects(listLedger(null, actor, { ...scope, documentId: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_DOCUMENT' });
+    await assert.rejects(listLedger(null, actor, { ...scope, entryKind: 'invalido' }), { code: 'INVALID_ACCOUNTING_LEDGER_ENTRY_KIND' });
+  });
 });

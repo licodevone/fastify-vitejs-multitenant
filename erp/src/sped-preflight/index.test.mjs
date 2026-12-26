@@ -28,6 +28,8 @@ test('bloqueia acesso e mês inválido antes de consultar a base', async () => {
   for (const filters of [{ issue: 'ANY' }, { currency: 'brl' }, { entryId: '9223372036854775808' }, { entryId: '1\n' }]) {
     await assert.rejects(buildEcdPreflight(null, actor, { period, ...filters }), { code: 'INVALID_ECD_INTEGRITY_FILTER' });
   }
+  await assert.rejects(buildEcdPreflight(null, actor, { period, limit: '101' }), { code: 'INVALID_ECD_INTEGRITY_LIMIT' });
+  await assert.rejects(buildEcdPreflight(null, actor, { period, cursor: '9223372036854775808' }), { code: 'INVALID_ECD_INTEGRITY_CURSOR' });
 });
 
 test('compara valores exatos por moeda e conta e limita apenas os detalhes das divergências', () => {
@@ -178,6 +180,20 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(incomplete.ledgerIntegrity.issues[0].documentId, insufficientId);
   assert.equal(incomplete.ledgerIntegrity.issues[0].issue, 'INSUFFICIENT_LINES');
   assert.ok(incomplete.ledgerIntegrity.issues.slice(1).every(row => row.issue === 'NO_LINES' && row.lineCount === '0'));
+  const firstPage = (await buildEcdPreflight(db, actor, { period, issue: 'NO_LINES', limit: '100' })).ledgerIntegrity;
+  const cursor = firstPage.nextCursor;
+  assert.equal(cursor, firstPage.issues.at(-1).entryId);
+  const lastPage = (await buildEcdPreflight(db, actor, { period, issue: 'NO_LINES', limit: '100', cursor })).ledgerIntegrity;
+  assert.deepEqual(lastPage.filters, { issue: 'NO_LINES', limit: 100, cursor });
+  assert.equal(lastPage.issues.length, 1);
+  assert.ok(BigInt(lastPage.issues[0].entryId) > BigInt(cursor));
+  assert.equal(lastPage.filteredIssueCount, '101');
+  assert.equal(lastPage.issueCount, '103');
+  assert.deepEqual(lastPage.issueSummary, firstPage.issueSummary);
+  assert.equal(lastPage.nextCursor, null);
+  assert.equal(lastPage.truncated, false);
+  await assert.rejects(buildEcdPreflight(db, { ...actor, branchId: 'mg' }, { period, cursor }),
+    { code: 'INVALID_ECD_INTEGRITY_CURSOR' });
   const [unbalanced] = divergence.ledgerIntegrity.issues;
   const filters = { issue: 'UNBALANCED', currency: 'BRL', entryId: unbalanced.entryId };
   const selected = await buildEcdPreflight(db, actor, { period, ...filters });
