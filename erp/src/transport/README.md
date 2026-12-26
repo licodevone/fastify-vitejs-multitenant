@@ -64,7 +64,9 @@ A conferência inclui `statusCounts` para todo o período da transportadora e `f
 
 `/api/transport/load-deadlines` lista até 100 cargas da filial ativa com embarques pendentes de entrega. A consulta usa o menor prazo registrado entre os embarques ainda pendentes e indica quantos deles não têm prazo. Cargas canceladas e cargas integralmente entregues ficam fora da fila.
 
-Os perfis de despacho e recebimento podem filtrar por `status` (`ALL`, `OVERDUE`, `DUE_TODAY`, `UPCOMING` ou `NO_DEADLINE`) e pelo horizonte de `days` dias (1–180, padrão de 30). O horizonte limita os prazos futuros. Atrasos e cargas sem prazo continuam visíveis quando selecionados. A consulta usa as mesmas regras de fuso do desempenho das transportadoras.
+Os perfis de despacho e recebimento podem filtrar por `status` (`ALL`, `OVERDUE`, `DUE_TODAY`, `UPCOMING` ou `NO_DEADLINE`), pelo UUID da transportadora (`carrierId`) e pelo horizonte de `days` dias (1–180, padrão de 30). O horizonte limita os prazos futuros. Atrasos e cargas sem prazo continuam visíveis quando selecionados. A consulta usa as mesmas regras de fuso do desempenho das transportadoras.
+
+O limite por página (`limit`) vai de 1 a 100 e o padrão é 100. As cargas são ordenadas pelo menor prazo e pelo UUID, com as cargas sem prazo ao final. Use `nextCursor` como `cursor` preservando os filtros. O resumo por prazo conta cargas, embarques pendentes e embarques pendentes sem prazo no recorte completo, inclusive nas páginas seguintes, em textos inteiros exatos. A situação vigente pode mudar entre consultas conforme as entregas sejam registradas.
 
 `GET /api/transport/load-deadlines/export` baixa a fila em JSON com `schemaVersion: 1`. O arquivo aplica os mesmos filtros, permissões, ordenação e limite da consulta. O painel mantém no link os filtros da última busca concluída, e o arquivo reflete a situação das entregas no momento do download.
 

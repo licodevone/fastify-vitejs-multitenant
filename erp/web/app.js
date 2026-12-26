@@ -1410,6 +1410,39 @@ function renderQuality(container) {
     });
     return details;
   }
+  function specificationComparison(inspectionPath) {
+    const endpoint = `${inspectionPath}/specification-comparison`;
+    const panel = element("details");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    const results = { PASS: "Aprovada", FAIL: "Reprovada", INSUFFICIENT_SAMPLE: "Amostra insuficiente" };
+    const revisions = { UNCHANGED: "Critério original vigente", ACTIVATED: "Especificação ativada após a inspeção",
+      RETIRED: "Especificação original sem substituta vigente", REVISED: "Revisão vigente diferente da original" };
+    let loading = false;
+    panel.addEventListener("toggle", async () => {
+      if (!panel.open || loading) return;
+      loading = true;
+      output.textContent = "Comparando especificações…";
+      try {
+        const { comparison, recorded, current } = await api(endpoint);
+        const revisionLabel = row => row.revision === null ? "Critério padrão" : `Revisão ${row.revision}`;
+        const download = element("a", "Baixar comparação de especificações em JSON", "secondary");
+        download.href = `${endpoint}?download=1`;
+        output.replaceChildren(element("p", revisions[comparison]), makeTable(["Critério", "Registrado", "Simulado com a regra vigente"], [
+          ["Especificação", revisionLabel(recorded), revisionLabel(current)],
+          ["Amostra mínima", recorded.minSampleQuantity, current.minSampleQuantity],
+          ["Máximo de unidades defeituosas", recorded.maxDefectiveQuantity, current.maxDefectiveQuantity],
+          ["Resultado", results[recorded.result], results[current.simulatedResult]],
+        ]), download);
+      } catch (error) {
+        output.textContent = error.message;
+      } finally {
+        loading = false;
+      }
+    });
+    panel.append(element("summary", "Comparar critérios da inspeção"), output);
+    return panel;
+  }
   const inspectionRow = inspection => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
@@ -1422,7 +1455,7 @@ function renderQuality(container) {
     const path = `${inspectionPath}/actions`;
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export`;
-    actions.append(identifiers, dossier);
+    actions.append(identifiers, dossier, specificationComparison(inspectionPath));
     if (treatment) actions.append(treatmentHistory(inspectionPath));
     if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
@@ -4054,7 +4087,7 @@ function renderCatalogSection(type) {
     dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
     const evidence = element("div");
     evidence.append(dossier);
-    if (!partner && record.version > 1) evidence.append(renderProductVersionComparison(record));
+    if (record.version > 1) evidence.append(renderCatalogVersionComparison(type, record));
     return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
       record.active ? "Ativo" : "Inativo", record.version, evidence];
@@ -4078,31 +4111,33 @@ function renderCatalogSection(type) {
   return section;
 }
 
-function renderProductVersionComparison(product) {
-  const path = `/api/catalog/products/${encodeURIComponent(product.sku)}/comparison`;
+function renderCatalogVersionComparison(type, record) {
+  const path = `/api/catalog/${type}/${encodeURIComponent(record[catalogTypes[type].key])}/comparison`;
   const details = element("details");
   const form = element("form", undefined, "filter");
   const submit = element("button", "Comparar", "secondary");
   submit.type = "submit";
-  form.append(field("fromVersion", "Versão inicial", { type: "number", min: 1, max: product.version - 1, value: product.version - 1 }),
-    field("toVersion", "Versão final", { type: "number", min: 2, max: product.version, value: product.version }), submit);
+  form.append(field("fromVersion", "Versão inicial", { type: "number", min: 1, max: record.version - 1, value: record.version - 1 }),
+    field("toVersion", "Versão final", { type: "number", min: 2, max: record.version, value: record.version }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const labels = { name: "Nome", unit: "Unidade", active: "Situação" };
-  const showValue = value => typeof value === "boolean" ? (value ? "Ativo" : "Inativo") : value;
+  const labels = { name: "Nome", unit: "Unidade", active: "Situação", taxCountry: "País fiscal", kind: "Tipo de parceiro" };
+  const showValue = (key, value) => key === "active" ? (value ? "Ativo" : "Inativo") : key === "kind" ? partnerKinds[value] : value;
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
     submit.disabled = true;
-    output.textContent = "Comparando versões do produto…";
+    output.textContent = "Comparando versões do cadastro…";
     const params = new URLSearchParams(new FormData(form));
     try {
-      const { before, after, changes } = await api(`${path}?${params}`);
+      const { before, after, changes, nameChanged } = await api(`${path}?${params}`);
       const download = element("a", "Baixar comparação em JSON", "secondary");
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren(changes.length ? makeTable(["Campo", `Versão ${before.version}`, `Versão ${after.version}`],
-        changes.map(change => [labels[change.field], showValue(change.before), showValue(change.after)]))
-        : element("p", "Os campos do cadastro coincidem nas versões selecionadas."), download);
+        changes.map(change => [labels[change.field], showValue(change.field, change.before), showValue(change.field, change.after)]))
+        : element("p", "Os campos exibidos coincidem nas versões selecionadas."));
+      if (nameChanged) output.append(element("p", "A razão social mudou entre as versões selecionadas."));
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

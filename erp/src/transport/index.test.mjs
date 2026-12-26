@@ -330,6 +330,27 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       [without.id, 'DRAFT', 'NO_DEADLINE', null, 2],
     ]);
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver), { schemaVersion: 1, ...report });
+    const deadlineSelection = { carrierId: carrier.toUpperCase(), limit: '1' };
+    const firstDeadlinePage = await listTransportLoadDeadlines(db, receiver, deadlineSelection);
+    const secondDeadlinePage = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: firstDeadlinePage.nextCursor });
+    const thirdDeadlinePage = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: secondDeadlinePage.nextCursor });
+    const fourthDeadlinePage = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: thirdDeadlinePage.nextCursor });
+    assert.deepEqual([firstDeadlinePage, secondDeadlinePage, thirdDeadlinePage, fourthDeadlinePage].flatMap(page => page.loads), report.loads);
+    assert.equal(firstDeadlinePage.carrierId, carrier);
+    assert.equal(firstDeadlinePage.nextCursor, `${dates.yesterday}/${overdue.id}`);
+    assert.equal(fourthDeadlinePage.nextCursor, null);
+    assert.deepEqual(fourthDeadlinePage.summary, report.summary);
+    assert.deepEqual(firstDeadlinePage.summary.find(row => row.deadlineStatus === 'NO_DEADLINE'),
+      { deadlineStatus: 'NO_DEADLINE', loadCount: '1', pendingShipments: '2', pendingWithoutPromise: '2' });
+    assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: thirdDeadlinePage.nextCursor }),
+      { schemaVersion: 1, ...fourthDeadlinePage });
+    const terminal = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: `none/${without.id}` });
+    assert.deepEqual(terminal.loads, []);
+    assert.deepEqual(terminal.summary, report.summary);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, { carrierId: randomUUID() })).summary, []);
+    await assert.rejects(listTransportLoadDeadlines(null, receiver, { cursor: `2026-02-30/${today.id}` }),
+      { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_CURSOR' });
+    await assert.rejects(listTransportLoadDeadlines(null, receiver, { limit: '101' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
     const exportFilters = { days: '1', status: 'NO_DEADLINE' };
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, exportFilters),
       { schemaVersion: 1, ...await listTransportLoadDeadlines(db, receiver, exportFilters) });

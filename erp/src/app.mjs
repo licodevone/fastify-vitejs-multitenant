@@ -23,7 +23,7 @@ import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegis
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
   exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
-import { compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+import { comparePartnerVersions, compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
   listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
@@ -32,7 +32,7 @@ import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier
   exportProductionReportDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
-import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
+import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
   previewInspection, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
@@ -783,11 +783,16 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     });
   }
 
-  app.get('/api/catalog/products/:id/comparison', async (request, reply) => {
-    const report = await compareProductVersions(pool, requireActor(request), request.params.id, request.query);
-    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versoes-produto.json"');
-    return reply.header('Cache-Control', 'private, no-store').send(report);
-  });
+  for (const [collection, compareVersions, filename] of [
+    ['products', compareProductVersions, 'comparacao-versoes-produto.json'],
+    ['partners', comparePartnerVersions, 'comparacao-versoes-parceiro.json'],
+  ]) {
+    app.get(`/api/catalog/${collection}/:id/comparison`, async (request, reply) => {
+      const report = await compareVersions(pool, requireActor(request), request.params.id, request.query);
+      if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+      return reply.header('Cache-Control', 'private, no-store').send(report);
+    });
+  }
 
   app.post('/api/catalog/imports/preview', async request => ({
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
@@ -1337,6 +1342,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
+  app.get('/api/quality/inspections/:id/specification-comparison', async (request, reply) => {
+    const report = await compareInspectionSpecification(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-especificacao-inspecao.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/quality/inspections/:id/export', async (request, reply) => {
     const inspection = await getInspection(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-inspecao-producao.json"')

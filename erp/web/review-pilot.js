@@ -163,7 +163,9 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(directions)] }),
-    field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }), submit);
+    field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }),
+    field("minimumUnmatches", "Mínimo de desconciliações por linha no intervalo", { optional: true, type: "number", min: 1, max: 1000 }),
+    submit);
 
   async function load(params) {
     if (submit.disabled) return;
@@ -183,9 +185,11 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
       if (report.summary.length) output.append(makeTable(["Ação", "Tipo de documento", "Moeda", "Ações no recorte", "Linhas distintas",
         "Soma dos valores por ação"], report.summary.map(row => [actions[row.action], documents[row.documentType], row.currency,
         row.eventCount, row.statementEntryCount, accountingMoney(row.amountMinor, row.currency)])));
-      if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Direção", "Valor da linha", "Responsável", "Dossiê"],
+      if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Direção", "Valor da linha",
+        "Desconciliações da linha no intervalo", "Responsável", "Dossiê"],
         report.events.map(row => [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
-          `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency), row.actorId,
+          `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency),
+          row.entryUnmatchedEventCount, row.actorId,
           bankEntryDossierLink(element, row.statementEntryId, row.reference)])));
       else output.append(element("p", "Nenhuma ação registrada nesta página."));
       const download = element("a", "Baixar trilha em JSON", "secondary");

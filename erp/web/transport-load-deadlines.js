@@ -6,13 +6,14 @@ const shipmentLabels = { READY: 'Aguardando despacho', DISPATCHED: 'Despachado',
 const shipmentDeadlineLabels = { ...deadlineLabels, ON_TIME_DELIVERED: 'Entregue no prazo', LATE_DELIVERED: 'Entregue com atraso' };
 const path = '/api/transport/load-deadlines';
 
-export function renderTransportLoadDeadlines({ api, element, field, makeTable }) {
+export function renderTransportLoadDeadlines({ api, element, field, button, makeTable }) {
   const section = element('details', undefined, 'accounting-section');
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar cargas', 'secondary');
   submit.type = 'submit';
   filters.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 180, value: 30 }),
-    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(deadlineLabels)] }), submit);
+    field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(deadlineLabels)] }),
+    field('carrierId', 'UUID da transportadora', { optional: true, maxLength: 36 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -43,23 +44,35 @@ export function renderTransportLoadDeadlines({ api, element, field, makeTable })
     return details;
   }
 
-  async function load() {
+  function selectedFilters() {
+    return new URLSearchParams([...new FormData(filters)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+  }
+
+  async function load(params = selectedFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando prazos das cargas…';
     try {
-      const params = new URLSearchParams(new FormData(filters));
-      const { asOf, through, timeZone, loads, truncated } = await api(`${path}?${params}`);
+      const { asOf, through, timeZone, loads, summary, nextCursor } = await api(`${path}?${params}`);
       const rows = loads.map(row => [row.reference, row.carrierName, loadLabels[row.loadStatus], row.dueOn ?? '—',
         deadlineLabels[row.deadlineStatus], row.pendingShipments, row.pendingWithoutPromise, shipmentEvidence(row)]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`),
         rows.length ? makeTable(['Carga', 'Transportadora', 'Situação', 'Menor prazo pendente', 'Prazo',
           'Embarques pendentes', 'Pendentes sem prazo', 'Embarques'], rows) : element('p', 'Nenhuma carga no recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as primeiras 100 cargas. Use os filtros para refinar a consulta.'));
-      const download = element('a', 'Baixar fila de cargas em JSON', 'secondary');
+      if (summary.length) output.prepend(makeTable(['Prazo no recorte', 'Cargas', 'Embarques pendentes', 'Embarques sem prazo'],
+        summary.map(row => [deadlineLabels[row.deadlineStatus], row.loadCount, row.pendingShipments, row.pendingWithoutPromise])));
+      const download = element('a', 'Baixar página de cargas em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       download.download = 'fila-prazos-cargas.json';
       output.append(download);
+      const visit = cursor => {
+        const page = new URLSearchParams(params);
+        if (cursor) page.set('cursor', cursor);
+        else page.delete('cursor');
+        void load(page);
+      };
+      if (params.has('cursor')) output.append(button('Primeira página', () => visit(null)));
+      if (nextCursor) output.append(button('Próxima página', () => visit(nextCursor)));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

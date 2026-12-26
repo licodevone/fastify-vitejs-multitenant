@@ -32,6 +32,8 @@ O registro da inspeção aplica a especificação vigente do SKU e grava uma có
 
 O inspetor pode simular o resultado no painel ou em `POST /api/quality/inspections/preview` com o UUID da ordem, quantidades inspecionada e defeituosa e o UUID opcional da especificação. A prévia usa as regras da inspeção e retorna a revisão vigente, a amostra mínima, o limite de defeitos, o resultado e se haveria abertura de tratamento corretivo. Simular não registra inspeção nem tratamento. O registro posterior volta a validar a ordem e a revisão.
 
+`GET /api/quality/inspections/:id/specification-comparison` compara os critérios registrados na inspeção com a revisão vigente do mesmo SKU na filial. A simulação usa a amostra original e retorna `PASS`, `FAIL` ou `INSUFFICIENT_SAMPLE`. Quando falta especificação vigente, aplica o padrão de uma unidade de amostra e zero defeitos tolerados. O painel diferencia resultado histórico e simulado e permite baixar a comparação em JSON com `download=1`.
+
 ## Bloqueio físico de lote contado
 
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.

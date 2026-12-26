@@ -82,6 +82,43 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
+export async function compareInspectionSpecification(db, actor, id) {
+  authorize(actor);
+  const { rows: [row] } = await db.query(`SELECT i.id, i.sku, i.inspected_quantity, i.defective_quantity, i.result,
+    i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
+    current_spec.id AS current_id, current_spec.revision AS current_revision,
+    current_spec.min_sample_quantity AS current_minimum, current_spec.max_defective_quantity AS current_tolerance
+    FROM erp_quality_inspection i
+    LEFT JOIN erp_quality_specification current_spec ON current_spec.company_id = i.company_id
+      AND current_spec.branch_id = i.branch_id AND current_spec.sku = i.sku AND current_spec.status = 'ACTIVE'
+    WHERE i.id = $1 AND i.company_id = $2 AND i.branch_id = $3`, [identifier(id), actor.companyId, actor.branchId]);
+  if (!row) fail(404, 'Inspeção não encontrada nesta filial.', 'QUALITY_INSPECTION_NOT_FOUND');
+
+  const recordedSpecification = specificationSnapshot(row);
+  const currentSpecification = specificationSnapshot({
+    specification_id: row.current_id, specification_revision: row.current_revision,
+    min_sample_quantity: row.current_minimum, max_defective_quantity: row.current_tolerance,
+  });
+  const criteria = specification => ({ minSampleQuantity: specification?.minSampleQuantity ?? 1,
+    maxDefectiveQuantity: specification?.maxDefectiveQuantity ?? 0 });
+  const recordedCriteria = criteria(recordedSpecification);
+  const currentCriteria = criteria(currentSpecification);
+  const inspectedQuantity = Number(row.inspected_quantity);
+  const defectiveQuantity = Number(row.defective_quantity);
+  let simulatedResult = 'INSUFFICIENT_SAMPLE';
+  if (inspectedQuantity >= currentCriteria.minSampleQuantity) {
+    simulatedResult = defectiveQuantity <= currentCriteria.maxDefectiveQuantity ? 'PASS' : 'FAIL';
+  }
+  const comparison = recordedSpecification?.id === currentSpecification?.id ? 'UNCHANGED'
+    : !recordedSpecification ? 'ACTIVATED' : !currentSpecification ? 'RETIRED' : 'REVISED';
+  return { schemaVersion: 1, inspectionId: row.id, sku: row.sku, inspectedQuantity, defectiveQuantity, comparison,
+    recorded: { specificationId: recordedSpecification?.id ?? null, revision: recordedSpecification?.revision ?? null,
+      ...recordedCriteria, result: row.result },
+    current: { specificationId: currentSpecification?.id ?? null, revision: currentSpecification?.revision ?? null,
+      ...currentCriteria, simulatedResult },
+  };
+}
+
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, pendingDays, limit, cursor,
 } = {}) {

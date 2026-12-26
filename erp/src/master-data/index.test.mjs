@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+import { comparePartnerVersions, compareProductVersions, createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
   listPartners, listProducts, revisePartner, reviseProduct } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -117,6 +117,18 @@ test('dossiês guardam autoria e versões no escopo da empresa, com metadados mi
   assert.equal(dossier.historyTruncated, false);
   await assert.rejects(exportPartnerDossier(db, { ...reviewer, companyId: 'other' }, partner.id), { code: 'PARTNER_NOT_FOUND' });
   await assert.rejects(exportPartnerDossier(db, { ...reviewer, role: 'requester' }, partner.id), { code: 'MASTER_DATA_ACCESS_DENIED' });
+  const partnerComparison = await comparePartnerVersions(db, reviewer, partner.id.toUpperCase(), { fromVersion: 1, toVersion: 2 });
+  assert.equal(partnerComparison.partnerId, partner.id);
+  assert.equal(partnerComparison.nameChanged, true);
+  assert.deepEqual(partnerComparison.before.partner, dossier.history[1].after);
+  assert.deepEqual(partnerComparison.after.partner, dossier.history[0].after);
+  assert.deepEqual(partnerComparison.changes, [
+    { field: 'kind', before: 'supplier', after: 'both' }, { field: 'active', before: true, after: false },
+  ]);
+  assert.doesNotMatch(JSON.stringify(partnerComparison), /Nome fiscal|04252011000110|taxId/);
+  await assert.rejects(comparePartnerVersions(db, { ...reviewer, companyId: 'other' }, partner.id, { fromVersion: 1, toVersion: 2 }),
+    { code: 'PARTNER_NOT_FOUND' });
+  await assert.rejects(comparePartnerVersions(db, reviewer, partner.id, { fromVersion: 1, toVersion: 3 }), { code: 'PARTNER_VERSION_NOT_FOUND' });
 
   const product = await createProduct(db, master, { sku: 'ITEM/01', name: 'Produto inicial', unit: 'UN' });
   const revised = await reviseProduct(db, master, product.sku, { version: 1, name: 'Produto revisado' });

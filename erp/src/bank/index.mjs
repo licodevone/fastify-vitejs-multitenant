@@ -167,7 +167,7 @@ export async function listBankStatementEntries(db, actor, filters) {
 }
 
 export async function listBankReconciliationEvents(db, actor, {
-  eventFrom, eventTo, accountCode, action, currency, direction, cursor, limit = 50,
+  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, cursor, limit = 50,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -186,11 +186,17 @@ export async function listBankReconciliationEvents(db, actor, {
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     fail(400, 'Informe o limite da página entre 1 e 100.', 'INVALID_BANK_EVENT_LIMIT');
   }
+  const threshold = typeof minimumUnmatches === 'string' && minimumUnmatches === String(Number(minimumUnmatches))
+    ? Number(minimumUnmatches) : minimumUnmatches;
+  if (threshold !== undefined && (!Number.isInteger(threshold) || threshold < 1 || threshold > 1000)) {
+    fail(400, 'Informe um mínimo de 1 a 1000 desconciliações por linha.', 'INVALID_BANK_EVENT_MINIMUM_UNMATCHES');
+  }
   const { rows: [report] } = await db.query(`
-    WITH selected AS (
+    WITH scoped_events AS (
       SELECT event.id, event.statement_entry_id, event.action, event.document_type, event.order_id, event.document_id,
         event.actor_id, event.occurred_at, entry.reference, entry.currency, entry.direction, entry.amount_minor,
-        account.code AS account_code
+        account.code AS account_code,
+        count(*) FILTER (WHERE event.action = 'UNMATCHED') OVER (PARTITION BY event.statement_entry_id) AS entry_unmatched_count
       FROM erp_bank_statement_entry entry
       JOIN erp_bank_statement_account account ON account.id = entry.account_id
         AND account.company_id = entry.company_id AND account.branch_id = entry.branch_id
@@ -198,8 +204,11 @@ export async function listBankReconciliationEvents(db, actor, {
       WHERE entry.company_id = $1 AND entry.branch_id = $2
         AND ($3::date IS NULL OR event.occurred_at >= ($3::date::timestamp AT TIME ZONE 'UTC'))
         AND ($4::date IS NULL OR event.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
-        AND ($5::text IS NULL OR account.code = $5) AND ($6::text IS NULL OR event.action = $6)
+        AND ($5::text IS NULL OR account.code = $5)
         AND ($7::text IS NULL OR entry.currency = $7) AND ($8::text IS NULL OR entry.direction = $8)
+    ), selected AS (
+      SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
+        AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
     ), groups AS (
       SELECT action, document_type AS "documentType", currency, count(*)::text AS "eventCount",
         count(DISTINCT statement_entry_id)::text AS "statementEntryCount", sum(amount_minor)::text AS "amountMinor"
@@ -219,13 +228,15 @@ export async function listBankReconciliationEvents(db, actor, {
       ARRAY(SELECT jsonb_build_object('id', id::text, 'action', action, 'documentType', document_type,
         'orderId', order_id, 'documentId', document_id, 'actorId', actor_id, 'occurredAt', occurred_at,
         'statementEntryId', statement_entry_id, 'accountCode', account_code, 'reference', reference,
-        'currency', currency, 'direction', direction, 'amountMinor', amount_minor::text) FROM page ORDER BY id DESC) AS events`,
+        'currency', currency, 'direction', direction, 'amountMinor', amount_minor::text,
+        'entryUnmatchedEventCount', entry_unmatched_count::text) FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
-    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1]);
+    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
     action: action ?? null, currency: currency ?? null, ...(direction === undefined ? {} : { direction }),
+    ...(threshold === undefined ? {} : { minimumUnmatches: threshold }),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
   nextCursor: truncated ? events.at(-1).id : null };

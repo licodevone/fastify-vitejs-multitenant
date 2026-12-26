@@ -288,6 +288,7 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(auditPage.events[0].statementEntryId, statementEntryId);
   assert.equal(auditPage.events[0].amountMinor, String(base.amountMinor));
   assert.equal(auditPage.events[0].direction, 'DEBIT');
+  assert.equal(auditPage.events[0].entryUnmatchedEventCount, '1');
   const debitActivity = { currency: 'BRL', direction: 'DEBIT', statementEntryCount: '1', matchedEventCount: '2',
     matchedAmountMinor: String(BigInt(base.amountMinor) * 2n), unmatchedEventCount: '1', unmatchedAmountMinor: String(base.amountMinor) };
   assert.deepEqual(auditPage.activityByDirection, [debitActivity]);
@@ -330,9 +331,28 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   })));
   const allDirections = await listBankReconciliationEvents(db, controller, eventScope);
   assert.deepEqual(allDirections.activityByDirection, [creditReport.activityByDirection[0], debitActivity]);
+  await transaction(db, client => unmatchPurchaseBankStatementEntry(client, controller,
+    { statementEntryId, purchaseId: purchase.id, paymentId: 'PAY-1' }));
+  const repeatedScope = { ...eventScope, action: 'MATCHED', minimumUnmatches: '2' };
+  const repeatedPage = await listBankReconciliationEvents(db, treasury, repeatedScope);
+  assert.equal(repeatedPage.filters.minimumUnmatches, 2);
+  assert.equal(repeatedPage.events[0].statementEntryId, statementEntryId);
+  assert.equal(repeatedPage.events[0].entryUnmatchedEventCount, '2');
+  assert.equal(repeatedPage.events[0].action, 'MATCHED');
+  assert.deepEqual(repeatedPage.activityByDirection, [{ ...debitActivity, unmatchedEventCount: '0', unmatchedAmountMinor: '0' }]);
+  const repeatedNext = await listBankReconciliationEvents(db, controller, { ...repeatedScope, cursor: repeatedPage.nextCursor });
+  assert.deepEqual(repeatedNext.activityByDirection, repeatedPage.activityByDirection);
+  assert.equal(repeatedNext.events[0].entryUnmatchedEventCount, '2');
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...repeatedScope, minimumUnmatches: '3' })).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, remote, repeatedScope)).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...repeatedScope, eventTo: '2000-01-01' })).events, []);
   await assert.rejects(listBankReconciliationEvents(null, controller, { cursor: '9223372036854775808' }), { code: 'INVALID_BANK_EVENT_CURSOR' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { eventFrom: '2030-02-30' }), { code: 'INVALID_BANK_EVENT_FILTER' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { direction: 'INVALID' }), { code: 'INVALID_BANK_EVENT_FILTER' });
+  for (const minimumUnmatches of ['0', '01', '1001', '2\n']) {
+    await assert.rejects(listBankReconciliationEvents(null, controller, { minimumUnmatches }),
+      { code: 'INVALID_BANK_EVENT_MINIMUM_UNMATCHES' });
+  }
   await assert.rejects(listBankReconciliationEvents(null, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
 });
 

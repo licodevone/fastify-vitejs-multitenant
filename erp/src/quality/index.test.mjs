@@ -7,7 +7,7 @@ import { actOnBillOfMaterials, createBillOfMaterials } from '../manufacturing/in
 import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
-import { assignCorrectiveTreatment, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
+import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
   previewInspection, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
@@ -202,17 +202,32 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(preview.revision, 1);
     await assert.rejects(record(inspector, third.id, { inspectedQuantity: 2 }), { code: 'QUALITY_SAMPLE_BELOW_MINIMUM' });
     await assert.rejects(simulate(inspector, third.id, { inspectedQuantity: 2 }), { code: 'QUALITY_SAMPLE_BELOW_MINIMUM' });
-    const simulatedPass = await simulate(inspector, third.id, { specificationId: specification.id });
-    const observed = await record(inspector, third.id);
+    const simulatedPass = await simulate(inspector, third.id, { specificationId: specification.id, inspectedQuantity: 3 });
+    const observed = await record(inspector, third.id, { inspectedQuantity: 3 });
     assert.deepEqual(observed.specification, preview);
     assert.deepEqual(simulatedPass.specification, observed.specification);
     assert.equal(simulatedPass.result, observed.result);
     assert.equal(simulatedPass.opensCorrectiveTreatment, false);
     assert.equal(observed.result, 'PASS');
     assert.equal(observed.treatment, null);
+    const matching = await compareInspectionSpecification(db, owner, observed.id);
+    assert.equal(matching.comparison, 'UNCHANGED');
+    assert.equal(matching.current.simulatedResult, 'PASS');
+    const activated = await compareInspectionSpecification(db, owner, tested.id);
+    assert.equal(activated.comparison, 'ACTIVATED');
+    assert.equal(activated.recorded.result, 'FAIL');
+    assert.equal(activated.current.simulatedResult, 'PASS');
 
     const strict = await create(inspector, { minSampleQuantity: 4, maxDefectiveQuantity: 0 });
     assert.equal((await decide(manager, strict.id)).revision, 2);
+    assert.deepEqual(await compareInspectionSpecification(db, manager, observed.id), {
+      schemaVersion: 1, inspectionId: observed.id, sku: 'AA', inspectedQuantity: 3, defectiveQuantity: 1, comparison: 'REVISED',
+      recorded: { specificationId: specification.id, revision: 1, minSampleQuantity: 3, maxDefectiveQuantity: 1, result: 'PASS' },
+      current: { specificationId: strict.id, revision: 2, minSampleQuantity: 4, maxDefectiveQuantity: 0, simulatedResult: 'INSUFFICIENT_SAMPLE' },
+    });
+    await assert.rejects(compareInspectionSpecification(db, other, observed.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+    await assert.rejects(compareInspectionSpecification(db, external, observed.id), { code: 'QUALITY_INSPECTION_NOT_FOUND' });
+    await assert.rejects(compareInspectionSpecification(null, planner, observed.id), { code: 'QUALITY_ACCESS_DENIED' });
     const specs = (await listQualitySpecifications(db, manager)).specifications;
     assert.equal(specs.find(row => row.id === specification.id).status, 'RETIRED');
     const exportedSpecs = await exportQualitySpecifications(db, owner, { sku: 'AA' });
@@ -233,6 +248,12 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(failed.treatment.status, 'OPEN');
     assert.deepEqual((await getInspection(db, inspector, observed.id)).specification, preview);
     assert.equal((await decide(manager, strict.id, 'retire')).status, 'RETIRED');
+    const retired = await compareInspectionSpecification(db, manager, observed.id);
+    assert.equal(retired.comparison, 'RETIRED');
+    assert.deepEqual(retired.current, {
+      specificationId: null, revision: null, minSampleQuantity: 1, maxDefectiveQuantity: 0, simulatedResult: 'FAIL',
+    });
+    assert.equal((await getInspection(db, inspector, observed.id)).result, 'PASS');
     await db.query(`INSERT INTO erp_quality_specification
       (id, company_id, branch_id, sku, revision, min_sample_quantity, max_defective_quantity, created_by, creation_reason, created_at)
       SELECT gen_random_uuid(), $1, $2, 'AA', n, 4, 0, $3, 'Conferência de paginação', statement_timestamp() + interval '1 minute'

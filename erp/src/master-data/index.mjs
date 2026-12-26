@@ -168,35 +168,55 @@ export async function exportProductDossier(db, actor, sku) {
   return readDossier(db, actor.companyId, 'product', validateSku(sku));
 }
 
-function readComparisonVersion(value) {
+function readComparisonVersion(value, errorCode) {
   const version = typeof value === 'string' && /^[1-9][0-9]{0,9}$/.test(value) && value === String(Number(value))
     ? Number(value) : value;
   if (!Number.isInteger(version) || version < 1 || version > 2147483647) {
-    fail(400, 'Informe versões inteiras e positivas do produto.', 'INVALID_PRODUCT_COMPARISON_VERSION');
+    fail(400, 'Informe versões inteiras e positivas do cadastro.', errorCode);
   }
   return version;
 }
 
-export async function compareProductVersions(db, actor, value, { fromVersion, toVersion } = {}) {
-  assertDossierAccess(actor);
-  const sku = validateSku(value);
-  const from = readComparisonVersion(fromVersion);
-  const to = readComparisonVersion(toVersion);
-  if (from >= to) fail(400, 'A versão inicial deve ser anterior à versão final.', 'INVALID_PRODUCT_COMPARISON_VERSION');
-  const { rows: [row] } = await db.query(`SELECT product.version AS "currentVersion", ARRAY(
-    SELECT jsonb_build_object('version', change.version, 'product', change.after_snapshot, 'occurredAt', change.occurred_at)
-    FROM erp_master_change change
-    WHERE change.company_id = product.company_id AND change.entity = 'product' AND change.entity_id = product.sku
-      AND change.version IN ($3, $4)
-    ORDER BY change.version
-  ) AS versions FROM erp_product product WHERE product.company_id = $1 AND product.sku = $2`,
-  [actor.companyId, sku, from, to]);
-  if (!row) fail(404, 'Produto não encontrado.', 'PRODUCT_NOT_FOUND');
-  if (row.versions.length !== 2) fail(404, 'Versão sem registro na trilha do produto.', 'PRODUCT_VERSION_NOT_FOUND');
+async function readComparison(db, actor, entity, id, { fromVersion, toVersion } = {}) {
+  const partner = entity === 'partner';
+  const prefix = partner ? 'PARTNER' : 'PRODUCT';
+  const invalidVersion = `INVALID_${prefix}_COMPARISON_VERSION`;
+  const from = readComparisonVersion(fromVersion, invalidVersion);
+  const to = readComparisonVersion(toVersion, invalidVersion);
+  if (from >= to) fail(400, 'A versão inicial deve ser anterior à versão final.', invalidVersion);
+  const registry = partner ? 'erp_partner WHERE company_id = $1 AND id = $2::uuid'
+    : 'erp_product WHERE company_id = $1 AND sku = $2';
+  const snapshot = partner ? partnerSnapshot('change.after_snapshot') : 'change.after_snapshot';
+  const { rows: [row] } = await db.query(`WITH selected AS (
+    SELECT change.version, ${snapshot} AS snapshot, change.occurred_at, change.after_snapshot->'name' AS name
+    FROM erp_master_change change WHERE company_id = $1 AND entity = $3 AND entity_id = $4
+      AND version IN ($5, $6)
+  )
+  SELECT version AS "currentVersion", ARRAY(
+    SELECT jsonb_build_object('version', version, $3::text, snapshot, 'occurredAt', occurred_at)
+    FROM selected ORDER BY version
+  ) AS versions,
+  (SELECT name FROM selected WHERE version = $5) IS DISTINCT FROM (SELECT name FROM selected WHERE version = $6) AS "nameChanged"
+  FROM ${registry}`, [actor.companyId, id, entity, id, from, to]);
+  if (!row) fail(404, partner ? 'Parceiro não encontrado.' : 'Produto não encontrado.', `${prefix}_NOT_FOUND`);
+  if (row.versions.length !== 2) fail(404, 'Versão sem registro na trilha do cadastro.', `${prefix}_VERSION_NOT_FOUND`);
   const [before, after] = row.versions;
-  const changes = ['name', 'unit', 'active'].filter(field => before.product[field] !== after.product[field])
-    .map(field => ({ field, before: before.product[field], after: after.product[field] }));
-  return { schemaVersion: 1, companyId: actor.companyId, sku, currentVersion: row.currentVersion, before, after, changes };
+  const fields = partner ? ['taxCountry', 'kind', 'active'] : ['name', 'unit', 'active'];
+  const changes = fields.filter(field => before[entity][field] !== after[entity][field])
+    .map(field => ({ field, before: before[entity][field], after: after[entity][field] }));
+  return { schemaVersion: 1, companyId: actor.companyId, [partner ? 'partnerId' : 'sku']: id,
+    currentVersion: row.currentVersion, before, after, changes, ...(partner ? { nameChanged: row.nameChanged } : {}) };
+}
+
+export async function compareProductVersions(db, actor, value, selection) {
+  assertDossierAccess(actor);
+  return readComparison(db, actor, 'product', validateSku(value), selection);
+}
+
+export async function comparePartnerVersions(db, actor, id, selection) {
+  assertDossierAccess(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
+  return readComparison(db, actor, 'partner', id.toLowerCase(), selection);
 }
 
 export async function createPartner(client, actor, payload) {
