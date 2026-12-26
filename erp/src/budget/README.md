@@ -6,7 +6,7 @@ O vínculo opcional de um pedido identifica centro de custo e competência. O en
 
 O painel permite baixar o cadastro em `GET /api/budget/registry/export`. O JSON versionado contém até 100 centros de custo e 100 limites da filial, com situação, autoria e valores em unidades monetárias mínimas. O download consulta os dados vigentes em um mesmo retrato do banco e mantém as permissões da consulta do cadastro.
 
-O parâmetro opcional `status` de `GET /api/budget/registry` e da exportação aceita `DRAFT` ou `APPROVED`. O filtro é aplicado antes do limite de 100 dotações e preserva a lista de centros de custo da filial. Quando aplicado, o arquivo registra o recorte em `filters.status`.
+`GET /api/budget/registry` e a exportação aceitam filtros combináveis por situação (`status=DRAFT|APPROVED`), código exato do centro de custo (`costCenterCode`), competência (`period=AAAA-MM`) e moeda (`currency`). Os filtros são aplicados antes do limite de 100 dotações. O código também restringe a lista de centros de custo. O arquivo registra os filtros usados.
 
 ## Conferência do uso de orçamento aprovado
 

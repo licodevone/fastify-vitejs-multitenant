@@ -6,9 +6,9 @@ A retenção reduz a disponibilidade para operações genéricas e protege o rec
 
 O saldo físico e os lançamentos do recebimento são preservados durante a retenção e a liberação. A migração `107-purchase-receipt-quarantine.sql` incorpora o estoque retido à projeção de saldo protegido.
 
-`GET /api/quality/purchase-quarantine` aceita os filtros opcionais `purchaseId` e `status` (`HELD` ou `RELEASED`). A consulta aplica os filtros antes do limite de 100 retenções e preserva o escopo da filial. O painel permite combinar os dois filtros.
+`GET /api/quality/purchase-quarantine` aceita filtros combináveis por UUID da compra (`purchaseId`), situação (`status=HELD|RELEASED`), SKU completo (`sku`) e identificador completo do recebimento (`receiptId`). A consulta aplica os filtros antes do limite de 100 retenções e preserva o escopo da filial.
 
-O painel baixa o recorte consultado por `GET /api/quality/purchase-quarantine/export`. O JSON versionado mantém os filtros, o indicador de truncamento, os identificadores da retenção e da compra, o SKU, a quantidade, a situação e as datas de registro e liberação. Autoria, justificativas e referências de recebimento e evidência ficam na consulta operacional.
+O painel baixa o recorte consultado por `GET /api/quality/purchase-quarantine/export`. O JSON versionado mantém os filtros, o indicador de truncamento, os identificadores da retenção e da compra, o SKU, a quantidade, a situação e as datas de registro e liberação. Autoria, justificativas e referências de recebimento e evidência de cada retenção ficam na consulta operacional.
 
 A inspeção pode registrar uma amostra com tamanho, limite de unidades com defeito, unidades encontradas com defeito, método e evidência. A gerência revisa cada amostra com identidade distinta da autoria. Uma amostra acima do limite pode receber parecer de rejeição. A reinspeção exige evidência diferente, tamanho igual ou maior e limite igual ou menor, com preservação de todas as revisões.
 

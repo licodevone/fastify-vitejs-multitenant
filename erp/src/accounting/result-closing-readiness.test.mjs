@@ -92,8 +92,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(limited.ledgerDifferences.length, 100);
   assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
   assert.equal(limited.ledgerDifferencesTruncated, true);
-  const branchReport = (branchId, offset, status, documentId) => transaction(db,
-    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status, documentId }), { consistentSnapshot: true });
+  const branchReport = (branchId, offset, status, documentId, sourceEntryId) => transaction(db,
+    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status, documentId, sourceEntryId }), { consistentSnapshot: true });
   const first = await branchReport(branch.branchId);
   assert.deepEqual(first.differences, limited.ledgerDifferences);
   assert.equal(first.nextOffset, 100);
@@ -103,6 +103,14 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(second.truncated, false);
   assert.deepEqual(second.summary, first.summary);
   assert.deepEqual(second.differences.map(item => item.sourceEntryId), ['J-MISSING-100']);
+  const bySource = await branchReport(branch.branchId, 0, 'MISSING', documentId, ' J-MISSING-100 ');
+  assert.deepEqual(bySource.differences, second.differences);
+  assert.deepEqual(bySource.summary, first.summary);
+  assert.deepEqual(bySource.filters, { status: 'MISSING', documentId, sourceEntryId: 'J-MISSING-100' });
+  assert.equal(bySource.filteredCount, 1);
+  assert.equal(bySource.nextOffset, null);
+  assert.equal((await branchReport(branch.branchId, 0, undefined, undefined, 'J-MISSING-%')).filteredCount, 0);
+  await assert.rejects(branchReport(branch.branchId, 0, undefined, undefined, '  '), { code: 'INVALID_LEDGER_DIFFERENCE_SOURCE_ENTRY' });
   const missing = await branchReport(branch.branchId, 100, 'MISSING');
   assert.deepEqual(missing, { ...second, filteredCount: 101, filters: { status: 'MISSING' } });
   const extra = await branchReport(branch.branchId, 0, 'EXTRA');

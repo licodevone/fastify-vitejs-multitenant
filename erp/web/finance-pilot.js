@@ -2,7 +2,7 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   const base = "/api/budget";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Orçamentos da filial"));
-  const { centers, budgets } = data;
+  const { centers } = data;
   const usageOutput = element("section", undefined, "accounting-section");
   usageOutput.setAttribute("aria-live", "polite");
   let usageVersion = 0;
@@ -16,8 +16,7 @@ export function renderBudgets(container, { data, actor, api, element, field, but
       { name: "amountMinor", label: "Limite (R$)", minor: true, options: { inputMode: "decimal" } },
     ])));
   }
-  const budgetRow = budget => {
-    const center = centers.find(row => row.id === budget.costCenterId);
+  const budgetRow = (budget, center) => {
     let action = actor.role === "budget_approver" && budget.status !== "APPROVED" ?
       button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
         { name: "reason", label: "Justificativa" },
@@ -39,37 +38,45 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   submit.type = "submit";
   form.append(field("status", "Situação da dotação", { optional: true, choices: [
     ["", "Todas"], ["DRAFT", "Em aprovação"], ["APPROVED", "Aprovada"],
-  ] }), submit);
+  ] }), field("costCenterCode", "Código do centro de custo", { optional: true, maxLength: 32 }),
+  field("period", "Competência", { optional: true, type: "month" }),
+  field("currency", "Moeda", { optional: true, maxLength: 3 }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");
-  function show(records, query = "") {
+  function show({ budgets: records, centers: selectedCenters }, query = "") {
+    const names = new Map(selectedCenters.map(center => [center.id, center]));
     const download = element("a", "Baixar este recorte orçamentário em JSON", "secondary");
     download.href = `${base}/registry/export${query}`;
     results.replaceChildren(records.length
-      ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"], records.map(budgetRow))
+      ? makeTable(["Centro de custo", "Período", "Situação", "Limite", "Reservado", "Comprometido", "Disponível", "Ações"],
+        records.map(budget => budgetRow(budget, names.get(budget.costCenterId))))
       : element("p", "Nenhuma dotação neste recorte.", "empty"), download);
     notice.textContent = records.length === 100 ? "Exibindo até 100 dotações." : "";
   }
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(form).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      const input = value.trim();
+      if (input) params.set(key, key === "currency" ? input.toUpperCase() : input);
+    }
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando dotações…";
     try {
       const result = await api(`${base}/registry${query}`);
       usageVersion += 1;
       usageOutput.replaceChildren();
-      show(result.budgets, query);
+      show(result, query);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
   });
-  show(budgets);
+  show(data);
   container.replaceChildren(heading, form, notice, results, usageOutput);
   if (centers.length) {
     const section = element("section", undefined, "accounting-section");

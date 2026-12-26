@@ -1271,6 +1271,8 @@ export function renderPurchaseQuarantine({ actor, api, element, field, button, m
   const submit = element("button", "Consultar retenções", "secondary");
   submit.type = "submit";
   form.append(field("purchaseId", "Identificador completo da compra", { optional: true, maxLength: 36 }),
+    field("receiptId", "Identificador completo do recebimento", { optional: true, maxLength: 120 }),
+    field("sku", "SKU completo", { optional: true, maxLength: 120 }),
     field("status", "Situação da retenção", { optional: true, choices: [["", "Todas"], ["HELD", "Retida"], ["RELEASED", "Liberada"]] }), submit);
   const receiving = element("div");
   const output = element("div");

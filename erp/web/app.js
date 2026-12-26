@@ -2926,7 +2926,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     submit.type = "submit";
     form.append(field("status", "Situação no razão", {
       choices: [["", "Todas"], ...Object.entries(differenceLabels)], optional: true,
-    }), field("documentId", "ID do documento", { maxLength: 36, optional: true }), submit);
+    }), field("documentId", "ID do documento", { maxLength: 36, optional: true }),
+    field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }), submit);
     const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters });
     let loading = false;
     async function loadPage(offset, filters, control) {

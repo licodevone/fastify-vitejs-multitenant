@@ -19,7 +19,7 @@ function label(value, field, max) {
 }
 
 function periodDate(value) {
-  if (typeof value !== 'string' || !periodPattern.test(value)) fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_BUDGET_PERIOD');
+  if (typeof value !== 'string' || value.length !== 7 || !periodPattern.test(value)) fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_BUDGET_PERIOD');
   return `${value}-01`;
 }
 
@@ -29,7 +29,7 @@ function money(value) {
 }
 
 function validCurrency(value) {
-  if (typeof value !== 'string' || !/^[A-Z]{3}$/.test(value)) fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_BUDGET_CURRENCY');
+  if (typeof value !== 'string' || value.length !== 3 || !/^[A-Z]{3}$/.test(value)) fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_BUDGET_CURRENCY');
   return value;
 }
 
@@ -57,14 +57,19 @@ function budgetRow(row) {
 
 const limitPeriod = `to_char(period, 'YYYY-MM') AS period_text`;
 
-export async function listBudgetRegistry(db, actor, { status } = {}) {
+async function readBudgetRegistry(db, actor, { status, costCenterCode, period, currency } = {}) {
   authorize(actor, readRoles);
   if (status !== undefined && !['DRAFT', 'APPROVED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as dotações.', 'INVALID_BUDGET_STATUS');
   }
+  const code = costCenterCode === undefined ? undefined : label(costCenterCode, 'o código do centro de custo', 32).toUpperCase();
+  if (code !== undefined && !codeFormat.test(code)) fail(400, 'Informe um código de centro de custo válido.', 'INVALID_COST_CENTER_CODE');
+  const selectedPeriod = period === undefined ? null : periodDate(period);
+  const selectedCurrency = currency === undefined ? null : validCurrency(currency);
   const scope = [actor.companyId, actor.branchId];
   const centers = await db.query(
-    'SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT 100', scope,
+    `SELECT * FROM erp_cost_center WHERE company_id = $1 AND branch_id = $2
+      AND ($3::text IS NULL OR code = $3) ORDER BY code LIMIT 100`, [...scope, code ?? null],
   );
   const budgets = await db.query(
     `SELECT lim.*, to_char(lim.period, 'YYYY-MM') AS period_text, totals.reserved_minor, totals.committed_minor
@@ -75,14 +80,24 @@ export async function listBudgetRegistry(db, actor, { status } = {}) {
        FROM erp_purchase_budget_allocation WHERE budget_id = lim.id AND status IN ('RESERVED', 'COMMITTED')
      ) totals
      WHERE lim.company_id = $1 AND lim.branch_id = $2 AND ($3::text IS NULL OR lim.status = $3)
-     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, [...scope, status ?? null],
+       AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM erp_cost_center center
+         WHERE center.company_id = lim.company_id AND center.branch_id = lim.branch_id AND center.id = lim.cost_center_id AND center.code = $4))
+       AND ($5::date IS NULL OR lim.period = $5) AND ($6::text IS NULL OR lim.currency = $6)
+     ORDER BY lim.period DESC, lim.cost_center_id, lim.currency LIMIT 100`, [
+      ...scope, status ?? null, code ?? null, selectedPeriod, selectedCurrency,
+    ],
   );
-  return { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) };
+  const filters = Object.fromEntries(Object.entries({ status, costCenterCode: code, period, currency }).filter(([, value]) => value !== undefined));
+  return { filters, registry: { centers: centers.rows.map(centerRow), budgets: budgets.rows.map(budgetRow) } };
 }
 
-export async function exportBudgetRegistry(db, actor, { status } = {}) {
-  const registry = await listBudgetRegistry(db, actor, { status });
-  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...registry };
+export async function listBudgetRegistry(db, actor, selection) {
+  return (await readBudgetRegistry(db, actor, selection)).registry;
+}
+
+export async function exportBudgetRegistry(db, actor, selection) {
+  const { filters, registry } = await readBudgetRegistry(db, actor, selection);
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
 export async function getBudgetUsage(db, actor, budgetId) {

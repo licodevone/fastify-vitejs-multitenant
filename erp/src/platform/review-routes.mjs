@@ -261,9 +261,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { report };
   });
 
-  app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/fiscal/services', async request => listServiceFiscalRegistry(pool, requireActor(request), request.query));
   app.get('/api/fiscal/services/drafts/export', async (request, reply) => {
-    const report = await exportServiceFiscalDrafts(pool, requireActor(request), { status: request.query.status });
+    const report = await exportServiceFiscalDrafts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="preparacoes-fiscais-servicos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

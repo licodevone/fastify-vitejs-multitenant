@@ -69,7 +69,7 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.deepEqual(ready.profile, draft.profile);
   assert.equal((await act(reviewer, draft.id, 'cancel')).reviewedBy, reviewer.id);
 
-  const staleProfile = await create(biller, { ...input, reference: 'SERV-02' });
+  const staleProfile = await create(biller, { ...input, reference: 'SERV-02', performedOn: '2026-12-19' });
   const third = await register(reviewer, { ...profileInput, integrationModel: 'MUNICIPAL_SANDBOX' });
   await assert.rejects(act(reviewer, staleProfile.id, 'ready'), { code: 'SERVICE_FISCAL_PROFILE_STALE' });
   assert.equal((await act(reviewer, staleProfile.id, 'cancel')).status, 'CANCELLED');
@@ -112,6 +112,20 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.deepEqual(await exportServiceFiscalDrafts(db, reviewer, filters), {
     schemaVersion: 1, filters, drafts: cancelled.drafts.map(metadata), truncated: false,
   });
+  const selected = { municipalityCode: '3550308', integrationModel: 'NATIONAL_SANDBOX',
+    performedFrom: '2026-12-19', performedTo: '2026-12-20' };
+  assert.deepEqual(await listServiceFiscalRegistry(db, reviewer, selected), cancelled);
+  assert.deepEqual(await exportServiceFiscalDrafts(db, reviewer, selected), {
+    schemaVersion: 1, filters: { status: null, ...selected }, drafts: cancelled.drafts.map(metadata), truncated: false,
+  });
+  const sameDay = await listServiceFiscalRegistry(db, reviewer, { ...selected, performedFrom: '2026-12-20' });
+  assert.deepEqual(sameDay.drafts.map(row => row.id), [draft.id]);
+  assert.deepEqual((await listServiceFiscalRegistry(db, reviewer, { ...selected, municipalityCode: '3304557' })).drafts, []);
+  assert.deepEqual(await listServiceFiscalRegistry(db, remote, selected), { profiles: [], drafts: [] });
+  await assert.rejects(listServiceFiscalRegistry(db, biller, { municipalityCode: '3550308\n' }),
+    { code: 'INVALID_SERVICE_FISCAL_DRAFT_PROFILE_FILTER' });
+  await assert.rejects(exportServiceFiscalDrafts(db, reviewer, { performedFrom: '2026-12-21', performedTo: '2026-12-20' }),
+    { code: 'INVALID_SERVICE_FISCAL_DRAFT_DATE_RANGE' });
   for (const actor of [remote, external]) {
     assert.deepEqual(await exportServiceFiscalDrafts(db, actor, filters), { schemaVersion: 1, filters, drafts: [], truncated: false });
   }

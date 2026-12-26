@@ -65,27 +65,32 @@ export async function listPurchaseQuarantineCandidates(db, actor) {
   return { receipts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-async function readPurchaseQuarantines(db, actor, purchaseId, status, select) {
+async function readPurchaseQuarantines(db, actor, purchaseId, { status, sku, receiptId } = {}, select) {
   const params = scope(actor);
   const id = purchaseId === undefined ? null : identifier(purchaseId).toLowerCase();
   if (status !== undefined && !['HELD', 'RELEASED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as retenções.', 'PURCHASE_QUARANTINE_INVALID_STATUS');
   }
   const held = status === undefined ? null : status === 'HELD';
+  const product = sku === undefined ? undefined : requiredText(sku, 'o SKU', 120);
+  const receipt = receiptId === undefined ? undefined : requiredText(receiptId, 'o recebimento', 120);
   if (id) await findPurchase(db, [...params, id]);
   const { rows } = await db.query(`${select} AND ($3::uuid IS NULL OR hold.purchase_id = $3)
     AND ($4::boolean IS NULL OR (release.hold_id IS NULL) = $4)
-    ORDER BY hold.created_at DESC, hold.id DESC LIMIT $5`, [...params, id, held, pageSize + 1]);
-  return { filters: { purchaseId: id, status: status ?? null }, holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    AND ($6::text IS NULL OR hold.sku = $6) AND ($7::text IS NULL OR hold.receipt_id = $7)
+    ORDER BY hold.created_at DESC, hold.id DESC LIMIT $5`, [...params, id, held, pageSize + 1, product ?? null, receipt ?? null]);
+  const filters = { purchaseId: id, status: status ?? null, ...(product === undefined ? {} : { sku: product }),
+    ...(receipt === undefined ? {} : { receiptId: receipt }) };
+  return { filters, holds: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listPurchaseQuarantines(db, actor, purchaseId, { status } = {}) {
-  const { holds, truncated } = await readPurchaseQuarantines(db, actor, purchaseId, status, projection);
+export async function listPurchaseQuarantines(db, actor, purchaseId, filters) {
+  const { holds, truncated } = await readPurchaseQuarantines(db, actor, purchaseId, filters, projection);
   return { holds, truncated };
 }
 
-export async function exportPurchaseQuarantineRegistry(db, actor, purchaseId, { status } = {}) {
-  return { schemaVersion: 1, ...await readPurchaseQuarantines(db, actor, purchaseId, status, `SELECT ${registryColumns} ${registrySource}`) };
+export async function exportPurchaseQuarantineRegistry(db, actor, purchaseId, filters) {
+  return { schemaVersion: 1, ...await readPurchaseQuarantines(db, actor, purchaseId, filters, `SELECT ${registryColumns} ${registrySource}`) };
 }
 
 export async function listPurchaseQuarantineSuppliers(db, actor) {

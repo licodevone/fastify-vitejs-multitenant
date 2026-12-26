@@ -111,10 +111,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       return { action };
     });
   }
-  app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId, { status: request.query.status }));
+  app.get(quarantinePath, async request => listPurchaseQuarantines(pool, requireActor(request), request.query.purchaseId, request.query));
   app.get(`${quarantinePath}/export`, async (request, reply) => {
-    const { purchaseId, status } = request.query;
-    const report = await exportPurchaseQuarantineRegistry(pool, requireActor(request), purchaseId, { status });
+    const report = await exportPurchaseQuarantineRegistry(pool, requireActor(request), request.query.purchaseId, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="retencoes-compras.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -276,6 +276,20 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
     ({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }));
   assert.deepEqual(releasedRegistry, { schemaVersion: 1, filters: { purchaseId: id, status: 'RELEASED' },
     holds: minimized, truncated: false });
+  const selection = { sku: ' ETIQUETA ', receiptId: ' REC-02 ', status: 'HELD' };
+  const selectedPage = await listPurchaseQuarantines(pool, manager, undefined, selection);
+  assert.equal(selectedPage.truncated, false);
+  assert.equal(selectedPage.holds.length, 1);
+  const [selected] = selectedPage.holds;
+  assert.equal(selected.purchaseId, nextPurchase);
+  assert.equal(selected.receiptId, 'REC-02');
+  assert.deepEqual(await exportPurchaseQuarantineRegistry(pool, manager, undefined, selection), {
+    schemaVersion: 1, filters: { purchaseId: null, status: 'HELD', sku: 'ETIQUETA', receiptId: 'REC-02' }, truncated: false,
+    holds: [{ id: selected.id, purchaseId: nextPurchase, sku: 'ETIQUETA', quantity: 4, status: 'HELD', createdAt: selected.createdAt, releasedAt: null }],
+  });
+  assert.deepEqual(await listPurchaseQuarantines(pool, manager, undefined, { ...selection, receiptId: 'REC-0' }), { holds: [], truncated: false });
+  assert.deepEqual(await listPurchaseQuarantines(pool, outsider, undefined, selection), { holds: [], truncated: false });
+  await assert.rejects(listPurchaseQuarantines(null, manager, undefined, { sku: ' ' }), { code: 'PURCHASE_QUARANTINE_INVALID_INPUT' });
   const activeRegistry = await exportPurchaseQuarantineRegistry(pool, manager, id, { status: 'HELD' });
   assert.equal(activeRegistry.truncated, true);
   assert.equal(activeRegistry.holds.length, 100);

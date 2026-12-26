@@ -165,5 +165,16 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.ok((await listBudgetRegistry(db, approver)).budgets.every(row => row.status === 'DRAFT'));
   assert.deepEqual(await exportBudgetRegistry(db, approver, { status: 'APPROVED' }),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedRegistry });
+  const budgetSelection = { costCenterCode: ` ${center.code.toLowerCase()} `, period: largeBudget.period, currency: largeBudget.currency };
+  const selectedBudget = await listBudgetRegistry(db, approver, budgetSelection);
+  assert.deepEqual(selectedBudget.centers, [center]);
+  assert.deepEqual(selectedBudget.budgets.map(row => row.id), [largeBudget.id]);
+  assert.deepEqual(await exportBudgetRegistry(db, approver, budgetSelection), {
+    schemaVersion: 1, filters: { ...budgetSelection, costCenterCode: center.code }, ...selectedBudget,
+  });
+  assert.deepEqual(await listBudgetRegistry(db, approver, { ...budgetSelection, costCenterCode: 'NAO-EXISTE' }), { centers: [], budgets: [] });
+  assert.deepEqual(await listBudgetRegistry(db, remote, budgetSelection), { centers: [], budgets: [] });
+  assert.deepEqual((await listBudgetRegistry(db, approver, { ...budgetSelection, currency: 'JPY' })).budgets, []);
+  await assert.rejects(listBudgetRegistry(db, approver, { period: `${largeBudget.period}\n` }), { code: 'INVALID_BUDGET_PERIOD' });
   assert.deepEqual(await listBudgetRegistry(db, remote, { status: 'APPROVED' }), { centers: [], budgets: [] });
 });

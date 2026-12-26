@@ -331,6 +331,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ({ id, purchaseId, sku, quantity, status, createdAt, releasedAt }));
   assert.deepEqual(quarantineFile.json(), { schemaVersion: 1, filters: { purchaseId: id, status: 'RELEASED' },
     holds: minimalHolds, truncated: releasedHolds.truncated });
+  const quarantineFilters = { purchaseId: id, status: 'RELEASED', receiptId: 'R-80', sku: 'CAIXA' };
+  const quarantineQuery = new URLSearchParams(quarantineFilters);
+  const quarantineFiltered = await get(`${purchaseQuarantinePath}?${quarantineQuery}`, controller);
+  assert.deepEqual(quarantineFiltered.holds.map(row => row.id), [heldReceipt.json().hold.id]);
+  assert.deepEqual(await get(`${purchaseQuarantinePath}/export?${quarantineQuery}`, controller), {
+    schemaVersion: 1, filters: quarantineFilters, holds: minimalHolds.filter(row => row.id === heldReceipt.json().hold.id), truncated: false,
+  });
   const supplierSamplingPath = `${purchaseQuarantinePath}/sampling-report?sku=CAIXA`;
   await get(supplierSamplingPath, requester, 403);
   const supplierSampling = await get(supplierSamplingPath, receivingQualityManager);
@@ -2608,6 +2615,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get('/api/budget/registry?status=INVALID', requester, 400)).code, 'INVALID_BUDGET_STATUS');
   assert.deepEqual(await get(`${budgetRegistryExportPath}?status=APPROVED`, requester),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedAllocations });
+  const budgetRegistryFilters = { status: 'APPROVED', costCenterCode: newCenter.json().center.code, period: date, currency: 'BRL' };
+  const budgetRegistryQuery = new URLSearchParams(budgetRegistryFilters);
+  const scopedAllocations = await get(`/api/budget/registry?${budgetRegistryQuery}`, requester);
+  assert.deepEqual(scopedAllocations.budgets.map(row => row.id), [limit.json().budget.id]);
+  assert.deepEqual(scopedAllocations.centers.map(row => row.id), [costCenterId]);
+  assert.deepEqual(await get(`${budgetRegistryExportPath}?${budgetRegistryQuery}`, requester), {
+    schemaVersion: 1, filters: budgetRegistryFilters, ...scopedAllocations,
+  });
   const budgetUsagePath = `/api/budget/allocations/${limit.json().budget.id}/usage`;
   assert.equal((await app.inject({ url: budgetUsagePath, headers: { cookie: requester } })).statusCode, 403);
   const budgetUsage = await get(budgetUsagePath, budgetApprover);
@@ -3469,6 +3484,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     integrationModel: profile.integrationModel, environment, verification, createdAt, reviewedAt, cancelledAt,
   }));
   assert.deepEqual(serviceDraftRegistryFile.json(), { schemaVersion: 1, filters: { status: 'READY' }, drafts: serviceDraftMetadata, truncated: false });
+  const serviceDraftFilters = { status: 'READY', municipalityCode: '3550308', integrationModel: 'NATIONAL_SANDBOX',
+    performedFrom: '2026-12-20', performedTo: '2026-12-20' };
+  const serviceDraftQuery = new URLSearchParams(serviceDraftFilters);
+  const selectedMunicipalDrafts = await get(`${serviceUrl}?${serviceDraftQuery}`, billing);
+  assert.deepEqual(selectedMunicipalDrafts.drafts.map(row => row.id), [serviceDraft.id]);
+  assert.deepEqual(selectedMunicipalDrafts.profiles, readyMunicipalDrafts.profiles);
+  assert.deepEqual(await get(`${serviceUrl}/drafts/export?${serviceDraftQuery}`, billing), {
+    schemaVersion: 1, filters: serviceDraftFilters, drafts: serviceDraftMetadata.filter(row => row.id === serviceDraft.id), truncated: false,
+  });
   const serviceProfilesExportPath = `${serviceUrl}/profiles/export`;
   await get(serviceProfilesExportPath, requester, 403);
   const serviceProfilesDownload = await app.inject({ url: serviceProfilesExportPath, headers: { cookie: billing } });
@@ -4071,6 +4095,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { schemaVersion: 1, ...documentReconciliation });
   assert.equal((await get(`${branchReconciliationPath}${branchFilter}&documentId=invalid`, localAccountingManager, 400)).code,
     'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
+  const sourceEntryFilter = `${branchFilter}&${new URLSearchParams({ sourceEntryId: 'ID-LANCAMENTO-INEXISTENTE' })}`;
+  const sourceEntryReconciliation = await get(`${branchReconciliationPath}${sourceEntryFilter}`, localAccountingManager);
+  assert.deepEqual(sourceEntryReconciliation.summary, branchReconciliation.summary);
+  assert.equal(sourceEntryReconciliation.filteredCount, 0);
+  assert.deepEqual(sourceEntryReconciliation.filters, { status: 'MISSING', sourceEntryId: 'ID-LANCAMENTO-INEXISTENTE' });
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${sourceEntryFilter}`, localAccountingManager),
+    { schemaVersion: 1, ...sourceEntryReconciliation });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });

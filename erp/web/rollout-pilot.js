@@ -96,7 +96,11 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   const filters = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar preparações', 'secondary');
   submit.type = 'submit';
-  filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }), submit);
+  filters.append(field('status', 'Situação da preparação', { optional: true, choices: [['', 'Todas'], ...Object.entries(states)] }),
+    field('municipalityCode', 'Código do município', { optional: true, maxLength: 7, inputMode: 'numeric' }),
+    field('integrationModel', 'Modelo de teste', { optional: true, choices: [['', 'Todos'], ...Object.entries(models)] }),
+    field('performedFrom', 'Prestação inicial', { type: 'date', optional: true }),
+    field('performedTo', 'Prestação final', { type: 'date', optional: true }), submit);
 
   function showDrafts(drafts, query = '') {
     results.replaceChildren(drafts.length
@@ -109,8 +113,8 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
   filters.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(filters).get('status');
-    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     notice.textContent = 'Consultando preparações…';
     try {

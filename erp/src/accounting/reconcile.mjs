@@ -114,12 +114,13 @@ WITH bounds AS (
 ), filtered AS (
   SELECT * FROM differences
   WHERE ($6::text IS NULL OR status = $6) AND ($7::uuid IS NULL OR "documentId" = $7)
+    AND ($8::text IS NULL OR "sourceEntryId" = $8)
 ), details AS (
   SELECT * FROM filtered ORDER BY module, "documentId", "sourceEntryId"
   LIMIT $4 OFFSET $5
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
-       CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL
+       CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $8::text IS NOT NULL
             THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
        coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
 `;
@@ -147,7 +148,7 @@ function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
   return differences.sort((a, b) => a.number - b.number);
 }
 
-export async function reconcileLedger(db, actor, { period, offset = 0, status, documentId } = {}) {
+export async function reconcileLedger(db, actor, { period, offset = 0, status, documentId, sourceEntryId } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
@@ -162,8 +163,12 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status, d
   if (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId))) {
     fail(400, 'Informe o UUID completo do documento.', 'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
   }
+  if (sourceEntryId !== undefined && (typeof sourceEntryId !== 'string' || !sourceEntryId.trim()
+      || sourceEntryId.trim().length > 200 || sourceEntryId.includes('\0'))) {
+    fail(400, 'Informe o identificador completo do lançamento de origem, com até 200 caracteres.', 'INVALID_LEDGER_DIFFERENCE_SOURCE_ENTRY');
+  }
   const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`,
-    detailLimit, start, status ?? null, documentId ?? null]);
+    detailLimit, start, status ?? null, documentId ?? null, sourceEntryId?.trim() ?? null]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -176,7 +181,7 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status, d
   }));
   const filteredCount = report.filteredCount ?? differenceCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,
-    ...(status === undefined && documentId === undefined ? {} : { filteredCount }) };
+    ...(report.filteredCount == null ? {} : { filteredCount }) };
 }
 
 export async function exportLedgerReconciliation(db, actor, filter) {
