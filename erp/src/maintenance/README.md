@@ -40,6 +40,8 @@ O vínculo entre ocorrência e ordem, as datas, as versões e as justificativas 
 
 O painel oferece o download em `GET /api/maintenance/plans/deadlines/export` com a janela de dias da última consulta bem-sucedida. O arquivo JSON inclui `schemaVersion: 1` e usa as mesmas permissões, ordenação e indicação de truncamento. Os prazos e as ordens são consultados novamente no momento do download.
 
+A fila de prazos combina o código completo do ativo (`assetCode`), a situação do prazo (`deadlineStatus=OVERDUE|DUE_TODAY|UPCOMING`) e a situação da ordem (`orderStatus=TO_GENERATE|REQUESTED|IN_PROGRESS`). Os filtros são aplicados antes do limite, considerando a data local do plano. Quando preenchidos, aparecem no JSON em `filters`.
+
 `GET /api/maintenance/plans/coverage` conta ativos cadastrados na filial que têm plano ativo, que só têm planos pausados ou que ainda não têm plano. `status` filtra a lista de ativos, com `ACTIVE_PLAN`, `PAUSED_ONLY` ou `NO_PLAN`. O filtro e o `limit` opcional de 1 a 100 preservam os totais da filial. A menor data persistida vem dos planos ativos e pode estar vencida. A indicação de prazo usa o fuso de cada plano e cobre somente as próximas ocorrências preventivas ainda a gerar.
 
 O painel baixa essa cobertura em `GET /api/maintenance/plans/coverage/export`. O JSON versionado inclui os filtros efetivos, os totais exatos da filial e o indicador de truncamento. O download consulta os dados vigentes com os filtros da última consulta do painel e aplica as mesmas permissões.

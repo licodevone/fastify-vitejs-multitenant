@@ -76,12 +76,42 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     { name: 'amountMinor', label: 'Valor do serviço (R$)', minor: true, options: { inputMode: 'decimal' } },
   ])));
   const states = { DRAFT: 'Em preparação', READY: 'Revisado para simulação', CANCELLED: 'Cancelado internamente' };
+  const sourceStates = { CURRENT: 'Correspondente', STALE: 'Versão municipal substituída',
+    CHANGED: 'Cadastro alterado', UNAVAILABLE: 'Cadastro indisponível para revisão' };
+  function renderDraftPreflight(path) {
+    const details = element('details');
+    const result = element('div');
+    result.setAttribute('aria-live', 'polite');
+    details.append(element('summary', 'Pré-conferir cadastro e perfil'), result);
+    let loading = false;
+    details.addEventListener('toggle', async () => {
+      if (!details.open || loading) return;
+      loading = true;
+      result.textContent = 'Consultando dados vigentes…';
+      try {
+        const { status, municipalProfile, customer, canReview } = await api(path);
+        const download = element('a', 'Baixar pré-conferência em JSON', 'secondary');
+        download.href = `${path}?download=1`;
+        result.replaceChildren(element('p', states[status]),
+          makeTable(['Origem', 'Versão no rascunho', 'Versão atual', 'Conferência'], [
+            ['Perfil municipal de teste', municipalProfile.recordedVersion, municipalProfile.currentVersion, sourceStates[municipalProfile.status]],
+            ['Cadastro do cliente', customer.recordedVersion, customer.currentVersion ?? '—', sourceStates[customer.status]],
+          ]));
+        if (canReview) result.append(element('p', 'A preparação pode seguir para decisão interna de revisão.'));
+        result.append(download);
+      } catch (error) { result.textContent = error.message; }
+      finally { loading = false; }
+    });
+    return details;
+  }
   const draftRow = draft => {
     const tools = element('div', undefined, 'filter');
+    const path = `${base}/drafts/${encodeURIComponent(draft.id)}`;
+    tools.append(renderDraftPreflight(`${path}/preflight`));
     if (actor.role === 'fiscal_reviewer' && draft.status !== 'CANCELLED') {
       for (const [action, label] of [['ready', 'Revisar prontidão'], ['cancel', 'Cancelar preparação']]) {
         if (action === 'ready' && draft.status !== 'DRAFT') continue;
-        tools.append(button(label, () => openOperationalForm(label, `${base}/drafts/${encodeURIComponent(draft.id)}/actions/${action}`, [
+        tools.append(button(label, () => openOperationalForm(label, `${path}/actions/${action}`, [
           { name: 'reason', label: 'Justificativa' },
         ])));
       }

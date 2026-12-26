@@ -1129,9 +1129,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="planos-preventivos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/maintenance/plans/deadlines', async request => listMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days }));
+  app.get('/api/maintenance/plans/deadlines', async request => listMaintenancePlanDeadlines(pool, requireActor(request), request.query));
   app.get('/api/maintenance/plans/deadlines/export', async (request, reply) => {
-    const report = await exportMaintenancePlanDeadlines(pool, requireActor(request), { days: request.query.days });
+    const report = await exportMaintenancePlanDeadlines(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="prazos-manutencao-preventiva.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

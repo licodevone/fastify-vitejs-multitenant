@@ -66,36 +66,67 @@ async function audit(client, actor, entity, entityId, before, after) {
   return after;
 }
 
-async function readPartnerPage(pool, actor, cursor, columns) {
+function catalogActive(value) {
+  if (value === undefined) return undefined;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  fail(400, 'Informe uma situação válida para o cadastro.', 'INVALID_CATALOG_ACTIVE');
+}
+
+function partnerRegistryFilters(cursor, { id, kind: partnerKind, taxCountry, active }) {
   if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (id !== undefined && (typeof id !== 'string' || !uuid.test(id))) fail(400, 'Informe um UUID de parceiro válido.', 'INVALID_CATALOG_PARTNER_ID');
+  if (taxCountry !== undefined && !['BR', 'PT'].includes(taxCountry)) fail(400, 'Informe um país fiscal válido.', 'INVALID_TAX_COUNTRY');
+  return { cursor: cursor?.toLowerCase() ?? null, ...(id === undefined ? {} : { id: id.toLowerCase() }),
+    ...(partnerKind === undefined ? {} : { kind: kind(partnerKind) }), ...(taxCountry === undefined ? {} : { taxCountry }),
+    ...(active === undefined ? {} : { active: catalogActive(active) }) };
+}
+
+async function readPartnerPage(pool, actor, { cursor, id, kind: partnerKind, taxCountry, active }, columns) {
   const { rows } = await pool.query(
     `SELECT ${columns} FROM erp_partner WHERE company_id = $1 AND ($2::uuid IS NULL OR id > $2)
-     ORDER BY id LIMIT 101`, [actor.companyId, cursor],
+     AND ($3::uuid IS NULL OR id = $3) AND ($4::text IS NULL OR kind = $4)
+     AND ($5::text IS NULL OR tax_country = $5) AND ($6::boolean IS NULL OR active = $6)
+     ORDER BY id LIMIT 101`, [actor.companyId, cursor, id ?? null, partnerKind ?? null, taxCountry ?? null, active ?? null],
   );
   return { partners: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].id : null };
 }
 
-export async function listPartners(pool, actor, cursor = null) {
-  return readPartnerPage(pool, actor, cursor, partnerFields);
+export async function listPartners(pool, actor, cursor = null, selection = {}) {
+  return readPartnerPage(pool, actor, partnerRegistryFilters(cursor, selection), partnerFields);
 }
 
-export async function exportPartnerRegistry(pool, actor, { cursor = null } = {}) {
-  const page = await readPartnerPage(pool, actor, cursor, partnerMetadataFields);
-  return { schemaVersion: 1, filters: { cursor: cursor?.toLowerCase() ?? null }, ...page };
+export async function exportPartnerRegistry(pool, actor, { cursor = null, ...selection } = {}) {
+  const filters = partnerRegistryFilters(cursor, selection);
+  const page = await readPartnerPage(pool, actor, filters, partnerMetadataFields);
+  return { schemaVersion: 1, filters, ...page };
 }
 
-export async function listProducts(pool, actor, cursor = null) {
-  if (cursor !== null) validateSku(cursor);
+function productRegistryFilters(cursor, { sku, name, active }) {
+  if (typeof name === 'string' && name.includes('\0')) fail(400, 'Informe um trecho de nome válido.', 'INVALID_MASTER_DATA');
+  return { cursor: cursor === null ? null : validateSku(cursor), ...(sku === undefined ? {} : { sku: validateSku(sku) }),
+    ...(name === undefined ? {} : { name: text(name, 'um trecho do nome', 160) }),
+    ...(active === undefined ? {} : { active: catalogActive(active) }) };
+}
+
+async function readProductPage(pool, actor, { cursor, sku, name, active }) {
   const { rows } = await pool.query(
     `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND ($2::text IS NULL OR sku > $2)
-     ORDER BY sku LIMIT 101`, [actor.companyId, cursor],
+     AND ($3::text IS NULL OR sku = $3) AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
+     AND ($5::boolean IS NULL OR active = $5)
+     ORDER BY sku LIMIT 101`, [actor.companyId, cursor, sku ?? null, name ?? null, active ?? null],
   );
   return { products: rows.slice(0, 100), nextCursor: rows.length > 100 ? rows[99].sku : null };
 }
 
-export async function exportProductRegistry(pool, actor, { cursor = null } = {}) {
-  const page = await listProducts(pool, actor, cursor);
-  return { schemaVersion: 1, filters: { cursor }, ...page };
+export async function listProducts(pool, actor, cursor = null, selection = {}) {
+  return readProductPage(pool, actor, productRegistryFilters(cursor, selection));
+}
+
+export async function exportProductRegistry(pool, actor, { cursor = null, ...selection } = {}) {
+  const filters = productRegistryFilters(cursor, selection);
+  const page = await readProductPage(pool, actor, filters);
+  return { schemaVersion: 1, filters, ...page };
 }
 
 function assertDossierAccess(actor) {

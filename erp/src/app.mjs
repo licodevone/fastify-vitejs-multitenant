@@ -677,7 +677,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     ['partners', exportPartnerRegistry, 'metadados-parceiros.json'],
   ]) {
     app.get(`/api/catalog/${collection}/export`, async (request, reply) => {
-      const report = await exportRegistry(pool, requireActor(request), { cursor: request.query.cursor ?? null });
+      const report = await exportRegistry(pool, requireActor(request), request.query);
       return reply.header('Content-Disposition', `attachment; filename="${filename}"`)
         .header('Cache-Control', 'private, no-store').send(report);
     });
@@ -687,7 +687,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     ['products', 'product', listProducts, createProduct, reviseProduct, exportProductDossier, 'dossie-produto.json'],
   ]) {
     const base = `/api/catalog/${collection}`;
-    app.get(base, async request => list(pool, requireActor(request), request.query.cursor ?? null));
+    app.get(base, async request => list(pool, requireActor(request), request.query.cursor ?? null, request.query));
     app.get(`${base}/:id/export`, async (request, reply) => {
       const dossier = await exportDossier(pool, requireActor(request), request.params.id);
       return reply.header('Content-Disposition', `attachment; filename="${filename}"`)

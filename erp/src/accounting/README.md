@@ -46,6 +46,8 @@ A consulta `GET /api/accounting/corrections` e a exportação aceitam `status=PE
 
 O registro e o JSON também aceitam a competência do estorno (`period`, em `AAAA-MM`) e o identificador decimal exato do lançamento original (`entryId`). O dossiê individual em `GET /api/accounting/corrections/:id/export` reúne a retificação, suas contrapartidas e até 100 lotes de abertura corrigida vinculados, inclusive os rejeitados, no mesmo escopo da filial.
 
+A preparação de estorno consulta as origens elegíveis em `GET /api/accounting/corrections/sources`. A consulta combina identificador decimal do lançamento original (`entryId`), competência original (`period`) e referência completa da abertura (`reference`, sem distinção entre maiúsculas e minúsculas). Os filtros são aplicados antes do limite de 100 origens. A elegibilidade é revalidada ao registrar a proposta.
+
 ## Estorno de encerramento
 
 A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas.

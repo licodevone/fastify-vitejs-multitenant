@@ -76,15 +76,21 @@ async function currentProfile(client, actor, profileId) {
   return profile;
 }
 
+function customerSnapshot(customer) {
+  if (!customer || !isValidBrazilianCnpj(customer.tax_id)) return null;
+  return { id: customer.id, name: customer.name, taxId: normalizeBrazilianCnpj(customer.tax_id), version: customer.version };
+}
+
 async function readCustomer(client, actor, customerId) {
   const { rows: [customer] } = await client.query(
     `SELECT id, name, tax_id, version FROM erp_partner WHERE company_id = $1 AND id = $2 AND active
        AND kind IN ('customer', 'both') FOR SHARE`, [actor.companyId, id(customerId, 'SERVICE_FISCAL_CUSTOMER_NOT_FOUND')],
   );
-  if (!customer || !isValidBrazilianCnpj(customer.tax_id)) {
+  const snapshot = customerSnapshot(customer);
+  if (!snapshot) {
     fail(409, 'Selecione um cliente empresarial ativo com CNPJ válido no cadastro da empresa.', 'SERVICE_FISCAL_CUSTOMER_UNAVAILABLE');
   }
-  return { id: customer.id, name: customer.name, taxId: normalizeBrazilianCnpj(customer.tax_id), version: customer.version };
+  return snapshot;
 }
 
 async function listServiceFiscalProfiles(db, scope) {
@@ -140,6 +146,38 @@ export async function exportServiceFiscalDrafts(db, actor, selection) {
   const query = draftRegistrySelection(actor, selection);
   const rows = await readDraftRegistry(db, draftMetadata, query, draftLimit + 1);
   return { schemaVersion: 1, filters: query.filters, drafts: rows.slice(0, draftLimit), truncated: rows.length > draftLimit };
+}
+
+export async function inspectServiceFiscalDraft(db, actor, draftId) {
+  authorize(actor, ['billing', 'fiscal_reviewer']);
+  const { rows: [row] } = await db.query(`SELECT draft.id, draft.status, draft.environment, draft.verification,
+    draft.created_by, draft.customer_snapshot, profile.municipality_code, profile.version AS profile_version,
+    latest.version AS current_profile_version, to_jsonb(customer) AS current_customer
+    ${draftSource}
+    JOIN LATERAL (
+      SELECT version FROM erp_service_fiscal_profile
+      WHERE company_id = draft.company_id AND branch_id = draft.branch_id AND municipality_code = profile.municipality_code
+      ORDER BY version DESC LIMIT 1
+    ) latest ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT id, name, tax_id, version FROM erp_partner
+      WHERE company_id = draft.company_id AND id = (draft.customer_snapshot->>'id')::uuid
+        AND active AND kind IN ('customer', 'both')
+    ) customer ON TRUE
+    WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.id = $3`,
+  [actor.companyId, actor.branchId, id(draftId, 'SERVICE_FISCAL_DRAFT_NOT_FOUND')]);
+  if (!row) fail(404, 'Preparação fiscal de serviços não encontrada na filial.', 'SERVICE_FISCAL_DRAFT_NOT_FOUND');
+  const currentCustomer = customerSnapshot(row.current_customer);
+  const profileStatus = row.profile_version === row.current_profile_version ? 'CURRENT' : 'STALE';
+  const customerStatus = !currentCustomer ? 'UNAVAILABLE' : isDeepStrictEqual(currentCustomer, row.customer_snapshot) ? 'CURRENT' : 'CHANGED';
+  return {
+    schemaVersion: 1, draftId: row.id, status: row.status, environment: row.environment, verification: row.verification,
+    municipalProfile: { municipalityCode: row.municipality_code, recordedVersion: row.profile_version,
+      currentVersion: row.current_profile_version, status: profileStatus },
+    customer: { recordedVersion: row.customer_snapshot.version, currentVersion: currentCustomer?.version ?? null, status: customerStatus },
+    canReview: row.status === 'DRAFT' && actor.role === 'fiscal_reviewer' && actor.id !== row.created_by
+      && profileStatus === 'CURRENT' && customerStatus === 'CURRENT',
+  };
 }
 
 export async function exportServiceFiscalProfiles(db, actor) {

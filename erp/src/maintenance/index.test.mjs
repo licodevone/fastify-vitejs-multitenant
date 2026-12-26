@@ -41,6 +41,9 @@ test('valida o perfil, os tipos e as datas antes de acessar o banco', async () =
     { ...order, dueAt: '2026-02-31T08:00:00Z' }), { code: 'INVALID_MAINTENANCE_DATE' });
   await assert.rejects(listMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(listMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { assetCode: 'M 01' }), { code: 'INVALID_MAINTENANCE_PLAN_ASSET' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { deadlineStatus: 'CLOSED' }), { code: 'INVALID_MAINTENANCE_DEADLINE_STATUS' });
+  await assert.rejects(listMaintenancePlanDeadlines(null, planner, { orderStatus: 'COMPLETED' }), { code: 'INVALID_MAINTENANCE_DEADLINE_STATUS' });
   await assert.rejects(exportMaintenancePlanDeadlines(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
   await assert.rejects(exportMaintenancePlanDeadlines(null, planner, { days: '91' }), { code: 'INVALID_MAINTENANCE_DEADLINE_WINDOW' });
   await assert.rejects(getMaintenancePlanCoverage(null, { ...planner, role: 'requester' }), { code: 'MAINTENANCE_ACCESS_DENIED' });
@@ -816,8 +819,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(linked.length, 1);
     assert.deepEqual([linked[0].orderId, linked[0].orderStatus, linked[0].deadlineStatus, linked[0].timeZone],
       [workOrder.id, 'REQUESTED', 'OVERDUE', 'America/Sao_Paulo']);
+    const requestedSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'REQUESTED' };
+    const requestedQueue = await listMaintenancePlanDeadlines(db, tech, requestedSelection);
+    assert.deepEqual(requestedQueue.deadlines, report.deadlines.filter(row =>
+      row.assetCode === asset.code && row.deadlineStatus === 'OVERDUE' && row.orderStatus === 'REQUESTED'));
+    assert.deepEqual((await listMaintenancePlanDeadlines(db, { ...tech, branchId: 'mg' }, requestedSelection)).deadlines, []);
     await act(tech, workOrder.id, 'start', { downtime: false });
     assert.equal((await list()).deadlines.find(row => row.orderId === workOrder.id).orderStatus, 'IN_PROGRESS');
+    assert.ok(!(await listMaintenancePlanDeadlines(db, tech, requestedSelection)).deadlines.some(row => row.orderId === workOrder.id));
+    assert.ok((await listMaintenancePlanDeadlines(db, tech, { ...requestedSelection, orderStatus: 'IN_PROGRESS' }))
+      .deadlines.some(row => row.orderId === workOrder.id));
     await act(tech, workOrder.id, 'finish', { reason: 'Ocorrência atendida' });
     assert.ok(!(await list()).deadlines.some(row => row.orderId === workOrder.id));
     assert.deepEqual(await listMaintenancePlanDeadlines(db, { ...tech, companyId: 'b' }), { days: 30, deadlines: [], truncated: false });
@@ -856,6 +867,19 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       { schemaVersion: 1, ...otherBranch, filters: { status: null, limit: 100 } });
     assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
       { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, assets: [], truncated: false });
+    await db.query(`INSERT INTO erp_maintenance_plan (id, company_id, branch_id, asset_code, summary, interval_days, first_due_on,
+        next_due_on, time_zone, created_by)
+      SELECT gen_random_uuid(), 'a', 'sp', $1, 'Ocorrência anterior', 7, '2020-01-01', '2020-01-01', 'America/Sao_Paulo', $2
+      FROM generate_series(1, 101)`, [asset.code, planner.id]);
+    assert.equal((await list()).truncated, true);
+    assert.ok(!(await list()).deadlines.some(row => row.planId === due.id));
+    const dueSelection = { days: '4', assetCode: ` ${asset.code.toLowerCase()} `, deadlineStatus: 'DUE_TODAY', orderStatus: 'TO_GENERATE' };
+    const upcoming = await listMaintenancePlanDeadlines(db, tech, dueSelection);
+    assert.deepEqual(upcoming.deadlines.map(row => row.planId), [due.id]);
+    assert.equal(upcoming.truncated, false);
+    assert.deepEqual(await exportMaintenancePlanDeadlines(db, tech, dueSelection), {
+      schemaVersion: 1, ...upcoming, filters: { assetCode: asset.code, deadlineStatus: 'DUE_TODAY', orderStatus: 'TO_GENERATE' },
+    });
   });
 
   await t.test('determina a competência no fuso contábil da empresa sem abrir períodos', async () => {

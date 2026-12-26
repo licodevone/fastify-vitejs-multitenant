@@ -490,6 +490,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partnersFile.headers['cache-control'], 'private, no-store');
   const partnerMetadata = partnerList.partners.map(({ id, taxCountry, kind, active, version }) => ({ id, taxCountry, kind, active, version }));
   assert.deepEqual(partnersFile.json(), { schemaVersion: 1, filters: { cursor: null }, partners: partnerMetadata, nextCursor: partnerList.nextCursor });
+  const partnerFilterQuery = new URLSearchParams({ id: partner.id.toUpperCase(), taxCountry: 'BR', kind: 'supplier', active: 'true' });
+  const selectedPartners = await get(`/api/catalog/partners?${partnerFilterQuery}`, otherBranch);
+  assert.deepEqual(selectedPartners.partners.map(row => row.id), [partner.id]);
+  assert.deepEqual(await get(`/api/catalog/partners/export?${partnerFilterQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, id: partner.id, taxCountry: 'BR', kind: 'supplier', active: true },
+    partners: partnerMetadata.filter(row => row.id === partner.id), nextCursor: null,
+  });
   const partnerDossierPath = `/api/catalog/partners/${partner.id}/export`;
   const partnerDossierFile = await app.inject({ url: partnerDossierPath, headers: { cookie: masterData } });
   assert.equal(partnerDossierFile.statusCode, 200, partnerDossierFile.payload);
@@ -516,6 +523,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(productDossier.history[0].after, productDossier.product);
   assert.deepEqual(await get(`${productCatalogExport}?cursor=CX-01`, otherBranch),
     { schemaVersion: 1, filters: { cursor: 'CX-01' }, ...await get('/api/catalog/products?cursor=CX-01', otherBranch) });
+  const productFilterQuery = 'sku=CX-01&name=CAIX&active=true';
+  const selectedProducts = await get(`/api/catalog/products?${productFilterQuery}`, otherBranch);
+  assert.deepEqual(selectedProducts.products.map(row => row.sku), ['CX-01']);
+  assert.deepEqual(await get(`${productCatalogExport}?${productFilterQuery}`, otherBranch), {
+    schemaVersion: 1, filters: { cursor: null, sku: 'CX-01', name: 'CAIX', active: true }, ...selectedProducts,
+  });
   const importUrl = '/api/catalog/imports';
   const newMaster = { sku: 'IMPORT-01', name: 'Produto do legado', unit: 'UN' };
   const badImport = { products: [newMaster, { ...newMaster, sku: 'CX-01' }] };
@@ -3848,9 +3861,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(stagedService.statusCode, 201, stagedService.payload);
   const serviceDraft = stagedService.json().draft;
   assert.equal(serviceDraft.profile.version, 1);
+  const servicePreflightPath = `${serviceUrl}/drafts/${serviceDraft.id}/preflight`;
+  await get(servicePreflightPath, requester, 403);
+  const servicePreflight = await get(servicePreflightPath, fiscalReviewer);
+  assert.equal(servicePreflight.canReview, true);
+  assert.equal(servicePreflight.municipalProfile.status, 'CURRENT');
+  assert.equal(servicePreflight.customer.status, 'CURRENT');
+  assert.equal((await get(servicePreflightPath, billing)).canReview, false);
+  const servicePreflightDownload = await app.inject({ url: `${servicePreflightPath}?download=1`, headers: { cookie: fiscalReviewer } });
+  assert.equal(servicePreflightDownload.statusCode, 200, servicePreflightDownload.payload);
+  assert.equal(servicePreflightDownload.headers['content-disposition'], 'attachment; filename="pre-conferencia-servicos.json"');
+  assert.equal(servicePreflightDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(servicePreflightDownload.json(), servicePreflight);
   const serviceApproved = await post(fiscalReviewer, `${serviceUrl}/drafts/${serviceDraft.id}/actions/ready`, { reason: 'Dados internos revisados' });
   assert.equal(serviceApproved.statusCode, 200, serviceApproved.payload);
   assert.equal(serviceApproved.json().draft.verification, 'unverified');
+  assert.deepEqual(await get(servicePreflightPath, fiscalReviewer), { ...servicePreflight, status: 'READY', canReview: false });
   const readyMunicipalDrafts = await get(`${serviceUrl}?status=READY`, billing);
   assert.ok(readyMunicipalDrafts.drafts.some(row => row.id === serviceDraft.id));
   assert.ok(readyMunicipalDrafts.drafts.every(row => row.status === 'READY'));
@@ -4632,6 +4658,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const correctionPath = '/api/accounting/corrections';
   const { sources: correctionSources } = await get(`${correctionPath}/sources`, controller);
   const correctionSource = correctionSources.find(source => source.reference === 'ABERTURA-PILOTO');
+  const correctionSourceQuery = new URLSearchParams({ entryId: correctionSource.entryId, period: correctionSource.period, reference: 'abertura-piloto' });
+  assert.deepEqual(await get(`${correctionPath}/sources?${correctionSourceQuery}`, controller),
+    { sources: [correctionSource], truncated: false });
+  await get(`${correctionPath}/sources?${correctionSourceQuery}`, requester, 403);
   assert.ok(correctionSource);
   const correctionDraft = await post(controller, correctionPath, {
     entryId: correctionSource.entryId, period: '2027-03', reason: 'Correção integral da abertura no piloto',
@@ -4872,6 +4902,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(maintenanceDeadlinesDownload.headers['content-disposition'], 'attachment; filename="prazos-manutencao-preventiva.json"');
   assert.equal(maintenanceDeadlinesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(maintenanceDeadlinesDownload.json(), { schemaVersion: 1, ...maintenanceQueue });
+  const maintenanceDeadlineFilters = { assetCode: maintenancePlan.assetCode, deadlineStatus: 'OVERDUE', orderStatus: 'REQUESTED' };
+  const maintenanceFilteredQuery = new URLSearchParams({ days: '15', ...maintenanceDeadlineFilters });
+  const maintenanceFilteredQueue = await get(`${plansUrl}/deadlines?${maintenanceFilteredQuery}`, technician);
+  assert.deepEqual(maintenanceFilteredQueue.deadlines.map(row => row.orderId), [generated.json().workOrder.id]);
+  assert.deepEqual(await get(`${plansUrl}/deadlines/export?${maintenanceFilteredQuery}`, technician), {
+    schemaVersion: 1, ...maintenanceFilteredQueue, filters: maintenanceDeadlineFilters,
+  });
 
   const worklistUrl = '/api/bank/reconciliation-worklist?asOf=2026-12-21&direction=DEBIT&currency=BRL';
   const worklist = await get(worklistUrl, controller);

@@ -17,7 +17,7 @@ import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
 import { actOnServiceFiscalDraft, createServiceFiscalDraft, createServiceFiscalProfile, exportServiceFiscalDrafts, exportServiceFiscalProfiles,
-  listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
+  inspectServiceFiscalDraft, listServiceFiscalRegistry } from '../service-fiscal/index.mjs';
 import { buildEcdPreflight } from '../sped-preflight/index.mjs';
 import { createTaxRule, exportTaxRules, listTaxRules, reviewTaxRule, simulateTaxRule } from '../tax-rules/index.mjs';
 import { createTaxCatalogPublication, exportTaxCatalogPublicationDossier, exportTaxCatalogPublications, listTaxCatalogPublications,
@@ -281,6 +281,13 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportServiceFiscalDrafts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="preparacoes-fiscais-servicos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/services/drafts/:id/preflight', async (request, reply) => {
+    const report = await inspectServiceFiscalDraft(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="pre-conferencia-servicos.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/services/profiles/export', async (request, reply) => {
     const report = await exportServiceFiscalProfiles(pool, requireActor(request));

@@ -40,6 +40,14 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   assert.equal(entry.lines[0].debitMinor, '9007199254740991');
   const foreign = { ...controller, branchId: 'horizonte-mg' };
   assert.deepEqual((await listCorrectionSources(db, foreign)).sources, []);
+  const sourceFilters = { entryId, period: '2026-01', reference: ' abertura-01 ' };
+  assert.deepEqual(await listCorrectionSources(db, manager, sourceFilters), { sources: [entry], truncated: false });
+  assert.deepEqual((await listCorrectionSources(db, foreign, sourceFilters)).sources, []);
+  assert.deepEqual((await listCorrectionSources(db, controller, { ...sourceFilters, reference: 'ABERTURA' })).sources, []);
+  assert.deepEqual((await listCorrectionSources(db, controller, { ...sourceFilters, period: '2026-02' })).sources, []);
+  await assert.rejects(listCorrectionSources(null, controller, { entryId: '9223372036854775808' }), {
+    code: 'INVALID_ACCOUNTING_CORRECTION_SOURCE_FILTER',
+  });
   const create = (actor = controller, period = '2026-02') => tx(client => createAccountingCorrection(client, actor,
     { entryId, period, reason: 'Reverter abertura incorreta' }));
   const review = (id, actor = manager, decision = 'approve') => tx(client => reviewAccountingCorrection(client, actor,
@@ -81,6 +89,7 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
   const balances = await listPeriodBalances(db, manager, { period: '2026-02' });
   assert.ok(balances.balances.every(line => line.closingMinor === '0' && line.openingAdjustmentMinor === '0'));
   assert.deepEqual((await listCorrectionSources(db, controller)).sources, []);
+  assert.deepEqual((await listCorrectionSources(db, controller, sourceFilters)).sources, []);
   assert.deepEqual((await listAccountingCorrections(db, foreign)).corrections, []);
   const report = await exportAccountingCorrections(db, manager);
   assert.deepEqual(report, { schemaVersion: 1, ...await listAccountingCorrections(db, controller) });

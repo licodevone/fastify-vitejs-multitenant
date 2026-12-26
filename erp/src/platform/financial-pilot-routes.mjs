@@ -91,7 +91,10 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="retificacoes-contabeis.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get(`${correctionPath}/sources`, async request => listCorrectionSources(pool, requireActor(request)));
+  app.get(`${correctionPath}/sources`, async (request, reply) => {
+    const report = await listCorrectionSources(pool, requireActor(request), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${correctionPath}/:id/export`, async (request, reply) => {
     const report = await exportAccountingCorrectionDossier(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-retificacao-contabil.json"')

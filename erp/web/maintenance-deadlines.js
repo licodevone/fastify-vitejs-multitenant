@@ -4,13 +4,17 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar prazos', 'secondary');
   submit.type = 'submit';
-  form.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 90, value: 30 }), submit);
+  const labels = { OVERDUE: 'Vencida', DUE_TODAY: 'Vence hoje', UPCOMING: 'A vencer' };
+  const orderLabels = { REQUESTED: 'Solicitada', IN_PROGRESS: 'Em execução', COMPLETED: 'Concluída', CANCELLED: 'Cancelada' };
+  form.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 90, value: 30 }),
+    field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
+    field('deadlineStatus', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('orderStatus', 'Situação da ordem', { optional: true, choices: [['', 'Todas'], ['TO_GENERATE', 'A gerar'],
+      ['REQUESTED', orderLabels.REQUESTED], ['IN_PROGRESS', orderLabels.IN_PROGRESS]] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const orderOutput = element('div');
   orderOutput.setAttribute('aria-live', 'polite');
-  const labels = { OVERDUE: 'Vencida', DUE_TODAY: 'Vence hoje', UPCOMING: 'A vencer' };
-  const orderLabels = { REQUESTED: 'Solicitada', IN_PROGRESS: 'Em execução', COMPLETED: 'Concluída', CANCELLED: 'Cancelada' };
   let orderRequest = 0;
 
   async function showOrder(id) {
@@ -30,8 +34,8 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
     orderRequest += 1;
     orderOutput.replaceChildren();
     try {
-      const params = new URLSearchParams(new FormData(form));
-      const { days, deadlines, truncated } = await api(`${base}/deadlines?${params}`);
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const { deadlines, truncated } = await api(`${base}/deadlines?${params}`);
       const rows = deadlines.map(row => {
         let order = 'A gerar';
         if (row.orderId) order = button(`${orderLabels[row.orderStatus]} · ${row.orderId.slice(0, 8).toUpperCase()}`, () => showOrder(row.orderId));
@@ -45,7 +49,7 @@ export function renderMaintenanceDeadlines({ actor, api, element, button, field,
         : element('p', 'Nenhuma ocorrência preventiva no período.'));
       if (truncated) output.append(element('p', `Exibindo as ${rows.length} ocorrências com prazo mais próximo ou mais atrasado.`));
       const download = element('a', 'Baixar prazos em JSON', 'secondary');
-      download.href = `${base}/deadlines/export?${new URLSearchParams({ days })}`;
+      download.href = `${base}/deadlines/export?${params}`;
       download.download = 'prazos-manutencao-preventiva.json';
       output.append(download);
     } catch (error) { output.textContent = error.message; }

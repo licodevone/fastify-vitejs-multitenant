@@ -568,8 +568,8 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
     field("entryId", "Identificador do lançamento original", { optional: true, inputMode: "numeric", maxLength: 19 }), submit);
   details.append(element("summary", "Retificações de saldos de abertura"), form, output);
   const maker = actor.role === "controller";
+  if (maker) details.insertBefore(renderCorrectionSources({ path, month, api, element, field, button, makeTable, openOperationalForm }), form);
   const openingPath = "/api/accounting/opening-balances";
-  let sourceData;
   let corrected;
   async function load() {
     if (details.dataset.loading) return;
@@ -579,11 +579,10 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     try {
-      const [{ corrections, truncated }, stagedSources, stagedCorrected] = await Promise.all([
-        api(`${path}${query}`), maker ? sourceData ?? api(`${path}/sources`) : null,
+      const [{ corrections, truncated }, stagedCorrected] = await Promise.all([
+        api(`${path}${query}`),
         maker ? corrected ?? api(`${openingPath}/corrected-sources`) : null,
       ]);
-      sourceData = stagedSources;
       corrected = stagedCorrected;
       const rows = corrections.map(record => {
         const lines = element("details");
@@ -603,14 +602,6 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
           record.reason, record.reviewReason ?? "—", record.postedEntryId ?? "—", controls];
       });
       output.replaceChildren();
-      if (maker && sourceData.sources.length) output.append(button("Solicitar estorno de abertura", () => openOperationalForm(
-        "Solicitar estorno de abertura", path, [
-          { name: "entryId", label: "Lançamento de abertura", options: { choices: sourceData.sources.map(row => [row.entryId,
-            `${row.reference} · ${row.period} · ${row.currency}`]) } },
-          { name: "period", label: "Competência do estorno", options: { type: "month", value: month } },
-          { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
-        ], "A aprovação registra o estorno integral em uma competência aberta.")));
-      else if (maker) output.append(element("p", "Nenhum lançamento de abertura elegível para estorno."));
       if (corrected?.sources.length) output.append(button("Registrar abertura corrigida", () => openOperationalForm(
         "Registrar abertura corrigida", openingPath, [
           { name: "openingBatch", label: "Arquivo JSON com o saldo corrigido", jsonFile: true, options: { type: "file" } },
@@ -619,7 +610,7 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
         ], "Use reference, period, currency e lines no arquivo. Cada linha usa account, debitMinor e creditMinor. A competência deve ser igual ou posterior à do estorno.")));
       output.append(rows.length ? makeTable(["Abertura", "Lançamento original", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação neste recorte."));
-      if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
+      if (truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
       const download = element("a", "Baixar retificações em JSON", "secondary");
       download.href = `${path}/export${query}`;
       output.append(download);
@@ -637,6 +628,41 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
   details.addEventListener("toggle", () => {
     if (details.open && !details.dataset.loaded) void load();
   });
+  return details;
+}
+
+function renderCorrectionSources({ path, month, api, element, field, button, makeTable, openOperationalForm }) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar origens elegíveis", "secondary");
+  submit.type = "submit";
+  form.append(field("entryId", "Identificador do lançamento", { optional: true, inputMode: "numeric", maxLength: 19 }),
+    field("period", "Competência original", { optional: true, type: "month" }),
+    field("reference", "Referência completa da abertura", { optional: true, maxLength: 100 }), submit);
+  details.append(element("summary", "Solicitar estorno de abertura"), form, output);
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando origens elegíveis…";
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    try {
+      const { sources, truncated } = await api(`${path}/sources?${params}`);
+      const rows = sources.map(row => [row.entryId, row.reference, row.period, row.currency,
+        button("Solicitar estorno", () => openOperationalForm("Solicitar estorno de abertura", path, [
+          { name: "period", label: "Competência do estorno", options: { type: "month", value: month < row.period ? row.period : month } },
+          { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+        ], `Abertura ${row.reference} · lançamento ${row.entryId}. A aprovação registra o estorno integral em uma competência aberta.`, { entryId: row.entryId }))]);
+      output.replaceChildren(rows.length ? makeTable(["Lançamento", "Referência", "Competência original", "Moeda", "Ação"], rows)
+        : element("p", "Nenhum lançamento elegível neste recorte."));
+      if (truncated) output.append(element("p", "Refine os filtros para localizar origens além das 100 mais recentes."));
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(); });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
   return details;
 }
 

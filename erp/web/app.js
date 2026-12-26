@@ -3502,6 +3502,12 @@ async function loadCatalog(version) {
   if (version === state.selectionVersion) state.catalog = Object.fromEntries(result);
 }
 
+function catalogPageQuery(filters, cursor = null) {
+  const params = new URLSearchParams(filters);
+  if (cursor) params.set("cursor", cursor);
+  return params.size ? `?${params}` : "";
+}
+
 function renderCatalog(container) {
   const heading = element("div", undefined, "panel-head");
   const title = element("h2", "Cadastros da empresa");
@@ -3519,7 +3525,47 @@ function renderCatalogSection(type) {
   const { label, singular, key } = catalogTypes[type];
   heading.append(element("h3", label), button(`Novo ${singular}`, () => openCatalogCommand(type)));
   const data = state.catalog[type];
+  const filters = data.filters ?? {};
+  const path = `/api/catalog/${type}`;
   const partner = type === "partners";
+  const form = element("form", undefined, "filter");
+  if (partner) {
+    form.append(field("id", "UUID do parceiro", { optional: true, maxLength: 36, value: filters.id ?? "" }),
+      field("kind", "Tipo de parceiro", { optional: true, choices: [["", "Todos"], ...Object.entries(partnerKinds)], value: filters.kind ?? "" }),
+      field("taxCountry", "País fiscal", { optional: true, choices: [["", "Todos"], ["BR", "Brasil"], ["PT", "Portugal"]], value: filters.taxCountry ?? "" }));
+  } else {
+    form.append(field("sku", "SKU exato", { optional: true, maxLength: 80, value: filters.sku ?? "" }),
+      field("name", "Trecho do nome", { optional: true, maxLength: 160, value: filters.name ?? "" }));
+  }
+  const search = element("button", `Consultar ${label.toLowerCase()}`, "secondary");
+  search.type = "submit";
+  form.append(field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativos"], ["false", "Inativos"]], value: filters.active ?? "" }), search);
+  let loading = false;
+  async function loadPage(selection, cursor, trigger) {
+    if (loading) return;
+    loading = trigger.disabled = true;
+    try {
+      const page = await api(`${path}${catalogPageQuery(selection, cursor)}`);
+      if (!section.isConnected || state.catalog[type] !== data) return;
+      state.catalog[type] = { ...page, filters: selection,
+        ...(cursor ? { [type]: [...data[type], ...page[type]], pageCursors: [...(data.pageCursors ?? [null]), cursor] } : {}) };
+      const updated = renderCatalogSection(type);
+      section.replaceWith(updated);
+      updated.querySelector("h3").tabIndex = -1;
+      updated.querySelector("h3").focus();
+      feedback(`${page[type].length} registros carregados.`);
+    } catch (error) {
+      if (section.isConnected) feedback(error.message, true);
+    } finally {
+      loading = trigger.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const selection = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (selection.sku) selection.sku = selection.sku.toUpperCase();
+    void loadPage(selection, null, search);
+  });
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
   const rows = data[type].map((record) => {
     const dossier = element("a", "Baixar dossiê em JSON", "secondary");
@@ -3528,36 +3574,18 @@ function renderCatalogSection(type) {
       ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
       record.active ? "Ativo" : "Inativo", record.version, dossier];
   });
-  section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
-    : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
+  section.append(heading, form, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
+    : element("p", `Nenhum ${singular} neste recorte.`, "empty"));
   const downloads = element("div", undefined, "filter");
   const exportLabel = partner ? "metadados de parceiros" : "produtos";
   for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {
     const link = element("a", `Baixar página ${index + 1} de ${exportLabel} em JSON`, "secondary");
-    const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
-    link.href = `/api/catalog/${type}/export${query}`;
+    link.href = `${path}/export${catalogPageQuery(filters, cursor)}`;
     downloads.append(link);
   }
   section.append(downloads);
   if (data.nextCursor) {
-    const more = button(`Carregar mais ${label.toLowerCase()}`, async () => {
-      more.disabled = true;
-      try {
-        const next = await api(`/api/catalog/${type}?cursor=${encodeURIComponent(data.nextCursor)}`);
-        if (!section.isConnected || state.catalog[type] !== data) return;
-        state.catalog[type] = { [type]: [...data[type], ...next[type]], nextCursor: next.nextCursor,
-          pageCursors: [...(data.pageCursors ?? [null]), data.nextCursor] };
-        const updated = renderCatalogSection(type);
-        section.replaceWith(updated);
-        updated.querySelector("h3").tabIndex = -1;
-        updated.querySelector("h3").focus();
-        feedback(`${next[type].length} registros carregados.`);
-      } catch (error) {
-        if (section.isConnected) feedback(error.message, true);
-      } finally {
-        more.disabled = false;
-      }
-    });
+    const more = button(`Carregar mais ${label.toLowerCase()}`, () => loadPage(filters, data.nextCursor, more));
     const controls = element("div", undefined, "panel-head");
     controls.append(more);
     section.append(controls);
@@ -4642,9 +4670,20 @@ async function submitCatalogCommand(command) {
   select("command-dialog").close();
   if (state.view !== "cadastros" || !state.catalog) return;
   const data = state.catalog[type];
-  const index = data[type].findIndex((row) => row[descriptor.key] === saved[descriptor.key]);
-  if (index < 0) data[type].unshift(saved);
-  else data[type][index] = saved;
+  if (Object.keys(data.filters ?? {}).length) {
+    try {
+      const page = await api(`${base}${catalogPageQuery(data.filters)}`);
+      if (state.view !== "cadastros" || state.catalog?.[type] !== data) return;
+      state.catalog[type] = { ...page, filters: data.filters };
+    } catch {
+      if (state.view === "cadastros" && state.catalog?.[type] === data) feedback("Cadastro salvo. Consulte o recorte para atualizar a lista.", true);
+      return;
+    }
+  } else {
+    const index = data[type].findIndex((row) => row[descriptor.key] === saved[descriptor.key]);
+    if (index < 0) data[type].unshift(saved);
+    else data[type][index] = saved;
+  }
   renderCatalog(select("alternate-view"));
   select("alternate-title").focus();
   feedback("Cadastro salvo.");

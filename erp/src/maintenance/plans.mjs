@@ -78,11 +78,17 @@ export async function exportMaintenancePlans(db, actor, selection) {
   return { schemaVersion: 1, filters, ...page };
 }
 
-export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}) {
+async function readMaintenancePlanDeadlines(db, actor, { days = 30, assetCode, deadlineStatus, orderStatus } = {}) {
   allow(actor);
   const window = typeof days === 'string' && /^[0-9]{1,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(window) || window < 1 || window > 90) {
     fail(400, 'Informe uma janela de 1 a 90 dias.', 'INVALID_MAINTENANCE_DEADLINE_WINDOW');
+  }
+  const asset = assetCode === undefined ? undefined : boundedText(assetCode, 'o código do ativo').toUpperCase();
+  if (asset !== undefined && !assetCodeFormat.test(asset)) fail(400, 'Informe um código de ativo válido.', 'INVALID_MAINTENANCE_PLAN_ASSET');
+  if ((deadlineStatus !== undefined && !['OVERDUE', 'DUE_TODAY', 'UPCOMING'].includes(deadlineStatus))
+      || (orderStatus !== undefined && !['TO_GENERATE', 'REQUESTED', 'IN_PROGRESS'].includes(orderStatus))) {
+    fail(400, 'Informe uma situação de prazo ou de ordem válida.', 'INVALID_MAINTENANCE_DEADLINE_STATUS');
   }
   const { rows } = await db.query(
     `WITH scoped_plans AS (
@@ -91,7 +97,7 @@ export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}
               (statement_timestamp() AT TIME ZONE plan.time_zone)::date AS local_date
        FROM erp_maintenance_plan plan JOIN erp_maintenance_asset asset
          ON asset.company_id = plan.company_id AND asset.branch_id = plan.branch_id AND asset.code = plan.asset_code
-       WHERE plan.company_id = $1 AND plan.branch_id = $2
+       WHERE plan.company_id = $1 AND plan.branch_id = $2 AND ($5::text IS NULL OR plan.asset_code = $5)
      ), occurrences AS (
        SELECT plan.*, plan.next_due_on AS due_on, NULL::uuid AS order_id, NULL::text AS order_status
        FROM scoped_plans plan WHERE plan.status = 'ACTIVE' AND plan.next_due_on <= plan.local_date + $3::int
@@ -103,21 +109,33 @@ export async function listMaintenancePlanDeadlines(db, actor, { days = 30 } = {}
          ON work_order.company_id = event.company_id AND work_order.branch_id = event.branch_id AND work_order.id = event.order_id
        WHERE event.action = 'generate' AND work_order.status IN ('REQUESTED', 'IN_PROGRESS')
          AND event.due_on <= plan.local_date + $3::int
+     ), classified AS (
+       SELECT *, CASE WHEN due_on < local_date THEN 'OVERDUE'
+         WHEN due_on = local_date THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline_status
+       FROM occurrences
      )
      SELECT id AS "planId", asset_code AS "assetCode", asset_name AS "assetName", summary,
             to_char(due_on, 'YYYY-MM-DD') AS "dueOn", to_char(local_date, 'YYYY-MM-DD') AS "localDate",
             time_zone AS "timeZone", due_on - local_date AS "daysUntilDue",
-            CASE WHEN due_on < local_date THEN 'OVERDUE' WHEN due_on = local_date THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS "deadlineStatus",
+            deadline_status AS "deadlineStatus",
             version AS "planVersion", order_id AS "orderId", order_status AS "orderStatus"
-     FROM occurrences ORDER BY due_on - local_date, due_on, id, order_id LIMIT $4`,
-    [actor.companyId, actor.branchId, window, pageSize + 1],
+     FROM classified
+     WHERE ($6::text IS NULL OR deadline_status = $6)
+       AND ($7::text IS NULL OR COALESCE(order_status, 'TO_GENERATE') = $7)
+     ORDER BY due_on - local_date, due_on, id, order_id LIMIT $4`,
+    [actor.companyId, actor.branchId, window, pageSize + 1, asset ?? null, deadlineStatus ?? null, orderStatus ?? null],
   );
-  return { days: window, deadlines: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  const filters = Object.fromEntries(Object.entries({ assetCode: asset, deadlineStatus, orderStatus }).filter(([, value]) => value !== undefined));
+  return { filters, report: { days: window, deadlines: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
 }
 
-export async function exportMaintenancePlanDeadlines(db, actor, filters) {
-  const report = await listMaintenancePlanDeadlines(db, actor, filters);
-  return { schemaVersion: 1, ...report };
+export async function listMaintenancePlanDeadlines(db, actor, selection) {
+  return (await readMaintenancePlanDeadlines(db, actor, selection)).report;
+}
+
+export async function exportMaintenancePlanDeadlines(db, actor, selection) {
+  const { filters, report } = await readMaintenancePlanDeadlines(db, actor, selection);
+  return { schemaVersion: 1, ...report, ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
 export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {

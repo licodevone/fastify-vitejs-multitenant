@@ -46,6 +46,15 @@ test('exporta a página do cadastro de produtos com o mesmo cursor e escopo da e
     nextCursor: null,
   });
   assert.deepEqual(await exportProductRegistry(db, actor, { cursor }), { schemaVersion: 1, filters: { cursor }, ...final });
+  const filters = { sku: 'ITEM-101', name: ' produto 101 ', active: 'false' };
+  assert.deepEqual(await listProducts(db, actor, null, filters), final);
+  assert.deepEqual(await exportProductRegistry(db, actor, filters), {
+    schemaVersion: 1, filters: { cursor: null, sku: 'ITEM-101', name: 'produto 101', active: false }, ...final,
+  });
+  assert.deepEqual((await listProducts(db, actor, 'ITEM-101', filters)).products, []);
+  assert.deepEqual((await listProducts(db, { companyId: 'other' }, null, filters)).products, []);
+  assert.deepEqual((await listProducts(db, actor, null, { name: '%' })).products, []);
+  await assert.rejects(listProducts(db, actor, null, { active: 'not-a-boolean' }), { code: 'INVALID_CATALOG_ACTIVE' });
   assert.equal((await exportProductRegistry(db, { companyId: 'other' })).products[0].name, 'Outro produto');
   await assert.rejects(exportProductRegistry(db, actor, { cursor: 'inválido' }), { code: 'INVALID_SKU' });
 });
@@ -77,6 +86,18 @@ test('exporta apenas metadados da página de parceiros no escopo da empresa', { 
   });
   assert.deepEqual((await exportPartnerRegistry(db, { companyId: 'other' })).partners,
     [{ id: 'f0000000-0000-4000-8000-000000000001', taxCountry: 'BR', kind: 'customer', active: true, version: 1 }]);
+  const id = 'a0000000-0000-4000-8000-000000000101';
+  const filters = { id: id.toUpperCase(), taxCountry: 'PT', kind: 'supplier', active: 'false' };
+  const selected = await listPartners(db, actor, null, filters);
+  assert.deepEqual(selected.partners.map(row => row.id), [id]);
+  assert.deepEqual(await exportPartnerRegistry(db, actor, filters), {
+    schemaVersion: 1, filters: { cursor: null, id, taxCountry: 'PT', kind: 'supplier', active: false }, nextCursor: null,
+    partners: [{ id, taxCountry: 'PT', kind: 'supplier', active: false, version: 2 }],
+  });
+  assert.deepEqual((await listPartners(db, actor, id, filters)).partners, []);
+  assert.deepEqual((await listPartners(db, actor, null, { ...filters, kind: 'customer' })).partners, []);
+  assert.deepEqual((await listPartners(db, { companyId: 'other' }, null, filters)).partners, []);
+  await assert.rejects(exportPartnerRegistry(db, actor, { id: 'inválido' }), { code: 'INVALID_CATALOG_PARTNER_ID' });
   await assert.rejects(exportPartnerRegistry(db, actor, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
 });
 

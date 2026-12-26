@@ -50,9 +50,21 @@ function exactView(row) {
   })) };
 }
 
-export async function listCorrectionSources(db, actor) {
+export async function listCorrectionSources(db, actor, { entryId, period, reference } = {}) {
+  const params = scope(actor);
+  const sourceReference = typeof reference === 'string' ? reference.trim() : '';
+  if ((entryId !== undefined && (typeof entryId !== 'string' || entryId !== entryId.trim() || !/^[1-9][0-9]{0,18}$/.test(entryId)
+    || BigInt(entryId) > 9223372036854775807n))
+    || (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !months.test(period)))
+    || (reference !== undefined && (!sourceReference || sourceReference.length > 100 || sourceReference.includes('\0')))) {
+    fail(400, 'Informe o lançamento, a competência original ou a referência completa da abertura.', 'INVALID_ACCOUNTING_CORRECTION_SOURCE_FILTER');
+  }
   const { rows } = await db.query(`SELECT ${sourceColumns} ${source}
-    ORDER BY entry.period DESC, entry.id DESC LIMIT $3`, [...scope(actor), pageSize + 1]);
+    AND ($3::bigint IS NULL OR entry.id = $3)
+    AND ($4::date IS NULL OR entry.period = $4)
+    AND ($5::text IS NULL OR lower(opening.reference) = lower($5))
+    ORDER BY entry.period DESC, entry.id DESC LIMIT $6`,
+  [...params, entryId ?? null, period ? `${period}-01` : null, sourceReference || null, pageSize + 1]);
   return { sources: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
