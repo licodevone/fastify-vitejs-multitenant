@@ -98,6 +98,45 @@ export async function exportProductRegistry(pool, actor, { cursor = null } = {})
   return { schemaVersion: 1, filters: { cursor }, ...page };
 }
 
+function assertDossierAccess(actor) {
+  if (!['master_data', 'controller'].includes(actor?.role) || !actor.companyId) {
+    fail(403, 'Perfil sem permissão para consultar dossiês de cadastro.', 'MASTER_DATA_ACCESS_DENIED');
+  }
+}
+
+const partnerSnapshot = column => `CASE WHEN ${column} IS NULL THEN NULL ELSE jsonb_strip_nulls(jsonb_build_object(
+  'id', ${column}->'id', 'taxCountry', ${column}->'taxCountry', 'kind', ${column}->'kind',
+  'active', ${column}->'active', 'version', ${column}->'version')) END`;
+
+async function readDossier(db, companyId, entity, id) {
+  const partner = entity === 'partner';
+  const registry = partner ? `SELECT ${partnerMetadataFields} FROM erp_partner WHERE company_id = $1 AND id = $2::uuid`
+    : `SELECT ${productFields} FROM erp_product WHERE company_id = $1 AND sku = $2`;
+  const before = partner ? partnerSnapshot('before_snapshot') : 'before_snapshot';
+  const after = partner ? partnerSnapshot('after_snapshot') : 'after_snapshot';
+  const { rows: [row] } = await db.query(`WITH current_record AS (${registry})
+    SELECT to_jsonb(current_record) AS record, ARRAY(
+      SELECT jsonb_build_object('version', version, 'actorId', actor_id, 'occurredAt', occurred_at,
+        'before', ${before}, 'after', ${after})
+      FROM erp_master_change WHERE company_id = $1 AND entity = $3 AND entity_id = $4
+      ORDER BY version DESC LIMIT 101
+    ) AS history FROM current_record`, [companyId, id, entity, id]);
+  if (!row && partner) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
+  if (!row) fail(404, 'Produto não encontrado.', 'PRODUCT_NOT_FOUND');
+  return { schemaVersion: 1, [entity]: row.record, history: row.history.slice(0, 100), historyTruncated: row.history.length > 100 };
+}
+
+export async function exportPartnerDossier(db, actor, id) {
+  assertDossierAccess(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Parceiro não encontrado.', 'PARTNER_NOT_FOUND');
+  return readDossier(db, actor.companyId, 'partner', id.toLowerCase());
+}
+
+export async function exportProductDossier(db, actor, sku) {
+  assertDossierAccess(actor);
+  return readDossier(db, actor.companyId, 'product', validateSku(sku));
+}
+
 export async function createPartner(client, actor, payload) {
   allowWrite(actor);
   const { name, taxId, taxCountry, kind: partnerKind } = normalizePartnerDraft(payload);

@@ -52,7 +52,8 @@ import { createMaintenancePartReversal, exportMaintenancePartReversals, listMain
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
-import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
+import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
+  listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
@@ -67,7 +68,8 @@ import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, g
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
-import { createTransportFiscalPreview, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
+import { createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
+  listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales }) {
@@ -1343,6 +1345,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="comparacao-politicas-materiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/planning/policies/revision/export', async (request, reply) => {
+    const { sku, version } = request.query;
+    const report = await exportMaterialPolicyRevision(pool, requireActor(request), { sku, version });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-politica-materiais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/planning/policies', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -1447,17 +1455,19 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/fiscal/transport/sources', async request => ({ sources: await listTransportFiscalSources(pool, requireActor(request)) }));
   app.get('/api/fiscal/transport/previews', async request => ({
-    previews: await listTransportFiscalPreviews(pool, requireActor(request), {
-      transportId: request.query.transportId, status: request.query.status,
-    }),
+    previews: await listTransportFiscalPreviews(pool, requireActor(request), request.query),
   }));
   app.get('/api/fiscal/transport/previews/export', async (request, reply) => {
-    const { transportId, status } = request.query;
-    const report = await exportTransportFiscalPreviews(pool, requireActor(request), { transportId, status });
+    const report = await exportTransportFiscalPreviews(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="previas-fiscais-transporte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fiscal/transport/previews/:id', async request => ({ preview: await getTransportFiscalPreview(pool, requireActor(request), request.params.id) }));
+  app.get('/api/fiscal/transport/previews/:id/export', async (request, reply) => {
+    const report = await exportTransportFiscalPreviewDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-previa-fiscal-transporte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/fiscal/transport/previews', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

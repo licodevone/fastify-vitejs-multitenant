@@ -8,7 +8,7 @@ import { actOnTransportRecord, createTransportRecord } from '../transport/index.
 import { actOnTransportLoad, createTransportLoad } from '../transport/loads.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from './load-packets.mjs';
 import {
-  createTransportFiscalPreview, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews,
+  createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview, listTransportFiscalPreviews,
   listTransportFiscalSources, reviewTransportFiscalPreview,
 } from './index.mjs';
 
@@ -104,6 +104,20 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     assert.ok(unfiltered.every(preview => preview.status === 'DRAFT'));
     const approvedPreviews = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id, status: 'APPROVED' });
     assert.deepEqual(approvedPreviews.map(preview => [preview.id, preview.isLatest]), [[revised.id, false]]);
+    const manifestSelection = { transportId: actual.id, status: 'DRAFT', model: 'MDFE', revision: 'LATEST' };
+    const selectedManifest = await listTransportFiscalPreviews(db, preparer, manifestSelection);
+    assert.deepEqual(selectedManifest.map(preview => preview.id), [manifest.id]);
+    assert.deepEqual(await exportTransportFiscalPreviews(db, preparer, manifestSelection), {
+      schemaVersion: 1, filters: manifestSelection, previews: selectedManifest, truncated: false,
+    });
+    assert.deepEqual(await listTransportFiscalPreviews(db, reviewer, { status: 'APPROVED', model: 'CTE', revision: 'LATEST' }), []);
+    assert.deepEqual(await listTransportFiscalPreviews(db, reviewer, { status: 'APPROVED', model: 'CTE', revision: 'SUPERSEDED' }), approvedPreviews);
+    await assert.rejects(listTransportFiscalPreviews(db, reviewer, { revision: 'UNKNOWN' }), { code: 'INVALID_TRANSPORT_FISCAL_REVISION' });
+    await assert.rejects(listTransportFiscalPreviews(db, reviewer, { model: 'NFE' }), { code: 'INVALID_TRANSPORT_FISCAL_MODEL' });
+    const historic = await getTransportFiscalPreview(db, reviewer, revised.id);
+    assert.deepEqual(await exportTransportFiscalPreviewDossier(db, preparer, revised.id), { schemaVersion: 1, preview: historic });
+    assert.deepEqual(historic.history.map(item => item.action), ['create', 'review']);
+    await assert.rejects(exportTransportFiscalPreviewDossier(db, other, revised.id), { code: 'TRANSPORT_FISCAL_PREVIEW_NOT_FOUND' });
     assert.deepEqual(await exportTransportFiscalPreviews(db, preparer, { transportId: actual.id.toUpperCase(), status: 'APPROVED' }), {
       schemaVersion: 1, filters: { transportId: actual.id, status: 'APPROVED' }, previews: approvedPreviews, truncated: false,
     });

@@ -22,7 +22,8 @@ import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegis
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
   exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
-import { createPartner, createProduct, exportPartnerRegistry, exportProductRegistry, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
+import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+  listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
   selectMaterialPolicyCandidate } from './planning/materials.mjs';
@@ -680,12 +681,17 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
         .header('Cache-Control', 'private, no-store').send(report);
     });
   }
-  for (const [collection, resource, list, create, revise] of [
-    ['partners', 'partner', listPartners, createPartner, revisePartner],
-    ['products', 'product', listProducts, createProduct, reviseProduct],
+  for (const [collection, resource, list, create, revise, exportDossier, filename] of [
+    ['partners', 'partner', listPartners, createPartner, revisePartner, exportPartnerDossier, 'dossie-parceiro.json'],
+    ['products', 'product', listProducts, createProduct, reviseProduct, exportProductDossier, 'dossie-produto.json'],
   ]) {
     const base = `/api/catalog/${collection}`;
     app.get(base, async request => list(pool, requireActor(request), request.query.cursor ?? null));
+    app.get(`${base}/:id/export`, async (request, reply) => {
+      const dossier = await exportDossier(pool, requireActor(request), request.params.id);
+      return reply.header('Content-Disposition', `attachment; filename="${filename}"`)
+        .header('Cache-Control', 'private, no-store').send(dossier);
+    });
     app.post(base, async (request, reply) => {
       const actor = requireActor(request);
       const payload = bodyObject(request);

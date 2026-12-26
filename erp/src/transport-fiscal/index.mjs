@@ -18,7 +18,7 @@ function authorize(actor, role) {
 }
 
 function identifier(id, name) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(400, `Informe ${name} válido.`, 'INVALID_TRANSPORT_FISCAL_IDENTIFIER');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(400, `Informe ${name} válido.`, 'INVALID_TRANSPORT_FISCAL_IDENTIFIER');
   return id;
 }
 
@@ -72,21 +72,29 @@ export async function listTransportFiscalSources(db, actor) {
     carrierName: row.carrier_name, status: row.status, originJurisdiction: row.jurisdiction }));
 }
 
-async function readTransportFiscalPreviews(db, actor, { transportId, status } = {}) {
+async function readTransportFiscalPreviews(db, actor, { transportId, status, model, revision } = {}) {
   authorize(actor);
   if (status !== undefined && !previewStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a pré-conferência.', 'INVALID_TRANSPORT_FISCAL_STATUS');
   }
+  if (model !== undefined && !models.has(model)) fail(400, 'Selecione o modelo CT-e ou MDF-e.', 'INVALID_TRANSPORT_FISCAL_MODEL');
+  if (revision !== undefined && !['LATEST', 'SUPERSEDED'].includes(revision)) {
+    fail(400, 'Selecione versões mais recentes ou substituídas.', 'INVALID_TRANSPORT_FISCAL_REVISION');
+  }
   const selectedTransport = transportId === undefined ? null : identifier(transportId, 'um transporte').toLowerCase();
+  const selectedLatest = revision === undefined ? null : revision === 'LATEST';
   const { rows } = await db.query(
     `SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
      WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
        AND ($4::text IS NULL OR p.status = $4)
+       AND ($6::text IS NULL OR p.model = $6)
+       AND ($7::boolean IS NULL OR (${latest}) = $7)
      ORDER BY p.created_at DESC, p.id DESC LIMIT $5`,
-    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1],
+    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest],
   );
   return {
-    filters: { transportId: selectedTransport, status: status ?? null },
+    filters: { transportId: selectedTransport, status: status ?? null,
+      ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }) },
     previews: rows.slice(0, previewLimit).map(serialize),
     truncated: rows.length > previewLimit,
   };
@@ -113,6 +121,10 @@ export async function getTransportFiscalPreview(db, actor, id) {
   );
   if (!row) fail(404, 'Prévia fiscal não encontrada nesta filial.', 'TRANSPORT_FISCAL_PREVIEW_NOT_FOUND');
   return { ...serialize(row), history: row.history };
+}
+
+export async function exportTransportFiscalPreviewDossier(db, actor, id) {
+  return { schemaVersion: 1, preview: await getTransportFiscalPreview(db, actor, id) };
 }
 
 export async function createTransportFiscalPreview(client, actor, { transportId, model, reason }) {

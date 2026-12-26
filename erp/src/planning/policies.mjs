@@ -109,6 +109,30 @@ export async function exportMaterialPolicies(db, actor, query) {
   return { schemaVersion: 1, filters, ...page };
 }
 
+export async function exportMaterialPolicyRevision(db, actor, { sku, version } = {}) {
+  authorize(actor);
+  const product = readSku(sku);
+  const revision = typeof version === 'string' && /^[1-9][0-9]{0,9}$/.test(version) && version === String(Number(version))
+    ? Number(version) : version;
+  if (!Number.isInteger(revision) || revision < 1 || revision > 2_147_483_647) {
+    fail(400, 'Informe o número exato da revisão da política.', 'INVALID_MATERIAL_POLICY_REVISION');
+  }
+  const { rows } = await db.query(
+    `SELECT ${policyFields} FROM erp_material_policy
+     WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND version <= $4
+     ORDER BY version DESC LIMIT 2`,
+    [actor.companyId, actor.branchId, product, revision],
+  );
+  if (rows[0]?.version !== revision) {
+    fail(404, 'Revisão da política não encontrada nesta filial.', 'MATERIAL_POLICY_REVISION_NOT_FOUND');
+  }
+  const policy = expose(rows[0]);
+  const previous = rows[1] ? expose(rows[1]) : null;
+  const changedFields = previous
+    ? ['effectiveFrom', 'safetyStock', 'leadTimeDays', 'active'].filter(key => previous[key] !== policy[key]) : [];
+  return { schemaVersion: 1, policy, previous, changedFields };
+}
+
 export async function compareMaterialPolicy(db, actor, { sku, from, to } = {}) {
   authorize(actor);
   sku = readSku(sku);

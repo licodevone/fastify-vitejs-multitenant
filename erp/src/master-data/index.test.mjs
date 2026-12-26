@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { exportPartnerRegistry, exportProductRegistry, listPartners, listProducts } from './index.mjs';
+import { createPartner, createProduct, exportPartnerDossier, exportPartnerRegistry, exportProductDossier, exportProductRegistry,
+  listPartners, listProducts, revisePartner, reviseProduct } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -77,4 +78,32 @@ test('exporta apenas metadados da página de parceiros no escopo da empresa', { 
   assert.deepEqual((await exportPartnerRegistry(db, { companyId: 'other' })).partners,
     [{ id: 'f0000000-0000-4000-8000-000000000001', taxCountry: 'BR', kind: 'customer', active: true, version: 1 }]);
   await assert.rejects(exportPartnerRegistry(db, actor, { cursor: 'inválido' }), { code: 'INVALID_CURSOR' });
+});
+
+test('dossiês guardam autoria e versões no escopo da empresa, com metadados minimizados para parceiro', { skip: !url }, async t => {
+  const db = await setupCatalog(t);
+  const master = { companyId: 'co', id: 'catalog-owner', role: 'master_data' };
+  const reviewer = { ...master, id: 'controller', role: 'controller' };
+  const partner = await createPartner(db, master, { name: 'Nome fiscal original', taxId: '04.252.011/0001-10', kind: 'supplier' });
+  await revisePartner(db, master, partner.id, { version: 1, name: 'Nome fiscal revisado', kind: 'both', active: false });
+  const dossier = await exportPartnerDossier(db, reviewer, partner.id.toUpperCase());
+  assert.deepEqual(dossier.partner, { id: partner.id, taxCountry: 'BR', kind: 'both', active: false, version: 2 });
+  assert.deepEqual(dossier.history.map(({ version, actorId }) => [version, actorId]), [[2, master.id], [1, master.id]]);
+  assert.equal(dossier.history[1].before, null);
+  assert.deepEqual(dossier.history[0].after, dossier.partner);
+  assert.ok(!JSON.stringify(dossier).includes('taxId'));
+  assert.ok(!JSON.stringify(dossier).includes('Nome fiscal'));
+  assert.equal(dossier.historyTruncated, false);
+  await assert.rejects(exportPartnerDossier(db, { ...reviewer, companyId: 'other' }, partner.id), { code: 'PARTNER_NOT_FOUND' });
+  await assert.rejects(exportPartnerDossier(db, { ...reviewer, role: 'requester' }, partner.id), { code: 'MASTER_DATA_ACCESS_DENIED' });
+
+  const product = await createProduct(db, master, { sku: 'ITEM/01', name: 'Produto inicial', unit: 'UN' });
+  const revised = await reviseProduct(db, master, product.sku, { version: 1, name: 'Produto revisado' });
+  await createProduct(db, { ...master, companyId: 'other' }, { sku: product.sku, name: 'Produto de outra empresa', unit: 'UN' });
+  const productDossier = await exportProductDossier(db, master, product.sku);
+  assert.deepEqual(productDossier.product, revised);
+  assert.deepEqual(productDossier.history[0].before, product);
+  assert.deepEqual(productDossier.history[0].after, revised);
+  assert.equal(productDossier.history.length, 2);
+  assert.equal((await exportProductDossier(db, { ...master, companyId: 'other' }, product.sku)).history.length, 1);
 });

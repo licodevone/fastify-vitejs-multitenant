@@ -294,17 +294,24 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   const labels = { DRAFT: 'Em preparação', APPROVED: 'Revisado internamente', RETURNED: 'Devolvido para nova versão' };
   const renderRow = preview => {
     const actions = element('div', undefined, 'filter');
+    const path = `${base}/${encodeURIComponent(preview.id)}`;
+    const dossier = element('a', 'Baixar dossiê da prévia em JSON', 'secondary');
+    dossier.href = `${path}/export`;
+    actions.append(dossier);
     if (actor.role === 'transport_fiscal_reviewer' && preview.status === 'DRAFT' && preview.isLatest) {
       for (const [decision, label] of [['APPROVED', 'Aprovar conferência'], ['RETURNED', 'Devolver']]) actions.append(button(label,
-        () => openOperationalForm(label, `${base}/${encodeURIComponent(preview.id)}/review`, [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
+        () => openOperationalForm(label, `${path}/review`, [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
     }
-    return [preview.snapshot.shipmentId, preview.model === 'CTE' ? 'CT-e' : 'MDF-e', preview.version, preview.snapshot.carrierName,
+    return [preview.snapshot.shipmentId, preview.model === 'CTE' ? 'CT-e' : 'MDF-e',
+      `${preview.version} · ${preview.isLatest ? 'Mais recente' : 'Substituída'}`, preview.snapshot.carrierName,
       preview.originJurisdiction, labels[preview.status] ?? preview.status, actions];
   };
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar prévias', 'secondary');
   submit.type = 'submit';
-  form.append(field('status', 'Situação da prévia', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+  form.append(field('status', 'Situação da prévia', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('model', 'Modelo', { optional: true, choices: [['', 'Todos'], ['CTE', 'CT-e'], ['MDFE', 'MDF-e']] }),
+    field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }), submit);
   const output = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
@@ -319,8 +326,8 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(form).get('status');
-    const query = status ? `?${new URLSearchParams({ status })}` : '';
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     notice.textContent = 'Consultando prévias…';
     try {

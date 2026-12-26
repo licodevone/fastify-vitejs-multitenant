@@ -1,7 +1,7 @@
 import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
-import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
+import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
@@ -98,14 +98,15 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return reply.code(201).send({ imported });
   });
 
-  app.get('/api/fx/quotes', async request => {
-    const { baseCurrency, quoteCurrency, rateDate, source, cursor, status } = request.query;
-    return listFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor, status });
-  });
+  app.get('/api/fx/quotes', async request => listFxQuotes(pool, requireActor(request), request.query));
   app.get('/api/fx/quotes/export', async (request, reply) => {
-    const { baseCurrency, quoteCurrency, rateDate, source, cursor, status } = request.query;
-    const report = await exportFxQuotes(pool, requireActor(request), { baseCurrency, quoteCurrency, rateDate, source, cursor, status });
+    const report = await exportFxQuotes(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="historico-cotacoes-cambiais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fx/quotes/:id/export', async (request, reply) => {
+    const report = await exportFxQuoteDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-cotacao-cambial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fx/quotes', async (request, reply) => {

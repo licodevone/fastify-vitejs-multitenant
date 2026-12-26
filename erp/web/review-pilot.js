@@ -494,6 +494,9 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   const states = { DRAFT: "Em análise", PENDING: "Em análise", PENDING_REVIEW: "Em análise", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const quoteRow = quote => {
     const actions = element("div", undefined, "filter");
+    const dossier = element("a", "Baixar dossiê da cotação em JSON", "secondary");
+    dossier.href = `${base}/${encodeURIComponent(quote.id)}/export`;
+    actions.append(dossier);
     if (actor.role === "fx_checker" && !["APPROVED", "REJECTED"].includes(quote.status)) {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));
@@ -504,6 +507,8 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   const search = element("button", "Consultar cotações", "secondary");
   search.type = "submit";
   filters.append(...keyFields.map(({ name, label, options }) => field(name, label, { ...options, optional: true })),
+    field("rateFrom", "Data inicial da cotação", { optional: true, type: "date" }),
+    field("rateTo", "Data final da cotação", { optional: true, type: "date" }),
     field("status", "Situação da revisão", { optional: true, choices: [
       ["", "Todas"], ...["PENDING", "APPROVED", "REJECTED"].map(status => [status, states[status]]),
     ] }), search);

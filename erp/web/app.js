@@ -936,8 +936,15 @@ function renderMaterialPolicies(initialRegistry) {
   const render = (registry, more, params) => {
     const editable = manager && !params.has("sku") && !params.has("effectiveFrom") && !params.has("effectiveTo");
     const table = registry.policies.length ? makeTable(["SKU", "Versão", "Vigência", "Estoque de segurança", "Prazo em dias", "Situação", "Justificativa", "Ações"],
-      registry.policies.map(policy => [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
-        policy.active ? "Ativa" : "Desativada", policy.reason, editable ? button("Revisar política", () => edit(policy)) : "—"]))
+      registry.policies.map(policy => {
+        const actions = element("div", undefined, "filter");
+        const dossier = element("a", "Baixar dossiê da versão em JSON", "secondary");
+        dossier.href = `${base}/revision/export?${new URLSearchParams({ sku: policy.sku, version: policy.version })}`;
+        actions.append(dossier);
+        if (editable) actions.append(button("Revisar política", () => edit(policy)));
+        return [policy.sku, policy.version, policy.effectiveFrom, policy.safetyStock, policy.leadTimeDays,
+          policy.active ? "Ativa" : "Desativada", policy.reason, actions];
+      }))
       : element("p", "Nenhuma política neste recorte.");
     const download = element("a", "Baixar esta página de políticas em JSON", "secondary");
     download.href = `${base}/export?${params}`;
@@ -3474,17 +3481,20 @@ function renderCatalog(container) {
 function renderCatalogSection(type) {
   const section = element("section", undefined, "accounting-section");
   const heading = element("div", undefined, "panel-head");
-  const { label, singular } = catalogTypes[type];
+  const { label, singular, key } = catalogTypes[type];
   heading.append(element("h3", label), button(`Novo ${singular}`, () => openCatalogCommand(type)));
   const data = state.catalog[type];
   const partner = type === "partners";
   const cols = partner ? ["Razão social", "Identificador fiscal", "Tipo"] : ["Produto", "SKU", "Unidade"];
-  const rows = data[type].map((record) => [
-    button(record.name, () => openCatalogCommand(type, record), "table-button"),
-    ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
-    record.active ? "Ativo" : "Inativo", record.version,
-  ]);
-  section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão"], rows) : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
+  const rows = data[type].map((record) => {
+    const dossier = element("a", "Baixar dossiê em JSON", "secondary");
+    dossier.href = `/api/catalog/${type}/${encodeURIComponent(record[key])}/export`;
+    return [button(record.name, () => openCatalogCommand(type, record), "table-button"),
+      ...(partner ? [`${record.taxCountry} · ${record.taxId}`, partnerKinds[record.kind]] : [record.sku, record.unit]),
+      record.active ? "Ativo" : "Inativo", record.version, dossier];
+  });
+  section.append(heading, rows.length ? makeTable([...cols, "Situação", "Versão", "Dossiê"], rows)
+    : element("p", `Nenhum ${singular} cadastrado.`, "empty"));
   const downloads = element("div", undefined, "filter");
   const exportLabel = partner ? "metadados de parceiros" : "produtos";
   for (const [index, cursor] of (data.pageCursors ?? [null]).entries()) {

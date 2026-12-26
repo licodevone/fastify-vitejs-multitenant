@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from './index.mjs';
+import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, reviewFxQuote } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
@@ -116,4 +116,17 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   });
   assert.deepEqual((await listFxQuotes(db, maker, { ...filters, status: 'REJECTED' })).quotes, rejected.quotes);
   assert.deepEqual((await listFxQuotes(db, { ...maker, companyId: 'b' }, rejectedFilters)).quotes, []);
+  const following = await create(maker, { ...quoteInput, rateDate: '2026-04-02' });
+  const window = { baseCurrency: 'USD', source: quoteInput.source, rateFrom: '2026-04-02', rateTo: '2026-04-02', status: 'PENDING' };
+  const windowPage = await listFxQuotes(db, maker, window);
+  assert.deepEqual(windowPage, { quotes: [following], nextCursor: null });
+  assert.deepEqual(await exportFxQuotes(db, maker, window), {
+    schemaVersion: 1, ...windowPage, filters: { ...window, quoteCurrency: null, cursor: null, rateDate: null, limit: 100 },
+  });
+  assert.deepEqual(await listFxQuotes(db, maker, { ...window, rateDate: '2026-04-01' }), { quotes: [], nextCursor: null });
+  await assert.rejects(listFxQuotes(db, maker, { rateFrom: '2026-04-03', rateTo: '2026-04-01' }), { code: 'INVALID_FX_DATE_RANGE' });
+  const quoteDossier = await exportFxQuoteDossier(db, checker, quote.id.toUpperCase());
+  assert.deepEqual(quoteDossier, { schemaVersion: 1, quote: half.quote });
+  await assert.rejects(exportFxQuoteDossier(db, { ...checker, companyId: 'b' }, quote.id), { code: 'FX_QUOTE_NOT_FOUND' });
+  await assert.rejects(exportFxQuoteDossier(db, { ...checker, role: 'requester' }, quote.id), { code: 'FX_ACCESS_DENIED' });
 });

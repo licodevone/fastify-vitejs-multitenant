@@ -9,7 +9,7 @@ import {
   calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates, selectMaterialPolicyCandidate,
 } from './materials.mjs';
 import {
-  compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
+  compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
 import {
@@ -123,6 +123,20 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.equal(concurrent.find(result => result.status === 'rejected').reason.code, 'MATERIAL_POLICY_VERSION_CONFLICT');
   const retired = await save(manager, { ...sameVersion, version: 2, active: false, effectiveFrom: '2026-12-16' });
   assert.deepEqual((await listMaterialPolicies(pool, planner, { sku: 'CX-01' })).policies.map(row => row.version), [3, 2, 1]);
+  const changedPolicy = concurrent.find(result => result.status === 'fulfilled').value;
+  assert.deepEqual(await exportMaterialPolicyRevision(pool, planner, { sku: 'CX-01', version: '2' }), {
+    schemaVersion: 1, policy: changedPolicy, previous: first, changedFields: ['safetyStock'],
+  });
+  assert.deepEqual(await exportMaterialPolicyRevision(pool, planner, { sku: 'CX-01', version: 3 }), {
+    schemaVersion: 1, policy: retired, previous: changedPolicy, changedFields: ['effectiveFrom', 'active'],
+  });
+  assert.deepEqual(await exportMaterialPolicyRevision(pool, planner, { sku: 'CX-01', version: 1 }), {
+    schemaVersion: 1, policy: first, previous: null, changedFields: [],
+  });
+  await assert.rejects(exportMaterialPolicyRevision(pool, otherBranch, { sku: 'CX-01', version: 2 }),
+    { code: 'MATERIAL_POLICY_REVISION_NOT_FOUND' });
+  await assert.rejects(exportMaterialPolicyRevision(pool, planner, { sku: 'CX-01', version: '02' }),
+    { code: 'INVALID_MATERIAL_POLICY_REVISION' });
 
   const page = await listMaterialPolicies(pool, planner, { prefix: 'CX', limit: '1' });
   assert.deepEqual(page.policies.map(row => [row.sku, row.version]), [['CX-01', 3]]);

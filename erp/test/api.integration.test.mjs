@@ -461,6 +461,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(partnersFile.headers['cache-control'], 'private, no-store');
   const partnerMetadata = partnerList.partners.map(({ id, taxCountry, kind, active, version }) => ({ id, taxCountry, kind, active, version }));
   assert.deepEqual(partnersFile.json(), { schemaVersion: 1, filters: { cursor: null }, partners: partnerMetadata, nextCursor: partnerList.nextCursor });
+  const partnerDossierPath = `/api/catalog/partners/${partner.id}/export`;
+  const partnerDossierFile = await app.inject({ url: partnerDossierPath, headers: { cookie: masterData } });
+  assert.equal(partnerDossierFile.statusCode, 200, partnerDossierFile.payload);
+  assert.equal(partnerDossierFile.headers['content-disposition'], 'attachment; filename="dossie-parceiro.json"');
+  assert.equal(partnerDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(partnerDossierFile.json().history.map(event => event.version), [2, 1]);
+  assert.deepEqual(partnerDossierFile.json().history[0].after, partnerMetadata.find(row => row.id === partner.id));
+  assert.ok(!partnerDossierFile.payload.includes(partner.taxId));
+  await get(partnerDossierPath, requester, 403);
+  await get(partnerDossierPath, externalController, 404);
   const productResponse = await post(masterData, '/api/catalog/products', { sku: 'CX-01', name: 'Caixa', unit: 'UN' });
   assert.equal(productResponse.statusCode, 201, productResponse.payload);
   const products = await app.inject({ url: '/api/catalog/products', headers: { cookie: otherBranch } });
@@ -471,6 +481,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(productCatalogFile.headers['content-disposition'], 'attachment; filename="cadastro-produtos.json"');
   assert.equal(productCatalogFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(productCatalogFile.json(), { schemaVersion: 1, filters: { cursor: null }, ...products.json() });
+  const productDossier = await get('/api/catalog/products/CX-01/export', masterData);
+  assert.deepEqual(productDossier.product, productResponse.json().product);
+  assert.equal(productDossier.history[0].before, null);
+  assert.deepEqual(productDossier.history[0].after, productDossier.product);
   assert.deepEqual(await get(`${productCatalogExport}?cursor=CX-01`, otherBranch),
     { schemaVersion: 1, filters: { cursor: 'CX-01' }, ...await get('/api/catalog/products?cursor=CX-01', otherBranch) });
   const importUrl = '/api/catalog/imports';
@@ -1008,6 +1022,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
   const savedPolicy = await post(productionManager, policyUrl, policyInput);
   assert.equal(savedPolicy.statusCode, 201, savedPolicy.payload);
+  const policyDossierPath = `${policyUrl}/revision/export?sku=CAIXA&version=1`;
+  const policyDossier = await app.inject({ url: policyDossierPath, headers: { cookie: planner } });
+  assert.equal(policyDossier.statusCode, 200, policyDossier.payload);
+  assert.equal(policyDossier.headers['cache-control'], 'private, no-store');
+  assert.equal(policyDossier.headers['content-disposition'], 'attachment; filename="dossie-politica-materiais.json"');
+  assert.deepEqual(policyDossier.json(), { schemaVersion: 1, policy: savedPolicy.json().policy, previous: null, changedFields: [] });
+  await get(policyDossierPath, requester, 403);
   const updatedPlan = await post(planner, '/api/planning/materials', {
     asOf: '2026-12-20', demands: [{ sku: 'KIT', quantity: 120, dueDate: '2026-12-25' }],
   });
@@ -3329,6 +3350,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${fxExportPath}&status=APPROVED`, fxChecker),
     { schemaVersion: 1, ...approvedFxQuotes, filters: { ...quoteKey, cursor: null, limit: 100, status: 'APPROVED' } });
   assert.equal((await get('/api/fx/quotes?status=INVALID', fxChecker, 400)).code, 'FX_INVALID_STATUS');
+  const fxWindow = { rateFrom: quoteKey.rateDate, rateTo: quoteKey.rateDate, status: 'APPROVED', source: quoteKey.source };
+  const fxWindowQuery = new URLSearchParams(fxWindow);
+  const fxWindowReport = await get(`/api/fx/quotes?${fxWindowQuery}`, fxChecker);
+  assert.deepEqual(fxWindowReport.quotes.map(row => row.id), [quote.id]);
+  assert.deepEqual(await get(`/api/fx/quotes/export?${fxWindowQuery}`, fxChecker), {
+    schemaVersion: 1, ...fxWindowReport, filters: { baseCurrency: null, quoteCurrency: null, rateDate: null, cursor: null, limit: 100, ...fxWindow },
+  });
+  const fxDossierPath = `/api/fx/quotes/${quote.id}/export`;
+  const fxDossier = await app.inject({ url: fxDossierPath, headers: { cookie: fxChecker } });
+  assert.equal(fxDossier.statusCode, 200, fxDossier.payload);
+  assert.equal(fxDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fxDossier.json(), { schemaVersion: 1, quote: quoteReview.json().quote });
+  await get(fxDossierPath, requester, 403);
   const converted = await post(controller, '/api/fx/conversions', { ...quoteKey, quoteId: quote.id, amountMinor: '-100', baseScale: 2, quoteScale: 2 });
   assert.equal(converted.statusCode, 200, converted.payload);
   assert.equal(converted.json().conversion.outputMinor, '-513');
@@ -4060,6 +4094,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalPreviewFile.headers['content-disposition'], 'attachment; filename="previas-fiscais-transporte.json"');
   assert.equal(fiscalPreviewFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(fiscalPreviewFile.json(), { schemaVersion: 1, filters: { transportId, status: 'APPROVED' }, ...approvedFiscalPreviews, truncated: false });
+  const fiscalPreviewSelection = { transportId, status: 'APPROVED', model: approvedTransport.model, revision: 'LATEST' };
+  const fiscalPreviewQuery = new URLSearchParams(fiscalPreviewSelection);
+  const currentFiscalPreviews = await get(`${fiscalPreviewsPath}?${fiscalPreviewQuery}`, transportFiscalReviewer);
+  assert.deepEqual(currentFiscalPreviews.previews.map(row => row.id), [approvedTransport.id]);
+  assert.deepEqual(await get(`${fiscalPreviewsPath}/export?${fiscalPreviewQuery}`, transportFiscalReviewer), {
+    schemaVersion: 1, filters: fiscalPreviewSelection, ...currentFiscalPreviews, truncated: false,
+  });
+  const fiscalPreviewDossier = await app.inject({ url: `${transportPreview}/export`, headers: { cookie: transportFiscalReviewer } });
+  assert.equal(fiscalPreviewDossier.statusCode, 200, fiscalPreviewDossier.payload);
+  assert.equal(fiscalPreviewDossier.headers['content-disposition'], 'attachment; filename="dossie-previa-fiscal-transporte.json"');
+  assert.equal(fiscalPreviewDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fiscalPreviewDossier.json(), { schemaVersion: 1, preview: approvedTransport });
+  await get(`${transportPreview}/export`, requester, 403);
 
   const accountingOpeningUrl = '/api/accounting/opening-balances';
   const accountingOpening = await post(controller, accountingOpeningUrl, {

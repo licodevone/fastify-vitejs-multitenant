@@ -120,13 +120,16 @@ export async function reviewFxQuote(client, actor, id, input) {
 }
 
 async function queryFxQuotes(db, actor, {
-  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status,
+  baseCurrency = null, quoteCurrency = null, rateDate = null, source = null, cursor = null, status, rateFrom, rateTo,
 } = {}) {
   readPermission(actor);
-  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação de revisão válida.', 'FX_INVALID_STATUS');
   }
+  const from = rateFrom === undefined ? undefined : validateDate(rateFrom);
+  const to = rateTo === undefined ? undefined : validateDate(rateTo);
+  if (from && to && from > to) fail(400, 'Informe as datas de cotação em ordem.', 'INVALID_FX_DATE_RANGE');
   const filters = {
     baseCurrency: baseCurrency === null ? null : validateCurrency(baseCurrency),
     quoteCurrency: quoteCurrency === null ? null : validateCurrency(quoteCurrency),
@@ -134,14 +137,16 @@ async function queryFxQuotes(db, actor, {
     source: source === null ? null : label(source, 'a fonte', 120),
     cursor: cursor?.toLowerCase() ?? null,
     ...(status === undefined ? {} : { status }),
+    ...(from === undefined ? {} : { rateFrom: from }), ...(to === undefined ? {} : { rateTo: to }),
   };
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND ($2::text IS NULL OR base_currency = $2)
      AND ($3::text IS NULL OR quote_currency = $3) AND ($4::date IS NULL OR rate_date = $4)
      AND ($5::text IS NULL OR source = $5) AND ($6::uuid IS NULL OR id > $6)
-     AND ($7::text IS NULL OR status = $7) ORDER BY id LIMIT $8`,
+     AND ($7::text IS NULL OR status = $7) AND ($9::date IS NULL OR rate_date >= $9)
+     AND ($10::date IS NULL OR rate_date <= $10) ORDER BY id LIMIT $8`,
     [actor.companyId, filters.baseCurrency, filters.quoteCurrency, filters.rateDate,
-      filters.source, filters.cursor, status ?? null, pageSize + 1],
+      filters.source, filters.cursor, status ?? null, pageSize + 1, from ?? null, to ?? null],
   );
   return { quotes: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null, filters };
 }
@@ -154,6 +159,14 @@ export async function listFxQuotes(db, actor, filters) {
 export async function exportFxQuotes(db, actor, filters) {
   const { quotes, nextCursor, filters: applied } = await queryFxQuotes(db, actor, filters);
   return { schemaVersion: 1, quotes, nextCursor, filters: { ...applied, limit: pageSize } };
+}
+
+export async function exportFxQuoteDossier(db, actor, id) {
+  readPermission(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  const { rows: [quote] } = await db.query(`SELECT ${fields} FROM erp_fx_quote WHERE company_id = $1 AND id = $2`, [actor.companyId, id]);
+  if (!quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  return { schemaVersion: 1, quote };
 }
 
 export async function convertFx(db, actor, input) {
