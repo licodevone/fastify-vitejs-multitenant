@@ -1094,7 +1094,7 @@ function renderProductionInputCost(order, path) {
       const unitCostMinor = values.get(`cost-${sku}`).trim();
       return unitCostMinor ? [{ sku, unitCostMinor }] : [];
     });
-    const scenario = { currency: values.get("currency"), unitCosts };
+    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true };
     submit.disabled = true;
     const inputs = form.querySelectorAll("input");
     for (const input of inputs) input.disabled = true;
@@ -1122,6 +1122,18 @@ function renderProductionInputCost(order, path) {
             return [row.sku, format(row.expectedQuantity), format(row.consumedQuantity), format(row.varianceQuantity),
               cost ? format(cost.unitCostMinor) : "—", cost ? format(cost.costMinor) : "—"];
           })));
+      }
+      if (preview.movementTrace?.length) {
+        const origins = {
+          production_order: "Ordem de produção", production_report: "Apontamento de produção", production_loss: "Apontamento de perda",
+          production_loss_reversal: "Estorno de perda", production_output_reversal: "Estorno de produção",
+        };
+        const trace = element("details");
+        trace.append(element("summary", "Baixas e devoluções por origem"),
+          makeTable(["Insumo", "Origem do movimento", "Baixado", "Devolvido"], preview.movementTrace.flatMap(row => row.origins.map(origin => [
+            row.sku, origins[origin.sourceType] ?? origin.sourceType, format(origin.issuedQuantity), format(origin.returnedQuantity),
+          ]))));
+        result.append(trace);
       }
       const exportStatus = element("p", "O download usa os preços desta consulta e recalcula com o consumo vigente.");
       exportStatus.setAttribute("role", "status");

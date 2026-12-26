@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from './packaging.mjs';
+import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from './packaging.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -57,6 +57,12 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
   assert.equal(result.packages[0].id, pkg.id);
   assert.deepEqual(await exportShipmentPackages(db, seller, saleId.toUpperCase(), ` ${shipmentId} `),
     { schemaVersion: 1, saleId, shipmentId, ...result });
+  assert.deepEqual(await exportShipmentDossier(db, seller, saleId.toUpperCase(), ` ${shipmentId} `), {
+    schemaVersion: 1, saleId, shipment: { ...snapshot.shipments[0], occurredAt: null, dispatchPackingId: null, dispatch: null }, packaging: result,
+  });
+  await assert.rejects(exportShipmentDossier(db, { ...seller, branchId: 'other' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await assert.rejects(exportShipmentDossier(db, seller, saleId, 'ENVIO-NOVO'), { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
   await assert.rejects(exportShipmentPackages(db, { ...seller, role: 'requester' }, saleId, shipmentId),
     { code: 'SHIPMENT_PACKAGE_ACCESS_DENIED' });
   await assert.rejects(exportShipmentPackages(db, { ...seller, branchId: 'other' }, saleId, shipmentId),

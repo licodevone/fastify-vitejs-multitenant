@@ -205,17 +205,27 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await client.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
       VALUES ($1,$2,'BB','production_order',$3,-1,0), ($1,$2,'CC','production_order',$3,4,0)`,
     [planner.companyId, planner.branchId, original.id]);
-    const divergent = await previewProductionInputCost(client, planner, original.id, costAssumptions);
+    const traceAssumptions = { ...costAssumptions, includeMovementTrace: true };
+    const divergent = await previewProductionInputCost(client, planner, original.id, traceAssumptions);
     assert.deepEqual(divergent.inputs.map(row => row.sku), ['BB']);
     assert.deepEqual(divergent.comparison, { processedQuantity: '2', inputs: [
       { sku: 'BB', expectedQuantity: '4', consumedQuantity: '5', varianceQuantity: '1' },
       { sku: 'CC', expectedQuantity: '4', consumedQuantity: '0', varianceQuantity: '-4' },
     ] });
+    assert.deepEqual(divergent.movementTrace, [
+      { sku: 'BB', origins: [{ sourceType: 'production_order', issuedQuantity: '5', returnedQuantity: '0' }] },
+      { sku: 'CC', origins: [{ sourceType: 'production_order', issuedQuantity: '4', returnedQuantity: '4' }] },
+    ]);
+    assert.deepEqual(await exportProductionInputCostPreview(client, planner, original.id, traceAssumptions), {
+      schemaVersion: 1, assumptions: { currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: '9007199254740993' }],
+        includeMovementTrace: true }, preview: divergent,
+    });
     throw rollbackComparison;
   }), rollbackComparison);
   await assert.rejects(costPreview(operator, costAssumptions), { code: 'PRODUCTION_ACCESS_DENIED' });
   await assert.rejects(costPreview({ ...manager, branchId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
   await assert.rejects(costPreview({ ...manager, companyId: 'other' }, costAssumptions), { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+  await assert.rejects(costPreview(planner, { ...costAssumptions, includeMovementTrace: 'true' }), { code: 'INVALID_PRODUCTION_INPUT_COST_TRACE' });
   for (const input of [
     { ...costAssumptions, currency: 'BRL,USD' },
     { ...costAssumptions, unitCosts: [...costAssumptions.unitCosts, { sku: 'BB', unitCostMinor: '1' }] },
@@ -370,7 +380,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const completed = await act(operator, order.id, 'complete');
     const outputId = completed.reports.find(report => report.kind === 'OUTPUT').id;
     const preview = () => previewProductionInputCost(db, manager, order.id, {
-      currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: 5 }, { sku: 'CC', unitCostMinor: 5 }],
+      currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: 5 }, { sku: 'CC', unitCostMinor: 5 }], includeMovementTrace: true,
     });
     const completedPreview = await preview();
     assert.equal(completedPreview.totalMinor, '60');
@@ -395,6 +405,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       { sku: 'BB', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' },
       { sku: 'CC', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' },
     ] });
+    assert.deepEqual(reopenedPreview.movementTrace.map(({ sku, origins }) => ({ sku,
+      reversals: origins.filter(origin => origin.sourceType === 'production_loss_reversal'),
+    })), ['BB', 'CC'].map(sku => ({ sku,
+      reversals: [{ sourceType: 'production_loss_reversal', issuedQuantity: '0', returnedQuantity: '3' }],
+    })));
     assert.equal(reopened.producedQuantity, 1);
     assert.equal(reopened.remainingQuantity, 1);
     const reversal = reopened.reports.find(report => report.id === lossId).reversal;

@@ -565,6 +565,7 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
     { from: '' }, { from: '2026-02-29' }, { from: '2026-12-21' }, { from: ['2026-12-18'] },
+    { to: '' }, { to: '2026-02-29' }, { to: '2026-12-21' }, { to: ['2026-12-18'] }, { from: '2026-12-19', to: '2026-12-18' },
     { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
     { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] },
     { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' },
@@ -632,6 +633,16 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(singleDay.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]), [['P-01', asOf, 0]]);
   assert.deepEqual(singleDay.summary, [summary[1]]);
   assert.deepEqual(singleDay.agingBuckets, [agingBuckets[1]]);
+  const earlierDay = { asOf, from: postedOn, to: postedOn };
+  const earlier = await listBankReconciliationWorklist(db, treasury, earlierDay);
+  assert.deepEqual(earlier.lines.map(line => line.reference).sort(), ['C-01', 'C-ERP', 'D-01', 'D-02']);
+  assert.ok(earlier.lines.every(line => line.recordedOn === postedOn && line.ageDays === 1));
+  assert.deepEqual(earlier.summary, [summary[0], summary[2], summary[3]]);
+  assert.deepEqual(earlier.agingBuckets, [agingBuckets[0], agingBuckets[2], agingBuckets[3]]);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, earlierDay), {
+    schemaVersion: 1, ...earlier,
+    filters: { ...earlierDay, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 },
+  });
   const documentQueue = await listBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id.toUpperCase() });
   assert.deepEqual(documentQueue, singleDay);
   assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id.toUpperCase() }), {

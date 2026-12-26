@@ -1403,10 +1403,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const incompleteInputCost = await post(planner, inputCostPath, { currency: 'BRL' });
   assert.equal(incompleteInputCost.statusCode, 200, incompleteInputCost.payload);
   assert.equal(incompleteInputCost.json().totalMinor, null);
-  const inputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }] };
+  const inputCostScenario = { currency: 'BRL', unitCosts: [{ sku: 'CAIXA', unitCostMinor: '125' }], includeMovementTrace: true };
   const inputCost = await post(productionManager, inputCostPath, inputCostScenario);
   assert.equal(inputCost.statusCode, 200, inputCost.payload);
   assert.equal(inputCost.json().totalMinor, '375');
+  assert.deepEqual(inputCost.json().movementTrace.map(row => row.sku), ['CAIXA']);
+  assert.equal(inputCost.json().movementTrace[0].origins.reduce((total, row) => total + BigInt(row.issuedQuantity), 0n), 3n);
   assert.deepEqual(inputCost.json().comparison, { processedQuantity: '3',
     inputs: [{ sku: 'CAIXA', expectedQuantity: '3', consumedQuantity: '3', varianceQuantity: '0' }],
   });
@@ -2448,6 +2450,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(riskRegistryDownload.headers['content-disposition'], 'attachment; filename="registro-riscos.json"');
   assert.equal(riskRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(riskRegistryDownload.json(), { schemaVersion: 1, filters: { status: reviewedRiskStatus, cursor: null }, ...riskRegistry });
+  const riskSearchFilters = { status: reviewedRiskStatus, riskId: registeredRisk.json().risk.id, title: 'atraso de entrega' };
+  const riskSearchQuery = new URLSearchParams(riskSearchFilters);
+  const riskSearch = await get(`${risks}?${riskSearchQuery}`, riskReviewer);
+  assert.deepEqual(riskSearch.risks.map(row => row.id), [riskSearchFilters.riskId]);
+  assert.deepEqual(await get(`${risks}/export?${riskSearchQuery}`, riskReviewer), {
+    schemaVersion: 1, filters: { ...riskSearchFilters, cursor: null }, ...riskSearch,
+  });
+  const riskDossierFile = await app.inject({ url: `${riskPath}/export`, headers: { cookie: riskReviewer } });
+  assert.equal(riskDossierFile.statusCode, 200, riskDossierFile.payload);
+  assert.equal(riskDossierFile.headers['content-disposition'], 'attachment; filename="dossie-risco.json"');
+  assert.equal(riskDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(riskDossierFile.json(), { schemaVersion: 1, ...await get(riskPath, riskReviewer) });
+  await get(`${riskPath}/export`, requester, 403);
   const detailedSchedulesPath = `${riskPath}/control-test-schedules`;
   const plannedTest = await post(riskOwner, detailedSchedulesPath, { controlCode: 'COLETA', period: '2026-12',
     evidenceReference: 'PLANO-COLETA-12', reason: 'Programar teste de conferência das coletas' });
@@ -4427,6 +4442,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(bankWorklistDownload.json(), { schemaVersion: 1, ...byBankAccount,
     filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT', source: null, accountCode: 'TES-01', ageBucket: 'DAYS_0_7', limit: 50 },
   });
+  const throughBankQuery = '&from=2026-12-20&to=2026-12-20';
+  const datedBankWorklist = await get(`${worklistUrl}&accountCode=TES-01&ageBucket=DAYS_0_7${throughBankQuery}`, controller);
+  assert.deepEqual(datedBankWorklist.lines.map(line => [line.statementEntryId, line.recordedOn, line.ageDays]), [
+    [wrongEntry.id, '2026-12-20', 1],
+  ]);
+  assert.deepEqual(await get(`${bankExportPath}${throughBankQuery}`, controller), {
+    schemaVersion: 1, ...datedBankWorklist,
+    filters: { ...bankWorklistDownload.json().filters, from: '2026-12-20', to: '2026-12-20' },
+  });
   const bankReferenceQueue = await get(`${worklistUrl}&accountCode=TES-01&ageBucket=DAYS_0_7&reference=limite-incorreto`, controller);
   assert.deepEqual(bankReferenceQueue.lines.map(line => line.statementEntryId), [wrongEntry.id]);
   assert.deepEqual(await get(`${bankExportPath}&reference=limite-incorreto`, controller), {
@@ -5062,6 +5086,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(packagesDownload.headers['content-disposition'], 'attachment; filename="embalagens-expedicao.json"');
   assert.equal(packagesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(packagesDownload.json(), { schemaVersion: 1, saleId: lotSale.json().order.id, shipmentId: 'KIT-EXP-1', ...packedShipment });
+  const shipmentDossierPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/export`;
+  await get(shipmentDossierPath, requester, 403);
+  const shipmentDossierDownload = await app.inject({ url: shipmentDossierPath, headers: { cookie: warehouse } });
+  assert.equal(shipmentDossierDownload.statusCode, 200, shipmentDossierDownload.payload);
+  assert.equal(shipmentDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-expedicao.json"');
+  assert.equal(shipmentDossierDownload.headers['cache-control'], 'private, no-store');
+  const shipmentHistory = shippedLot.json().order.timeline.find(event => event.action === 'ship' && event.targetId === 'KIT-EXP-1');
+  const { actorId: dispatchActorId, role: dispatchRole, occurredAt: dispatchOccurredAt } = shipmentHistory;
+  assert.deepEqual(shipmentDossierDownload.json(), { schemaVersion: 1, saleId: lotSale.json().order.id,
+    shipment: { ...shippedLot.json().order.shipments[0], dispatch: { actorId: dispatchActorId, role: dispatchRole, occurredAt: dispatchOccurredAt } },
+    packaging: packedShipment,
+  });
   const packedTwice = await post(warehouse, lotPackagesPath, { reference: 'KIT-VOL-02', kind: 'BOX', reason: 'Excesso de unidades conferidas', items: [packagedItem] });
   assert.equal(packedTwice.statusCode, 409, packedTwice.payload);
   const depletedLot = (await get(lotQuery, warehouse)).lot;

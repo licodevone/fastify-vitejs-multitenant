@@ -46,6 +46,8 @@ Cada volume de uma expedição registra referência única na expedição, tipo,
 
 `GET /api/sales/:saleId/shipments/:shipmentId/packages/export` baixa o registro em JSON versionado. O arquivo inclui os identificadores da venda e da expedição, os volumes mais recentes, o indicador de truncamento e o saldo por SKU e lote considerando todos os volumes. O download usa as mesmas permissões e o mesmo escopo por empresa, filial e expedição da consulta.
 
+O dossiê individual, disponível no painel e em `GET /api/sales/:saleId/shipments/:shipmentId/export`, reúne os itens expedidos com suas reservas, posições e lotes, a autoria da saída quando registrada no histórico, o vínculo com a conferência antes do despacho e o recorte de embalagens. Os volumes e o saldo são lidos com a expedição no mesmo retrato do banco, dentro das permissões da consulta de embalagens.
+
 ### Conferência antes da expedição
 
 O perfil de armazém registra uma conferência por identificador proposto de expedição, com referência, justificativa e quantidades por reserva, SKU e posição. O lote vem da reserva existente. A conferência é validada contra o saldo ainda reservado e preserva as unidades declaradas para conferência física.

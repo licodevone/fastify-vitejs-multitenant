@@ -24,7 +24,7 @@ import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIss
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
-import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
+import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers,
@@ -188,7 +188,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       client => cancelDispatchPacking(client, actor, saleId, planId, payload));
     return { plan };
   });
-  const packagingPath = '/api/sales/:saleId/shipments/:shipmentId/packages';
+  const shipmentPath = '/api/sales/:saleId/shipments/:shipmentId';
+  app.get(`${shipmentPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId, shipmentId } = request.params;
+    const report = await transaction(pool, client => exportShipmentDossier(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-expedicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const packagingPath = `${shipmentPath}/packages`;
   app.get(packagingPath, async request => {
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;

@@ -24,6 +24,7 @@ WITH receipt_scope AS (
     AND account.branch_id = line.branch_id AND account.id = line.account_id
   WHERE line.company_id = $1 AND line.branch_id = $2 AND line.posted_on <= $3::date
     AND ($12::date IS NULL OR line.posted_on >= $12::date)
+    AND ($14::date IS NULL OR line.posted_on <= $14::date)
     AND line.matched_purchase_id IS NULL AND line.matched_sale_id IS NULL
     AND ($11::uuid IS NULL OR EXISTS (
       SELECT 1 FROM receipt_entries WHERE account_id = line.account_id AND entry_id = line.id
@@ -58,6 +59,7 @@ WITH receipt_scope AS (
   SELECT *, $3::date - recorded_on AS age_days FROM source_rows
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
     AND ($12::date IS NULL OR recorded_on >= $12::date)
+    AND ($14::date IS NULL OR recorded_on <= $14::date)
     AND ($13::uuid IS NULL OR document_id = $13)
     AND ($6::text IS NULL OR source = $6)
     AND ($7::text IS NULL OR account_code = $7)
@@ -93,15 +95,16 @@ SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
-  asOf, from, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, limit = defaultLimit,
+  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, limit = defaultLimit,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
   const limitText = typeof limit === 'number' || typeof limit === 'string' ? String(limit) : '';
   const referenceTerm = typeof reference === 'string' ? reference.trim().normalize('NFC') : '';
-  if (!isBusinessDate(asOf) || (from !== undefined && (!isBusinessDate(from) || from > asOf))) {
-    fail(400, 'Informe uma data de referência válida e uma data inicial igual ou anterior a ela.', 'INVALID_BANK_WORKLIST_FILTER');
+  if (!isBusinessDate(asOf) || (from !== undefined && (!isBusinessDate(from) || from > asOf))
+    || (to !== undefined && (!isBusinessDate(to) || to > asOf || (from !== undefined && from > to)))) {
+    fail(400, 'Informe datas válidas em ordem e um intervalo de lançamentos que termine até a data de referência.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   if ((currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction)) || (source !== undefined && !sources.has(source))
@@ -117,7 +120,7 @@ async function readBankReconciliationWorklist(db, actor, {
   const normalizedDocumentId = documentId?.toLowerCase() ?? null;
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
-      ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId]);
+      ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
@@ -129,6 +132,7 @@ async function readBankReconciliationWorklist(db, actor, {
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },

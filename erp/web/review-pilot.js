@@ -1,3 +1,10 @@
+function bankEntryDossierLink(element, id, reference) {
+  const dossier = element("a", "Baixar dossiê JSON", "secondary");
+  dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export`;
+  dossier.setAttribute("aria-label", `Baixar dossiê JSON do lançamento ${reference}`);
+  return dossier;
+}
+
 export function renderBank(container, context) {
   const { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm } = context;
   const base = "/api/bank/statements";
@@ -32,9 +39,7 @@ export function renderBank(container, context) {
     if (actor.role === "controller" && !matched) {
       control = renderBankMatchCandidates(entry, context, targetDocument);
     }
-    const dossier = element("a", "Baixar dossiê JSON", "secondary");
-    dossier.href = `${base}/${encodeURIComponent(entry.id)}/export`;
-    dossier.setAttribute("aria-label", `Baixar dossiê JSON do lançamento ${entry.reference}`);
+    const dossier = bankEntryDossierLink(element, entry.id, entry.reference);
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control, dossier];
   };
@@ -365,6 +370,7 @@ function renderBankWorklist(context) {
   submit.type = "submit";
   const receiptField = field("receiptId", "ID do recibo de importação", { optional: true, maxLength: 36 });
   form.append(field("from", "Data inicial dos lançamentos", { type: "date", optional: true }),
+    field("to", "Data final dos lançamentos", { type: "date", optional: true }),
     field("asOf", "Data de referência", { type: "date", value: today }), field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
@@ -376,11 +382,12 @@ function renderBankWorklist(context) {
   output.setAttribute("aria-live", "polite");
   const direction = value => value === "CREDIT" ? "Entrada" : "Saída";
   const canMatch = actor.role === "controller";
-  const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor"];
+  const columns = ["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor", "Dossiê do lançamento"];
   if (canMatch) columns.push("Conciliação");
   function worklistRow(row) {
+    const dossier = row.statementEntryId ? bankEntryDossierLink(element, row.statementEntryId, row.reference) : "—";
     const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays,
-      direction(row.direction), accountingMoney(row.amountMinor, row.currency)];
+      direction(row.direction), accountingMoney(row.amountMinor, row.currency), dossier];
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato", () => openMatchingStatements(row))];
     return [...cells, renderBankMatchCandidates({
@@ -395,6 +402,7 @@ function renderBankWorklist(context) {
     const fields = new FormData(form);
     const params = new URLSearchParams({ asOf: fields.get("asOf") });
     if (fields.get("from")) params.set("from", fields.get("from"));
+    if (fields.get("to")) params.set("to", fields.get("to"));
     const currency = fields.get("currency").trim().toUpperCase();
     const accountCode = fields.get("accountCode").trim().toUpperCase();
     const reference = fields.get("reference").trim();

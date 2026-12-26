@@ -8,8 +8,12 @@ const validMinorAmount = /^(0|[1-9]\d{0,25})$/;
 function normalizeAssumptions(input) {
   const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   const unitCosts = input?.unitCosts === undefined ? [] : input.unitCosts;
+  const includeMovementTrace = input?.includeMovementTrace === undefined ? false : input.includeMovementTrace;
   if (!/^[A-Z]{3}$/.test(currency) || !Array.isArray(unitCosts) || unitCosts.length > 100) {
     fail(400, 'Informe uma moeda e até 100 premissas de custo unitário.', 'INVALID_PRODUCTION_INPUT_COST');
+  }
+  if (typeof includeMovementTrace !== 'boolean') {
+    fail(400, 'Informe um valor booleano para incluir a trilha de movimentos.', 'INVALID_PRODUCTION_INPUT_COST_TRACE');
   }
 
   const prices = new Map();
@@ -22,7 +26,7 @@ function normalizeAssumptions(input) {
     }
     prices.set(sku, BigInt(amountText));
   }
-  return { currency, prices };
+  return { currency, prices, includeMovementTrace };
 }
 
 export async function previewProductionInputCost(db, actor, orderId, input) {
@@ -32,7 +36,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   if (typeof orderId !== 'string' || !validId.test(orderId)) {
     fail(400, 'Informe uma ordem de produção válida.', 'INVALID_PRODUCTION_ORDER');
   }
-  const { currency, prices } = normalizeAssumptions(input);
+  const { currency, prices, includeMovementTrace } = normalizeAssumptions(input);
 
   const { rows } = await db.query(`
     WITH scoped_order AS (
@@ -50,14 +54,23 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
         FROM erp_production_loss_reversal reversal JOIN reports ON reversal.report_id = reports.id
       UNION ALL SELECT reversal.id, 'production_output_reversal'
         FROM erp_production_output_reversal reversal JOIN reports ON reversal.report_id = reports.id
-    ), consumption AS (
-      SELECT movement.sku, (-SUM(movement.on_hand_delta))::text AS quantity
+    ), input_movements AS (
+      SELECT movement.sku, movement.source_type, movement.on_hand_delta
       FROM scoped_order ord
       JOIN erp_stock_movement movement ON movement.company_id = ord.company_id AND movement.branch_id = ord.branch_id
         AND movement.sku <> ord.sku
       JOIN movement_sources source ON movement.source_type = source.source_type AND movement.source_id = source.id
-      GROUP BY movement.sku
-      HAVING SUM(movement.on_hand_delta) <> 0
+    ), consumption AS (
+      SELECT sku, (-SUM(on_hand_delta))::text AS quantity FROM input_movements
+      GROUP BY sku HAVING SUM(on_hand_delta) <> 0
+    ), movement_totals AS (
+      SELECT sku, source_type AS "sourceType",
+        COALESCE(-SUM(on_hand_delta) FILTER (WHERE on_hand_delta < 0), 0)::text AS "issuedQuantity",
+        COALESCE(SUM(on_hand_delta) FILTER (WHERE on_hand_delta > 0), 0)::text AS "returnedQuantity"
+      FROM input_movements WHERE $4::boolean AND on_hand_delta <> 0 GROUP BY sku, source_type
+    ), movement_trace AS (
+      SELECT sku, jsonb_agg(to_jsonb(movement_totals) - 'sku' ORDER BY "sourceType" COLLATE "C") AS origins
+      FROM movement_totals GROUP BY sku
     ), reference AS (
       SELECT part.sku, div(part.quantity::numeric * ord.processed_quantity, ord.quantity)::text AS quantity
       FROM scoped_order ord JOIN erp_production_order_component part
@@ -66,18 +79,24 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
       SELECT sku, COALESCE(reference.quantity, '0') AS "expectedQuantity",
         COALESCE(consumption.quantity, '0') AS "consumedQuantity"
       FROM reference FULL JOIN consumption USING (sku)
+    ), detail AS (
+      SELECT COALESCE(compared.sku, movement_trace.sku) AS sku, compared.sku IS NOT NULL AS "hasComparison",
+        compared."expectedQuantity", compared."consumedQuantity", movement_trace.origins
+      FROM compared FULL JOIN movement_trace USING (sku)
     )
-    SELECT ord.id AS "orderId", ord.processed_quantity::text AS "processedQuantity", compared.*
-    FROM scoped_order ord LEFT JOIN compared ON true ORDER BY compared.sku COLLATE "C"`,
-  [actor.companyId, actor.branchId, orderId]);
+    SELECT ord.id AS "orderId", ord.processed_quantity::text AS "processedQuantity", detail.*
+    FROM scoped_order ord LEFT JOIN detail ON true ORDER BY detail.sku COLLATE "C"`,
+  [actor.companyId, actor.branchId, orderId, includeMovementTrace]);
   if (!rows.length) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
 
   let pricedSubtotal = 0n;
   let complete = true;
   const inputs = [];
   const comparison = { processedQuantity: rows[0].processedQuantity, inputs: [] };
-  for (const { sku, consumedQuantity, expectedQuantity } of rows) {
-    if (sku === null) continue;
+  const movementTrace = [];
+  for (const { sku, hasComparison, consumedQuantity, expectedQuantity, origins } of rows) {
+    if (origins) movementTrace.push({ sku, origins });
+    if (!hasComparison) continue;
     const quantity = BigInt(consumedQuantity);
     if (quantity < 0n) {
       fail(409, 'O estorno de insumos supera o consumo registrado na ordem.', 'PRODUCTION_INPUT_COST_MOVEMENT_MISMATCH');
@@ -96,12 +115,13 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   }
   const pricedSubtotalMinor = pricedSubtotal.toString();
   return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null,
-    complete, comparison };
+    complete, comparison, ...(includeMovementTrace ? { movementTrace } : {}) };
 }
 
 export async function exportProductionInputCostPreview(db, actor, orderId, input) {
   const preview = await previewProductionInputCost(db, actor, orderId, input);
   const unitCosts = preview.inputs.filter(row => row.unitCostMinor !== null)
     .map(({ sku, unitCostMinor }) => ({ sku, unitCostMinor }));
-  return { schemaVersion: 1, assumptions: { currency: preview.currency, unitCosts }, preview };
+  return { schemaVersion: 1, assumptions: { currency: preview.currency, unitCosts,
+    ...(preview.movementTrace ? { includeMovementTrace: true } : {}) }, preview };
 }

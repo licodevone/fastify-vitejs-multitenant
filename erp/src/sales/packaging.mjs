@@ -80,17 +80,33 @@ function remaining(shipment, packed) {
   return shipped;
 }
 
-export async function listShipmentPackages(db, actor, saleId, shipmentId) {
-  const params = scope(actor, saleId, shipmentId, readers);
-  const shipment = await findShipment(db, params);
+async function readShipmentPackages(db, params, shipment) {
   const { packages, packed } = await registry(db, params);
   return { packages: packages.slice(0, pageSize), truncated: packages.length > pageSize,
     remainingItems: [...remaining(shipment, packed).values()].filter(item => item.quantity > 0) };
 }
 
+export async function listShipmentPackages(db, actor, saleId, shipmentId) {
+  const params = scope(actor, saleId, shipmentId, readers);
+  return readShipmentPackages(db, params, await findShipment(db, params));
+}
+
 export async function exportShipmentPackages(db, actor, saleId, shipmentId) {
   const report = await listShipmentPackages(db, actor, saleId, shipmentId);
   return { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipmentId.trim(), ...report };
+}
+
+export async function exportShipmentDossier(db, actor, saleId, shipmentId) {
+  const params = scope(actor, saleId, shipmentId, readers);
+  const { id, items, occurredAt, dispatchPackingId } = await findShipment(db, params);
+  const { rows: [dispatch] } = await db.query(`SELECT event->>'actorId' AS "actorId", event->>'role' AS role,
+      event->>'occurredAt' AS "occurredAt"
+    FROM erp_sales_order CROSS JOIN LATERAL jsonb_array_elements(snapshot->'timeline') event
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND event->>'action' = 'ship' AND event->>'targetId' = $4
+    LIMIT 1`, params);
+  const packaging = await readShipmentPackages(db, params, { items });
+  return { schemaVersion: 1, saleId: saleId.toLowerCase(),
+    shipment: { id, items, occurredAt: occurredAt ?? null, dispatchPackingId: dispatchPackingId ?? null, dispatch: dispatch ?? null }, packaging };
 }
 
 export async function createShipmentPackage(client, actor, saleId, shipmentId, payload = {}) {

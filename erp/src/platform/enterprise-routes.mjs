@@ -4,7 +4,7 @@ import { createControlTestSchedule, exportControlTestSchedules, exportOverdueCon
 import { createControlTestRecurrence, exportControlTestRecurrences, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
-import { applyRiskAction, createRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
+import { applyRiskAction, createRisk, exportRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary,
   getHrStaffingSummary, listHrPositions, listHrRegistry } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
@@ -96,10 +96,9 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     return { record };
   });
 
-  app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), { cursor: request.query.cursor, status: request.query.status }));
+  app.get('/api/governance/risks', async request => listRisks(pool, requireActor(request), request.query));
   app.get('/api/governance/risks/export', async (request, reply) => {
-    const { cursor, status } = request.query;
-    const report = await exportRisks(pool, requireActor(request), { cursor, status });
+    const report = await exportRisks(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registro-riscos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -141,6 +140,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
       client => generateBranchRecurringControlTests(client, actor, payload));
   });
   app.get('/api/governance/risks/:id', async request => ({ risk: await getRisk(pool, requireActor(request), request.params.id) }));
+  app.get('/api/governance/risks/:id/export', async (request, reply) => {
+    const report = await exportRisk(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-risco.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   const controlPath = '/api/governance/risks/:id/control-checks';
   app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, {
     period: request.query.period, status: request.query.status,

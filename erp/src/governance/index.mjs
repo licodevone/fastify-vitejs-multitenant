@@ -54,7 +54,7 @@ function findAssignedReviewer(people, actor, reviewerId) {
 }
 
 function validateId(id) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Risco não encontrado.', 'RISK_NOT_FOUND');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Risco não encontrado.', 'RISK_NOT_FOUND');
   return id;
 }
 
@@ -68,21 +68,34 @@ async function recordEvent(client, actor, previous, next, action, note) {
   return next;
 }
 
-export async function listRisks(db, actor, { cursor = null, status = null } = {}) {
+async function readRiskRegistry(db, actor, { cursor = null, status = null, riskId, title } = {}) {
   requireRead(actor);
-  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor de riscos inválido.', 'INVALID_CURSOR');
+  if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor de riscos inválido.', 'INVALID_CURSOR');
   if (status !== null && !states.has(status)) fail(400, 'Situação de risco inválida.', 'INVALID_RISK_STATUS');
+  if (riskId !== undefined && (typeof riskId !== 'string' || riskId.length !== 36 || !uuid.test(riskId))) {
+    fail(400, 'Informe o UUID completo do risco.', 'INVALID_RISK_FILTER_ID');
+  }
+  const search = title === undefined ? undefined : text(title, 'o trecho do título', 160);
+  if (search?.includes('\0')) fail(400, 'Informe um trecho válido do título.', 'INVALID_RISK_INPUT');
+  const id = riskId?.toLowerCase();
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_risk_register WHERE company_id = $1 AND branch_id = $2
-       AND ($3::uuid IS NULL OR id > $3) AND ($4::text IS NULL OR status = $4) ORDER BY id LIMIT $5`,
-    [actor.companyId, actor.branchId, cursor, status, pageSize + 1],
+       AND ($3::uuid IS NULL OR id > $3) AND ($4::text IS NULL OR status = $4)
+       AND ($6::uuid IS NULL OR id = $6) AND ($7::text IS NULL OR strpos(lower(title), lower($7)) > 0)
+     ORDER BY id LIMIT $5`, [actor.companyId, actor.branchId, cursor, status, pageSize + 1, id ?? null, search ?? null],
   );
-  return { risks: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null };
+  const filters = { status, cursor: cursor?.toLowerCase() ?? null,
+    ...Object.fromEntries(Object.entries({ riskId: id, title: search }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { risks: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].id : null } };
 }
 
-export async function exportRisks(db, actor, { cursor = null, status = null } = {}) {
-  const report = await listRisks(db, actor, { cursor, status });
-  return { schemaVersion: 1, filters: { status, cursor: cursor?.toLowerCase() ?? null }, ...report };
+export async function listRisks(db, actor, selection) {
+  return (await readRiskRegistry(db, actor, selection)).report;
+}
+
+export async function exportRisks(db, actor, selection) {
+  const { filters, report } = await readRiskRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function getRisk(db, actor, id) {
@@ -99,6 +112,10 @@ export async function getRisk(db, actor, id) {
   );
   if (!risk) fail(404, 'Risco não encontrado.', 'RISK_NOT_FOUND');
   return { ...risk, historyTruncated: risk.version > risk.history.length };
+}
+
+export async function exportRisk(db, actor, id) {
+  return { schemaVersion: 1, risk: await getRisk(db, actor, id) };
 }
 
 export async function createRisk(client, actor, input, { people = personas } = {}) {

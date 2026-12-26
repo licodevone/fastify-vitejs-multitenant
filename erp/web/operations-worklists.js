@@ -2073,7 +2073,8 @@ export function renderShipmentPackaging(order, { actor, api, element, field, mak
   const itemLabel = item => [item.sku, item.lotCode].filter(Boolean).join(" · ");
   const itemSummary = items => items.map(item => `${itemLabel(item)} × ${item.quantity}`).join(" / ");
   for (const shipment of order.shipments) {
-    const path = `/api/sales/${encodeURIComponent(order.id)}/shipments/${encodeURIComponent(shipment.id)}/packages`;
+    const shipmentPath = `/api/sales/${encodeURIComponent(order.id)}/shipments/${encodeURIComponent(shipment.id)}`;
+    const path = `${shipmentPath}/packages`;
     const details = element("details", undefined, "accounting-section");
     const output = element("div");
     output.setAttribute("aria-live", "polite");
@@ -2092,7 +2093,11 @@ export function renderShipmentPackaging(order, { actor, api, element, field, mak
         if (truncated) output.append(element("p", "Exibindo os volumes mais recentes. O saldo considera todos os volumes."));
         const download = element("a", "Baixar embalagens desta expedição em JSON", "secondary");
         download.href = `${path}/export`;
-        output.append(download);
+        const dossier = element("a", "Baixar dossiê da expedição em JSON", "secondary");
+        dossier.href = `${shipmentPath}/export`;
+        const downloads = element("div", undefined, "filter");
+        downloads.append(download, dossier);
+        output.append(downloads);
         details.dataset.loaded = "true";
       } catch (error) { output.textContent = error.message; }
       finally { delete details.dataset.loading; }

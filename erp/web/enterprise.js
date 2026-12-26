@@ -433,10 +433,14 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   function riskRow(risk) {
     const path = `${base}/${encodeURIComponent(risk.id)}`;
     const actions = element("div", undefined, "filter");
+    const dossier = element("a", "Baixar dossiê do risco em JSON", "secondary");
+    dossier.href = `${path}/export`;
+    const identity = element("details");
+    identity.append(element("summary", "UUID do risco"), element("p", risk.id));
     actions.append(historyControl(element, api, path, "risk", value => makeTable(["Evento", "Quando", "Responsável"],
       value.history.map(event => [labels[event.action] ?? event.action, activityDate(event.occurredAt),
         personas.find(person => person.id === event.actorId)?.name ?? event.actorId]))));
-    actions.append(renderControlChecks(risk, `${path}/control-checks`, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
+    actions.append(dossier, identity, renderControlChecks(risk, `${path}/control-checks`, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     const keys = [];
     if (actor.role === "risk_owner" && actor.id === risk.ownerId && risk.status !== "CLOSED") keys.push("mitigate");
     if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId) {
@@ -456,7 +460,9 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar riscos", "secondary");
   search.type = "submit";
-  filters.append(field("status", "Situação do risco", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }), search);
+  filters.append(field("status", "Situação do risco", { choices: [["", "Todas"], ...Object.entries(statuses)], optional: true }),
+    field("title", "Trecho do título", { optional: true, maxLength: 160 }),
+    field("riskId", "UUID do risco", { optional: true, maxLength: 36 }), search);
   const output = element("div");
   const feedback = element("p");
   feedback.setAttribute("role", "status");
@@ -492,8 +498,8 @@ export function renderGovernance(container, { data, actor, personas, api, elemen
   }
   filters.addEventListener("submit", event => {
     event.preventDefault();
-    const status = new FormData(filters).get("status");
-    void load(new URLSearchParams(status ? { status } : {}));
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(params);
   });
   renderPage(data, activeQuery);
   container.replaceChildren(heading, filters, feedback, output, download, next);

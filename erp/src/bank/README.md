@@ -46,7 +46,9 @@ O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 
 
 `GET /api/bank/reconciliation-worklist/export` disponibiliza o mesmo relatório em JSON versionado (`schemaVersion: 1`), com filtros efetivos em `filters`. O download aplica as permissões da consulta e recalcula as pendências vigentes no momento em que é solicitado. O arquivo preserva o limite de linhas, o indicador de truncamento e os totais exatos de todo o recorte.
 
-Use `from` no formato AAAA-MM-DD para incluir somente lançamentos com data igual ou posterior à data inicial. O intervalo termina em `asOf`, inclusive, e se aplica às linhas, aos totais e às faixas de idade. Os documentos internos usam a data no fuso contábil da empresa. A exportação registra a data inicial em `filters.from`.
+Use `from` e `to` no formato AAAA-MM-DD para definir um intervalo inclusivo de lançamentos. O limite final padrão é `asOf`. Quando informado, `to` deve ser igual ou anterior a `asOf`, que continua sendo a data de referência da idade das pendências. O intervalo filtra as linhas, os totais e as faixas de idade antes do limite de resultados. Os documentos internos usam a data no fuso contábil da empresa. A exportação registra os limites informados em `filters.from` e `filters.to`.
+
+Tesouraria e controladoria podem baixar o dossiê JSON diretamente nas linhas de extrato da fila de conciliação. O arquivo usa as permissões e o escopo da consulta do lançamento.
 
 Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamentos, recebimentos e reembolsos daquele pedido na filial. O filtro aplica-se às linhas, aos totais e às faixas de idade. A exportação inclui `filters.documentId` com o UUID normalizado.
 
