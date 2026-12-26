@@ -344,7 +344,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.customerPortal = data;
   } else if (view === "operacoes-internacionais") {
-    const [data, evidence] = await Promise.all([api("/api/localization/cross-border/sources"), api("/api/localization/cross-border/evidence")]);
+    const [data, evidence] = await Promise.all([api("/api/localization/cross-border/sources"), api("/api/localization/cross-border/evidence?limit=100")]);
     if (version !== state.selectionVersion) return;
     state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {

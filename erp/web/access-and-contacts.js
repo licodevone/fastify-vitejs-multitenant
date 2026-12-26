@@ -124,7 +124,55 @@ export function renderAccessReviews(container, { actor, grants, registry, person
     }
   });
   show(registry);
-  container.replaceChildren(header, form, notice, output, coverage, snapshot);
+  container.replaceChildren(header, form, notice, output,
+    renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base }), coverage, snapshot);
+}
+
+function renderAccessFollowUp({ api, element, field, makeTable, personLabel, roleLabel, decisionLabels, base }) {
+  const path = "/api/access-review/coverage/follow-up";
+  const labels = { REMOVAL_RECOMMENDED: "Retirada recomendada", INVESTIGATION_RECOMMENDED: "Investigação recomendada",
+    GRANT_CHANGED: "Concessão alterada", WITHOUT_DECISION: "Sem decisão", REVIEW_AGE: "Idade mínima atingida",
+    PENDING_REVIEW: "Revisão pendente" };
+  const section = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar acompanhamento", "secondary");
+  submit.type = "submit";
+  form.append(field("minimumAge", "Idade mínima da decisão em dias completos", { type: "number", min: 0, max: 3650, value: 90 }),
+    field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const output = element("div");
+  const docket = (id, label, personaId) => {
+    const link = element("a", label);
+    link.href = `${base}/${encodeURIComponent(id)}/export`;
+    link.setAttribute("aria-label", `${label} para ${personLabel(personaId)}, baixar dossiê em JSON`);
+    return link;
+  };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value !== ""));
+    submit.disabled = true;
+    notice.textContent = "Consultando concessões da filial…";
+    output.replaceChildren();
+    try {
+      const { summary, entries } = await api(`${path}?${params}`);
+      notice.textContent = `${summary.matching} concessões no recorte. ${summary.followUp} de ${summary.grants} concessões da filial exigem acompanhamento.`;
+      const download = element("a", "Baixar acompanhamento em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.replaceChildren(makeTable(["Motivo", "Concessões na filial"],
+        Object.entries(labels).map(([code, label]) => [label, summary.byReason[code]])),
+      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Dias desde a decisão", "Última decisão", "Revisão pendente"],
+        entries.map(({ grant, reasons, decisionAgeDays, latestDecision, pendingReviewId }) => [
+          personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "), decisionAgeDays ?? "—",
+          latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
+          pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
+        ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element("summary", "Acompanhamento das revisões de acesso"), form, notice, output);
+  return section;
 }
 
 export function renderCommercialContacts(registry, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {

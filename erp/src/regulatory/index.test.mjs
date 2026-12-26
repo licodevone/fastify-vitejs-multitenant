@@ -149,6 +149,29 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.equal(unfiltered.truncated, true);
     assert.equal(unfiltered.changes.length, 100);
     assert.deepEqual(unfiltered.filters, { days: 2, jurisdiction: null });
+    assert.equal(unfiltered.summary.total, '105');
+    assert.deepEqual(unfiltered.summary.groups.find(group => group.status === 'DRAFT' && group.deadlineStatus === 'OVERDUE'),
+      { status: 'DRAFT', deadlineStatus: 'OVERDUE', total: '102' });
+    const continuation = { days: 2, limit: '2', cursor: unfiltered.nextCursor };
+    assert.equal(continuation.cursor, `${date(-8)}|${unfiltered.changes.at(-1).id}`);
+    const second = await listRegulatoryDeadlines(db, analyst, continuation);
+    assert.deepEqual(second.changes.map(row => row.daysUntilEffective), [-8, -2]);
+    assert.equal(second.changes[1].id, past.id);
+    assert.ok(second.changes.every(row => unfiltered.changes.every(first => first.id !== row.id)));
+    assert.deepEqual(second.summary, unfiltered.summary);
+    assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, continuation), {
+      schemaVersion: 1, ...second, filters: { days: 2, jurisdiction: null, limit: 2, cursor: continuation.cursor },
+    });
+    const last = await listRegulatoryDeadlines(db, analyst, { days: 2, cursor: second.nextCursor });
+    assert.deepEqual(new Set(last.changes.map(row => row.id)), new Set([today.id, federal.id, future.id]));
+    assert.equal(last.nextCursor, null);
+    assert.equal(last.truncated, false);
+    assert.deepEqual(last.summary, unfiltered.summary);
+    await assert.rejects(listRegulatoryDeadlines(db, other, continuation), { code: 'INVALID_REGULATORY_DEADLINE_CURSOR' });
+    await assert.rejects(listRegulatoryDeadlines(db, analyst, { ...continuation, jurisdiction: 'BR' }),
+      { code: 'INVALID_REGULATORY_DEADLINE_CURSOR' });
+    await assert.rejects(listRegulatoryDeadlines(null, analyst, { cursor: 'inválido' }), { code: 'INVALID_REGULATORY_DEADLINE_CURSOR' });
+    await assert.rejects(listRegulatoryDeadlines(null, analyst, { limit: '101' }), { code: 'INVALID_REGULATORY_DEADLINE_LIMIT' });
     const filteredAfterLimit = await listRegulatoryDeadlines(db, analyst, { days: 2, jurisdiction: 'BR' });
     assert.equal(filteredAfterLimit.truncated, false);
     assert.deepEqual(filteredAfterLimit.changes.map(row => row.id), [federal.id]);
@@ -166,6 +189,15 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     await assert.rejects(listRegulatoryDeadlines(db, analyst, { deadlineStatus: 'EXPIRED' }), { code: 'INVALID_REGULATORY_DEADLINE_STATUS' });
     assert.deepEqual((await exportRegulatoryDeadlines(db, other, { days: 2, jurisdiction: 'BR-SP' })).changes.map(row => row.daysUntilEffective), [-3]);
     await assert.rejects(exportRegulatoryDeadlines(db, { ...analyst, role: 'controller' }), { code: 'REGULATORY_ACCESS_DENIED' });
+    const draftSelection = { days: 2, jurisdiction: 'BR-SP', status: 'DRAFT', limit: 1 };
+    const firstDraft = await listRegulatoryDeadlines(db, analyst, draftSelection);
+    const promoted = firstDraft.changes[0].id;
+    await transaction(db, client => actOnRegulatoryChange(client, analyst, promoted, 'prepare',
+      { reason: 'Preparar mudança da página anterior', evidenceReference: 'PREP-PAGE' }));
+    const nextDraft = await listRegulatoryDeadlines(db, analyst, { ...draftSelection, cursor: firstDraft.nextCursor });
+    assert.equal(nextDraft.summary.total, String(BigInt(firstDraft.summary.total) - 1n));
+    assert.equal(nextDraft.changes.length, 1);
+    assert.notEqual(nextDraft.changes[0].id, promoted);
   });
 
   await t.test('lista mudanças por situação antes do limite e preserva o escopo', async () => {

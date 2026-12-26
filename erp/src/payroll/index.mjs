@@ -7,6 +7,9 @@ const officer = 'payroll_officer';
 const roles = new Set([preparer, officer]);
 const units = new Set(['hours', 'days', 'units']);
 const inputStatuses = new Set(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED']);
+const statusBlockers = { DRAFT: 'DRAFT_INPUTS', SUBMITTED: 'SUBMITTED_INPUTS', REJECTED: 'REJECTED_INPUTS' };
+const invalidAssignmentBlocker = 'INVALID_ASSIGNMENTS';
+const blockerCodes = [...Object.values(statusBlockers), invalidAssignmentBlocker];
 const actions = {
   revise: [['version', 'eventDate', 'quantity'], ['note']],
   submit: [['version'], []],
@@ -96,6 +99,10 @@ async function requireAssignment(client, actor, assignmentId, collaboratorId, ev
 
 function paginated(rows, name, cursorKey = 'id') {
   return { [name]: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1][cursorKey] : null };
+}
+
+function summarizeBlockers(counts) {
+  return blockerCodes.flatMap(code => counts[code] ? [{ code, count: counts[code] }] : []);
 }
 
 export async function listPayrollCategories(db, actor) {
@@ -311,12 +318,10 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
   const counts = Object.fromEntries(byStatus.map(({ status, valid, invalid }) => [status, valid + invalid]));
   const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
   const invalidAssignments = byStatus.reduce((sum, row) => sum + row.invalid, 0);
-  const blockers = [
-    { code: 'DRAFT_INPUTS', count: counts.DRAFT },
-    { code: 'SUBMITTED_INPUTS', count: counts.SUBMITTED },
-    { code: 'REJECTED_INPUTS', count: counts.REJECTED },
-    { code: 'INVALID_ASSIGNMENTS', count: invalidAssignments },
-  ].filter(({ count }) => count > 0);
+  const blockers = summarizeBlockers({
+    ...Object.fromEntries(Object.entries(statusBlockers).map(([status, blocker]) => [blocker, counts[status]])),
+    [invalidAssignmentBlocker]: invalidAssignments,
+  });
   const readiness = { status: total === 0 ? 'EMPTY' : blockers.length ? 'PENDING' : 'REVIEWED', byStatus, blockers };
   return { kind: 'PAYROLL_INTERNAL_INPUTS', period, readyForSubmission: false,
     counts, total, invalidAssignments, categoryTotals, readiness, inputs, truncated: total > inputs.length };
@@ -325,4 +330,41 @@ export async function previewPayrollMonth(db, actor, { period } = {}) {
 export async function exportPayrollMonthSummary(db, actor, selection) {
   const { kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness } = await previewPayrollMonth(db, actor, selection);
   return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness };
+}
+
+export async function listPayrollReadiness(db, actor, { period, blocker, cursor = null } = {}) {
+  requireRead(actor);
+  const periodDate = month(period);
+  if (blocker !== undefined && !blockerCodes.includes(blocker)) {
+    fail(400, 'Selecione uma pendência válida da competência.', 'INVALID_PAYROLL_READINESS_BLOCKER');
+  }
+  const start = cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR');
+  const { rows: [result] } = await db.query(
+    `WITH pending AS MATERIALIZED (
+       SELECT entry.id, entry.reference, entry.category_code AS "categoryCode", category.name AS "categoryName",
+         to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
+         array_remove(ARRAY[CASE revision.status
+           WHEN 'DRAFT' THEN '${statusBlockers.DRAFT}' WHEN 'SUBMITTED' THEN '${statusBlockers.SUBMITTED}'
+           WHEN 'REJECTED' THEN '${statusBlockers.REJECTED}' END,
+           CASE WHEN NOT ${validAssignment} THEN '${invalidAssignmentBlocker}' END], NULL) AS blockers
+       FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
+       WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
+         AND (revision.status <> 'APPROVED' OR NOT ${validAssignment})
+     ), selected AS MATERIALIZED (
+       SELECT * FROM pending WHERE $4::text IS NULL OR $4 = ANY(blockers)
+     ), page AS (
+       SELECT * FROM selected WHERE $5::uuid IS NULL OR id > $5 ORDER BY id LIMIT $6
+     ), blocker_counts AS (
+       SELECT code, count(*) AS total FROM pending CROSS JOIN LATERAL unnest(blockers) AS blocker(code) GROUP BY code
+     )
+     SELECT (SELECT count(*)::int FROM pending) AS total,
+       (SELECT count(*)::int FROM selected) AS "filteredTotal",
+       coalesce((SELECT jsonb_object_agg(code, total) FROM blocker_counts), '{}') AS "blockerCounts",
+       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY id) FROM page), '[]') AS rows`,
+    [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1],
+  );
+  return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
+    filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }) },
+    total: result.total, filteredTotal: result.filteredTotal, blockers: summarizeBlockers(result.blockerCounts),
+    ...paginated(result.rows, 'inputs') };
 }

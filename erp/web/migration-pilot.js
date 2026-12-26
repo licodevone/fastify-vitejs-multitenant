@@ -404,12 +404,67 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       result.replaceChildren(controls, element('h4', 'Conferência da competência'),
         element('p', readinessLabels[preview.readiness.status]), summary,
         element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
+        renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses }),
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
   }
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   void load();
+}
+
+function renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses }) {
+  const labels = { DRAFT_INPUTS: 'Rascunho', SUBMITTED_INPUTS: 'Aguardando revisão',
+    REJECTED_INPUTS: 'Rejeitado', INVALID_ASSIGNMENTS: 'Vínculo fora da vigência' };
+  const endpoint = `${base}/readiness`;
+  const panel = element('details', undefined, 'accounting-section');
+  const filter = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar pendências', 'secondary');
+  submit.type = 'submit';
+  filter.append(field('blocker', 'Tipo de pendência', { optional: true,
+    choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Pendências da competência'), filter, output);
+  let loaded = false;
+  async function load(selection, cursors = []) {
+    if (submit.disabled) return;
+    const query = new URLSearchParams({ period });
+    if (selection) query.set('blocker', selection);
+    if (cursors.length) query.set('cursor', cursors.at(-1));
+    submit.disabled = true;
+    output.textContent = 'Consultando pendências…';
+    try {
+      const report = await api(`${endpoint}?${query}`);
+      const download = element('a', 'Baixar esta página em JSON', 'secondary');
+      download.href = `${endpoint}?${query}&download=1`;
+      const summary = report.blockers.length
+        ? makeTable(['Pendência na competência', 'Movimentos'], report.blockers.map(row => [labels[row.code], row.count]))
+        : element('p', 'Nenhum movimento com pendência na competência.');
+      const rows = report.inputs.map(input => {
+        const dossier = element('a', 'Baixar dossiê');
+        dossier.href = `${base}/inputs/${encodeURIComponent(input.id)}/export`;
+        dossier.setAttribute('aria-label', `Baixar dossiê do movimento ${input.reference}`);
+        return [input.reference, input.categoryName, input.eventDate, statuses[input.status],
+          input.blockers.map(code => labels[code]).join(', '), dossier];
+      });
+      output.replaceChildren(element('p', `${report.filteredTotal} de ${report.total} movimentos pendentes no recorte.`), summary,
+        rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Pendências', 'Dossiê'], rows)
+          : element('p', 'Nenhum movimento pendente nesta página.'), download);
+      if (cursors.length) output.append(button('Página anterior', () => load(selection, cursors.slice(0, -1))));
+      if (report.nextCursor) output.append(button('Próxima página', () => load(selection, [...cursors, report.nextCursor])));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  filter.addEventListener('submit', event => {
+    event.preventDefault();
+    void load(new FormData(filter).get('blocker'));
+  });
+  panel.addEventListener('toggle', () => {
+    if (panel.open && !loaded) void load(new FormData(filter).get('blocker'));
+  });
+  return panel;
 }
 
 function renderTransportFiscalComparison(path, { api, element, makeTable }) {
@@ -651,6 +706,7 @@ export function renderCrossBorderPreflight(container, registry, context) {
 
 function renderCrossBorderEvidence(registry, { actor, api, element, field, button, makeTable, openOperationalForm, purchaseNumber, activityDate }) {
   const base = '/api/localization/cross-border/evidence';
+  const initialSelection = new URLSearchParams({ limit: '100' });
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h3', 'Conferências registradas'));
   const status = { DRAFT: 'Em revisão', APPROVED: 'Aprovada internamente', RETURNED: 'Devolvida' };
@@ -667,6 +723,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
     field('businessTo', 'Data de referência final', { optional: true, type: 'date' }), submit);
   const output = element('div');
+  output.tabIndex = -1;
   const evidenceRow = record => {
     const controls = element('div', undefined, 'filter');
     const path = `${base}/${encodeURIComponent(record.id)}`;
@@ -737,35 +794,50 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
-  function show({ records, truncated, summary }, query = '') {
+  function show({ records, nextCursor, summary }, params) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(['Situação', 'Conferência', 'Evidências no recorte'],
       summary.map(row => [status[row.status], row.ready ? 'Consistente' : 'Com pendências', row.count])));
     output.append(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
-    if (truncated) output.append(element('p', 'Exibindo o primeiro conjunto de conferências deste recorte.'));
-    const download = element('a', 'Baixar metadados das conferências em JSON', 'secondary');
-    download.href = `${base}/export${query}`;
-    output.append(download);
+    const controls = element('div', undefined, 'filter');
+    const download = element('a', 'Baixar metadados desta página em JSON', 'secondary');
+    download.href = `${base}/export?${params}`;
+    controls.append(download);
+    if (params.has('cursor')) {
+      const first = new URLSearchParams(params);
+      first.delete('cursor');
+      controls.append(button('Primeira página', () => load(first)));
+    }
+    if (nextCursor) {
+      const next = new URLSearchParams(params);
+      next.set('cursor', nextCursor);
+      controls.append(button('Próxima página', () => load(next)));
+    }
+    output.append(controls);
   }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     alerts.textContent = 'Consultando evidências…';
     try {
-      show(await api(`${base}${query}`), query);
+      show(await api(`${base}?${params}`), params);
+      output.focus();
       alerts.textContent = '';
     } catch (error) {
       alerts.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams(initialSelection);
+    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+    void load(params);
   });
-  show(registry);
+  show(registry, initialSelection);
   section.append(form, output, alerts);
   return section;
 }

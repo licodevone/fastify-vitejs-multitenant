@@ -5,7 +5,7 @@ import { compareOpeningStockReconciliation, createOpeningStockReconciliation, ex
 import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews,
-  readAccessReviewCoverage } from '../access-review/index.mjs';
+  readAccessReviewCoverage, readAccessReviewFollowUp } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
   listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
@@ -58,7 +58,7 @@ import { createMaintenancePartReversal, exportMaintenancePartReversals, listMain
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
 import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, exportPayrollMonthSummary,
-  getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
+  getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, listPayrollReadiness, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
   listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
@@ -994,6 +994,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-revisao-acessos.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/access-review/coverage/follow-up', async (request, reply) => {
+    const report = await readAccessReviewFollowUp(pool, requireActor(request, { accessReview: true }), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="acompanhamento-revisoes-acesso.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/access-review/reviews', async request => listAccessReviews(
     pool, requireActor(request, { accessReview: true }), request.query,
   ));
@@ -1589,6 +1594,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportPayrollMonthSummary(pool, requireActor(request, { payroll: true }), { period: request.query.period });
     return reply.header('Content-Disposition', 'attachment; filename="conferencia-mensal-folha.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/payroll/readiness', async (request, reply) => {
+    const report = await listPayrollReadiness(pool, requireActor(request, { payroll: true }), request.query);
+    reply.header('Cache-Control', 'private, no-store');
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="pendencias-competencia-folha.json"');
+    return report;
   });
   for (const [segment, key, create] of [['categories', 'category', createPayrollCategory], ['inputs', 'input', createPayrollInput]]) {
     app.post(`/api/payroll/${segment}`, async (request, reply) => {

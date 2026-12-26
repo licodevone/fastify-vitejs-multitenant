@@ -5,6 +5,8 @@ import { buildCrossBorderPreflight } from './cross-border.mjs';
 
 const roles = ['controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cursorTime = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
+const registryLimit = 100;
 const registryFields = `evidence.id, COALESCE(review.status, 'DRAFT') AS status,
   evidence.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
 const evidenceDetails = `evidence.snapshot, evidence.created_by AS "createdBy", evidence.reason,
@@ -49,7 +51,7 @@ async function getScopedRecord(db, keys) {
 }
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
-  status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness,
+  status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -69,6 +71,21 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   if (readiness !== undefined && !['READY', 'INCOMPLETE'].includes(readiness)) {
     fail(400, 'Informe um resultado de conferência válido.', 'INVALID_CROSS_BORDER_EVIDENCE_READINESS');
   }
+  const pageSize = limit === undefined ? registryLimit : Number(limit);
+  if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit)) {
+    fail(400, 'Informe um limite de 1 a 100 evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_LIMIT');
+  }
+  let cursorAt = null;
+  let cursorId = null;
+  if (cursor !== undefined) {
+    const parts = typeof cursor === 'string' && cursor.length === 64 ? cursor.split('|') : [];
+    if (parts.length !== 2 || !cursorTime.test(parts[0]) || !isBusinessDate(parts[0].slice(0, 10)) || !uuid.test(parts[1])) {
+      fail(400, 'Informe um cursor válido para consultar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_CURSOR');
+    }
+    cursorAt = parts[0];
+    cursorId = parts[1].toLowerCase();
+  }
+  const paginated = limit !== undefined || cursor !== undefined;
   const id = sourceId?.toLowerCase();
   const selectedEvidence = evidenceId?.toLowerCase();
   const ready = readiness === undefined ? null : readiness === 'READY';
@@ -83,23 +100,34 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
      AND ($8::uuid IS NULL OR evidence.id = $8)
      AND ($9::boolean IS NULL OR (evidence.snapshot @> '{"ready": true}') = $9)
     ), page AS (
-      SELECT * FROM filtered ORDER BY (status = 'DRAFT') DESC, "createdAt" DESC, id DESC LIMIT 101
+      SELECT * FROM filtered
+      WHERE ($10::timestamptz IS NULL OR ("createdAt", id) < ($10::timestamptz, $11::uuid))
+      ORDER BY (NOT $13::boolean AND status = 'DRAFT') DESC, "createdAt" DESC, id DESC LIMIT $12
     ), counts AS (
       SELECT status, ready, count(*)::text AS count FROM filtered GROUP BY status, ready
     )
-    SELECT page.*, summary.values AS summary ${includeDetails ? `, ${evidenceDetails}` : ''} FROM (
+    SELECT page.*, summary.values AS summary,
+      to_char(page."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
+      ${includeDetails ? `, ${evidenceDetails}` : ''} FROM (
       SELECT coalesce(jsonb_agg(to_jsonb(counts) ORDER BY status, ready DESC), '[]') AS values FROM counts
     ) summary LEFT JOIN page ON true
     ${includeDetails ? `LEFT JOIN erp_cross_border_evidence evidence ON evidence.id = page.id
     LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = page.id` : ''}
-    ORDER BY (page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
-    [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null, selectedEvidence ?? null, ready],
+    ORDER BY (NOT $13::boolean AND page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
+    [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
+      selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated],
   );
   const filters = { status: status ?? null,
     ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, evidenceId: selectedEvidence, readiness })
-      .filter(([, value]) => value !== undefined)) };
-  const records = rows[0].id ? rows.slice(0, 100).map(({ summary, ready, ...record }) => record) : [];
-  return { filters, report: { records, truncated: rows.length > 100, summary: rows[0].summary } };
+      .filter(([, value]) => value !== undefined)),
+    ...(paginated ? { limit: pageSize } : {}),
+    ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
+  };
+  const records = rows[0].id ? rows.slice(0, pageSize).map(({ summary, ready, cursor_at, ...record }) => record) : [];
+  const truncated = rows.length > pageSize;
+  const last = rows[pageSize - 1];
+  return { filters, report: { records, truncated, summary: rows[0].summary,
+    ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) } };
 }
 
 export async function listCrossBorderEvidence(db, actor, selection) {

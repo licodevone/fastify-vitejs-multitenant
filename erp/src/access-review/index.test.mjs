@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { compareAccessReview, createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry,
-  listAccessGrants, listAccessReviews, readAccessReviewCoverage } from './index.mjs';
+  listAccessGrants, listAccessReviews, readAccessReviewCoverage, readAccessReviewFollowUp } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const requester = { id: 'horizonte-sp-access_review_requester', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'access_review_requester' };
@@ -157,6 +157,12 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     pendingReviewId: changedId, changedFields: [],
   });
   assert.deepEqual(withPending.totals, { withoutDecision: withPending.coverage.length - 2, matchingDecision: 2, changedGrant: 0, pending: 1 });
+  const pendingFollowUp = await readAccessReviewFollowUp(db, reviewer, { reason: 'PENDING_REVIEW', minimumAge: '0' });
+  assert.equal(pendingFollowUp.summary.matching, 1);
+  assert.equal(pendingFollowUp.summary.byReason.REVIEW_AGE, 2);
+  assert.equal(pendingFollowUp.summary.byReason.WITHOUT_DECISION, withPending.coverage.length - 2);
+  assert.equal(pendingFollowUp.entries[0].pendingReviewId, changedId);
+  assert.ok(pendingFollowUp.entries[0].reasons.includes('REVIEW_AGE'));
   const changedDecision = await decide(backup, changedId, 'investigate');
   const coverage = await readAccessReviewCoverage(db, reviewer);
   assert.deepEqual(coverage.coverage.find(row => row.grant.personaId === input.personaId), {
@@ -164,6 +170,18 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     pendingReviewId: null, changedFields: ['role', 'approvalLimitMinor'],
   });
   assert.deepEqual(coverage.totals, { withoutDecision: coverage.coverage.length - 2, matchingDecision: 1, changedGrant: 1, pending: 0 });
+  const investigate = await readAccessReviewFollowUp(db, reviewer, { reason: 'INVESTIGATION_RECOMMENDED' });
+  assert.equal(investigate.filters.minimumAge, 90);
+  assert.equal(investigate.summary.byReason.REVIEW_AGE, 0);
+  assert.equal(investigate.summary.byReason.GRANT_CHANGED, 1);
+  assert.deepEqual(investigate.entries.find(row => row.grant.personaId === input.personaId).reasons,
+    ['INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED']);
+  const remoteFollowUp = await readAccessReviewFollowUp(db, remote, { reason: 'INVESTIGATION_RECOMMENDED' });
+  assert.equal(remoteFollowUp.summary.byReason.INVESTIGATION_RECOMMENDED, 0);
+  assert.deepEqual(remoteFollowUp.entries, []);
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { minimumAge: '3651' }), { code: 'INVALID_ACCESS_FOLLOW_UP_AGE' });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { reason: 'ANY' }), { code: 'INVALID_ACCESS_FOLLOW_UP_REASON' });
+  await assert.rejects(readAccessReviewFollowUp(null, { ...reviewer, role: 'controller' }), { code: 'ACCESS_REVIEW_DENIED' });
   const remoteCoverage = await readAccessReviewCoverage(db, remote);
   assert.deepEqual(remoteCoverage.totals, { withoutDecision: remoteCoverage.coverage.length, matchingDecision: 0, changedGrant: 0, pending: 0 });
   assert.ok(remoteCoverage.coverage.every(row => row.grant.personaId.startsWith('horizonte-mg-')));

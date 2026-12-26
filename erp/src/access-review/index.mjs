@@ -6,6 +6,9 @@ import { personas } from '../platform/organization.mjs';
 const requester = 'access_review_requester';
 const reviewers = ['access_review_reviewer', 'risk_reviewer'];
 const decisions = ['retain', 'remove', 'investigate'];
+const followUpReasons = ['REMOVAL_RECOMMENDED', 'INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED',
+  'WITHOUT_DECISION', 'REVIEW_AGE', 'PENDING_REVIEW'];
+const millisecondsPerDay = 86_400_000;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const pageSize = 100;
 const registryColumns = `id, decision, created_at AS "createdAt", decided_at AS "decidedAt"`;
@@ -84,6 +87,43 @@ export async function readAccessReviewCoverage(db, actor) {
     return { grant, latestDecision, pendingReviewId, changedFields };
   });
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, totals, coverage };
+}
+
+export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', reason } = {}) {
+  authorize(actor);
+  if (typeof minimumAge !== 'string' || minimumAge.trim() !== minimumAge
+    || !/^(?:0|[1-9][0-9]{0,3})$/.test(minimumAge) || Number(minimumAge) > 3650) {
+    fail(400, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
+  }
+  if (reason !== undefined && !followUpReasons.includes(reason)) {
+    fail(400, 'Informe um motivo válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_REASON');
+  }
+  const ageLimit = Number(minimumAge);
+  const observedAt = Date.now();
+  const { companyId, branchId, coverage } = await readAccessReviewCoverage(db, actor);
+  const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
+  const pending = [];
+  for (const row of coverage) {
+    const { latestDecision, changedFields, pendingReviewId } = row;
+    const decisionAgeDays = latestDecision
+      ? Math.max(0, Math.floor((observedAt - new Date(latestDecision.decidedAt).getTime()) / millisecondsPerDay)) : null;
+    const reasons = [];
+    if (latestDecision?.decision === 'remove') reasons.push('REMOVAL_RECOMMENDED');
+    if (latestDecision?.decision === 'investigate') reasons.push('INVESTIGATION_RECOMMENDED');
+    if (changedFields.length) reasons.push('GRANT_CHANGED');
+    if (!latestDecision) reasons.push('WITHOUT_DECISION');
+    if (decisionAgeDays !== null && decisionAgeDays >= ageLimit) reasons.push('REVIEW_AGE');
+    if (pendingReviewId) reasons.push('PENDING_REVIEW');
+    if (!reasons.length) continue;
+    for (const code of reasons) byReason[code] += 1;
+    pending.push({ ...row, decisionAgeDays, reasons });
+  }
+  const entries = pending.filter(row => !reason || row.reasons.includes(reason)).sort((left, right) =>
+    followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
+    || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
+    || left.grant.personaId.localeCompare(right.grant.personaId));
+  return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null },
+    summary: { grants: coverage.length, followUp: pending.length, matching: entries.length, byReason }, entries };
 }
 
 async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo } = {}, projection, serialize) {

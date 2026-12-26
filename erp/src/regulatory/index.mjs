@@ -123,7 +123,7 @@ export async function exportRegulatoryRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readRegulatoryRegistry(db, actor, selection) };
 }
 
-async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, status, deadlineStatus } = {}) {
+async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, status, deadlineStatus, limit, cursor } = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
@@ -136,6 +136,16 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
   if (deadlineStatus !== undefined && !deadlineStatuses.has(deadlineStatus)) {
     fail(400, 'Informe uma situação de prazo válida.', 'INVALID_REGULATORY_DEADLINE_STATUS');
   }
+  const pageSize = limit === undefined ? registryLimit
+    : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit) {
+    fail(400, 'Informe um limite de 1 a 100 mudanças.', 'INVALID_REGULATORY_DEADLINE_LIMIT');
+  }
+  const position = typeof cursor === 'string' && cursor.length === 47 ? cursor.split('|') : [];
+  const [cursorDate, cursorId] = position;
+  if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(cursorDate) || !uuid.test(cursorId))) {
+    fail(400, 'Informe um cursor válido para a fila de prazos.', 'INVALID_REGULATORY_DEADLINE_CURSOR');
+  }
   const { rows } = await db.query(`WITH zone AS (
     SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
       ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -144,21 +154,34 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
     WHERE branch.company_id = $1 AND branch.id = $2
   ), local_clock AS (
     SELECT time_zone, (statement_timestamp() AT TIME ZONE time_zone)::date AS as_of FROM zone
-  ) SELECT ${columns}, clock.time_zone AS "timeZone", to_char(clock.as_of, 'YYYY-MM-DD') AS "asOf",
-    to_char(clock.as_of + $3::integer, 'YYYY-MM-DD') AS through,
+  ), classified AS (
+    SELECT change.*, CASE WHEN effective_date < clock.as_of THEN 'OVERDUE'
+      WHEN effective_date = clock.as_of THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline_status
+    FROM local_clock clock CROSS JOIN erp_regulatory_change change
+    WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
+      AND effective_date <= clock.as_of + $3::integer
+      AND ($4::text IS NULL OR jurisdiction = $4)
+      AND ($5::text IS NULL OR status = $5)
+  ), filtered AS (
+    SELECT * FROM classified WHERE ($6::text IS NULL OR deadline_status = $6)
+  ), deadline_counts AS (
+    SELECT status, deadline_status, count(*)::text AS total FROM filtered GROUP BY status, deadline_status
+  ), summary AS (
+    SELECT coalesce(jsonb_agg(jsonb_build_object('status', status, 'deadlineStatus', deadline_status, 'total', total)
+      ORDER BY status, deadline_status), '[]'::jsonb) AS groups FROM deadline_counts
+  ), page AS (
+    SELECT * FROM filtered WHERE ($8::date IS NULL OR (effective_date, id) > ($8::date, $9::uuid))
+    ORDER BY effective_date, id LIMIT $7
+  )
+  SELECT ${columns}, clock.time_zone AS "timeZone", to_char(clock.as_of, 'YYYY-MM-DD') AS "asOf",
+    to_char(clock.as_of + $3::integer, 'YYYY-MM-DD') AS through, summary.groups,
+    ($9::uuid IS NULL OR EXISTS (
+      SELECT 1 FROM erp_regulatory_change
+      WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid AND effective_date = $8::date
+        AND ($4::text IS NULL OR jurisdiction = $4)
+    )) AS "cursorFound",
     c.effective_date - clock.as_of AS "daysUntilEffective", evidence.preparation, evidence.simulation
-    FROM local_clock clock LEFT JOIN LATERAL (
-      SELECT * FROM (
-        SELECT change.*, CASE WHEN effective_date < clock.as_of THEN 'OVERDUE'
-          WHEN effective_date = clock.as_of THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS deadline_status
-        FROM erp_regulatory_change change
-        WHERE company_id = $1 AND branch_id = $2 AND status <> 'ACTIVATION_RECORDED'
-          AND effective_date <= clock.as_of + $3::integer
-          AND ($4::text IS NULL OR jurisdiction = $4)
-          AND ($5::text IS NULL OR status = $5)
-      ) classified WHERE ($6::text IS NULL OR deadline_status = $6)
-      ORDER BY effective_date, id LIMIT 101
-    ) c ON true LEFT JOIN LATERAL (
+    FROM local_clock clock CROSS JOIN summary LEFT JOIN page c ON true LEFT JOIN LATERAL (
       SELECT max(event.evidence_reference) FILTER (WHERE event.action = 'prepare') AS preparation,
         max(event.evidence_reference) FILTER (WHERE event.action = 'simulate') AS simulation
       FROM erp_regulatory_change_event event WHERE event.change_id = c.id AND event.action IN ('prepare', 'simulate')
@@ -166,17 +189,25 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
           WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
     ) evidence ON true ORDER BY c.effective_date, c.id`, [
     actor.companyId, actor.branchId, horizon, jurisdictionCode, status ?? null, deadlineStatus ?? null,
+    pageSize + 1, cursorDate ?? null, cursorId ?? null,
   ]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
-  const { asOf, through, timeZone } = rows[0];
-  const changes = rows[0].id ? rows.slice(0, 100).map(row => ({
+  const { asOf, through, timeZone, groups, cursorFound } = rows[0];
+  if (!cursorFound) fail(400, 'Informe um cursor da filial e da jurisdição consultadas.', 'INVALID_REGULATORY_DEADLINE_CURSOR');
+  const changes = rows[0].id ? rows.slice(0, pageSize).map(row => ({
     ...serialize(row), daysUntilEffective: row.daysUntilEffective,
     deadlineStatus: row.deadline_status,
     evidence: { preparation: row.preparation, simulation: row.simulation },
   })) : [];
+  const truncated = rows.length > pageSize;
+  const last = changes.at(-1);
+  const nextCursor = truncated ? `${last.effectiveDate}|${last.id}` : null;
   return {
-    report: { asOf, through, timeZone, days: horizon, changes, truncated: rows.length > 100 },
-    filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}), ...(deadlineStatus ? { deadlineStatus } : {}) },
+    report: { asOf, through, timeZone, days: horizon, changes, truncated, nextCursor,
+      summary: { total: String(groups.reduce((total, group) => total + BigInt(group.total), 0n)), groups } },
+    filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}),
+      ...(deadlineStatus ? { deadlineStatus } : {}), ...(limit !== undefined ? { limit: pageSize } : {}),
+      ...(cursor !== undefined ? { cursor } : {}) },
   };
 }
 

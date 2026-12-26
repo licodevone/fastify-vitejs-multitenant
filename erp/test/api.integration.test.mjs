@@ -4060,6 +4060,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
         schemaVersion: 1, ...regulatoryDeadlineSelection,
         filters: { days: 30, jurisdiction: 'BR', status: 'SIMULATED', deadlineStatus: inQueue.deadlineStatus },
       });
+      const deadlinePage = await get(`${regulatoryUrl}/deadlines${regulatoryDeadlineQuery}&limit=1`, regulatoryAnalyst);
+      assert.equal(deadlinePage.changes.length, 1);
+      assert.deepEqual(deadlinePage.summary, regulatoryDeadlineSelection.summary);
+      const deadlineExportPage = await get(`${regulatoryUrl}/deadlines/export${regulatoryDeadlineQuery}&limit=1`, regulatoryAnalyst);
+      assert.equal(deadlineExportPage.filters.limit, 1);
+      assert.deepEqual(deadlineExportPage.changes, deadlinePage.changes);
+      assert.deepEqual(deadlineExportPage.summary, deadlinePage.summary);
       await get(`${regulatoryUrl}/deadlines?jurisdiction=BR%21`, regulatoryAnalyst, 400);
     }
   }
@@ -4898,6 +4905,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reviewedInput.statusCode, 200, reviewedInput.payload);
   const payrollReport = await get(payrollUrl + '/preview?period=2026-12', payrollOfficer);
+  const payrollReadinessPath = `${payrollUrl}/readiness?period=2026-12&blocker=DRAFT_INPUTS`;
+  await get(payrollReadinessPath, controller, 403);
+  const payrollReadiness = await get(payrollReadinessPath, payrollPreparer);
+  assert.equal(payrollReadiness.readyForSubmission, false);
+  assert.deepEqual(payrollReadiness.filters, { blocker: 'DRAFT_INPUTS' });
+  assert.ok(!payrollReadiness.inputs.some(row => row.id === movement.json().input.id));
+  const payrollReadinessExport = await app.inject({ url: `${payrollReadinessPath}&download=1`, headers: { cookie: payrollOfficer } });
+  assert.equal(payrollReadinessExport.statusCode, 200, payrollReadinessExport.payload);
+  assert.equal(payrollReadinessExport.headers['content-disposition'], 'attachment; filename="pendencias-competencia-folha.json"');
+  assert.deepEqual(payrollReadinessExport.json(), payrollReadiness);
   const payrollInputsPath = `${payrollUrl}/inputs?period=2026-12`;
   const approvedPayrollInputs = await get(`${payrollInputsPath}&status=APPROVED`, payrollOfficer);
   assert.deepEqual(approvedPayrollInputs.inputs.map(row => row.id), [movement.json().input.id]);
@@ -5765,6 +5782,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-revisao-acessos.json"');
   assert.equal(accessCoverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accessCoverageDownload.json(), accessCoverage);
+  const accessFollowUpPath = `${accessCoveragePath}/follow-up?reason=REMOVAL_RECOMMENDED`;
+  await get(accessFollowUpPath, controller, 403);
+  const accessFollowUp = await get(accessFollowUpPath, accessReviewer);
+  assert.equal(accessFollowUp.summary.matching, 1);
+  assert.deepEqual(accessFollowUp.entries.map(row => [row.grant.personaId, row.reasons]),
+    [[approverGrant.personaId, ['REMOVAL_RECOMMENDED']]]);
+  assert.ok(accessFollowUp.summary.byReason.WITHOUT_DECISION > 0);
+  const accessFollowUpDownload = await app.inject({ url: `${accessFollowUpPath}&download=1`, headers: { cookie: accessReviewer } });
+  assert.equal(accessFollowUpDownload.statusCode, 200, accessFollowUpDownload.payload);
+  assert.equal(accessFollowUpDownload.headers['content-disposition'], 'attachment; filename="acompanhamento-revisoes-acesso.json"');
+  assert.equal(accessFollowUpDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(accessFollowUpDownload.json(), accessFollowUp);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 
@@ -6256,6 +6285,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
     summary: scopedExchange.summary,
   });
+  const pagedExchangeQuery = `${exchangeQuery}&limit=1`;
+  const exchangePage = await get(`${evidenceBase}?${pagedExchangeQuery}`, controller);
+  assert.equal(exchangePage.nextCursor, null);
+  assert.deepEqual(exchangePage.records, scopedExchange.records);
+  const exchangePageExport = await get(`${evidenceBase}/export?${pagedExchangeQuery}`, controller);
+  assert.equal(exchangePageExport.filters.limit, 1);
+  assert.equal(exchangePageExport.nextCursor, null);
+  assert.deepEqual(exchangePageExport.summary, scopedExchange.summary);
+  assert.equal((await get(`${evidenceBase}?${pagedExchangeQuery}&cursor=invalid`, controller, 400)).code,
+    'INVALID_CROSS_BORDER_EVIDENCE_CURSOR');
   assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));
   assert.equal((await get(`${evidenceBase}?status=INVALID`, controller, 400)).code, 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
   await get(`${evidenceBase}?status=APPROVED`, requester, 403);

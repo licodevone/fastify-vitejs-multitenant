@@ -83,7 +83,7 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
   assert.equal(inaccessiblePartner.partner, null);
   assert.ok(inaccessiblePartner.issues.some(issue => issue.code === 'PARTNER_UNAVAILABLE'));
 
-  await t.test('preserva evidência imutável, revisão independente e exportação estável', async () => {
+  await t.test('preserva evidência imutável, revisão independente e exportação estável', async evidenceTest => {
     const creator = { ...actor, id: 'creator' };
     const reviewer = { ...actor, id: 'reviewer', role: 'accounting_manager' };
     const draft = input => transaction(db, client => createCrossBorderEvidence(client, creator, { ...input, reason: 'Ensaio BR–PT' }));
@@ -147,9 +147,11 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     assert.deepEqual(await exportCrossBorderEvidence(db, creator, record.id), exported);
     await db.query('UPDATE erp_partner SET version = 1 WHERE id = $1', [portuguesePartner]);
     await db.query(`INSERT INTO erp_cross_border_evidence
-      (id, company_id, branch_id, snapshot, created_by, reason)
-      SELECT gen_random_uuid(), $1, $2, $3, $4, 'Carga sintética para confirmar o limite da consulta'
-      FROM generate_series(1, 101)`, [creator.companyId, creator.branchId, record.snapshot, creator.id]);
+      (id, company_id, branch_id, snapshot, created_by, created_at, reason)
+      SELECT gen_random_uuid(), $1, $2, $3, $4,
+        date_trunc('second', statement_timestamp()) + interval '1 day' + (position / 2) * interval '1 microsecond',
+        'Carga sintética para confirmar o limite da consulta'
+      FROM generate_series(1, 101) AS fixture(position)`, [creator.companyId, creator.branchId, record.snapshot, creator.id]);
     const unfiltered = await listCrossBorderEvidence(db, reviewer);
     assert.equal(unfiltered.truncated, true);
     assert.ok(!unfiltered.records.some(row => row.id === record.id));
@@ -196,6 +198,32 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer), {
       schemaVersion: 1, filters: { status: null }, records: unfiltered.records.map(metadata), truncated: true, summary: unfiltered.summary,
+    });
+    await evidenceTest.test('pagina por criação e UUID, exporta a página e preserva o resumo integral', async () => {
+      const pageSelection = { status: 'DRAFT', readiness: 'READY', limit: '1' };
+      const first = await listCrossBorderEvidence(db, reviewer, pageSelection);
+      assert.deepEqual(first.records, drafts.records.slice(0, 1));
+      assert.match(first.nextCursor, /\.000050Z\|/);
+      const nextSelection = { ...pageSelection, cursor: first.nextCursor };
+      const second = await listCrossBorderEvidence(db, reviewer, nextSelection);
+      assert.deepEqual(second.records, drafts.records.slice(1, 2));
+      assert.match(second.nextCursor, /\.000050Z\|/);
+      assert.deepEqual(second.summary, first.summary);
+      assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, nextSelection), {
+        schemaVersion: 1, filters: { ...nextSelection, limit: 1 }, ...second, records: second.records.map(metadata),
+      });
+      const tail = await listCrossBorderEvidence(db, reviewer, { ...pageSelection, limit: '100', cursor: second.nextCursor });
+      const ids = [...first.records, ...second.records, ...tail.records].map(row => row.id);
+      assert.equal(ids.length, 102);
+      assert.equal(new Set(ids).size, ids.length);
+      assert.equal(tail.nextCursor, null);
+      assert.equal(tail.truncated, false);
+      assert.deepEqual(tail.summary, first.summary);
+      assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, nextSelection),
+        { ...emptyRegistry, nextCursor: null });
+      await assert.rejects(listCrossBorderEvidence(db, reviewer, { limit: '101' }), { code: 'INVALID_CROSS_BORDER_EVIDENCE_LIMIT' });
+      await assert.rejects(listCrossBorderEvidence(db, reviewer, { cursor: first.nextCursor.replace(/^\d{4}-\d{2}-\d{2}/, '2026-02-30') }),
+        { code: 'INVALID_CROSS_BORDER_EVIDENCE_CURSOR' });
     });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, { ...reviewer, branchId: 'other' }, { status: 'APPROVED' }), {
       schemaVersion: 1, filters: { status: 'APPROVED' }, ...emptyRegistry,

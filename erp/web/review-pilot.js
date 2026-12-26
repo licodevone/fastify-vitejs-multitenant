@@ -832,25 +832,50 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   }
   jurisdictionField.append(suggestions);
   const deadlineLabels = { OVERDUE: "Em atraso", DUE_TODAY: "Vigência hoje", UPCOMING: "Próxima" };
+  const stageField = field("status", "Etapa do processo", { optional: true,
+    choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] });
   deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField,
-    field("status", "Etapa do processo", { optional: true, choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] }),
+    stageField,
     field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }), deadlineSubmit);
+  if (actor.role === "regulatory_reviewer") deadlineForm.append(button("Aguardando revisão", () => {
+    stageField.querySelector("select").value = "IN_REVIEW";
+    deadlineForm.requestSubmit();
+  }));
   deadlines.append(element("summary", "Prazos de mudanças em aberto"), deadlineForm, deadlineOutput);
-  async function loadDeadlines() {
+  function deadlineFilters() {
+    return new URLSearchParams([...new FormData(deadlineForm)]
+      .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+  }
+  async function loadDeadlines(params = deadlineFilters()) {
     if (deadlineSubmit.disabled) return;
     deadlineSubmit.disabled = true;
     deadlineOutput.textContent = "Consultando prazos…";
     try {
-      const params = new URLSearchParams([...new FormData(deadlineForm)]
-        .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-      const { asOf, through, timeZone, changes, truncated } = await api(`${base}/deadlines?${params}`);
+      const { asOf, through, timeZone, changes, nextCursor, summary } = await api(`${base}/deadlines?${params}`);
       const rows = changes.map(change => [deadlineLabels[change.deadlineStatus], change.daysUntilEffective, change.evidence.preparation ?? "—",
         change.evidence.simulation ?? "—", ...changeRow(change)]);
       deadlineOutput.replaceChildren(element("p", `Data de referência ${asOf} · Horizonte até ${through} · ${timeZone}`),
+        element("p", `${summary.total} mudanças no recorte completo.`),
         rows.length ? makeTable(["Prazo", "Dias até a vigência", "Evidência de preparação", "Evidência de simulação", ...columns], rows)
           : element("p", "Nenhuma mudança em aberto neste horizonte."));
-      if (truncated) deadlineOutput.append(element("p", "Exibindo as mudanças com vigência mais próxima ou vencida primeiro."));
-      const download = element("a", "Baixar fila de prazos em JSON", "secondary");
+      if (summary.groups.length) {
+        const breakdown = element("details");
+        breakdown.append(element("summary", "Totais por etapa e prazo"),
+          makeTable(["Etapa", "Prazo", "Mudanças"], summary.groups.map(group =>
+            [names[group.status], deadlineLabels[group.deadlineStatus], group.total])));
+        deadlineOutput.append(breakdown);
+      }
+      if (params.has("cursor")) deadlineOutput.append(button("Primeira página", () => {
+        const firstParams = new URLSearchParams(params);
+        firstParams.delete("cursor");
+        void loadDeadlines(firstParams);
+      }));
+      if (nextCursor) deadlineOutput.append(button("Próxima página", () => {
+        const nextParams = new URLSearchParams(params);
+        nextParams.set("cursor", nextCursor);
+        void loadDeadlines(nextParams);
+      }));
+      const download = element("a", "Baixar página de prazos em JSON", "secondary");
       download.href = `${base}/deadlines/export?${params}`;
       download.download = "fila-prazos-regulatorios.json";
       deadlineOutput.append(download);
