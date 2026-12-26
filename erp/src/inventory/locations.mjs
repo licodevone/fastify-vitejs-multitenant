@@ -6,6 +6,7 @@ const readers = ['controller', 'warehouse'];
 const pattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const idPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const coverageStatuses = new Set(['ASSIGNED', 'UNASSIGNED']);
+const countAddressStatuses = new Set(['UNCHANGED', 'CHANGED', 'ASSIGNED_AFTER_OPENING', 'UNASSIGNED']);
 const locationColumns = `id, code, name, zone, reason, created_by AS "createdBy", created_at AS "createdAt"`;
 const assignmentQuery = `SELECT assignment.sku, assignment.location_id AS "locationId", location.code AS "locationCode",
     location.name AS "locationName", location.zone, assignment.reason, assignment.assigned_by AS "assignedBy",
@@ -109,6 +110,50 @@ export async function listStockLocationCoverage(db, actor, { sku, zone, status, 
 export async function exportStockLocationCoverage(db, actor, filters) {
   const coverage = await listStockLocationCoverage(db, actor, filters);
   return { schemaVersion: 1, ...coverage };
+}
+
+export async function listStockCountLocationReview(db, actor, { sku, status, afterSku, limit = pageSize } = {}) {
+  const params = scope(actor);
+  const product = sku === undefined ? null : requiredText(sku, 'o SKU', 120);
+  if (afterSku !== undefined && (typeof afterSku !== 'string' || !afterSku.trim() || afterSku.length > 120 || afterSku.includes('\0'))) {
+    fail(400, 'Informe um cursor de SKU válido para a conferência de contagens.', 'INVALID_STOCK_COUNT_LOCATION_REVIEW_CURSOR');
+  }
+  const cursor = afterSku ?? null;
+  const size = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if ((status !== undefined && !countAddressStatuses.has(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe uma situação de conferência e um limite de 1 a 100 válidos.', 'INVALID_STOCK_COUNT_LOCATION_REVIEW_FILTER');
+  }
+  const { rows: [report] } = await db.query(`WITH classified AS (
+    SELECT count_row.id AS "countId", count_row.sku, count_row.status AS "countStatus",
+      count_row.opened_at AS "openedAt", to_jsonb(opened_address) AS "openingAddress",
+      to_jsonb(current_address) AS "currentAddress",
+      CASE WHEN current_address.revision IS NULL THEN 'UNASSIGNED'
+        WHEN opened_address.revision IS NULL THEN 'ASSIGNED_AFTER_OPENING'
+        WHEN opened_address.revision <> current_address.revision THEN 'CHANGED'
+        ELSE 'UNCHANGED' END AS status
+    FROM erp_inventory_count count_row
+    LEFT JOIN LATERAL (
+      ${assignmentQuery} AND assignment.sku = count_row.sku AND assignment.assigned_at <= count_row.opened_at
+        ORDER BY assignment.revision DESC LIMIT 1
+    ) opened_address ON true
+    LEFT JOIN LATERAL (
+      ${assignmentQuery} AND assignment.sku = count_row.sku ORDER BY assignment.revision DESC LIMIT 1
+    ) current_address ON true
+    WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status IN ('OPEN', 'COUNTED')
+      AND ($3::text IS NULL OR count_row.sku = $3)
+  ), summary AS (
+    SELECT status, count(*)::text AS "count" FROM classified GROUP BY status
+  ), page AS (
+    SELECT * FROM classified WHERE ($4::text IS NULL OR status = $4) AND ($5::text IS NULL OR sku COLLATE "C" > $5)
+    ORDER BY sku COLLATE "C" LIMIT $6
+  )
+  SELECT ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY status) AS summary,
+    ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku COLLATE "C") AS counts`,
+  [...params, product, status ?? null, cursor, size + 1]);
+  const counts = report.counts.slice(0, size);
+  const truncated = report.counts.length > size;
+  return { schemaVersion: 1, filters: { sku: product, status: status ?? null, afterSku: cursor, limit: size },
+    summary: report.summary, counts, truncated, nextCursor: truncated ? counts.at(-1).sku : null };
 }
 
 export async function createStockLocation(client, actor, { code, name, zone, reason } = {}) {

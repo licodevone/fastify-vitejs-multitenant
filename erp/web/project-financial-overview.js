@@ -37,7 +37,9 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
       if (budget.currency !== 'BRL' || currencies.some(row => row.currency !== 'BRL')) {
         output.append(element('p', 'Moedas diferentes de BRL são exibidas em unidades monetárias mínimas.'));
       }
-      output.append(download);
+      output.append(download, renderIndirectPostingCoverage(`${path}/indirect-postings`, period, {
+        api, element, field, makeTable, formatAmount,
+      }));
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -47,4 +49,48 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
   details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   return details;
+}
+
+function renderIndirectPostingCoverage(path, period, { api, element, field, makeTable, formatAmount }) {
+  const section = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar contabilização', 'secondary');
+  submit.type = 'submit';
+  const labels = { NO_PROPOSAL: 'Sem proposta', PENDING: 'Proposta em revisão', REJECTED: 'Proposta rejeitada',
+    POSTED: 'Conferida no razão', LEDGER_MISMATCH: 'Divergência no razão' };
+  form.append(field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const params = new URLSearchParams();
+    if (period) params.set('period', period);
+    const status = new FormData(form).get('status');
+    if (status) params.set('status', status);
+    const query = params.size ? `?${params}` : '';
+    output.textContent = 'Conferindo a contabilização…';
+    try {
+      const report = await api(path + query);
+      output.replaceChildren(report.summary.length ? makeTable(['Situação', 'Moeda', 'Custos aprovados', 'Valor'],
+        report.summary.map(row => [labels[row.status], row.currency, row.count, formatAmount(row.amountMinor, row.currency)]))
+        : element('p', 'Nenhum custo indireto aprovado neste período.'));
+      if (report.costs.length) output.append(makeTable(['Evidência', 'Competência', 'Moeda', 'Valor', 'Situação', 'Lançamento'],
+        report.costs.map(row => [row.evidenceReference, row.period, row.currency, formatAmount(row.amountMinor, row.currency),
+          labels[row.status], row.ledgerEntryId ?? '—'])));
+      else if (report.summary.length) output.append(element('p', 'Nenhum custo aprovado nesta situação.'));
+      if (report.truncated) output.append(element('p', 'Exibindo até 50 custos. Use o filtro de situação para refinar a lista.'));
+      const download = element('a', 'Baixar cobertura contábil em JSON', 'secondary');
+      params.set('download', '1');
+      download.href = `${path}?${params}`;
+      output.append(download);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  section.append(element('summary', 'Contabilização dos custos indiretos'), form, output);
+  section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  return section;
 }

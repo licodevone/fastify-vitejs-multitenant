@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, exportStockLocationRegistry,
-  listStockLocationCoverage, listStockLocationHistory, listStockLocations } from './locations.mjs';
+  listStockCountLocationReview, listStockLocationCoverage, listStockLocationHistory, listStockLocations } from './locations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -19,7 +19,8 @@ test('endereços preservam o histórico por filial e registram atribuições con
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql', './078-stock-locations.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../master-data/005-master-data.sql',
+    './007-inventory-counts.sql', './078-stock-locations.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('outside','Outra empresa');
@@ -152,4 +153,34 @@ test('endereços preservam o histórico por filial e registram atribuições con
   await assert.rejects(exportStockLocationCoverage(db, warehouse, { limit: '101' }), { code: 'INVALID_STOCK_LOCATION_COVERAGE_FILTER' });
   await assert.rejects(db.query('UPDATE erp_stock_location SET name = $1 WHERE id = $2', ['Alterado', first.id]), { code: 'P7801' });
   await assert.rejects(db.query('DELETE FROM erp_stock_location_assignment WHERE company_id = $1', ['co']), { code: 'P7801' });
+  await db.query(`INSERT INTO erp_product (company_id,sku,name,unit,active) VALUES
+    ('co','C','Produto C','UN',true), ('co','D','Produto D','UN',true);
+    INSERT INTO erp_stock_position (company_id,branch_id,sku,on_hand,reserved) VALUES
+      ('co','main','C',1,0), ('co','main','D',1,0), ('co','main','legado+1',1,0), ('co','main','legado+2',1,0)`);
+  await assign(warehouse, first.id, 'D');
+  await db.query(`INSERT INTO erp_inventory_count (id,company_id,branch_id,sku,expected_on_hand,expected_reserved,status,opened_by,opened_at)
+    SELECT gen_random_uuid(), company_id, branch_id, sku, on_hand, reserved, 'OPEN', 'warehouse', clock_timestamp()
+    FROM erp_stock_position WHERE company_id = 'co' AND branch_id = 'main'`);
+  await assign(warehouse, first.id);
+  await assign(warehouse, second.id);
+  await assign(warehouse, first.id, 'C');
+  const review = await listStockCountLocationReview(db, warehouse, { limit: '2' });
+  assert.deepEqual(review.summary, [
+    { status: 'ASSIGNED_AFTER_OPENING', count: '1' }, { status: 'CHANGED', count: '1' },
+    { status: 'UNASSIGNED', count: '3' }, { status: 'UNCHANGED', count: '1' },
+  ]);
+  assert.deepEqual(review.counts.map(row => [row.sku, row.status, row.openingAddress?.revision, row.currentAddress?.revision]),
+    [['A', 'CHANGED', 2, 4], ['B', 'UNASSIGNED', undefined, undefined]]);
+  assert.equal(review.counts[0].openingAddress.locationCode, review.counts[0].currentAddress.locationCode);
+  const nextReview = await listStockCountLocationReview(db, controller, { afterSku: review.nextCursor });
+  assert.deepEqual(nextReview.counts.map(row => [row.sku, row.status]),
+    [['C', 'ASSIGNED_AFTER_OPENING'], ['D', 'UNCHANGED'], ['legado+1', 'UNASSIGNED'], ['legado+2', 'UNASSIGNED']]);
+  const legacyReview = await listStockCountLocationReview(db, warehouse, { afterSku: 'D', limit: 1 });
+  assert.equal(legacyReview.nextCursor, 'legado+1');
+  assert.deepEqual((await listStockCountLocationReview(db, warehouse, { afterSku: legacyReview.nextCursor })).counts.map(row => row.sku), ['legado+2']);
+  assert.equal((await listStockCountLocationReview(db, warehouse, { sku: 'legado+1' })).counts[0].sku, 'legado+1');
+  assert.deepEqual(nextReview.summary, review.summary);
+  assert.deepEqual((await listStockCountLocationReview(db, warehouse, { status: 'UNCHANGED' })).counts.map(row => row.sku), ['D']);
+  assert.deepEqual((await listStockCountLocationReview(db, target)).counts, []);
+  assert.deepEqual((await listStockCountLocationReview(db, outside)).counts, []);
 });

@@ -58,6 +58,73 @@ export function renderStockLocationCoverage({ api, element, field, makeTable }) 
 
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
   panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
-  panel.append(element('summary', 'Cobertura de endereços padrão'), form, output);
+  panel.append(element('summary', 'Cobertura de endereços padrão'), form, output,
+    renderStockCountLocationReview({ api, element, field, makeTable }));
+  return panel;
+}
+
+function renderStockCountLocationReview({ api, element, field, makeTable }) {
+  const path = '/api/stock/locations/count-review';
+  const statuses = { UNCHANGED: 'Mantido', CHANGED: 'Revisão mudou', ASSIGNED_AFTER_OPENING: 'Atribuído após a abertura',
+    UNASSIGNED: 'Sem endereço padrão' };
+  const panel = element('details');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar contagens', 'secondary');
+  submit.type = 'submit';
+  form.append(field('sku', 'SKU', { optional: true, maxLength: 120 }),
+    field('status', 'Situação do endereço', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  let loaded = false;
+  const address = location => location ? `${location.locationCode} · ${location.zone} · revisão ${location.revision}` : '—';
+  async function load(params = new URLSearchParams([...new FormData(form)]
+    .map(([key, value]) => [key, value.trim()]).filter(([, value]) => value))) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Conferindo endereços das contagens…';
+    try {
+      const { summary, counts, nextCursor } = await api(params.size ? `${path}?${params}` : path);
+      output.replaceChildren();
+      if (summary.length) output.append(makeTable(['Situação do endereço', 'Contagens no recorte'],
+        summary.map(row => [statuses[row.status], row.count])));
+      output.append(counts.length ? makeTable(['Contagem', 'SKU', 'Etapa', 'Endereço na abertura', 'Endereço atual', 'Conferência'],
+        counts.map(row => [row.countId, row.sku, row.countStatus === 'OPEN' ? 'Aberta' : 'Em revisão',
+          address(row.openingAddress), address(row.currentAddress), statuses[row.status]]))
+        : element('p', 'Nenhuma contagem ativa neste recorte.'));
+      const controls = element('div', undefined, 'filter');
+      if (params.has('afterSku')) {
+        const first = element('button', 'Primeira página', 'secondary');
+        first.type = 'button';
+        first.addEventListener('click', () => {
+          const next = new URLSearchParams(params);
+          next.delete('afterSku');
+          void load(next);
+        });
+        controls.append(first);
+      }
+      if (nextCursor) {
+        const more = element('button', 'Próximas contagens', 'secondary');
+        more.type = 'button';
+        more.addEventListener('click', () => {
+          const next = new URLSearchParams(params);
+          next.set('afterSku', nextCursor);
+          void load(next);
+        });
+        controls.append(more);
+      }
+      const download = element('a', 'Baixar conferência em JSON', 'secondary');
+      const query = new URLSearchParams(params);
+      query.set('download', '1');
+      download.href = `${path}?${query}`;
+      controls.append(download);
+      output.append(controls);
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
+  panel.append(element('summary', 'Conferir endereços de contagens ativas'),
+    element('p', 'A comparação acompanha as revisões do endereço padrão da abertura até a revisão atual.'), form, output);
   return panel;
 }

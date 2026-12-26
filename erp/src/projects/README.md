@@ -113,3 +113,7 @@ O painel oferece um dossiê JSON por solicitação em `GET /api/projects/:id/mil
 `GET /api/projects/:id/budget-revisions/export` baixa o JSON versionado que também está disponível no painel de revisões. O arquivo inclui o identificador do projeto, os valores original e vigente, as revisões com evidência, autoria, parecer e decisão e o indicador de truncamento. Os valores permanecem em texto, em unidades monetárias mínimas na moeda do projeto. O download usa as mesmas permissões e os mesmos limites da consulta.
 
 As duas rotas aceitam `status=PENDING|APPROVED|REJECTED`. O filtro seleciona as revisões antes do limite de 100, e o orçamento original e vigente corresponde ao projeto inteiro. A exportação registra a situação aplicada em `filters.status`.
+
+### Conferência de contabilização dos custos indiretos
+
+`GET /api/projects/:id/financial-overview/indirect-postings` consulta os custos indiretos aprovados do projeto. Use `period` no formato AAAA-MM e, opcionalmente, `status` para recortar o detalhe em até 50 custos. O resumo por moeda inclui toda a competência consultada, inclusive quando o detalhe é filtrado por situação. O JSON separa custos sem proposta, em revisão, rejeitados, contabilizados e divergentes. A conferência usa a proposta mais recente e verifica origem, moeda, competência, vigência do lançamento e as duas partidas aprovadas no razão. O painel fica na execução financeira e o download usa `download=1`.

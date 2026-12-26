@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { compareIncomingNfe, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
+import { compareIncomingNfe, compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -110,6 +110,27 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.deepEqual((await exportIncomingNfeRegistry(db, other, selection)).documents, []);
     await assert.rejects(listIncomingNfe(null, actor, { comparisonStatus: 'INVALID' }), { code: 'INVALID_NFE_COMPARISON_STATUS' });
     await assert.rejects(exportIncomingNfeRegistry(null, actor, { from: '2027-02-01', to: '2027-01-01' }), { code: 'INVALID_NFE_IMPORT_WINDOW' });
+    const original = await compareIncomingNfeWithCurrentPurchase(db, actor, stored.id);
+    assert.equal(original.current.revision, purchase.revision);
+    assert.equal(original.current.status, 'MATCHES_ORDER_FIELDS');
+    assert.deepEqual(original.lines[0], { number: 1, productCode: 'VALVE', purchaseSku: 'VALVE', issues: [],
+      declaredQuantity: '1.5000', declaredUnitPrice: '1.2300000000', declaredLineMinor: '185',
+      orderUnitMinor: '123', expectedLineMinor: '185', recordedIssues: [] });
+    const revised = { ...purchase, revision: 3, supplierPartner: { taxId: recipient },
+      items: [{ sku: 'VALVE', quantity: 2, unitPriceMinor: 124 }] };
+    await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [purchaseId, revised]);
+    const compared = await compareIncomingNfeWithCurrentPurchase(db, { ...actor, role: 'controller' }, stored.id);
+    assert.equal(compared.recorded.revision, 2);
+    assert.deepEqual(compared.current, { revision: 3, status: 'REVIEW_REQUIRED', issuerStatus: 'NFE_PARTY_MISMATCH', currency: 'BRL' });
+    assert.deepEqual(compared.lines[0].issues, ['UNIT_PRICE_MISMATCH', 'PRODUCT_TOTAL_MISMATCH']);
+    assert.equal(compared.lines[0].orderUnitMinor, '124');
+    assert.equal(compared.lines[0].expectedLineMinor, '186');
+    assert.deepEqual(compared.quantities, [{ sku: 'VALVE', status: 'EXCEEDS_ORDER', declaredScaled4: '30000', orderedScaled4: '20000' }]);
+    assert.doesNotMatch(JSON.stringify(compared), /<nfeProc|ZZZZZZZZZZZZ00|AAAAAAAAAAAA00|accessKey|provenance/);
+    assert.deepEqual(await getIncomingNfe(db, actor, stored.id), stored);
+    assert.deepEqual((await db.query('SELECT snapshot FROM erp_purchase WHERE id = $1', [purchaseId])).rows[0].snapshot, revised);
+    await assert.rejects(compareIncomingNfeWithCurrentPurchase(db, other, stored.id), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(compareIncomingNfeWithCurrentPurchase(db, { ...actor, role: 'warehouse' }, stored.id), { code: 'FISCAL_ACCESS_DENIED' });
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

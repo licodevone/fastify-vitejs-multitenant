@@ -44,15 +44,22 @@ export function compareIncomingNfe(preview, purchase, { issuerCnpj, recipientCnp
   }
   const issuer = checkParty(preview.issuer, issuerCnpj, 'emitente', purchase.supplierPartner?.taxId);
   const recipient = checkParty(preview.recipient, recipientCnpj, 'destinatário');
+  const { comparison } = compareOrderFields(preview, purchase);
+  return { ...comparison, issuer, recipient };
+}
+
+function compareOrderFields(preview, purchase) {
   const purchaseLines = new Map(purchase.items.map(item => [item.sku, item]));
   const totalsByProduct = new Map();
   let declaredProductTotalMinor = 0n;
 
-  const lines = preview.items.map(item => {
+  const evidence = preview.items.map(item => {
     const quantity = scaled(item.quantity, 4);
     const lineTotal = scaled(item.productTotal, 2);
     const xmlUnit = scaled(item.unitPrice, 10);
     const purchaseLine = purchaseLines.get(item.productCode);
+    let orderUnitMinor = null;
+    let expectedLineMinor = null;
     declaredProductTotalMinor += lineTotal;
     totalsByProduct.set(item.productCode, (totalsByProduct.get(item.productCode) ?? 0n) + quantity);
     const issues = [];
@@ -63,11 +70,17 @@ export function compareIncomingNfe(preview, purchase, { issuerCnpj, recipientCnp
       issues.push('CURRENCY_REVIEW_REQUIRED');
     } else {
       const purchaseUnitMinor = BigInt(purchaseLine.unitPriceMinor);
+      const expected = (quantity * purchaseUnitMinor + 5000n) / 10000n;
+      orderUnitMinor = String(purchaseUnitMinor);
+      expectedLineMinor = String(expected);
       if (xmlUnit !== purchaseUnitMinor * 100000000n) issues.push('UNIT_PRICE_MISMATCH');
-      if ((quantity * purchaseUnitMinor + 5000n) / 10000n !== lineTotal) issues.push('PRODUCT_TOTAL_MISMATCH');
+      if (expected !== lineTotal) issues.push('PRODUCT_TOTAL_MISMATCH');
     }
-    return { number: item.number, productCode: item.productCode, purchaseSku: purchaseLine?.sku ?? null, issues };
+    return { number: item.number, productCode: item.productCode, purchaseSku: purchaseLine?.sku ?? null, issues,
+      declaredQuantity: item.quantity, declaredUnitPrice: item.unitPrice, declaredLineMinor: String(lineTotal),
+      orderUnitMinor, expectedLineMinor };
   });
+  const lines = evidence.map(({ number, productCode, purchaseSku, issues }) => ({ number, productCode, purchaseSku, issues }));
 
   const quantities = purchase.items.map(({ sku, quantity }) => {
     const declared = totalsByProduct.get(sku) ?? 0n;
@@ -77,13 +90,14 @@ export function compareIncomingNfe(preview, purchase, { issuerCnpj, recipientCnp
   });
   const mismatch = lines.some(line => line.issues.length) || quantities.some(line => line.status === 'EXCEEDS_ORDER');
   const partial = quantities.some(line => line.status === 'BELOW_ORDER');
-  return {
+  const comparison = {
     verification: 'unverified',
     status: mismatch ? 'REVIEW_REQUIRED' : partial ? 'PARTIAL_ORDER_QUANTITY' : 'MATCHES_ORDER_FIELDS',
     purchaseRevision: purchase.revision ?? null,
     details: { reference: 'CURRENT_PURCHASE_SNAPSHOT', mapping: 'EXACT_PRODUCT_CODE_TO_SKU', declaredProductTotalMinor: String(declaredProductTotalMinor) },
-    issuer, recipient, lines, quantities,
+    lines, quantities,
   };
+  return { comparison, evidence };
 }
 
 function toDocument(row) {
@@ -132,6 +146,37 @@ export async function getIncomingNfe(pool, actor, id) {
 
 export async function exportIncomingNfe(pool, actor, id) {
   return { schemaVersion: 1, document: await getIncomingNfe(pool, actor, id) };
+}
+
+function checkCurrentIssuer(preview, purchase, recordedIssuer) {
+  if (purchase.supplierPartner?.taxCountry && purchase.supplierPartner.taxCountry !== 'BR') return 'NFE_FOREIGN_SUPPLIER';
+  const declaration = recordedIssuer.status === 'MATCHES_OPERATOR_DECLARATION' ? recordedIssuer.expected : null;
+  try {
+    return checkParty(preview.issuer, declaration, 'emitente', purchase.supplierPartner?.taxId).status;
+  } catch (error) {
+    if (!['INVALID_EXPECTED_CNPJ', 'INVALID_PARTNER_CNPJ', 'NFE_PARTNER_DECLARATION_CONFLICT', 'NFE_PARTY_MISMATCH'].includes(error.code)) throw error;
+    return error.code;
+  }
+}
+
+export async function compareIncomingNfeWithCurrentPurchase(db, actor, id) {
+  requireRole(actor);
+  checkId(id);
+  const { rows: [row] } = await db.query(`SELECT incoming.id, incoming.purchase_id, incoming.preview, incoming.comparison,
+      purchase.snapshot FROM erp_incoming_nfe incoming LEFT JOIN erp_purchase purchase
+        ON (purchase.company_id, purchase.branch_id, purchase.id) = (incoming.company_id, incoming.branch_id, incoming.purchase_id)
+      WHERE incoming.company_id = $1 AND incoming.branch_id = $2 AND incoming.id = $3`, [actor.companyId, actor.branchId, id]);
+  if (!row) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
+  const { preview, comparison, snapshot } = row;
+  const report = { schemaVersion: 1, verification: 'unverified', documentId: row.id, purchaseId: row.purchase_id,
+    recorded: { revision: comparison.purchaseRevision ?? null, status: comparison.status, issuerStatus: comparison.issuer?.status ?? null } };
+  if (!snapshot) return { ...report, current: null, lines: [], quantities: [] };
+  const { comparison: { purchaseRevision, status, quantities }, evidence } = compareOrderFields(preview, snapshot);
+  const issuerStatus = checkCurrentIssuer(preview, snapshot, comparison.issuer ?? {});
+  const recordedIssues = new Map((comparison.lines ?? []).map(line => [line.number, line.issues]));
+  return { ...report, current: { revision: purchaseRevision, status: issuerStatus.startsWith('NFE_') || issuerStatus === 'INVALID_PARTNER_CNPJ'
+    ? 'REVIEW_REQUIRED' : status, issuerStatus, currency: snapshot.currency },
+    lines: evidence.map(line => ({ ...line, recordedIssues: recordedIssues.get(line.number) ?? [] })), quantities };
 }
 
 const comparisonStatuses = new Set(['REVIEW_REQUIRED', 'PARTIAL_ORDER_QUANTITY', 'MATCHES_ORDER_FIELDS']);

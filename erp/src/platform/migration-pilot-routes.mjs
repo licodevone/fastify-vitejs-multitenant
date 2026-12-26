@@ -30,7 +30,7 @@ import { createStockSerialIssue, createStockSerialReturn, exportStockSerialDossi
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
-import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
+import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockCountLocationReview, listStockLocationCoverage,
   exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers,
   listTransferredLotCustody } from '../inventory/transfers.mjs';
@@ -513,6 +513,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${locationsPath}/coverage`, async request => listStockLocationCoverage(pool, requireActor(request), request.query));
+  app.get(`${locationsPath}/count-review`, async (request, reply) => {
+    const report = await listStockCountLocationReview(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-enderecos-contagens.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${locationsPath}/coverage/export`, async (request, reply) => {
     const report = await exportStockLocationCoverage(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="cobertura-enderecos-estoque.json"')

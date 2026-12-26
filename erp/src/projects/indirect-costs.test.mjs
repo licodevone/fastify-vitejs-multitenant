@@ -5,6 +5,7 @@ import pg from 'pg';
 import { listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
+import { readProjectIndirectPostingCoverage } from './financial-overview.mjs';
 import { createProject } from './index.mjs';
 import { createProjectIndirectCost, createProjectIndirectCostPosting, exportProjectIndirectCosts, listProjectIndirectCosts,
   listProjectIndirectCostPostings, previewProjectIndirectCostPosting, reviewProjectIndirectCost,
@@ -148,6 +149,10 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     const decide = (posting, decision = 'approve', actor = approver) => transaction(db, client => reviewProjectIndirectCostPosting(
       client, actor, project.id, bookable.id, posting.id, { decision, reason: 'Conferência da apropriação' }));
     const postings = (actor = reviewer) => listProjectIndirectCostPostings(db, actor, project.id, bookable.id);
+    const coverage = status => readProjectIndirectPostingCoverage(db, manager, project.id, { period, status });
+    assert.ok((await coverage('NO_PROPOSAL')).costs.some(row => row.costId === bookable.id));
+    await assert.rejects(readProjectIndirectPostingCoverage(db, { ...manager, branchId: 'horizonte-mg' }, project.id),
+      { code: 'PROJECT_NOT_FOUND' });
     assert.equal((await previewProjectIndirectCostPosting(db, reviewer, project.id, bookable.id, accounts)).status, 'READY');
     await assert.rejects(propose(replacement), { code: 'PROJECT_INDIRECT_COST_LEDGER_AMOUNT_OUT_OF_RANGE' });
     await assert.rejects(propose(pending), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
@@ -156,8 +161,11 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     const rejected = await propose(bookable);
     await assert.rejects(decide(rejected, 'approve', reviewer), { code: 'PROJECT_INDIRECT_COST_POSTING_SEGREGATION' });
     assert.equal((await decide(rejected, 'reject')).status, 'REJECTED');
+    assert.deepEqual((await coverage('REJECTED')).costs.map(row => row.postingId), [rejected.id]);
     const attempts = await Promise.allSettled([propose(bookable), propose(bookable)]);
     const proposal = attempts.find(attempt => attempt.status === 'fulfilled').value;
+    assert.deepEqual((await coverage('PENDING')).costs.map(row => row.postingId), [proposal.id]);
+    assert.deepEqual((await coverage('REJECTED')).costs, []);
     assert.equal(attempts.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_POSTING_CONFLICT');
     await db.query("UPDATE erp_accounting_period SET status = 'CLOSED' WHERE company_id = 'horizonte' AND period = $1", [`${period}-01`]);
     await assert.rejects(decide(proposal), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
@@ -174,6 +182,14 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     assert.equal(ledger.entries.length, 1);
     assert.equal(String(ledger.entries[0].id), booked.postedEntryId);
     assert.equal((await reconcileLedger(db, approver, { period })).balanced, true);
+    const postedCoverage = await coverage('POSTED');
+    assert.deepEqual(postedCoverage.costs, [{ costId: bookable.id, period, currency: 'EUR', amountMinor: '35',
+      evidenceReference: bookable.evidenceReference, postingId: proposal.id, ledgerEntryId: booked.postedEntryId, status: 'POSTED' }]);
+    assert.ok(postedCoverage.summary.some(row => row.status === 'NO_PROPOSAL' && row.currency === 'BRL'));
     await assert.rejects(db.query('DELETE FROM erp_project_indirect_cost_posting WHERE id = $1', [proposal.id]), { code: '55000' });
+    await db.query(`INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor)
+      VALUES ($1,3,'PURCHASE_PRICE_VARIANCE',1,0)`, [booked.postedEntryId]);
+    assert.deepEqual((await coverage('LEDGER_MISMATCH')).costs.map(row => row.costId), [bookable.id]);
+    assert.deepEqual((await coverage('POSTED')).costs, []);
   });
 });

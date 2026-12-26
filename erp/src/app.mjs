@@ -12,7 +12,8 @@ import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspec
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, readOpportunityRegistry } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
-import { exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+import { compareIncomingNfeWithCurrentPurchase, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe,
+  registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -61,7 +62,7 @@ import { createProjectIndirectCost, createProjectIndirectCostPosting, exportProj
   listProjectIndirectCostPostings, previewProjectIndirectCostPosting, reviewProjectIndirectCost,
   reviewProjectIndirectCostPosting } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
-import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
+import { exportProjectFinancialOverview, projectFinancialOverview, readProjectIndirectPostingCoverage } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { exportMilestoneAcceptanceDossier, listMilestoneAcceptances, requestMilestoneAcceptance,
   reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
@@ -359,6 +360,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/projects/:id/financial-overview', async request => projectFinancialOverview(pool, requireActor(request), request.params.id, request.query));
+  app.get('/api/projects/:id/financial-overview/indirect-postings', async (request, reply) => {
+    const report = await readProjectIndirectPostingCoverage(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-contabil-custos-indiretos.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/projects/:id/financial-overview/export', async (request, reply) => {
     const evidence = await exportProjectFinancialOverview(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="execucao-financeira-projeto.json"')
@@ -1054,6 +1060,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportIncomingNfe(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-pre-entrada-nfe.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/nfe/incoming/:id/comparison', async (request, reply) => {
+    const report = await compareIncomingNfeWithCurrentPurchase(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-pre-entrada-nfe.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);

@@ -15,3 +15,9 @@ A consulta `/api/stock/locations/coverage` lista posições da filial por SKU e 
 Quando há mais posições, a consulta e a exportação retornam `nextCursor`. A página seguinte usa esse valor como `afterSku`, com os mesmos filtros e limite. O resumo continua contando todo o recorte de SKU e zona, e o download corresponde à página exibida.
 
 `GET /api/stock/locations/history/export?sku=…` baixa `historico-enderecos-estoque.json` com `schemaVersion: 1`, `filters.sku`, `assignments` e `truncated`. O histórico preserva endereço, área, autoria, data e justificativa das últimas 100 revisões do SKU na filial. O painel usa o SKU da última consulta concluída.
+
+## Conferência de contagens ativas
+
+`GET /api/stock/locations/count-review` compara a revisão de endereço padrão vigente na abertura de cada contagem ativa com a última revisão registrada. A comparação evidencia atribuição após a abertura, mudança de revisão mesmo após o retorno ao endereço original, endereço mantido e ausência de endereço padrão. Os retratos incluem código, zona, autoria e data da atribuição. A conferência usa apenas o histórico de endereçamento do SKU na filial. As quantidades físicas continuam registradas por SKU e filial.
+
+Os filtros opcionais `sku`, `status` (`UNCHANGED`, `CHANGED`, `ASSIGNED_AFTER_OPENING` ou `UNASSIGNED`), `afterSku` e `limit` (1 a 100) controlam a lista. O resumo por situação abrange todas as contagens ativas do SKU ou da filial consultados, antes do filtro de situação e da paginação. Quando houver outra página, use `nextCursor` como `afterSku`. O sufixo `?download=1` baixa o mesmo resultado em JSON.

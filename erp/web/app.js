@@ -4599,7 +4599,44 @@ function renderIncomingNfe(document) {
     issues.map((line) => [line.number, line.productCode, line.issues.map((issue) => nfeLabels[issue] ?? issue).join(" · ")])));
   const download = element("a", "Baixar dossiê da pré-entrada em JSON", "secondary");
   download.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(document.id)}/export`;
-  result.append(download);
+  const review = element("details");
+  const reviewOutput = element("div");
+  reviewOutput.setAttribute("aria-live", "polite");
+  review.append(element("summary", "Conferir com a compra atual"), reviewOutput);
+  const endpoint = `/api/fiscal/nfe/incoming/${encodeURIComponent(document.id)}/comparison`;
+  const issuerLabels = { ...nfeLabels, NFE_FOREIGN_SUPPLIER: "Fornecedor atual fora do piloto brasileiro",
+    INVALID_PARTNER_CNPJ: "Identificação do fornecedor atual inconsistente", INVALID_EXPECTED_CNPJ: "Declaração anterior inconsistente",
+    NFE_PARTY_MISMATCH: "Emitente diverge do fornecedor atual", NFE_PARTNER_DECLARATION_CONFLICT: "Declaração anterior diverge do fornecedor atual" };
+  review.addEventListener("toggle", async () => {
+    if (!review.open || review.dataset.loading) return;
+    review.dataset.loading = "true";
+    reviewOutput.textContent = "Conferindo a compra atual…";
+    try {
+      const report = await api(endpoint);
+      const comparisonDownload = element("a", "Baixar comparação em JSON", "secondary");
+      comparisonDownload.href = `${endpoint}?download=1`;
+      if (!report.current) {
+        reviewOutput.replaceChildren(element("p", "Compra indisponível nesta filial."), comparisonDownload);
+        return;
+      }
+      const { recorded, current } = report;
+      const money = amount => amount == null ? "—" : accountingMoney(amount, "BRL");
+      const issueText = codes => codes.map(code => nfeLabels[code] ?? code).join(" · ") || "—";
+      reviewOutput.replaceChildren(makeTable(["Campo", "Na importação", "Atual"], [
+        ["Revisão da compra", recorded.revision ?? "—", current.revision ?? "—"],
+        ["Conferência", nfeLabels[recorded.status], nfeLabels[current.status]],
+        ["Emitente", issuerLabels[recorded.issuerStatus] ?? "—", issuerLabels[current.issuerStatus]],
+      ]), makeTable(["Item", "Código", "Quantidade no XML", "Preço unitário no XML (BRL)", "Unitário da compra",
+        "Total no XML", "Total esperado", "Pendências na importação", "Pendências atuais"],
+      report.lines.map(line => [line.number, line.productCode, line.declaredQuantity, line.declaredUnitPrice, money(line.orderUnitMinor),
+        money(line.declaredLineMinor), money(line.expectedLineMinor), issueText(line.recordedIssues), issueText(line.issues)])),
+      makeTable(["SKU", "Quantidade declarada", "Quantidade pedida atualmente", "Conferência"],
+        report.quantities.map(row => [row.sku, quantities(row.declaredScaled4), quantities(row.orderedScaled4), nfeLabels[row.status]])),
+      comparisonDownload);
+    } catch (error) { reviewOutput.textContent = error.message; }
+    finally { delete review.dataset.loading; }
+  });
+  result.append(download, review);
   return result;
 }
 

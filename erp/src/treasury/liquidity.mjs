@@ -197,8 +197,7 @@ export async function compareLiquidityBankOpening(db, actor, id, { accountCode, 
 
 const exclusionReasons = new Set(['BLOCKED', 'UNDATED', 'AFTER_HORIZON']);
 
-async function projectionFlows(db, actor, plan, { detailDate, exclusionReason } = {}) {
-  const { documents, basis } = await getCashForecast(db, actor, { asOf: plan.asOf, currency: plan.currency });
+function buildProjectionFlows({ documents, basis }, plan, { detailDate, exclusionReason, receiptDelay } = {}) {
   const selectedDocuments = [];
   const byDay = new Map();
   const excluded = { BLOCKED: flow(), UNDATED: flow(), AFTER_HORIZON: flow() };
@@ -212,7 +211,18 @@ async function projectionFlows(db, actor, plan, { detailDate, exclusionReason } 
       if (reason === exclusionReason) selectedDocuments.push({ ...document, direction });
       continue;
     }
-    const date = document.dueDate < plan.asOf ? plan.asOf : document.dueDate;
+    let date = document.dueDate < plan.asOf ? plan.asOf : document.dueDate;
+    if (receiptDelay?.days && direction === 'inflow') {
+      receiptDelay.count += 1;
+      receiptDelay.amount += quantity;
+      const shifted = utcMillis(date) + receiptDelay.days * dayLength;
+      if (shifted > utcMillis(plan.through)) {
+        receiptDelay.beyond += quantity;
+        excluded.AFTER_HORIZON.inflow += quantity;
+        continue;
+      }
+      date = new Date(shifted).toISOString().slice(0, 10);
+    }
     if (date === detailDate) selectedDocuments.push({ ...document, direction, carriedForward: document.dueDate < plan.asOf });
     if (!byDay.has(date)) byDay.set(date, flow());
     byDay.get(date)[direction] += quantity;
@@ -222,6 +232,11 @@ async function projectionFlows(db, actor, plan, { detailDate, exclusionReason } 
     undatedMinor: String(undated.inflow - undated.outflow), beyondHorizonMinor: String(beyondHorizon.inflow - beyondHorizon.outflow),
     undatedInflowMinor: String(undated.inflow), undatedOutflowMinor: String(undated.outflow),
     beyondHorizonInflowMinor: String(beyondHorizon.inflow), beyondHorizonOutflowMinor: String(beyondHorizon.outflow) };
+}
+
+async function projectionFlows(db, actor, plan, selection) {
+  const forecast = await getCashForecast(db, actor, { asOf: plan.asOf, currency: plan.currency });
+  return buildProjectionFlows(forecast, plan, selection);
 }
 
 function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }) {
@@ -313,13 +328,22 @@ function summarizeShortfall({ days }, { openingMinor, minimumMinor }) {
     requiredOpeningMinor: String(requiredOpening), additionalOpeningMinor: lowestClosing.shortfallMinor };
 }
 
-export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor } = {}) {
+export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor, receiptDelayDays } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
-  const flows = await projectionFlows(db, actor, plan);
+  const delay = typeof receiptDelayDays === 'string' && receiptDelayDays === String(Number(receiptDelayDays))
+    ? Number(receiptDelayDays) : receiptDelayDays;
+  if (delay !== undefined && (!Number.isInteger(delay) || delay < 0 || delay > 365)) {
+    fail(400, 'Informe um atraso entre 0 e 365 dias para os recebimentos.', 'INVALID_LIQUIDITY_RECEIPT_DELAY');
+  }
+  const forecast = await getCashForecast(db, actor, { asOf: plan.asOf, currency: plan.currency });
+  const flows = buildProjectionFlows(forecast, plan);
   const projection = projectDays(plan, flows);
-  const alternative = projectDays({ ...plan, ...scenario }, flows);
-  return { plan, projection, scenario: { ...scenario, projection: alternative },
+  const receiptDelay = { days: delay, count: 0, amount: 0n, beyond: 0n };
+  const alternative = projectDays({ ...plan, ...scenario }, delay ? buildProjectionFlows(forecast, plan, { receiptDelay }) : flows);
+  return { plan, projection, scenario: { ...scenario, projection: alternative,
+    ...(delay === undefined ? {} : { receiptDelay: { days: delay, affectedDocumentCount: receiptDelay.count,
+      affectedMinor: String(receiptDelay.amount), deferredBeyondHorizonMinor: String(receiptDelay.beyond) } }) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
 }
 

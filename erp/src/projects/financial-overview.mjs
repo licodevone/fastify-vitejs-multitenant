@@ -3,16 +3,22 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['project_manager', 'controller']);
 const identifier = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const indirectPostingStatuses = new Set(['NO_PROPOSAL', 'PENDING', 'REJECTED', 'POSTED', 'LEDGER_MISMATCH']);
+const postingPageSize = 50;
 
-export async function projectFinancialOverview(db, actor, projectId, { period } = {}) {
+function overviewScope(actor, projectId, period) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à execução financeira do projeto.', 'PROJECT_FINANCIAL_OVERVIEW_DENIED');
   }
-  if (typeof projectId !== 'string' || !identifier.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
-  if (period !== undefined && (typeof period !== 'string' || !month.test(period))) {
+  if (typeof projectId !== 'string' || projectId.length !== 36 || !identifier.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  if (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !month.test(period))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'INVALID_PROJECT_FINANCIAL_PERIOD');
   }
+  return [actor.companyId, actor.branchId, projectId, period ? `${period}-01` : null];
+}
 
+export async function projectFinancialOverview(db, actor, projectId, { period } = {}) {
+  const scope = overviewScope(actor, projectId, period);
   const { rows: [result] } = await db.query(`WITH project AS (
       SELECT company_id, branch_id, id, currency, budget_minor FROM erp_project
       WHERE company_id = $1 AND branch_id = $2 AND id = $3
@@ -50,7 +56,7 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
       coalesce((SELECT jsonb_agg(to_jsonb(breakdown) ORDER BY currency) FROM breakdown), '[]') AS currencies
     FROM project CROSS JOIN LATERAL (
       SELECT coalesce(sum(amount_minor), 0) AS cost FROM costs WHERE costs.currency = project.currency
-    ) budget`, [actor.companyId, actor.branchId, projectId, period ? `${period}-01` : null]);
+    ) budget`, scope);
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   return { period: period ?? null, ...result };
 }
@@ -58,4 +64,55 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
 export async function exportProjectFinancialOverview(db, actor, projectId, query) {
   const overview = await projectFinancialOverview(db, actor, projectId, query);
   return { schemaVersion: 1, projectId, ...overview };
+}
+
+export async function readProjectIndirectPostingCoverage(db, actor, projectId, { period, status } = {}) {
+  const scope = overviewScope(actor, projectId, period);
+  if (status !== undefined && !indirectPostingStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida da contabilização.', 'INVALID_PROJECT_INDIRECT_COVERAGE_STATUS');
+  }
+  const { rows: [report] } = await db.query(`WITH project AS (
+      SELECT company_id, branch_id, id FROM erp_project WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), coverage AS (
+      SELECT cost.id AS "costId", to_char(cost.period, 'YYYY-MM') AS period, cost.currency, cost.amount_minor::text AS "amountMinor",
+        cost.evidence_reference AS "evidenceReference", posting.id AS "postingId", entry.id::text AS "ledgerEntryId",
+        CASE WHEN posting.id IS NULL THEN 'NO_PROPOSAL'
+          WHEN posting.status <> 'APPROVED' THEN posting.status
+          WHEN entry.module = 'project_indirect_cost' AND entry.document_id = posting.id
+            AND entry.source_entry_id = posting.id::text AND entry.source_type = 'project_indirect_cost'
+            AND entry.source_reference = cost.evidence_reference AND entry.currency = cost.currency AND entry.period = cost.period
+            AND entry.reversal_of IS NULL AND lines.total = 2 AND lines.matching = 2 AND NOT EXISTS (
+              SELECT 1 FROM erp_ledger_entry reversal
+              WHERE (reversal.company_id, reversal.branch_id, reversal.module, reversal.document_id, reversal.reversal_of) =
+                (entry.company_id, entry.branch_id, entry.module, entry.document_id, entry.source_entry_id)
+            ) THEN 'POSTED' ELSE 'LEDGER_MISMATCH' END AS status
+      FROM project JOIN erp_project_indirect_cost cost ON (cost.company_id, cost.branch_id, cost.project_id) =
+        (project.company_id, project.branch_id, project.id)
+      LEFT JOIN LATERAL (
+        SELECT id, status, posted_entry_id, debit_account, credit_account
+        FROM erp_project_indirect_cost_posting WHERE cost_id = cost.id ORDER BY created_at DESC, id DESC LIMIT 1
+      ) posting ON true
+      LEFT JOIN erp_ledger_entry entry ON entry.id = posting.posted_entry_id
+        AND (entry.company_id, entry.branch_id) = (project.company_id, project.branch_id)
+      LEFT JOIN LATERAL (
+        SELECT count(*) AS total, count(DISTINCT line.account) FILTER (WHERE
+          (line.account = posting.debit_account AND line.debit_minor = cost.amount_minor AND line.credit_minor = 0)
+          OR (line.account = posting.credit_account AND line.debit_minor = 0 AND line.credit_minor = cost.amount_minor)
+        ) AS matching
+        FROM erp_ledger_line line WHERE line.entry_id = entry.id
+      ) lines ON true
+      WHERE cost.status = 'APPROVED' AND ($4::date IS NULL OR cost.period = $4)
+    ), summary AS (
+      SELECT status, currency, count(*)::text AS count, sum("amountMinor"::numeric)::text AS "amountMinor"
+      FROM coverage GROUP BY status, currency
+    ), page AS (
+      SELECT * FROM coverage WHERE $5::text IS NULL OR status = $5 ORDER BY period DESC, "costId" DESC LIMIT $6
+    )
+    SELECT project.id AS "projectId",
+      ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
+      ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, "costId" DESC) AS costs
+    FROM project`, [...scope, status ?? null, postingPageSize + 1]);
+  if (!report) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
+  return { schemaVersion: 1, projectId: report.projectId, filters: { period: period ?? null, status: status ?? null },
+    summary: report.summary, costs: report.costs.slice(0, postingPageSize), truncated: report.costs.length > postingPageSize };
 }

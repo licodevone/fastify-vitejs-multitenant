@@ -978,7 +978,8 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     const result = element("div");
     result.setAttribute("aria-live", "polite");
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
-      field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }), submit);
+      field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
+      field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }), submit);
     form.addEventListener("submit", async event => {
       event.preventDefault();
       if (submit.disabled) return;
@@ -986,12 +987,13 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       result.textContent = "Comparando saldos diários…";
       try {
         const params = new URLSearchParams(new FormData(form));
+        if (!params.get("receiptDelayDays")?.trim()) params.delete("receiptDelayDays");
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
         const { projection, scenario, shortfall } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
         const amount = value => accountingMoney(value, plan.currency);
         const download = element("a", "Baixar comparação em JSON", "secondary");
-        download.href = `${scenarioPath}/export?${new URLSearchParams({ openingMinor: scenario.openingMinor, minimumMinor: scenario.minimumMinor })}`;
+        download.href = `${scenarioPath}/export?${params}`;
         download.download = "comparacao-cenarios-liquidez.json";
         result.replaceChildren(makeTable(["Indicador", "Plano aprovado", "Cenário alternativo"], [
           ["Primeiro dia abaixo do mínimo", projection.firstShortfallDate ?? "Sem insuficiência", scenario.projection.firstShortfallDate ?? "Sem insuficiência"],
@@ -1004,12 +1006,17 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             const alternate = scenario.projection.days[index];
             return [day.date, ...[day.closingMinor, day.shortfallMinor, alternate.closingMinor, alternate.shortfallMinor].map(amount)];
           })), download);
+        if (scenario.receiptDelay) {
+          const { days, affectedDocumentCount, affectedMinor, deferredBeyondHorizonMinor } = scenario.receiptDelay;
+          result.prepend(makeTable(["Atraso em dias", "Recebimentos deslocados", "Valor deslocado", "Valor deslocado para fora do horizonte"],
+            [[days, affectedDocumentCount, amount(affectedMinor), amount(deferredBeyondHorizonMinor)]]));
+        }
       } catch (error) { if (version === current) result.textContent = error.message; }
       finally { submit.disabled = false; }
     });
     const section = element("section");
     section.append(element("h5", "Cenário de liquidez"),
-      element("p", "A comparação usa os mesmos documentos e preserva o plano aprovado."), form, result);
+      element("p", "O atraso desloca em dias corridos os recebimentos previstos no plano, a partir da data em que entram na projeção. As saídas mantêm as datas originais."), form, result);
     return section;
   }
 
