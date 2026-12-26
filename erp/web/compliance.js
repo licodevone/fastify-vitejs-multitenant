@@ -296,32 +296,48 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar preparações", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da preparação", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  filters.append(field("status", "Situação da preparação", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("saleId", "UUID da venda", { optional: true, maxLength: 36 }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show(drafts, query = "") {
-    const download = element("a", "Baixar metadados das preparações em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+  const firstPage = () => new URLSearchParams({ limit: "50" });
+  function show({ drafts, filteredCount, nextCursor }, query) {
+    const download = element("a", "Baixar metadados da página em JSON", "secondary");
+    download.href = `${base}/export?${query}`;
     output.replaceChildren(drafts.length
       ? makeTable(["Fatura", "Cliente", "Valor", "Situação", "Ações"], drafts.map(renderRow))
       : element("p", "Nenhuma preparação neste recorte da filial."), download);
-    feedback.textContent = drafts.length === 100 ? "Exibindo até 100 preparações." : "";
+    feedback.textContent = `${filteredCount} preparações no recorte.`;
+    if (query.has("cursor")) output.append(button("Primeira página", () => {
+      const first = new URLSearchParams(query);
+      first.delete("cursor");
+      void load(first);
+    }));
+    if (nextCursor) output.append(button("Próxima página", () => {
+      const next = new URLSearchParams(query);
+      next.set("cursor", nextCursor);
+      void load(next);
+    }));
   }
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(query) {
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando preparações…";
     try {
-      const { drafts } = await api(base + query);
-      show(drafts, query);
+      show(await api(`${base}?${query}`), query);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = firstPage();
+    for (const [key, value] of new FormData(filters)) {
+      if (value.trim()) query.set(key, value.trim());
+    }
+    void load(query);
   });
-  show(data.drafts);
+  show(data, firstPage());
   container.replaceChildren(header, element("p", "Dados da fatura comercial para conferência interna. Nenhum XML fiscal, protocolo ou autorização é gerado."),
     filters, feedback, output);
 }

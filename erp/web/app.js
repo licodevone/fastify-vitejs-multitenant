@@ -344,7 +344,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.customerPortal = data;
   } else if (view === "operacoes-internacionais") {
-    const [data, evidence] = await Promise.all([api("/api/localization/cross-border/sources"), api("/api/localization/cross-border/evidence?limit=100")]);
+    const [data, evidence] = await Promise.all([api("/api/localization/cross-border/sources"), api("/api/localization/cross-border/evidence?limit=100&summarizeIssues=1")]);
     if (version !== state.selectionVersion) return;
     state.crossBorderSources = { ...data, evidence };
   } else if (view === "revisao-acessos") {
@@ -396,17 +396,17 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.reviewData = data;
   } else if (view === "saida-fiscal") {
-    const [{ drafts }, { invoices }] = await Promise.all([api("/api/fiscal/outbound/drafts"),
+    const [registry, { invoices }] = await Promise.all([api("/api/fiscal/outbound/drafts?limit=50"),
       state.actor.role === "billing" ? api("/api/fiscal/outbound/eligible-invoices") : { invoices: [] },
     ]);
     if (version !== state.selectionVersion) return;
-    state.complianceData = { drafts, invoices };
+    state.complianceData = { ...registry, invoices };
   } else if (["regras-fiscais", "privacidade"].includes(view)) {
     const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50&stageAge=1");
     if (version !== state.selectionVersion) return;
     state.complianceData = data;
   } else if (["servicos-fiscais", "implantacao"].includes(view)) {
-    const data = await api(view === "servicos-fiscais" ? "/api/fiscal/services" : "/api/rollout/waves");
+    const data = await api(view === "servicos-fiscais" ? "/api/fiscal/services?limit=100" : "/api/rollout/waves");
     if (version !== state.selectionVersion) return;
     state.rolloutPilotData = data;
   } else if (view === "estoque-inicial") {
@@ -4341,14 +4341,18 @@ function renderMasterImportBatches() {
     field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
     field("importedTo", "Importado até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
-  async function load() {
-    if (submit.disabled) return;
+  function selection() {
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    return params;
+  }
+  async function load(params = selection()) {
+    if (submit.disabled) return;
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";
     try {
-      const { batches, truncated } = await api(path + query);
+      const { batches, filteredCount, nextCursor } = await api(path + query);
       const rows = batches.map(batch => {
         const batchPath = `${path}/${encodeURIComponent(batch.id)}`;
         const audit = element("details");
@@ -4407,10 +4411,20 @@ function renderMasterImportBatches() {
       });
       output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Conferência cadastral", "Ações"], rows)
         : element("p", "Nenhum lote neste recorte da filial."));
-      if (truncated) output.append(element("p", "Exibindo os lotes mais recentes."));
+      output.prepend(element("p", `${filteredCount} lote(s) no recorte.`));
       const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
       downloadRegistry.href = `${path}/export${query}`;
       output.append(downloadRegistry);
+      if (params.has("cursor")) output.append(button("Primeira página de lotes", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página de lotes", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

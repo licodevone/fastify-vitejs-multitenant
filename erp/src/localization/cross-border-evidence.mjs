@@ -6,6 +6,7 @@ import { buildCrossBorderPreflight } from './cross-border.mjs';
 const roles = ['controller', 'accounting_manager'];
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorTime = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/;
+const issueCodePattern = /^[A-Z][A-Z0-9_]{0,79}$/;
 const registryLimit = 100;
 const registryFields = `evidence.id, COALESCE(review.status, 'DRAFT') AS status,
   evidence.created_at AS "createdAt", review.reviewed_at AS "reviewedAt"`;
@@ -51,7 +52,7 @@ async function getScopedRecord(db, keys) {
 }
 
 async function readCrossBorderEvidenceRegistry(db, actor, {
-  status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor,
+  status, sourceKind, sourceId, businessFrom, businessTo, evidenceId, readiness, limit, cursor, issueCode, summarizeIssues,
 } = {}, includeDetails) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
@@ -71,6 +72,12 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   if (readiness !== undefined && !['READY', 'INCOMPLETE'].includes(readiness)) {
     fail(400, 'Informe um resultado de conferência válido.', 'INVALID_CROSS_BORDER_EVIDENCE_READINESS');
   }
+  if (issueCode !== undefined && (typeof issueCode !== 'string' || issueCode !== issueCode.trim() || !issueCodePattern.test(issueCode))) {
+    fail(400, 'Informe um código de pendência válido.', 'INVALID_CROSS_BORDER_EVIDENCE_ISSUE');
+  }
+  if (summarizeIssues !== undefined && summarizeIssues !== '1') {
+    fail(400, 'Use summarizeIssues=1 para consultar as contagens de pendências.', 'INVALID_CROSS_BORDER_EVIDENCE_ISSUE_SUMMARY');
+  }
   const pageSize = limit === undefined ? registryLimit : Number(limit);
   if (limit !== undefined && (String(pageSize) !== limit || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit)) {
     fail(400, 'Informe um limite de 1 a 100 evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_LIMIT');
@@ -89,9 +96,12 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
   const id = sourceId?.toLowerCase();
   const selectedEvidence = evidenceId?.toLowerCase();
   const ready = readiness === undefined ? null : readiness === 'READY';
+  const includeIssueSummary = summarizeIssues === '1' || issueCode !== undefined;
   const { rows } = await db.query(
     `WITH filtered AS (
-     SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready ${scopedRecords}
+     SELECT ${registryFields}, (evidence.snapshot @> '{"ready": true}') AS ready,
+       CASE WHEN $15::boolean AND jsonb_typeof(evidence.snapshot->'issues') = 'array' THEN evidence.snapshot->'issues'
+         ELSE '[]'::jsonb END AS captured_issues ${scopedRecords}
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
      AND ($4::text IS NULL OR evidence.snapshot #>> '{source,kind}' = $4)
      AND ($5::text IS NULL OR evidence.snapshot #>> '{source,id}' = $5)
@@ -99,14 +109,20 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
      AND ($7::text IS NULL OR (evidence.snapshot->>'businessDate') COLLATE "C" <= $7)
      AND ($8::uuid IS NULL OR evidence.id = $8)
      AND ($9::boolean IS NULL OR (evidence.snapshot @> '{"ready": true}') = $9)
+     AND ($14::text IS NULL OR evidence.snapshot @> jsonb_build_object('issues', jsonb_build_array(jsonb_build_object('code', $14))))
     ), page AS (
-      SELECT * FROM filtered
+      SELECT id, status, "createdAt", "reviewedAt", ready FROM filtered
       WHERE ($10::timestamptz IS NULL OR ("createdAt", id) < ($10::timestamptz, $11::uuid))
       ORDER BY (NOT $13::boolean AND status = 'DRAFT') DESC, "createdAt" DESC, id DESC LIMIT $12
     ), counts AS (
       SELECT status, ready, count(*)::text AS count FROM filtered GROUP BY status, ready
+    ), issues AS (
+      SELECT issue.value->>'code' AS code, count(DISTINCT filtered.id)::text AS count
+      FROM filtered CROSS JOIN LATERAL jsonb_array_elements(captured_issues) issue(value)
+      WHERE jsonb_typeof(issue.value->'code') = 'string' GROUP BY 1
     )
     SELECT page.*, summary.values AS summary,
+      CASE WHEN $15::boolean THEN (SELECT coalesce(jsonb_agg(to_jsonb(issues) ORDER BY code), '[]') FROM issues) END AS "issueSummary",
       to_char(page."createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
       ${includeDetails ? `, ${evidenceDetails}` : ''} FROM (
       SELECT coalesce(jsonb_agg(to_jsonb(counts) ORDER BY status, ready DESC), '[]') AS values FROM counts
@@ -115,18 +131,19 @@ async function readCrossBorderEvidenceRegistry(db, actor, {
     LEFT JOIN erp_cross_border_evidence_review review ON review.evidence_id = page.id` : ''}
     ORDER BY (NOT $13::boolean AND page.status = 'DRAFT') DESC, page."createdAt" DESC, page.id DESC`,
     [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null,
-      selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated],
+      selectedEvidence ?? null, ready, cursorAt, cursorId, pageSize + 1, paginated, issueCode ?? null, includeIssueSummary],
   );
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, evidenceId: selectedEvidence, readiness })
+    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo, evidenceId: selectedEvidence, readiness, issueCode, summarizeIssues })
       .filter(([, value]) => value !== undefined)),
     ...(paginated ? { limit: pageSize } : {}),
     ...(cursorAt ? { cursor: `${cursorAt}|${cursorId}` } : {}),
   };
-  const records = rows[0].id ? rows.slice(0, pageSize).map(({ summary, ready, cursor_at, ...record }) => record) : [];
+  const records = rows[0].id ? rows.slice(0, pageSize).map(({ summary, issueSummary, ready, cursor_at, ...record }) => record) : [];
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];
   return { filters, report: { records, truncated, summary: rows[0].summary,
+    ...(includeIssueSummary ? { issueSummary: rows[0].issueSummary } : {}),
     ...(paginated ? { nextCursor: truncated ? `${last.cursor_at}|${last.id}` : null } : {}) } };
 }
 

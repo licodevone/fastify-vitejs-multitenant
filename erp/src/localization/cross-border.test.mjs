@@ -180,6 +180,25 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     await assert.rejects(listCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
       { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
     const metadata = ({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt });
+    const expectedIssues = [{ code: 'DATE_BEFORE_SOURCE', count: '1' }];
+    const issuesFirst = await listCrossBorderEvidence(db, reviewer, { summarizeIssues: '1', limit: '1' });
+    assert.ok(issuesFirst.records[0].snapshot.ready);
+    assert.deepEqual(issuesFirst.issueSummary, expectedIssues);
+    const issuesPage = await listCrossBorderEvidence(db, reviewer, { summarizeIssues: '1', limit: '1', cursor: issuesFirst.nextCursor });
+    assert.deepEqual(issuesPage.issueSummary, expectedIssues);
+    const issueSelection = { issueCode: 'DATE_BEFORE_SOURCE', limit: '1' };
+    const byIssue = await listCrossBorderEvidence(db, reviewer, issueSelection);
+    assert.deepEqual(byIssue.records.map(row => row.id), [incomplete.id]);
+    assert.deepEqual(byIssue.issueSummary, expectedIssues);
+    assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, issueSelection), {
+      schemaVersion: 1, filters: { status: null, ...issueSelection, limit: 1 }, ...byIssue, records: byIssue.records.map(metadata),
+    });
+    assert.deepEqual((await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, issueSelection)).issueSummary, []);
+    assert.deepEqual((await listCrossBorderEvidence(db, reviewer, { ...issueSelection, readiness: 'READY' })).records, []);
+    await assert.rejects(listCrossBorderEvidence(null, reviewer, { issueCode: 'DATE_BEFORE_SOURCE\n' }),
+      { code: 'INVALID_CROSS_BORDER_EVIDENCE_ISSUE' });
+    await assert.rejects(listCrossBorderEvidence(null, reviewer, { summarizeIssues: '0' }),
+      { code: 'INVALID_CROSS_BORDER_EVIDENCE_ISSUE_SUMMARY' });
     const sourceSelection = { sourceKind: payload.sourceKind, sourceId: payload.sourceId.toUpperCase(),
       businessFrom: incomplete.snapshot.businessDate, businessTo: incomplete.snapshot.businessDate };
     const matchingSource = await listCrossBorderEvidence(db, reviewer, sourceSelection);

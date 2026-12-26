@@ -50,12 +50,10 @@ const profiles = `SELECT profile.*, NOT EXISTS (SELECT 1 FROM erp_service_fiscal
 ) AS current FROM erp_service_fiscal_profile profile`;
 const draftSource = `FROM erp_service_fiscal_draft draft JOIN erp_service_fiscal_profile profile
   ON profile.company_id = draft.company_id AND profile.branch_id = draft.branch_id AND profile.id = draft.profile_id`;
-const drafts = `SELECT draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile
-  ${draftSource}`;
+const draftColumns = `draft.*, to_char(draft.performed_on, 'YYYY-MM-DD') AS performed_text, to_jsonb(profile) AS source_profile`;
 const draftMetadataColumns = `draft.id, draft.status, to_char(draft.performed_on, 'YYYY-MM-DD') AS "performedOn",
   profile.municipality_code AS "municipalityCode", profile.version AS "profileVersion", profile.integration_model AS "integrationModel",
   draft.environment, draft.verification, draft.created_at AS "createdAt", draft.reviewed_at AS "reviewedAt", draft.cancelled_at AS "cancelledAt"`;
-const draftMetadata = `SELECT ${draftMetadataColumns} ${draftSource}`;
 
 async function lockMunicipality(client, actor, municipalityCode) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))',
@@ -101,7 +99,7 @@ async function listServiceFiscalProfiles(db, scope) {
   return rows.map(profileRow);
 }
 
-function draftRegistrySelection(actor, { status, municipalityCode, integrationModel, performedFrom, performedTo } = {}) {
+function draftRegistrySelection(actor, { status, municipalityCode, integrationModel, performedFrom, performedTo, limit, cursor } = {}) {
   authorize(actor, ['billing', 'fiscal_reviewer']);
   if (status !== undefined && !['DRAFT', 'READY', 'CANCELLED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de serviços.', 'INVALID_SERVICE_FISCAL_STATUS');
@@ -114,38 +112,60 @@ function draftRegistrySelection(actor, { status, municipalityCode, integrationMo
       || (performedFrom && performedTo && performedFrom > performedTo)) {
     fail(400, 'Informe um intervalo válido de datas de prestação.', 'INVALID_SERVICE_FISCAL_DRAFT_DATE_RANGE');
   }
+  const size = limit === undefined ? draftLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > draftLimit) {
+    fail(400, 'Informe um limite de 1 a 100 preparações.', 'INVALID_SERVICE_FISCAL_DRAFT_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as preparações de serviço.', 'INVALID_SERVICE_FISCAL_DRAFT_CURSOR');
+  }
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ municipalityCode, integrationModel, performedFrom, performedTo })
+    ...Object.fromEntries(Object.entries({ municipalityCode, integrationModel, performedFrom, performedTo,
+      limit: limit === undefined ? undefined : size, cursor: cursor?.toLowerCase() })
       .filter(([, value]) => value !== undefined)) };
-  return { scope: [actor.companyId, actor.branchId], filters };
+  return { scope: [actor.companyId, actor.branchId], filters, size, paged: limit !== undefined || cursor !== undefined };
 }
 
-async function readDraftRegistry(db, projection, { scope, filters }, limit) {
-  const { status, municipalityCode, integrationModel, performedFrom, performedTo } = filters;
+async function readDraftRegistry(db, projection, { scope, filters, size, paged }) {
+  const { status, municipalityCode, integrationModel, performedFrom, performedTo, cursor } = filters;
   const { rows } = await db.query(
-    `${projection} WHERE draft.company_id = $1 AND draft.branch_id = $2
-     AND ($3::text IS NULL OR draft.status = $3)
-     AND ($5::text IS NULL OR profile.municipality_code = $5)
-     AND ($6::text IS NULL OR profile.integration_model = $6)
-     AND ($7::date IS NULL OR draft.performed_on >= $7)
-     AND ($8::date IS NULL OR draft.performed_on <= $8)
-     ORDER BY draft.created_at DESC, draft.id DESC LIMIT $4`,
-    [...scope, status, limit, municipalityCode ?? null, integrationModel ?? null, performedFrom ?? null, performedTo ?? null],
+    `WITH anchor AS (
+      SELECT id, created_at FROM erp_service_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $9::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT ${projection}, draft.created_at AS page_created_at ${draftSource}
+      WHERE draft.company_id = $1 AND draft.branch_id = $2
+        AND ($3::text IS NULL OR draft.status = $3)
+        AND ($5::text IS NULL OR profile.municipality_code = $5)
+        AND ($6::text IS NULL OR profile.integration_model = $6)
+        AND ($7::date IS NULL OR draft.performed_on >= $7)
+        AND ($8::date IS NULL OR draft.performed_on <= $8)
+    ), page AS (
+      SELECT * FROM filtered WHERE $9::uuid IS NULL OR (page_created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY page_created_at DESC, id DESC LIMIT $4
+    ) SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found,
+      CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS filtered_count
+    FROM (SELECT 1) meta LEFT JOIN page ON true ORDER BY page_created_at DESC, id DESC`,
+    [...scope, status, size + 1, municipalityCode ?? null, integrationModel ?? null, performedFrom ?? null, performedTo ?? null,
+      cursor ?? null, paged],
   );
-  return rows;
+  if (!rows[0].cursor_found) fail(400, 'Use um cursor da empresa e filial consultadas.', 'INVALID_SERVICE_FISCAL_DRAFT_CURSOR');
+  const page = rows[0].id ? rows.slice(0, size) : [];
+  const truncated = rows.length > size;
+  return { rows: page.map(({ page_created_at, cursor_found, filtered_count, ...draft }) => draft), truncated,
+    pagination: paged ? { filteredCount: rows[0].filtered_count, nextCursor: truncated ? page.at(-1).id : null } : {} };
 }
 
 export async function listServiceFiscalRegistry(db, actor, selection) {
   const query = draftRegistrySelection(actor, selection);
   const available = await listServiceFiscalProfiles(db, query.scope);
-  const rows = await readDraftRegistry(db, drafts, query, draftLimit);
-  return { profiles: available, drafts: rows.map(row => draftRow(row, profileRow(row.source_profile))) };
+  const { rows, pagination } = await readDraftRegistry(db, draftColumns, query);
+  return { profiles: available, drafts: rows.map(row => draftRow(row, profileRow(row.source_profile))), ...pagination };
 }
 
 export async function exportServiceFiscalDrafts(db, actor, selection) {
   const query = draftRegistrySelection(actor, selection);
-  const rows = await readDraftRegistry(db, draftMetadata, query, draftLimit + 1);
-  return { schemaVersion: 1, filters: query.filters, drafts: rows.slice(0, draftLimit), truncated: rows.length > draftLimit };
+  const { rows, truncated, pagination } = await readDraftRegistry(db, draftMetadataColumns, query);
+  return { schemaVersion: 1, filters: query.filters, drafts: rows, truncated, ...pagination };
 }
 
 export async function getServiceFiscalDraftDossier(db, actor, draftId) {
@@ -259,7 +279,7 @@ export async function actOnServiceFiscalDraft(client, actor, draftId, action, pa
     await currentProfile(client, actor, source.profile_id);
   }
   const { rows: [draft] } = await client.query(
-    `${drafts} WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.id = $3 FOR UPDATE OF draft`, scope,
+    `SELECT ${draftColumns} ${draftSource} WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.id = $3 FOR UPDATE OF draft`, scope,
   );
   if (!draft) fail(404, 'Preparação fiscal de serviços não encontrada na filial.', 'SERVICE_FISCAL_DRAFT_NOT_FOUND');
   if (draft.created_by === actor.id) fail(403, 'Quem preparou o serviço não pode decidir sobre ele.', 'SERVICE_FISCAL_SEGREGATION');

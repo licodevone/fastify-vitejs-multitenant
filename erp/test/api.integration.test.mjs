@@ -631,6 +631,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true, ...importReportFilters },
     batches: importMetadata, truncated: false,
   });
+  const nextImportBatchQuery = `${importFilterQuery}&limit=1&cursor=${importedBatch.id}`;
+  const nextImportBatches = await get(`${importRegistryPath}?${nextImportBatchQuery}`, controller);
+  assert.deepEqual(nextImportBatches, { batches: [], truncated: false, filteredCount: '1', nextCursor: null });
+  assert.deepEqual(await get(`${importRegistryPath}/export?${nextImportBatchQuery}`, controller), {
+    schemaVersion: 1, ...nextImportBatches,
+    filters: { status: 'APPROVED', searchApplied: true, ...importReportFilters, limit: 1, cursor: importedBatch.id },
+  });
   assert.deepEqual((await get(`${importRegistryPath}?status=PENDING&q=${importedBatchPrefix}`, controller)).batches, []);
   assert.equal((await get(`${importRegistryPath}?q=%00`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   const importExportPath = `${importBatchPath}/export`;
@@ -4565,6 +4572,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const outboundMetadata = readyFiscalDrafts.drafts.map(({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }) =>
     ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }));
   assert.deepEqual(outboundRegistryFile.json(), { schemaVersion: 1, filters: { saleId: domesticId, status: 'READY' }, drafts: outboundMetadata, truncated: false });
+  const outboundPageQuery = `saleId=${domesticId}&status=READY&limit=1&cursor=${reviewedDraft.json().draft.id}`;
+  const outboundTerminal = await get(`${fiscalListPath}?${outboundPageQuery}`, billing);
+  assert.deepEqual(outboundTerminal, { drafts: [], filteredCount: '1', nextCursor: null, truncated: false });
+  assert.deepEqual(await get(`${fiscalListPath}/export?${outboundPageQuery}`, billing), {
+    schemaVersion: 1, ...outboundTerminal,
+    filters: { saleId: domesticId, status: 'READY', limit: 1, cursor: reviewedDraft.json().draft.id },
+  });
   const outboundDossierPath = `${fiscalListPath}/${reviewedDraft.json().draft.id}/export`;
   const outboundDossierFile = await app.inject({ url: outboundDossierPath, headers: { cookie: billing } });
   assert.equal(outboundDossierFile.statusCode, 200, outboundDossierFile.payload);
@@ -4770,6 +4784,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     integrationModel: profile.integrationModel, environment, verification, createdAt, reviewedAt, cancelledAt,
   }));
   assert.deepEqual(serviceDraftRegistryFile.json(), { schemaVersion: 1, filters: { status: 'READY' }, drafts: serviceDraftMetadata, truncated: false });
+  const serviceReadyPage = await get(`${serviceUrl}?status=READY&limit=1`, billing);
+  assert.equal(serviceReadyPage.filteredCount, String(readyMunicipalDrafts.drafts.length));
+  assert.equal(serviceReadyPage.drafts[0].id, readyMunicipalDrafts.drafts[0].id);
+  const serviceReadyExport = await get(`${serviceDraftRegistryPath}&limit=1`, billing);
+  assert.deepEqual(serviceReadyExport.drafts, serviceDraftMetadata.slice(0, 1));
+  assert.equal(serviceReadyExport.nextCursor, serviceReadyPage.nextCursor);
   const serviceDraftFilters = { status: 'READY', municipalityCode: '3550308', integrationModel: 'NATIONAL_SANDBOX',
     performedFrom: '2026-12-20', performedTo: '2026-12-20' };
   const serviceDraftQuery = new URLSearchParams(serviceDraftFilters);
@@ -6786,6 +6806,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(exchangePageExport.filters.limit, 1);
   assert.equal(exchangePageExport.nextCursor, null);
   assert.deepEqual(exchangePageExport.summary, scopedExchange.summary);
+  const summarizedExchange = await get(`${evidenceBase}?${pagedExchangeQuery}&summarizeIssues=1`, controller);
+  assert.deepEqual(summarizedExchange, { ...exchangePage, issueSummary: [] });
+  assert.deepEqual(await get(`${evidenceBase}/export?${pagedExchangeQuery}&summarizeIssues=1`, controller), {
+    ...exchangePageExport, filters: { ...exchangePageExport.filters, summarizeIssues: '1' }, issueSummary: [],
+  });
   assert.equal((await get(`${evidenceBase}?${pagedExchangeQuery}&cursor=invalid`, controller, 400)).code,
     'INVALID_CROSS_BORDER_EVIDENCE_CURSOR');
   assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));

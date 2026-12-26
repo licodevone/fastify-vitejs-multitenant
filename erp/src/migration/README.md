@@ -31,6 +31,8 @@ O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `P
 
 `GET /api/catalog/imports/batches/export` baixa os metadados da fila em JSON versionado. O arquivo inclui identificadores, contagens, situação e datas, com indicação de truncamento. Os filtros da consulta são reaplicados. O campo `filters.searchApplied` indica se a busca foi usada sem divulgar o termo digitado, que pode conter uma referência de evidência.
 
+A fila no painel, na API e no JSON aceita `limit` de 1 a 100 e `cursor` com o UUID retornado em `nextCursor`. A consulta avança pela data de importação e pelo UUID, e `filteredCount` informa o total do recorte antes de aplicar a página. A situação do lote é lida no momento da consulta e pode mudar após uma revisão.
+
 `GET /api/catalog/imports/batches/:id/export` baixa o dossiê JSON com `schemaVersion: 1` e o detalhe do lote. O arquivo reúne as contagens, a autoria, as referências por linha e a decisão de conferência quando disponível. Os perfis de dados mestres e controladoria podem baixar lotes da própria filial.
 
 **Comparar com cadastro atual** localiza na empresa os produtos e parceiros referenciados pelo lote da filial. Cada linha indica a versão importada, a versão e a atividade atuais e a situação da comparação (`UNCHANGED`, `REVISED` ou `MISSING`). O relatório preserva a ordem do lote e emite somente metadados cadastrais. A consulta em `GET /api/catalog/imports/batches/:id/comparison` também permite download JSON versionado com `download=1`. A decisão de conferência continua usando a trilha de inserção do cadastro.

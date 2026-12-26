@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry, inspectOutboundFiscalDraft,
-  listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
+  listEligibleOutboundInvoices, listOutboundFiscalDrafts, readOutboundFiscalDraftPage } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão e preserva o histórico', { skip: !url }, async t => {
@@ -125,7 +125,7 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
       (id, company_id, branch_id, sale_id, invoice_id, status, environment, verification, customer_snapshot,
         currency, invoice_total_minor, line_snapshot, created_by, created_at)
     SELECT gen_random_uuid(), company_id, branch_id, sale_id, 'PAGINA-' || number, 'DRAFT', environment,
-      verification, customer_snapshot, currency, invoice_total_minor, line_snapshot, created_by, clock_timestamp()
+      verification, customer_snapshot, currency, invoice_total_minor, line_snapshot, created_by, statement_timestamp()
     FROM erp_outbound_fiscal_draft CROSS JOIN generate_series(1, 101) number WHERE id = $1`, [later.id]);
   const recent = await listOutboundFiscalDrafts(db, biller, { saleId: sale.id });
   assert.equal(recent.length, 100);
@@ -139,6 +139,22 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   const selection = { saleId: sale.id.toUpperCase(), status: 'CANCELLED' };
   const metadata = ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt }) =>
     ({ id, saleId, status, environment, createdAt, reviewedAt, cancelledAt });
+  const pageFilters = { saleId: sale.id, status: 'DRAFT', limit: '100' };
+  const first = await readOutboundFiscalDraftPage(db, reviewer, pageFilters);
+  assert.equal(first.filteredCount, '102');
+  assert.deepEqual(first.drafts.map(row => row.id), recent.map(row => row.id));
+  const after = { ...pageFilters, cursor: first.nextCursor.toUpperCase() };
+  const second = await readOutboundFiscalDraftPage(db, reviewer, after);
+  assert.equal(second.filteredCount, '102');
+  assert.equal(second.nextCursor, null);
+  assert.equal(second.drafts.length, 2);
+  assert.ok(second.drafts.every(row => !first.drafts.some(previous => previous.id === row.id)));
+  assert.deepEqual(await exportOutboundFiscalDraftRegistry(db, reviewer, after), {
+    schemaVersion: 1, filters: { ...after, limit: 100, cursor: first.nextCursor }, ...second, drafts: second.drafts.map(metadata),
+  });
+  await assert.rejects(readOutboundFiscalDraftPage(db, remote, after), { code: 'INVALID_FISCAL_OUT_CURSOR' });
+  await assert.rejects(readOutboundFiscalDraftPage(db, reviewer, { ...after, saleId: randomUUID() }), { code: 'INVALID_FISCAL_OUT_CURSOR' });
+  await assert.rejects(readOutboundFiscalDraftPage(db, reviewer, { limit: '101' }), { code: 'INVALID_FISCAL_OUT_LIMIT' });
   assert.deepEqual(await exportOutboundFiscalDraftRegistry(db, reviewer, selection), {
     schemaVersion: 1, filters: { ...selection, saleId: sale.id }, drafts: [metadata(cancelled)], truncated: false,
   });
@@ -149,4 +165,6 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   assert.deepEqual((await exportOutboundFiscalDraftRegistry(db, external, selection)).drafts, []);
   await assert.rejects(exportOutboundFiscalDraftRegistry(db, reviewer, { status: '' }), { code: 'INVALID_FISCAL_OUT_STATUS' });
   await assert.rejects(exportOutboundFiscalDraftRegistry(db, { ...reviewer, role: 'requester' }), { code: 'FISCAL_OUT_ACCESS_DENIED' });
+  await act(reviewer, first.nextCursor, 'cancel');
+  assert.deepEqual(await readOutboundFiscalDraftPage(db, reviewer, after), { ...second, filteredCount: '101' });
 });

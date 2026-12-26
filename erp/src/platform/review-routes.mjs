@@ -4,7 +4,7 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
-  inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
+  inspectOutboundFiscalDraft, listEligibleOutboundInvoices, readOutboundFiscalDraftPage } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
   getPrivacyRequest, listPrivacyRequestPage } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
@@ -248,12 +248,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   }));
 
   app.get('/api/fiscal/outbound/eligible-invoices', async request => ({ invoices: await listEligibleOutboundInvoices(pool, requireActor(request)) }));
-  app.get('/api/fiscal/outbound/drafts', async request => ({
-    drafts: await listOutboundFiscalDrafts(pool, requireActor(request), { saleId: request.query.saleId, status: request.query.status }),
-  }));
+  app.get('/api/fiscal/outbound/drafts', async request => readOutboundFiscalDraftPage(pool, requireActor(request), request.query));
   app.get('/api/fiscal/outbound/drafts/export', async (request, reply) => {
-    const { saleId, status } = request.query;
-    const report = await exportOutboundFiscalDraftRegistry(pool, requireActor(request), { saleId, status });
+    const report = await exportOutboundFiscalDraftRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="rascunhos-fiscais-saida.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

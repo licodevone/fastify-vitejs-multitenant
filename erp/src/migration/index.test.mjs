@@ -228,6 +228,21 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.equal(approvedByEvidence.truncated, false);
   const registryProjection = ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt }) =>
     ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt });
+  const pendingPage = await listMasterImportBatches(db, reviewer, { status: 'PENDING', limit: '100' });
+  assert.equal(pendingPage.filteredCount, '101');
+  assert.equal(pendingPage.nextCursor, pendingPage.batches.at(-1).id);
+  const terminalSelection = { status: 'PENDING', limit: 100, cursor: pendingPage.nextCursor };
+  const terminalPage = await listMasterImportBatches(db, reviewer, terminalSelection);
+  assert.equal(terminalPage.filteredCount, '101');
+  assert.equal(terminalPage.nextCursor, null);
+  assert.equal(terminalPage.batches.length, 1);
+  assert.ok(pendingPage.batches.every(batch => batch.id !== terminalPage.batches[0].id));
+  assert.deepEqual(await exportMasterImportRegistry(db, reviewer, terminalSelection), {
+    schemaVersion: 1, ...terminalPage, batches: terminalPage.batches.map(registryProjection),
+    filters: { ...terminalSelection, searchApplied: false },
+  });
+  await assert.rejects(listMasterImportBatches(db, foreignBranch, terminalSelection), { code: 'INVALID_MASTER_IMPORT_BATCH_CURSOR' });
+  await assert.rejects(listMasterImportBatches(null, reviewer, { limit: '101' }), { code: 'INVALID_MASTER_IMPORT_BATCH_LIMIT' });
   const importedDay = new Date(detail.createdAt).toISOString().slice(0, 10);
   const migrationFilters = { composition: 'MIXED', importedFrom: importedDay, importedTo: importedDay };
   const byImportDate = await listMasterImportBatches(db, reviewer, migrationFilters);

@@ -124,7 +124,7 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
      amount_minor, currency, environment, verification, status, created_by, created_at)
     SELECT gen_random_uuid(), source.company_id, source.branch_id, source.profile_id, source.customer_snapshot,
       'FILA-' || entry, source.description, source.performed_on, source.amount_minor, source.currency,
-      source.environment, source.verification, 'DRAFT', source.created_by, clock_timestamp() + interval '1 day'
+      source.environment, source.verification, 'DRAFT', source.created_by, source.created_at + interval '1 day'
     FROM erp_service_fiscal_draft source CROSS JOIN generate_series(1, 100) entry WHERE source.id = $1`, [staleCustomer.id]);
   const unfiltered = await listServiceFiscalRegistry(db, biller);
   assert.equal(unfiltered.drafts.length, 100);
@@ -150,6 +150,24 @@ test('simulação de serviços fixa versão municipal, cliente de cadastro e tri
   assert.deepEqual(await exportServiceFiscalDrafts(db, biller), {
     schemaVersion: 1, filters: { status: null }, drafts: unfiltered.drafts.map(metadata), truncated: true,
   });
+  const firstPage = await listServiceFiscalRegistry(db, biller, { limit: '99' });
+  assert.equal(firstPage.filteredCount, '103');
+  assert.deepEqual(firstPage.drafts, unfiltered.drafts.slice(0, 99));
+  assert.equal(firstPage.nextCursor, firstPage.drafts.at(-1).id);
+  const pageSelection = { limit: '99', cursor: firstPage.nextCursor.toUpperCase() };
+  const lastPage = await listServiceFiscalRegistry(db, biller, pageSelection);
+  assert.equal(lastPage.filteredCount, firstPage.filteredCount);
+  assert.equal(lastPage.nextCursor, null);
+  assert.equal(lastPage.drafts.length, 4);
+  assert.equal(lastPage.drafts[0].id, unfiltered.drafts.at(-1).id);
+  assert.equal(new Set([...firstPage.drafts, ...lastPage.drafts].map(row => row.id)).size, 103);
+  assert.deepEqual(await exportServiceFiscalDrafts(db, biller, pageSelection), {
+    schemaVersion: 1, filters: { status: null, limit: 99, cursor: firstPage.nextCursor },
+    drafts: lastPage.drafts.map(metadata), truncated: false, filteredCount: '103', nextCursor: null,
+  });
+  assert.deepEqual((await listServiceFiscalRegistry(db, biller, { ...pageSelection, status: 'CANCELLED' })).drafts, cancelled.drafts);
+  await assert.rejects(listServiceFiscalRegistry(db, remote, pageSelection), { code: 'INVALID_SERVICE_FISCAL_DRAFT_CURSOR' });
+  await assert.rejects(listServiceFiscalRegistry(null, biller, { limit: '101' }), { code: 'INVALID_SERVICE_FISCAL_DRAFT_LIMIT' });
   const filters = { status: 'CANCELLED' };
   assert.deepEqual(await exportServiceFiscalDrafts(db, reviewer, filters), {
     schemaVersion: 1, filters, drafts: cancelled.drafts.map(metadata), truncated: false,

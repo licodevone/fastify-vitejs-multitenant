@@ -235,31 +235,43 @@ export function renderServiceFiscal(container, { data, actor, api, element, fiel
     field('performedFrom', 'Prestação inicial', { type: 'date', optional: true }),
     field('performedTo', 'Prestação final', { type: 'date', optional: true }), submit);
 
-  function showDrafts(drafts, query = '') {
+  function showDrafts({ drafts, filteredCount, nextCursor }, params) {
     results.replaceChildren(drafts.length
       ? makeTable(['Referência', 'Cliente', 'Prestação', 'Município', 'Valor', 'Situação', 'Ações'], drafts.map(draftRow))
       : element('p', 'Nenhuma preparação neste recorte da filial.'));
-    notice.textContent = drafts.length === 100 ? 'Exibindo até 100 preparações.' : '';
-    downloadDrafts.href = `${base}/drafts/export${query}`;
+    notice.textContent = `${filteredCount} preparação(ões) no recorte.`;
+    downloadDrafts.href = `${base}/drafts/export?${params}`;
+    if (params.has('cursor')) results.append(button('Primeira página', () => {
+      const first = new URLSearchParams(params);
+      first.delete('cursor');
+      void loadDrafts(first);
+    }));
+    if (nextCursor) results.append(button('Próxima página', () => {
+      const next = new URLSearchParams(params);
+      next.set('cursor', nextCursor);
+      void loadDrafts(next);
+    }));
   }
 
-  filters.addEventListener('submit', async event => {
-    event.preventDefault();
+  async function loadDrafts(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     notice.textContent = 'Consultando preparações…';
     try {
-      const { drafts } = await api(base + query);
-      showDrafts(drafts, query);
+      showDrafts(await api(`${base}?${params}`), params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  filters.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('limit', '100');
+    void loadDrafts(params);
   });
-  showDrafts(data.drafts);
+  showDrafts(data, new URLSearchParams({ limit: '100' }));
   container.replaceChildren(heading, element('p', 'Preparação interna com dados de teste. Os perfis declarados não confirmam integração com o município.'),
     filters, notice, results, downloadDrafts);
   if (data.profiles.length) container.append(element('h3', 'Perfis municipais cadastrados'),

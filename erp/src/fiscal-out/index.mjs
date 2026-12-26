@@ -91,28 +91,56 @@ async function readOrigin(client, actor, saleId, invoiceId, { lock = true } = {}
   };
 }
 
-async function readOutboundFiscalDrafts(db, actor, { saleId, status } = {}, columns, limit) {
+async function readOutboundFiscalDrafts(db, actor, { saleId, status, limit, cursor } = {}, columns) {
   authorize(actor, draftReaders);
   const selectedSale = saleId === undefined ? null : identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND').toLowerCase();
   if (status !== undefined && !draftStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de saída.', 'INVALID_FISCAL_OUT_STATUS');
   }
-  const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2
-       AND ($3::uuid IS NULL OR sale_id = $3) AND ($4::text IS NULL OR status = $4)
-     ORDER BY created_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, selectedSale, status ?? null, limit],
-  );
-  return { rows, filters: { saleId: selectedSale, status: status ?? null } };
+  const size = limit === undefined ? draftRegistryLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > draftRegistryLimit) {
+    fail(400, 'Informe um limite de 1 a 100 preparações.', 'INVALID_FISCAL_OUT_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a lista de preparações.', 'INVALID_FISCAL_OUT_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH scoped AS NOT MATERIALIZED (
+      SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2
+        AND ($3::uuid IS NULL OR sale_id = $3)
+    ), anchor AS (
+      SELECT created_at, id FROM scoped WHERE id = $6::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM scoped WHERE $4::text IS NULL OR status = $4
+    ), page AS (
+      SELECT ${columns}, created_at AS sort_at FROM filtered WHERE $6::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+      ORDER BY created_at DESC, id DESC LIMIT $5
+    ) SELECT page.*,
+      CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount",
+      ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+    FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY sort_at DESC, id DESC`,
+    [actor.companyId, actor.branchId, selectedSale, status ?? null, size + 1, cursor ?? null, paged]);
+  const { cursorFound, filteredCount } = rows[0];
+  if (!cursorFound) fail(400, 'Use um cursor da filial e da venda consultadas.', 'INVALID_FISCAL_OUT_CURSOR');
+  const drafts = rows[0].id ? rows.slice(0, size).map(({ sort_at, filteredCount, cursorFound, ...draft }) => draft) : [];
+  const truncated = rows.length > size;
+  return { drafts, truncated, pagination: paged ? { truncated, filteredCount,
+    nextCursor: truncated ? drafts.at(-1).id : null } : {}, filters: { saleId: selectedSale, status: status ?? null,
+    ...(limit !== undefined ? { limit: size } : {}), ...(cursor !== undefined ? { cursor: cursor.toLowerCase() } : {}) } };
 }
 
 export async function listOutboundFiscalDrafts(db, actor, selection) {
-  const { rows } = await readOutboundFiscalDrafts(db, actor, selection, '*', draftRegistryLimit);
-  return rows.map(expose);
+  return (await readOutboundFiscalDraftPage(db, actor, selection)).drafts;
+}
+
+export async function readOutboundFiscalDraftPage(db, actor, selection) {
+  const { drafts, pagination } = await readOutboundFiscalDrafts(db, actor, selection, '*');
+  return { drafts: drafts.map(expose), ...pagination };
 }
 
 export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
-  const { rows, filters } = await readOutboundFiscalDrafts(db, actor, selection, draftRegistryColumns, draftRegistryLimit + 1);
-  return { schemaVersion: 1, filters, drafts: rows.slice(0, draftRegistryLimit), truncated: rows.length > draftRegistryLimit };
+  const { drafts, filters, truncated, pagination } = await readOutboundFiscalDrafts(db, actor, selection, draftRegistryColumns);
+  return { schemaVersion: 1, filters, drafts, truncated, ...pagination };
 }
 
 export async function exportOutboundFiscalDraftDossier(db, actor, id) {

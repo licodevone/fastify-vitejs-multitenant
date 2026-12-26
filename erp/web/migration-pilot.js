@@ -764,7 +764,7 @@ export function renderCrossBorderPreflight(container, registry, context) {
 
 function renderCrossBorderEvidence(registry, { actor, api, element, field, button, makeTable, openOperationalForm, purchaseNumber, activityDate }) {
   const base = '/api/localization/cross-border/evidence';
-  const initialSelection = new URLSearchParams({ limit: '100' });
+  const initialSelection = new URLSearchParams({ limit: '100', summarizeIssues: '1' });
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h3', 'Conferências registradas'));
   const status = { DRAFT: 'Em revisão', APPROVED: 'Aprovada internamente', RETURNED: 'Devolvida' };
@@ -778,6 +778,7 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
     field('sourceId', 'UUID do documento', { optional: true, maxLength: 36 }),
     field('evidenceId', 'UUID da evidência', { optional: true, maxLength: 36 }),
     field('readiness', 'Conferência registrada', { optional: true, choices: [['', 'Todas'], ['READY', 'Consistente'], ['INCOMPLETE', 'Com pendências']] }),
+    field('issueCode', 'Pendência registrada na captura', { optional: true, choices: [['', 'Todas'], ...Object.entries(crossBorderIssues)] }),
     field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
     field('businessTo', 'Data de referência final', { optional: true, type: 'date' }), submit);
   const output = element('div');
@@ -852,10 +853,12 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
-  function show({ records, nextCursor, summary }, params) {
+  function show({ records, nextCursor, summary, issueSummary = [] }, params) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(['Situação', 'Conferência', 'Evidências no recorte'],
       summary.map(row => [status[row.status], row.ready ? 'Consistente' : 'Com pendências', row.count])));
+    if (issueSummary.length) output.append(makeTable(['Pendência registrada', 'Evidências no recorte'],
+      issueSummary.map(row => [crossBorderIssues[row.code] ?? row.code, row.count])));
     output.append(records.length ? makeTable(
       ['Documento', 'Referência', 'Registro', 'Parceiro', 'Situação', 'Conferência', 'Registro da decisão', 'Ações'], records.map(evidenceRow),
     ) : element('p', 'Nenhuma evidência neste recorte da filial.'));
