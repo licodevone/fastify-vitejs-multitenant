@@ -4,6 +4,7 @@ import { moveStock } from '../platform/stock.mjs';
 
 const identifier = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const countStatuses = new Set(['OPEN', 'COUNTED', 'APPROVED', 'REJECTED']);
+const countResults = new Set(['UNCOUNTED', 'MATCH', 'SHORTAGE', 'SURPLUS']);
 const countLimit = 100;
 
 function authorize(actor, roles) {
@@ -34,28 +35,44 @@ async function readLockedPosition(client, actor, sku) {
   return { ...position, movementId: movement?.id ?? null };
 }
 
-async function readInventoryCounts(db, actor, status) {
+async function readInventoryCounts(db, actor, { status, sku, countId, result } = {}) {
   authorize(actor, ['warehouse', 'controller']);
   if (status !== undefined && !countStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para filtrar as contagens.', 'INVALID_INVENTORY_COUNT_STATUS');
   }
+  if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
+    fail(400, 'Informe o SKU completo da contagem.', 'INVALID_INVENTORY_SKU');
+  }
+  if (countId !== undefined && (typeof countId !== 'string' || countId.length !== 36 || !identifier.test(countId))) {
+    fail(400, 'Informe o UUID completo da contagem.', 'INVALID_INVENTORY_COUNT_FILTER_ID');
+  }
+  if (result !== undefined && !countResults.has(result)) {
+    fail(400, 'Informe um resultado válido para filtrar as contagens.', 'INVALID_INVENTORY_COUNT_RESULT');
+  }
+  const product = sku?.trim();
+  const id = countId?.toLowerCase();
   const { rows } = await db.query(
     `SELECT * FROM erp_inventory_count WHERE company_id = $1 AND branch_id = $2
       AND ($3::text IS NULL OR status = $3)
+      AND ($5::text IS NULL OR sku = $5) AND ($6::uuid IS NULL OR id = $6)
+      AND ($7::text IS NULL OR CASE WHEN counted_quantity IS NULL THEN 'UNCOUNTED'
+        WHEN counted_quantity = expected_on_hand THEN 'MATCH'
+        WHEN counted_quantity < expected_on_hand THEN 'SHORTAGE' ELSE 'SURPLUS' END = $7)
       ORDER BY opened_at DESC, id DESC LIMIT $4`,
-    [actor.companyId, actor.branchId, status ?? null, countLimit + 1],
+    [actor.companyId, actor.branchId, status ?? null, countLimit + 1, product ?? null, id ?? null, result ?? null],
   );
-  return { counts: rows.slice(0, countLimit).map(expose), truncated: rows.length > countLimit };
+  const filters = { status: status ?? null,
+    ...Object.fromEntries(Object.entries({ sku: product, countId: id, result }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { counts: rows.slice(0, countLimit).map(expose), truncated: rows.length > countLimit } };
 }
 
-export async function listInventoryCounts(db, actor, { status } = {}) {
-  const { counts } = await readInventoryCounts(db, actor, status);
-  return counts;
+export async function listInventoryCounts(db, actor, selection) {
+  return (await readInventoryCounts(db, actor, selection)).report.counts;
 }
 
-export async function exportInventoryCounts(db, actor, { status } = {}) {
-  const report = await readInventoryCounts(db, actor, status);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+export async function exportInventoryCounts(db, actor, selection) {
+  const { filters, report } = await readInventoryCounts(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function openInventoryCount(client, actor, { sku }) {

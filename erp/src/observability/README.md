@@ -24,6 +24,8 @@ A operação técnica e a controladoria podem consultar a cobertura dos detector
 
 A operação técnica pode acionar `POST /api/ops/alerts/integration-coverage/scan` para varrer imediatamente as evidências da filial autenticada. A solicitação usa a mesma janela, prioridade e deduplicação da varredura automática. O retorno agrega a quantidade de alertas efetivamente criados em `created` e o limite por execução em `batchLimit`.
 
+Ao selecionar `detailSource` (`NFE_PREVIEW`, `MASTER_IMPORT` ou `OPENING_STOCK_RECONCILIATION`) ou `detailStatus` (`PENDING` ou `MATERIALIZED`), a consulta e o JSON incluem até 100 referências internas, datas das evidências e o identificador do alerta registrado, quando disponível. O painel oferece acesso ao dossiê do alerta. Os totais por fonte seguem incluindo todas as evidências do período da filial.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

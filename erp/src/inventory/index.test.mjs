@@ -84,6 +84,21 @@ test('contagem cíclica aplica ajuste atômico e protege segregação, posição
     { schemaVersion: 1, filters: { status: null }, counts: latest, truncated: true });
   assert.deepEqual(await exportInventoryCounts(db, other, { status: 'APPROVED' }),
     { schemaVersion: 1, filters: { status: 'APPROVED' }, counts: [], truncated: false });
+  const exactSelection = { status: 'APPROVED', sku: ` ${sku} `, countId: opened.id.toUpperCase(), result: 'SHORTAGE' };
+  assert.deepEqual(await listInventoryCounts(db, controller, exactSelection), approved);
+  assert.deepEqual(await exportInventoryCounts(db, controller, exactSelection), {
+    schemaVersion: 1, filters: { ...exactSelection, sku, countId: opened.id }, counts: approved, truncated: false,
+  });
+  assert.deepEqual(await listInventoryCounts(db, other, exactSelection), []);
+  assert.deepEqual(await listInventoryCounts(db, controller, { ...exactSelection, sku: 'CX' }), []);
+  assert.deepEqual((await listInventoryCounts(db, controller, { sku, result: 'SURPLUS' })).map(row => row.id), [stale.id]);
+  assert.deepEqual((await listInventoryCounts(db, controller, { sku, result: 'UNCOUNTED' })).map(row => row.id), latest.map(row => row.id));
+  await action(controller, stale.id, 'reject', { reason: 'Nova contagem após o movimento' });
+  const matching = await open();
+  await action(warehouse, matching.id, 'submit', { quantity: 7 });
+  assert.deepEqual((await listInventoryCounts(db, controller, { sku, result: 'MATCH' })).map(row => row.id), [matching.id]);
+  await assert.rejects(listInventoryCounts(db, controller, { countId: `${opened.id}\n` }), { code: 'INVALID_INVENTORY_COUNT_FILTER_ID' });
+  await assert.rejects(listInventoryCounts(db, controller, { result: 'WRONG' }), { code: 'INVALID_INVENTORY_COUNT_RESULT' });
   await assert.rejects(exportInventoryCounts(db, controller, { status: 'UNKNOWN' }), { code: 'INVALID_INVENTORY_COUNT_STATUS' });
   await assert.rejects(exportInventoryCounts(db, { ...warehouse, role: 'buyer' }), { code: 'INVENTORY_ACCESS_DENIED' });
 });

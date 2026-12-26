@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanRegistry, exportLiquidityPlanScenario,
-  listLiquidityPlans, projectLiquidityPlan,
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+  exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan,
   reviewLiquidityPlan } from './liquidity.mjs';
 
 const treasury = { id: 'treasury-sp', role: 'treasury', companyId: 'comp1', branchId: 'sp' };
@@ -78,6 +78,19 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(projection.undatedInflowMinor, '9');
     assert.equal(projection.undatedOutflowMinor, '7');
     assert.equal(projection.beyondHorizonOutflowMinor, '15');
+    const detail = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { limit: '1' });
+    assert.deepEqual(detail.day, projection.days[0]);
+    assert.deepEqual(detail.documents.map(({ invoiceId, direction, carriedForward, amountMinor }) => ({ invoiceId, direction, carriedForward, amountMinor })),
+      [{ invoiceId: 'VENCIDO', direction: 'outflow', carriedForward: true, amountMinor: '100' }]);
+    assert.deepEqual(detail.pagination, { limit: 1, offset: 0, total: 1, nextOffset: null });
+    assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, { limit: 1 }), { schemaVersion: 1, ...detail });
+    const refund = await getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21');
+    assert.deepEqual(refund.day, projection.days[1]);
+    assert.equal(refund.documents[0].invoiceId, 'REEMBOLSO');
+    assert.deepEqual((await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { offset: '1' })).documents, []);
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, '2026-12-19'), { code: 'INVALID_LIQUIDITY_DAY_DATE' });
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { limit: 101 }), { code: 'INVALID_LIQUIDITY_DAY_PAGE' });
+    await assert.rejects(getLiquidityPlanDay(pool, { ...controller, branchId: 'mg' }, plan.id, plan.asOf), { code: 'LIQUIDITY_PLAN_NOT_FOUND' });
     const exportProjection = actor => transaction(pool, client => exportLiquidityPlanProjection(client, actor, plan.id),
       { consistentSnapshot: true });
     const serialized = JSON.parse(JSON.stringify(await exportProjection(treasury)));

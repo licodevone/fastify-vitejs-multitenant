@@ -2290,17 +2290,24 @@ function renderInventoryCounts() {
   const labels = { OPEN: "Aguardando contagem", COUNTED: "Aguardando decisão", APPROVED: "Ajuste aprovado", REJECTED: "Rejeitada" };
   const countRow = count => {
     const controls = element("div", undefined, "filter");
+    const identity = element("details");
+    identity.append(element("summary", "UUID da contagem"), element("p", count.id));
     const actions = [];
     if (state.actor.role === "warehouse" && count.status === "OPEN") actions.push("submit");
     if (state.actor.role === "controller" && count.status === "COUNTED") actions.push("approve");
     if (state.actor.role === "controller" && ["OPEN", "COUNTED"].includes(count.status)) actions.push("reject");
     for (const action of actions) controls.append(button(countLabels[action], () => openInventoryCommand(action, count)));
+    controls.append(identity);
     return [count.sku, labels[count.status], count.expectedOnHand, count.countedQuantity ?? "—", count.reason ?? "—", controls];
   };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar contagens", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação da contagem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  form.append(field("status", "Situação da contagem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("sku", "SKU completo", { optional: true, maxLength: 120 }), field("countId", "UUID da contagem", { optional: true, maxLength: 36 }),
+    field("result", "Comparação com saldo da abertura", { optional: true, choices: [
+      ["", "Todas"], ["UNCOUNTED", "Sem quantidade registrada"], ["MATCH", "Sem diferença"], ["SHORTAGE", "Falta"], ["SURPLUS", "Sobra"],
+    ] }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
@@ -2315,8 +2322,8 @@ function renderInventoryCounts() {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selected = new FormData(form).get("status");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando contagens…";
     try {
@@ -2538,12 +2545,20 @@ function renderIntegrationAlertCoverage() {
   async function loadCoverage(query = currentQuery) {
     output.textContent = "Consultando cobertura…";
     download.hidden = true;
-    const { from, to, calendar, sources } = await api(`${path}${query}`);
+    const { from, to, calendar, sources, detail } = await api(`${path}${query}`);
     const range = calendar ? `${calendar.from} a ${calendar.to} · ${calendar.timeZone}`
       : `${activityDate(from)} a ${activityDate(to)}`;
     output.replaceChildren(element("p", range),
       makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
         sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+    if (detail) {
+      output.append(detail.entries.length ? makeTable(["Fonte", "Referência interna", "Data da evidência", "Alerta"], detail.entries.map(row => {
+        const alert = row.alertId ? element("a", "Baixar dossiê do alerta em JSON") : "Aguardando registro";
+        if (row.alertId) alert.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
+        return [labels[row.source], row.evidenceReference, activityDate(row.observedAt), alert];
+      })) : element("p", "Nenhuma evidência nos filtros de detalhamento."));
+      if (detail.truncated) output.append(element("p", "Exibindo as 100 evidências mais recentes deste recorte."));
+    }
     currentQuery = query;
     download.href = `${path}/export${query}`;
     download.hidden = false;
@@ -2562,7 +2577,10 @@ function renderIntegrationAlertCoverage() {
     finally { consult.disabled = false; }
   });
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
-    field("to", "Data final", { type: "date", optional: true }), consult, download);
+    field("to", "Data final", { type: "date", optional: true }),
+    field("detailSource", "Detalhar fonte", { optional: true, choices: [["", "Sem filtro de fonte"], ...Object.entries(labels)] }),
+    field("detailStatus", "Detalhar situação", { optional: true, choices: [["", "Sem filtro de situação"],
+      ["PENDING", "Aguardando alerta"], ["MATERIALIZED", "Alerta registrado"]] }), consult, download);
   const status = element("p");
   status.setAttribute("role", "status");
   if (state.actor.role === "operations") {
@@ -3980,6 +3998,9 @@ function renderIncomingNfe(document) {
   const issues = comparison.lines.filter((line) => line.issues.length);
   if (issues.length) result.append(makeTable(["Item da NF-e", "Código", "Divergências"],
     issues.map((line) => [line.number, line.productCode, line.issues.map((issue) => nfeLabels[issue] ?? issue).join(" · ")])));
+  const download = element("a", "Baixar dossiê da pré-entrada em JSON", "secondary");
+  download.href = `/api/fiscal/nfe/incoming/${encodeURIComponent(document.id)}/export`;
+  result.append(download);
   return result;
 }
 

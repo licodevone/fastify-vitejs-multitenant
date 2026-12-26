@@ -12,7 +12,7 @@ import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspec
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
-import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+import { exportIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -251,8 +251,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
     reference: query.reference, ageBand: query.ageBand });
-  const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request),
-    { from: request.query.from, to: request.query.to });
+  const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request), request.query);
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
   app.get(`${alertPath}/integration-coverage`, async (request, reply) => {
     const report = await integrationCoverage(request);
@@ -733,10 +732,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/stock', async request => ({ positions: await listStock(pool, requireActor(request), { includeLotStock: true }) }));
 
   app.get('/api/inventory/counts', async request => ({
-    counts: await listInventoryCounts(pool, requireActor(request), { status: request.query.status }),
+    counts: await listInventoryCounts(pool, requireActor(request), request.query),
   }));
   app.get('/api/inventory/counts/export', async (request, reply) => {
-    const report = await exportInventoryCounts(pool, requireActor(request), { status: request.query.status });
+    const report = await exportInventoryCounts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="contagens-ciclicas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -927,6 +926,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/fiscal/nfe/incoming/:id', async request => ({
     document: await getIncomingNfe(pool, requireActor(request), request.params.id),
   }));
+  app.get('/api/fiscal/nfe/incoming/:id/export', async (request, reply) => {
+    const report = await exportIncomingNfe(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-pre-entrada-nfe.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/fiscal/nfe/incoming', { bodyLimit: 4 * 1024 * 1024 }, async (request, reply) => {
     const actor = requireActor(request);
     const { purchaseId, issuerCnpj, recipientCnpj, xml } = bodyObject(request);

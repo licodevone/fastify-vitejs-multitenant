@@ -8,6 +8,8 @@ A aprovação exige a mesma posição e o mesmo último movimento observados na 
 
 `GET /api/inventory/counts/export` baixa esse mesmo recorte como JSON versionado, com o filtro aplicado, as contagens e `truncated` quando houver mais de 100 resultados no recorte.
 
+A fila e a exportação também aceitam `sku` (SKU completo), `countId` (UUID da contagem) e `result` (`UNCOUNTED`, `MATCH`, `SHORTAGE` ou `SURPLUS`). A comparação usa o saldo físico registrado na abertura da contagem. Os filtros são combináveis e se aplicam antes do limite.
+
 O fluxo usa uma posição por SKU e filial. A aprovação aplica um ajuste quantitativo, sem avaliação monetária ou lançamento no razão. Lotes, endereços, unidades fracionárias, custeio da diferença e contabilização dos ajustes de inventário ficam pendentes.
 
 ## Histórico de estoque

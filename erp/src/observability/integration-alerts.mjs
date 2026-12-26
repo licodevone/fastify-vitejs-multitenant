@@ -4,6 +4,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 const scanIntervalMs = 60 * 1000;
 const batchSize = 250;
 const maxCalendarDays = 31;
+const detailLimit = 100;
 const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
 
@@ -57,7 +58,7 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
   )`;
 }
 
-export async function getIntegrationAlertCoverage(db, actor, { from, to } = {}) {
+export async function getIntegrationAlertCoverage(db, actor, { from, to, detailSource, detailStatus } = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   }
@@ -66,21 +67,43 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to } = {}) 
     || Date.parse(to) - Date.parse(from) >= maxCalendarDays * dayMs)) {
     fail(400, 'Informe duas datas válidas em ordem crescente, com período de até 31 dias.', 'INVALID_INTEGRATION_COVERAGE_DATES');
   }
+  if ((detailSource !== undefined && !sources.includes(detailSource))
+      || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))) {
+    fail(400, 'Informe uma fonte ou situação válida para consultar os detalhes da cobertura.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER');
+  }
   const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
+  const detailed = detailSource !== undefined || detailStatus !== undefined;
+  const sourceParameter = params.length + 1;
+  const detailQuery = detailed ? `,
+  detail_page AS (
+    SELECT * FROM coverage WHERE ($${sourceParameter}::text IS NULL OR source = $${sourceParameter})
+      AND ($${sourceParameter + 1}::boolean IS NULL OR materialized = $${sourceParameter + 1})
+    ORDER BY observed_at DESC, reference LIMIT $${sourceParameter + 2}
+  )` : '';
+  const detailColumns = detailed ? `, ARRAY(SELECT jsonb_build_object(
+    'source', page.source, 'evidenceReference', page.evidence_reference, 'observedAt', page.observed_at,
+    'status', CASE WHEN page.materialized THEN 'MATERIALIZED' ELSE 'PENDING' END,
+    'alertId', (SELECT alert.id FROM erp_operational_alert alert WHERE alert.company_id = page.company_id
+      AND alert.branch_id = page.branch_id AND lower(alert.reference) = lower(page.reference))
+  ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details` : '';
+  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', detailLimit + 1);
   const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
       count(*) FILTER (WHERE NOT materialized)::text AS pending
     FROM coverage GROUP BY source
-  )
+  )${detailQuery}
   SELECT start_at AS "from", end_at AS "to", ${calendar ? 'zone,' : ''} coalesce((SELECT jsonb_object_agg(source, to_jsonb(counts) - 'source')
-    FROM counts), '{}'::jsonb) AS counts
+    FROM counts), '{}'::jsonb) AS counts${detailColumns}
   FROM bounds`, params);
   if (!report) fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   return {
     from: report.from.toISOString(), to: report.to.toISOString(),
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
+    ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null },
+      entries: report.details.slice(0, detailLimit).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString() })),
+      truncated: report.details.length > detailLimit } } : {}),
   };
 }
 

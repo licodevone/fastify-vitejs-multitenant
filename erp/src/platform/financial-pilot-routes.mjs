@@ -10,8 +10,8 @@ import {
 } from '../consolidation/index.mjs';
 import { createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
-import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanRegistry, exportLiquidityPlanScenario, listLiquidityPlans,
-  projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
+import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanDay, exportLiquidityPlanProjection, exportLiquidityPlanRegistry,
+  exportLiquidityPlanScenario, getLiquidityPlanDay, listLiquidityPlans, projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey }) {
@@ -34,6 +34,19 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await transaction(pool, client => exportLiquidityPlanProjection(client, actor, request.params.id),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="projecao-liquidez.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${liquidityPath}/:id/days/:date`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, date } = request.params;
+    const report = await transaction(pool, client => getLiquidityPlanDay(client, actor, id, date, request.query), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${liquidityPath}/:id/days/:date/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, date } = request.params;
+    const report = await transaction(pool, client => exportLiquidityPlanDay(client, actor, id, date, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="liquidez-documentos-do-dia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${liquidityPath}/:id/scenario`, async request => {

@@ -565,6 +565,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await post(accounts, fiscalUrl, { purchaseId: linkedPurchase.id, xml }, fiscalKey)).json().document.id, incoming.id);
   assert.equal((await post(accounts, fiscalUrl, { purchaseId: linkedPurchase.id, xml })).statusCode, 409);
   assert.equal((await app.inject({ url: `${fiscalUrl}/${incoming.id}`, headers: { cookie: remoteController } })).statusCode, 404);
+  const fiscalDossierPath = `${fiscalUrl}/${incoming.id}/export`;
+  const fiscalDossier = await app.inject({ url: fiscalDossierPath, headers: { cookie: accounts } });
+  assert.equal(fiscalDossier.statusCode, 200, fiscalDossier.payload);
+  assert.equal(fiscalDossier.headers['content-disposition'], 'attachment; filename="dossie-pre-entrada-nfe.json"');
+  assert.equal(fiscalDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(fiscalDossier.json(), { schemaVersion: 1, document: incoming });
+  await get(fiscalDossierPath, remoteController, 404);
+  await get(fiscalDossierPath, warehouse, 403);
   const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
   assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
   assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
@@ -735,6 +743,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(liquidityDownload.json(), { schemaVersion: 1, ...liquidityReport });
   assert.deepEqual(cashProjection.days[0], { date: '2026-12-20', inflowMinor: '0', outflowMinor: '6000', closingMinor: '1000', shortfallMinor: '500' });
   assert.equal(cashProjection.firstShortfallDate, '2026-12-20');
+  const liquidityDayPath = `${liquidityRecordPath}/days/2026-12-20`;
+  const liquidityDay = await get(liquidityDayPath, treasury);
+  assert.deepEqual(liquidityDay.day, cashProjection.days[0]);
+  assert.ok(liquidityDay.documents.some(row => row.carriedForward && row.direction === 'outflow'));
+  assert.equal(liquidityDay.documents.reduce((total, row) => total + BigInt(row.amountMinor), 0n), 6000n);
+  const liquidityDayDownload = await app.inject({ url: `${liquidityDayPath}/export`, headers: { cookie: treasury } });
+  assert.equal(liquidityDayDownload.statusCode, 200, liquidityDayDownload.payload);
+  assert.equal(liquidityDayDownload.headers['content-disposition'], 'attachment; filename="liquidez-documentos-do-dia.json"');
+  assert.deepEqual(liquidityDayDownload.json(), { schemaVersion: 1, ...liquidityDay });
+  await get(liquidityDayPath, requester, 403);
   const scenarioComparison = await get(scenarioPath, treasury);
   const { plan: scenarioPlan, projection: scenarioBaseline, scenario: liquidityScenario } = scenarioComparison;
   assert.equal(scenarioPlan.openingMinor, '7000');
@@ -786,6 +804,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(countDownload.headers['content-disposition'], 'attachment; filename="contagens-ciclicas.json"');
   assert.equal(countDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(countDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCounts, truncated: false });
+  const countFilters = { status: 'APPROVED', sku: 'CAIXA', countId: count.id, result: 'SHORTAGE' };
+  const countQuery = new URLSearchParams(countFilters);
+  const matchedCounts = await get(`${countsUrl}?${countQuery}`, controller);
+  assert.deepEqual(matchedCounts.counts.map(row => row.id), [count.id]);
+  assert.deepEqual(await get(`${countsUrl}/export?${countQuery}`, controller), {
+    schemaVersion: 1, filters: countFilters, ...matchedCounts, truncated: false,
+  });
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const adjustmentReviewPath = '/api/stock/inventory-adjustments?sku=CAIXA';
   await get(adjustmentReviewPath, warehouse, 403);
@@ -5466,6 +5491,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(historicalCoverage.calendar.to, '2020-03-29');
   assert.deepEqual(await get(`${integrationCoveragePath}/export${coverageDates}`, technicalActor),
     { schemaVersion: 1, ...historicalCoverage });
+  const detailCoverageQuery = `${coverageDates}&detailSource=NFE_PREVIEW&detailStatus=PENDING`;
+  const detailCoverage = await get(`${integrationCoveragePath}${detailCoverageQuery}`, technicalActor);
+  assert.deepEqual(detailCoverage.detail, { filters: { source: 'NFE_PREVIEW', status: 'PENDING' }, entries: [], truncated: false });
+  assert.deepEqual(detailCoverage.sources, historicalCoverage.sources);
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${detailCoverageQuery}`, technicalActor), { schemaVersion: 1, ...detailCoverage });
   assert.equal((await get(`${integrationCoveragePath}?from=2020-03-29`, technicalActor, 400)).code,
     'INVALID_INTEGRATION_COVERAGE_DATES');
   const scanPath = `${integrationCoveragePath}/scan`;

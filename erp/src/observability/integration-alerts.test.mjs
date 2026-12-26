@@ -108,6 +108,16 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   ]);
   const dates = { from: '2020-03-29', to: '2020-03-29' };
   const historical = await getIntegrationAlertCoverage(db, actor, dates);
+  const detailSelection = { detailSource: 'NFE_PREVIEW', detailStatus: 'PENDING' };
+  const detailReport = await getIntegrationAlertCoverage(db, actor, detailSelection);
+  assert.deepEqual(detailReport.sources, coverage.sources);
+  assert.deepEqual(detailReport.detail.filters, { source: 'NFE_PREVIEW', status: 'PENDING' });
+  assert.deepEqual(detailReport.detail.entries.map(({ observedAt, ...row }) => row), [
+    { source: 'NFE_PREVIEW', evidenceReference: `NFE-PREVIEW:${preview}`, status: 'PENDING', alertId: null },
+  ]);
+  assert.ok(Number.isFinite(Date.parse(detailReport.detail.entries[0].observedAt)));
+  assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' }, detailSelection)).detail.entries, []);
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { detailSource: 'OTHER' }), { code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER' });
   assert.deepEqual(historical, {
     from: '2020-03-29T03:00:00.000Z', to: '2020-03-30T03:00:00.000Z',
     calendar: { ...dates, timeZone: 'America/Sao_Paulo' },
@@ -126,6 +136,10 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   assert.deepEqual(manualScans.sort((left, right) => left.created - right.created),
     [{ created: 0, batchLimit: 250 }, { created: 2, batchLimit: 250 }]);
   assert.deepEqual(await scanBranchIntegrationAlerts(db, actor), { created: 0, batchLimit: 250 });
+  const recordedDetail = await getIntegrationAlertCoverage(db, actor, { ...detailSelection, detailStatus: 'MATERIALIZED' });
+  const recordedAlert = (await listOperationalAlerts(db, actor)).alerts.find(row => row.evidenceReference === `NFE-PREVIEW:${preview}`);
+  assert.equal(recordedDetail.detail.entries[0].alertId, recordedAlert.id);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, actor, detailSelection)).detail.entries, []);
   for (const scope of [{ branchId: 'other' }, { companyId: 'external' }]) {
     assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, ...scope })).sources[1],
       evidenceCounts('MASTER_IMPORT', '1', '0', '1'));

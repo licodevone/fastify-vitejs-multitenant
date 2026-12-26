@@ -639,14 +639,39 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const { plan, projection } = await api(projectionPath);
       if (version !== current) return;
       const amount = value => accountingMoney(value, plan.currency);
+      const evidence = element("section");
+      evidence.setAttribute("aria-live", "polite");
+      let evidenceVersion = 0;
+      async function loadDay(date, offset = 0) {
+        const request = ++evidenceVersion;
+        const dayPath = `${path}/${encodeURIComponent(id)}/days/${encodeURIComponent(date)}`;
+        const query = new URLSearchParams({ limit: "50", offset: String(offset) });
+        evidence.textContent = `Consultando documentos de ${date}…`;
+        try {
+          const { day, documents, pagination } = await api(`${dayPath}?${query}`);
+          if (version !== current || request !== evidenceVersion) return;
+          const file = element("a", "Baixar documentos do dia em JSON", "secondary");
+          file.href = `${dayPath}/export?${query}`;
+          const labels = { payableMinor: "Pagamento", collectibleMinor: "Recebimento", refundableMinor: "Reembolso" };
+          const breakdown = documents.length ? makeTable(["Pedido", "Nota ou fatura", "Contraparte", "Vencimento", "Tipo", "Valor"],
+            documents.map(row => [row.documentId, row.invoiceId, row.counterparty ?? "—",
+              row.carriedForward ? `${row.dueDate} · vencido na abertura` : row.dueDate, labels[row.field], amount(row.amountMinor)]))
+            : element("p", "Nenhum documento projetado nesta página.");
+          evidence.replaceChildren(element("h5", `Documentos de ${date}`),
+            element("p", `Carteira vigente · Entradas ${amount(day.inflowMinor)} · Saídas ${amount(day.outflowMinor)} · ${pagination.total} documentos`), breakdown, file);
+          if (offset) evidence.append(button("Página anterior de documentos", () => loadDay(date, Math.max(0, offset - pagination.limit))));
+          if (pagination.nextOffset !== null) evidence.append(button("Próxima página de documentos", () => loadDay(date, pagination.nextOffset)));
+        } catch (error) { if (version === current && request === evidenceVersion) evidence.textContent = error.message; }
+      }
       const download = element("a", "Baixar projeção de liquidez em JSON", "secondary");
       download.href = `${projectionPath}/export`;
       download.download = "projecao-liquidez.json";
       projectionOutput.replaceChildren(element("h4", plan.reference), element("p", projection.firstShortfallDate ?
         `Primeiro saldo abaixo do mínimo em ${projection.firstShortfallDate}.` : "O saldo projetado permanece no mínimo definido ou acima dele."),
-      makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo"], projection.days.map(day => [day.date,
+      makeTable(["Data", "Entradas", "Saídas", "Saldo final", "Falta para o mínimo", "Documentos"], projection.days.map(day => [day.date,
         ...[day.inflowMinor, day.outflowMinor, day.closingMinor, day.shortfallMinor].map(amount),
-      ])));
+        button(`Ver documentos de ${day.date}`, () => loadDay(day.date)),
+      ])), evidence);
       projectionOutput.append(makeTable(["Valores fora da projeção", "Entradas", "Saídas"], [
         ["Bloqueados", "—", amount(projection.blockedMinor)],
         ["Sem vencimento", amount(projection.undatedInflowMinor), amount(projection.undatedOutflowMinor)],

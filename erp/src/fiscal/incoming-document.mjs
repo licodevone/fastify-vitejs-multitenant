@@ -13,7 +13,7 @@ function requireRole(actor) {
 }
 
 function checkId(id) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe um identificador válido.', 'INVALID_ID');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(400, 'Informe um identificador válido.', 'INVALID_ID');
 }
 
 function scaled(value, digits) {
@@ -127,6 +127,10 @@ export async function getIncomingNfe(pool, actor, id) {
   );
   if (result.rowCount === 0) fail(404, 'Pré-entrada fiscal não encontrada.', 'NFE_NOT_FOUND');
   return toDocument(result.rows[0]);
+}
+
+export async function exportIncomingNfe(pool, actor, id) {
+  return { schemaVersion: 1, document: await getIncomingNfe(pool, actor, id) };
 }
 
 export async function listIncomingNfe(pool, actor, { purchaseId } = {}) {

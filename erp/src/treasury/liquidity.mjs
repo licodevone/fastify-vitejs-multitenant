@@ -123,24 +123,25 @@ async function approvedPlan(db, actor, id) {
   return plan;
 }
 
-async function projectionFlows(db, actor, plan) {
-  const { documents, basis } = await getCashForecast(db, actor, { asOf: plan.asOf });
+async function projectionFlows(db, actor, plan, detailDate) {
+  const { documents, basis } = await getCashForecast(db, actor, { asOf: plan.asOf, currency: plan.currency });
+  const dayDocuments = [];
   const byDay = new Map();
   const undated = flow();
   const beyondHorizon = flow();
   let blocked = 0n;
   for (const document of documents) {
-    if (document.currency !== plan.currency) continue;
     const quantity = BigInt(document.amountMinor);
     if (document.field === 'blockedPayableMinor') { blocked += quantity; continue; }
     const direction = document.field === 'collectibleMinor' ? 'inflow' : 'outflow';
     if (!document.dueDate) { undated[direction] += quantity; continue; }
     if (document.dueDate > plan.through) { beyondHorizon[direction] += quantity; continue; }
     const date = document.dueDate < plan.asOf ? plan.asOf : document.dueDate;
+    if (date === detailDate) dayDocuments.push({ ...document, direction, carriedForward: document.dueDate < plan.asOf });
     if (!byDay.has(date)) byDay.set(date, flow());
     byDay.get(date)[direction] += quantity;
   }
-  return { byDay, basis, blockedMinor: String(blocked),
+  return { byDay, basis, ...(detailDate === undefined ? {} : { dayDocuments }), blockedMinor: String(blocked),
     undatedMinor: String(undated.inflow - undated.outflow), beyondHorizonMinor: String(beyondHorizon.inflow - beyondHorizon.outflow),
     undatedInflowMinor: String(undated.inflow), undatedOutflowMinor: String(undated.outflow),
     beyondHorizonInflowMinor: String(beyondHorizon.inflow), beyondHorizonOutflowMinor: String(beyondHorizon.outflow) };
@@ -170,6 +171,33 @@ export async function projectLiquidityPlan(db, actor, id) {
 export async function exportLiquidityPlanProjection(db, actor, id) {
   const report = await projectLiquidityPlan(db, actor, id);
   return { schemaVersion: 1, ...report };
+}
+
+function dayPageInteger(value, maximum, minimum) {
+  const parsed = typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && value === String(Number(value)) ? Number(value) : value;
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    fail(400, 'Informe uma página válida para os documentos de liquidez.', 'INVALID_LIQUIDITY_DAY_PAGE');
+  }
+  return parsed;
+}
+
+export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, offset = 0 } = {}) {
+  const plan = await approvedPlan(db, actor, id);
+  if (!isBusinessDate(date) || date < plan.asOf || date > plan.through) {
+    fail(400, 'Selecione uma data dentro do horizonte do plano aprovado.', 'INVALID_LIQUIDITY_DAY_DATE');
+  }
+  const size = dayPageInteger(limit, 100, 1);
+  const start = dayPageInteger(offset, Number.MAX_SAFE_INTEGER, 0);
+  const { dayDocuments, ...flows } = await projectionFlows(db, actor, plan, date);
+  const projection = projectDays(plan, flows);
+  const end = Math.min(start + size, dayDocuments.length);
+  return { planId: plan.id, currency: plan.currency, basis: projection.basis, day: projection.days.find(row => row.date === date),
+    documents: dayDocuments.slice(start, end), pagination: { limit: size, offset: start, total: dayDocuments.length,
+      nextOffset: end < dayDocuments.length ? end : null } };
+}
+
+export async function exportLiquidityPlanDay(db, actor, id, date, selection) {
+  return { schemaVersion: 1, ...await getLiquidityPlanDay(db, actor, id, date, selection) };
 }
 
 export async function compareLiquidityPlanScenario(db, actor, id, { openingMinor, minimumMinor } = {}) {

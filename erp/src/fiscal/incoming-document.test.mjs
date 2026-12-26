@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { compareIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
+import { compareIncomingNfe, exportIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -83,6 +83,12 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     assert.equal(stored.provenance.xmlBytes, Buffer.byteLength(xml));
     assert.equal(stored.preview.verification, 'unverified');
     assert.deepEqual(await listIncomingNfe(db, actor, { purchaseId }), [stored]);
+    const dossier = await exportIncomingNfe(db, actor, stored.id.toUpperCase());
+    assert.deepEqual(dossier, { schemaVersion: 1, document: stored });
+    assert.doesNotMatch(JSON.stringify(dossier), /<nfeProc/);
+    await assert.rejects(exportIncomingNfe(db, other, stored.id), { code: 'NFE_NOT_FOUND' });
+    await assert.rejects(exportIncomingNfe(db, { ...actor, role: 'warehouse' }, stored.id), { code: 'FISCAL_ACCESS_DENIED' });
+    await assert.rejects(exportIncomingNfe(db, actor, `${stored.id}\n`), { code: 'INVALID_ID' });
     assert.deepEqual(await listIncomingNfe(db, other), []);
     await assert.rejects(getIncomingNfe(db, other, stored.id), { code: 'NFE_NOT_FOUND' });
     await assert.rejects(registerIncomingNfe(db, other, { purchaseId: otherId, xml }), { code: 'NFE_DUPLICATE_ACCESS_KEY' });
