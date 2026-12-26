@@ -26,7 +26,7 @@ import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssue
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
-  listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
+  exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
@@ -447,7 +447,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { transfer };
   });
   const locationsPath = '/api/stock/locations';
-  app.get(locationsPath, async request => listStockLocations(pool, requireActor(request), { sku: request.query.sku }));
+  app.get(locationsPath, async request => listStockLocations(pool, requireActor(request), request.query));
+  app.get(`${locationsPath}/export`, async (request, reply) => {
+    const report = await exportStockLocationRegistry(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="enderecos-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${locationsPath}/coverage`, async request => listStockLocationCoverage(pool, requireActor(request), request.query));
   app.get(`${locationsPath}/coverage/export`, async (request, reply) => {
     const report = await exportStockLocationCoverage(pool, requireActor(request), request.query);

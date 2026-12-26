@@ -10,7 +10,8 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar ordens', 'secondary');
   submit.type = 'submit';
-  form.append(field('type', 'Tipo', { optional: true, choices: [['', 'Todos'], ['corrective', 'Corretiva'], ['preventive', 'Preventiva']] }),
+  form.append(field('assetCode', 'Código completo do ativo', { optional: true, maxLength: 60 }),
+    field('type', 'Tipo', { optional: true, choices: [['', 'Todos'], ['corrective', 'Corretiva'], ['preventive', 'Preventiva']] }),
     field('priority', 'Situação da fila', { optional: true, choices: [['', 'Todas'], ...Object.entries(priorities)] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -44,7 +45,7 @@ export function renderMaintenanceOrderWorklist({ api, element, field, makeTable,
   }
 
   function queryForm() {
-    return new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
   }
 
   form.addEventListener('submit', event => {

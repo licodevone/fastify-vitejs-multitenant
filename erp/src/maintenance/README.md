@@ -12,9 +12,11 @@ A consulta e a exportação aceitam `q` para buscar um trecho literal do nome ou
 
 `GET /api/maintenance/orders/export` baixa a página do cadastro em JSON com `schemaVersion: 1`, os filtros aplicados, `workOrders` e `nextCursor`. A exportação usa as mesmas permissões, filtros e ordenação da consulta e reflete o cadastro no momento do download.
 
+`GET /api/maintenance/orders/:id/export` baixa o dossiê JSON da ordem da filial com `schemaVersion: 1` e os dados do detalhe. O histórico inclui situação anterior e posterior, autoria, horário e justificativa registrada em cada transição.
+
 ## Fila de ordens abertas
 
-`GET /api/maintenance/orders/worklist` lista ordens solicitadas e em andamento da filial para planejamento e manutenção. A fila ordena primeiro as indisponibilidades ativas, depois as demais ordens em andamento e, por fim, as solicitadas. Em cada grupo, a solicitação mais antiga aparece primeiro. A consulta aceita os filtros `type` e `priority`, `limit` entre 1 e 100 e `cursor` retornado na página anterior. A data prevista exibida vem do cadastro da ordem.
+`GET /api/maintenance/orders/worklist` lista ordens solicitadas e em andamento da filial para planejamento e manutenção. A fila ordena primeiro as indisponibilidades ativas, depois as demais ordens em andamento e, por fim, as solicitadas. Em cada grupo, a solicitação mais antiga aparece primeiro. A consulta aceita os filtros `type`, `priority` e `assetCode` para o código completo do ativo, além de `limit` entre 1 e 100 e `cursor` retornado na página anterior. A data prevista exibida vem do cadastro da ordem.
 
 O painel permite baixar a página consultada em `GET /api/maintenance/orders/worklist/export`. O JSON com `schemaVersion: 1` aplica as mesmas permissões, filtros, ordenação e limite de página. O arquivo reflete os dados da fila no momento do download e inclui `nextCursor` quando há mais ordens.
 

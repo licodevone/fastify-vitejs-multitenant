@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrderWorklist,
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder, exportMaintenanceWorkOrderWorklist,
   getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
@@ -151,6 +151,12 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   assert.deepEqual(secondWorklistPage.workOrders.map(row => [row.id, row.priority]), [[parallel.id, 'IN_PROGRESS'], [waiting.id, 'REQUESTED']]);
   assert.equal(secondWorklistPage.nextCursor, null);
   assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, tech, { limit: '1' }), { schemaVersion: 1, ...firstWorklistPage });
+  const assetFilters = { assetCode: ' M-01 ', cursor: firstWorklistPage.nextCursor, limit: 1 };
+  const assetPage = await listMaintenanceWorkOrderWorklist(db, tech, assetFilters);
+  assert.deepEqual(assetPage.workOrders.map(row => row.id), [parallel.id]);
+  assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, tech, assetFilters), { schemaVersion: 1, ...assetPage });
+  assert.deepEqual(await listMaintenanceWorkOrderWorklist(db, tech, { assetCode: 'OTHER' }), { workOrders: [], nextCursor: null });
+  await assert.rejects(listMaintenanceWorkOrderWorklist(null, tech, { assetCode: 'M%01' }), { code: 'INVALID_ASSET_CODE' });
   const exportFilters = { cursor: firstWorklistPage.nextCursor, type: waiting.type, priority: 'REQUESTED', limit: '1' };
   assert.deepEqual(await exportMaintenanceWorkOrderWorklist(db, planner, exportFilters), {
     schemaVersion: 1, workOrders: [secondWorklistPage.workOrders[1]], nextCursor: null,
@@ -171,6 +177,9 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
   await assert.rejects(act(planner, next.id, 'cancel', {}), { code: 'INVALID_MAINTENANCE_INPUT' });
   await act(planner, next.id, 'cancel', { reason: 'Material indisponível' });
   const detail = await getWorkOrder(db, tech, next.id);
+  assert.deepEqual(await exportMaintenanceWorkOrder(db, tech, next.id), { schemaVersion: 1, order: detail });
+  await assert.rejects(exportMaintenanceWorkOrder(db, { ...tech, branchId: 'mg' }, next.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+  await assert.rejects(exportMaintenanceWorkOrder(null, { ...tech, role: 'requester' }, next.id), { code: 'MAINTENANCE_ACCESS_DENIED' });
   assert.deepEqual(detail.history.map(({ action, beforeStatus, afterStatus, actorId }) => [action, beforeStatus, afterStatus, actorId]), [
     ['request', null, 'REQUESTED', planner.id], ['start', 'REQUESTED', 'IN_PROGRESS', tech.id],
     ['cancel', 'IN_PROGRESS', 'CANCELLED', planner.id],

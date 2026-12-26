@@ -1397,16 +1397,11 @@ export function renderStockLocations({ actor, api, element, field, button, makeT
     details.dataset.loading = "true";
     output.textContent = "Consultando endereços…";
     try {
-      const { locations, assignments, truncated } = await api(path);
+      const initialRegistry = await api(path);
       const controls = element("div", undefined, "filter");
       if (actor.role === "controller") controls.append(button("Cadastrar endereço", () => openOperationalForm("Cadastrar endereço físico", path, [
         { name: "code", label: "Código do endereço" }, { name: "name", label: "Nome do endereço" }, { name: "zone", label: "Área" }, reason,
       ])));
-      if (actor.role === "warehouse" && locations.length) controls.append(button("Definir endereço padrão", () => openOperationalForm(
-        "Definir endereço padrão de um SKU", `${path}/assignments`, [
-          { name: "sku", label: "SKU", options: { maxLength: 80 } }, { name: "locationId", label: "Endereço", options: {
-            choices: locations.map(row => [row.id, `${row.code} · ${row.name}`]) } }, reason,
-        ], "O endereço serve de referência para armazenagem. A operação de estoque é registrada por filial.")));
       const form = element("form", undefined, "filter");
       const submit = element("button", "Consultar histórico do SKU", "secondary");
       submit.type = "submit";
@@ -1432,10 +1427,47 @@ export function renderStockLocations({ actor, api, element, field, button, makeT
         } catch (error) { history.textContent = error.message; }
         finally { submit.disabled = false; }
       });
-      output.replaceChildren(controls, element("h4", "Endereços da filial"), locations.length ? makeTable(["Código", "Nome", "Área"],
-        locations.map(row => [row.code, row.name, row.zone])) : element("p", "Nenhum endereço cadastrado."),
-      element("h4", "Endereços padrão por SKU"), assignments.length ? renderAssignments(assignments) : element("p", "Nenhum SKU com endereço padrão."), form, history);
-      if (truncated) output.append(element("p", "Exibindo um recorte dos registros da filial."));
+      const registryForm = element("form", undefined, "filter");
+      const filterRegistry = element("button", "Consultar endereços", "secondary");
+      filterRegistry.type = "submit";
+      registryForm.append(field("code", "Código do endereço", { optional: true, maxLength: 80 }),
+        field("zone", "Zona exata", { optional: true, maxLength: 80 }),
+        field("sku", "SKU do vínculo", { optional: true, maxLength: 80 }), filterRegistry);
+      const status = element("p");
+      status.setAttribute("role", "status");
+      const registry = element("div");
+      function renderRegistry({ locations, assignments, truncated }, search = "") {
+        registry.replaceChildren(element("h4", "Endereços da filial"),
+          locations.length ? makeTable(["Código", "Nome", "Área"], locations.map(row => [row.code, row.name, row.zone]))
+            : element("p", "Nenhum endereço no recorte."),
+          element("h4", "Endereços padrão por SKU"),
+          assignments.length ? renderAssignments(assignments) : element("p", "Nenhum vínculo vigente no recorte."));
+        if (actor.role === "warehouse" && locations.length) registry.prepend(button("Definir endereço padrão", () => openOperationalForm(
+          "Definir endereço padrão de um SKU", `${path}/assignments`, [
+            { name: "sku", label: "SKU", options: { maxLength: 80 } }, { name: "locationId", label: "Endereço", options: {
+              choices: locations.map(row => [row.id, `${row.code} · ${row.name}`]) } }, reason,
+          ], "O endereço serve de referência para armazenagem. A operação de estoque é registrada por filial.")));
+        if (truncated) registry.append(element("p", "Exibindo um recorte dos registros da filial."));
+        const download = element("a", "Baixar recorte de endereços em JSON", "secondary");
+        download.href = `${path}/export${search}`;
+        registry.append(download);
+      }
+      registryForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (filterRegistry.disabled) return;
+        const params = new URLSearchParams();
+        for (const [name, value] of new FormData(registryForm)) if (value.trim()) params.set(name, value.trim());
+        const search = params.size ? `?${params}` : "";
+        filterRegistry.disabled = true;
+        status.textContent = "Consultando endereços…";
+        try {
+          renderRegistry(await api(`${path}${search}`), search);
+          status.textContent = "Consulta de endereços concluída.";
+        } catch (error) { status.textContent = error.message; }
+        finally { filterRegistry.disabled = false; }
+      });
+      renderRegistry(initialRegistry);
+      output.replaceChildren(controls, registryForm, status, registry, form, history);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

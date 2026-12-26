@@ -34,23 +34,40 @@ function normalizedCode(value, label) {
   return code;
 }
 
-export async function listStockLocations(db, actor, { sku } = {}) {
+async function readStockLocationRegistry(db, actor, { sku, code, zone } = {}) {
   const params = scope(actor);
-  const filter = sku === undefined ? null : normalizedCode(sku, 'o SKU');
+  const product = sku === undefined ? null : normalizedCode(sku, 'o SKU');
+  const address = code === undefined ? null : normalizedCode(code, 'o endereço');
+  const area = zone === undefined ? null : requiredText(zone, 'a zona', 80);
   const { rows: [result] } = await db.query(`WITH locations AS (
-      SELECT ${locationColumns} FROM erp_stock_location WHERE company_id = $1 AND branch_id = $2 ORDER BY code LIMIT $4
+      SELECT ${locationColumns} FROM erp_stock_location WHERE company_id = $1 AND branch_id = $2
+        AND ($5::text IS NULL OR code = $5) AND ($6::text IS NULL OR zone COLLATE "C" = $6)
+        ORDER BY code LIMIT $4
     ), revisions AS (
       ${assignmentQuery} AND ($3::text IS NULL OR assignment.sku = $3)
+    ), current_assignments AS (
+      SELECT DISTINCT ON (sku) * FROM revisions ORDER BY sku, revision DESC
     ), assignments AS (
-      SELECT DISTINCT ON (sku) * FROM revisions ORDER BY sku, revision DESC LIMIT $4
+      SELECT * FROM current_assignments WHERE ($5::text IS NULL OR "locationCode" = $5) AND ($6::text IS NULL OR zone COLLATE "C" = $6)
+        ORDER BY sku LIMIT $4
     )
     SELECT ARRAY(SELECT row_to_json(locations) FROM locations ORDER BY code) AS locations,
            ARRAY(SELECT row_to_json(assignments) FROM assignments ORDER BY sku) AS assignments`,
-  [...params, filter, pageSize + 1]);
-  return {
+  [...params, product, pageSize + 1, address, area]);
+  const registry = {
     locations: result.locations.slice(0, pageSize), assignments: result.assignments.slice(0, pageSize),
     truncated: result.locations.length > pageSize || result.assignments.length > pageSize,
   };
+  return { filters: { sku: product, code: address, zone: area }, registry };
+}
+
+export async function listStockLocations(db, actor, filters) {
+  return (await readStockLocationRegistry(db, actor, filters)).registry;
+}
+
+export async function exportStockLocationRegistry(db, actor, selection) {
+  const { filters, registry } = await readStockLocationRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function listStockLocationCoverage(db, actor, { sku, zone, status, limit = pageSize } = {}) {

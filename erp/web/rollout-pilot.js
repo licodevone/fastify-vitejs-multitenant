@@ -299,7 +299,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       }
       if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
       if (cutover) {
-        const options = { actor, api, element, button, makeTable, openOperationalForm, activityDate };
+        const options = { actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
         output.append(...await Promise.all([
           renderCutoverWindows(wave, wavePath, options), renderRehearsals(wave, wavePath, options), renderRolloutSupport(wavePath, options),
         ]));
@@ -440,7 +440,7 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, butto
   return section;
 }
 
-async function renderRehearsals(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm, activityDate }) {
+async function renderRehearsals(wave, wavePath, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/rehearsals`;
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h4', 'Ensaios de corte e retorno'));
@@ -458,27 +458,54 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, button, m
       { name: 'targetMinutes', label: 'Prazo máximo em minutos', options: { type: 'number', min: 1 } },
       { name: 'elapsedMinutes', label: 'Duração observada em minutos', options: { type: 'number', min: 0 } }, reason,
     ], 'Informe as evidências e as medições do ensaio realizado.')));
-  try {
-    const { rehearsals, truncated } = await api(path);
-    const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
-    const rows = rehearsals.map(row => {
-      const controls = element('div', undefined, 'filter');
-      if (actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
-        const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
-        for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
-          `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
-        )));
-      }
-      return [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
-        `${row.restoredCount} / ${row.baselineCount}`, `${row.elapsedMinutes} / ${row.targetMinutes} min`, labels[row.status],
-        row.reviewReason ?? row.reason, controls];
-    });
-    section.append(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
-      'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio registrado nesta onda.'));
-    if (truncated) section.append(element('p', 'Exibindo os ensaios mais recentes.'));
-    const download = element('a', 'Baixar ensaios de corte e retorno em JSON', 'secondary');
-    download.href = `${path}/export`;
-    section.append(download);
-  } catch (error) { section.append(element('p', error.message)); }
+  const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmado', RETURNED: 'Devolvido' };
+  const results = element('div');
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const download = element('a', 'Baixar ensaios de corte e retorno em JSON', 'secondary');
+  download.hidden = true;
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Filtrar ensaios', 'secondary');
+  submit.type = 'submit';
+  form.append(field('reference', 'Referência exata do ensaio', { optional: true, maxLength: 160 }),
+    field('status', 'Situação da revisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+    field('outcome', 'Resultado da recuperação', { optional: true, choices: [
+      ['', 'Todos'], ['WITHIN_TARGET', 'Meta atingida'], ['OUTSIDE_TARGET', 'Meta não atingida'],
+    ] }), submit);
+  section.append(form, notice, results, download);
+  async function loadRehearsals() {
+    submit.disabled = true;
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
+    try {
+      const { rehearsals, truncated } = await api(`${path}${query}`);
+      const rows = rehearsals.map(row => {
+        const controls = element('div', undefined, 'filter');
+        if (actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
+          const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
+          for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
+            `${label} ensaio`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
+          )));
+        }
+        return [row.reference, activityDate(row.createdAt), row.backupReference, row.restorationReference,
+          `${row.restoredCount} / ${row.baselineCount}`, `${row.elapsedMinutes} / ${row.targetMinutes} min`, labels[row.status],
+          row.reviewReason ?? row.reason, controls];
+      });
+      results.replaceChildren(rows.length ? makeTable(['Ensaio', 'Data', 'Cópia de segurança', 'Restauração', 'Restaurado / referência',
+        'Duração / prazo', 'Situação', 'Justificativa', 'Ações'], rows) : element('p', 'Nenhum ensaio neste recorte.'));
+      notice.textContent = truncated ? 'Exibindo os ensaios mais recentes do recorte.' : '';
+      download.href = `${path}/export${query}`;
+      download.hidden = false;
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (!submit.disabled) void loadRehearsals();
+  });
+  await loadRehearsals();
   return section;
 }

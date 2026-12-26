@@ -19,7 +19,8 @@ import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, list
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
-import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
+import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder,
+  exportMaintenanceWorkOrderWorklist, getWorkOrder, listAssets,
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, exportPartnerRegistry, exportProductRegistry, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
@@ -1206,6 +1207,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/maintenance/orders/:id', async request => ({ order: await getWorkOrder(pool, requireActor(request), request.params.id) }));
+  app.get('/api/maintenance/orders/:id/export', async (request, reply) => {
+    const report = await exportMaintenanceWorkOrder(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-ordem-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/maintenance/orders', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

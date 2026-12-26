@@ -1487,6 +1487,9 @@ function renderMaintenance(container) {
     const controls = element("div", undefined, "filter");
     const path = `${base}/${encodeURIComponent(order.id)}`;
     const actions = `${path}/actions`;
+    const dossier = element("a", "Baixar dossiê da ordem em JSON", "secondary");
+    dossier.href = `${path}/export`;
+    controls.append(dossier);
     controls.append(renderMaintenanceParts(order, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
     controls.append(renderMaintenancePartCostEvidence(order, { api, element, makeTable }));
     controls.append(renderMaintenancePartCostBasis(order, { actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate }));

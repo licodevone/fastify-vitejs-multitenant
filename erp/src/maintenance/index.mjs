@@ -142,7 +142,7 @@ function worklistCursor(cursor) {
   return [Number(priority), requestedAt, id];
 }
 
-export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize } = {}) {
+export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priority, cursor, limit = pageSize, assetCode } = {}) {
   requireRole(actor, planner, technician);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((type !== undefined && !['corrective', 'preventive'].includes(type))
@@ -150,16 +150,17 @@ export async function listMaintenanceWorkOrderWorklist(db, actor, { type, priori
     fail(400, 'Informe tipo, situação da fila e limite até 100 válidos.', 'INVALID_MAINTENANCE_WORKLIST_FILTER');
   }
   const position = worklistCursor(cursor);
+  const asset = assetCode === undefined ? null : code(assetCode);
   const { rows } = await db.query(`WITH queue AS (
     SELECT work.*, CASE WHEN status = 'REQUESTED' THEN 2 WHEN downtime THEN 0 ELSE 1 END AS rank
     FROM erp_maintenance_order work
     WHERE company_id = $1 AND branch_id = $2 AND status IN ('REQUESTED', 'IN_PROGRESS')
-      AND ($3::text IS NULL OR type = $3)
+      AND ($3::text IS NULL OR type = $3) AND ($9::text IS NULL OR asset_code = $9)
   ) SELECT ${orders}, rank, to_char(requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
     FROM queue WHERE ($4::int IS NULL OR rank = $4)
       AND ($5::int IS NULL OR (rank, requested_at, id) > ($5, $6::timestamptz, $7::uuid))
     ORDER BY rank, requested_at, id LIMIT $8`, [actor.companyId, actor.branchId, type ?? null,
-    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1]);
+    priority === undefined ? null : workOrderPriorities.indexOf(priority), ...position, size + 1, asset]);
   const page = rows.slice(0, size);
   const last = page.at(-1);
   return {
@@ -187,6 +188,10 @@ export async function getWorkOrder(db, actor, id) {
   );
   if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   return order;
+}
+
+export async function exportMaintenanceWorkOrder(db, actor, id) {
+  return { schemaVersion: 1, order: await getWorkOrder(db, actor, id) };
 }
 
 export async function createWorkOrder(client, actor, input) {

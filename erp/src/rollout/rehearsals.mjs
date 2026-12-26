@@ -74,24 +74,39 @@ async function getRehearsal(client, cutoverId, id) {
   return rehearsal;
 }
 
-export async function listCutoverRehearsals(db, actor, waveId) {
+export async function listCutoverRehearsals(db, actor, waveId, { status, outcome, reference } = {}) {
+  const params = scope(actor, waveId);
+  if ((status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))
+      || (outcome !== undefined && !['WITHIN_TARGET', 'OUTSIDE_TARGET'].includes(outcome))) {
+    fail(400, 'Informe uma situação e um resultado válidos para filtrar os ensaios.', 'INVALID_ROLLOUT_REHEARSAL_FILTERS');
+  }
+  const exactReference = reference === undefined ? undefined : requiredText(reference, 'a referência do ensaio', 160);
   const { rows } = await db.query(`SELECT ${fields}
     FROM erp_rollout_wave wave
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
     LEFT JOIN LATERAL (
-      SELECT * FROM erp_rollout_cutover_rehearsal WHERE cutover_id = cutover.id
-      ORDER BY created_at DESC, id DESC LIMIT $4
+      SELECT candidate.* FROM erp_rollout_cutover_rehearsal candidate
+      LEFT JOIN erp_rollout_cutover_rehearsal_review decision ON decision.rehearsal_id = candidate.id
+      WHERE candidate.cutover_id = cutover.id
+        AND ($5::text IS NULL OR coalesce(decision.status, 'PENDING') = $5)
+        AND ($6::boolean IS NULL OR (candidate.baseline_count = candidate.restored_count
+          AND candidate.elapsed_minutes <= candidate.target_minutes) = $6)
+        AND ($7::text IS NULL OR lower(candidate.reference) = lower($7))
+      ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT $4
     ) evidence ON true
     LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
-    ORDER BY evidence.created_at DESC, evidence.id DESC`, [...scope(actor, waveId), pageSize + 1]);
+    ORDER BY evidence.created_at DESC, evidence.id DESC`, [
+    ...params, pageSize + 1, status ?? null, outcome === undefined ? null : outcome === 'WITHIN_TARGET', exactReference ?? null,
+  ]);
   if (!rows.length) waveNotFound();
-  if (!rows[0].id) return { rehearsals: [], truncated: false };
-  return { rehearsals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  const filters = Object.fromEntries(Object.entries({ status, outcome, reference: exactReference }).filter(([, value]) => value !== undefined));
+  return { ...(Object.keys(filters).length ? { filters } : {}),
+    rehearsals: rows[0].id ? rows.slice(0, pageSize) : [], truncated: rows.length > pageSize };
 }
 
-export async function exportCutoverRehearsals(db, actor, waveId) {
-  const registry = await listCutoverRehearsals(db, actor, waveId);
+export async function exportCutoverRehearsals(db, actor, waveId, filters) {
+  const registry = await listCutoverRehearsals(db, actor, waveId, filters);
   return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...registry };
 }
 

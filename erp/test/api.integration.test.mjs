@@ -1484,17 +1484,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(sparePart.statusCode, 201, sparePart.payload);
   assert.equal((await stock()).reserved, 2);
   const started = await post(technician, `${workOrder}/actions/start`, { downtime: true });
-  const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME`;
+  const maintenanceWorklistPath = `${maintenanceUrl}/worklist?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistPath, requester, 403);
   const activeMaintenanceWorklist = await get(maintenanceWorklistPath, technician);
   assert.ok(activeMaintenanceWorklist.workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder && row.priority === 'ACTIVE_DOWNTIME'));
-  const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME`;
+  const maintenanceWorklistExportPath = `${maintenanceUrl}/worklist/export?type=corrective&priority=ACTIVE_DOWNTIME&assetCode=MONT-01`;
   await get(maintenanceWorklistExportPath, requester, 403);
   const maintenanceWorklistDownload = await app.inject({ url: maintenanceWorklistExportPath, headers: { cookie: technician } });
   assert.equal(maintenanceWorklistDownload.statusCode, 200, maintenanceWorklistDownload.payload);
   assert.equal(maintenanceWorklistDownload.headers['content-disposition'], 'attachment; filename="fila-ordens-manutencao.json"');
   assert.equal(maintenanceWorklistDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(maintenanceWorklistDownload.json(), { schemaVersion: 1, ...activeMaintenanceWorklist });
+  await get(`${workOrder}/export`, requester, 403);
+  const maintenanceDossier = await app.inject({ url: `${workOrder}/export`, headers: { cookie: technician } });
+  assert.equal(maintenanceDossier.statusCode, 200, maintenanceDossier.payload);
+  assert.equal(maintenanceDossier.headers['content-disposition'], 'attachment; filename="dossie-ordem-manutencao.json"');
+  assert.equal(maintenanceDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(maintenanceDossier.json(), { schemaVersion: 1, ...await get(workOrder, technician) });
   assert.equal(started.statusCode, 200, started.payload);
   const consumedPart = await post(technician, `${partsUrl}/${reservedPart.json().part.id}/actions/consume`, { reason: 'Peça utilizada' });
   assert.equal(consumedPart.statusCode, 200, consumedPart.payload);
@@ -3458,6 +3464,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rehearsalDownload.headers['content-disposition'], 'attachment; filename="ensaios-corte-retorno.json"');
   assert.equal(rehearsalDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(rehearsalDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rehearsalRegistry });
+  const rehearsalFilterQuery = '?status=CONFIRMED&outcome=WITHIN_TARGET&reference=piloto-retorno-01';
+  const filteredRehearsalRegistry = await get(`${rehearsalPath}${rehearsalFilterQuery}`, rolloutPlanner);
+  assert.deepEqual(filteredRehearsalRegistry, {
+    ...rehearsalRegistry, filters: { status: 'CONFIRMED', outcome: 'WITHIN_TARGET', reference: 'piloto-retorno-01' },
+  });
+  assert.deepEqual(await get(`${rehearsalExportPath}${rehearsalFilterQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, ...filteredRehearsalRegistry,
+  });
   const windowPath = `${wavePath}/cutover-windows`;
   const publishedWindow = await post(rolloutPlanner, windowPath, {
     startsAt: '2026-12-20T20:00:00-03:00', endsAt: '2026-12-20T23:00:00-03:00', communicatedAt: '2025-12-19T09:00:00-03:00',
@@ -4970,6 +4984,22 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const assignedAddress = await post(warehouse, `${locationsPath}/assignments`, defaultAddress);
   assert.equal(assignedAddress.statusCode, 201, assignedAddress.payload);
   assert.equal(assignedAddress.json().assignment.locationCode, 'A-01');
+  const addressRegistryQuery = 'code=a-01&zone=EXPEDICAO&sku=CAIXA';
+  const addressRegistry = await get(`${locationsPath}?${addressRegistryQuery}`, warehouse);
+  assert.deepEqual(addressRegistry.locations.map(row => row.id), [addressId]);
+  assert.deepEqual(addressRegistry.assignments.map(row => row.locationId), [addressId]);
+  const addressRegistryExportPath = `${locationsPath}/export?${addressRegistryQuery}`;
+  await get(addressRegistryExportPath, requester, 403);
+  assert.deepEqual(await get(addressRegistryExportPath, receivingWarehouse), {
+    schemaVersion: 1, filters: { code: 'A-01', zone: 'EXPEDICAO', sku: 'CAIXA' }, locations: [], assignments: [], truncated: false,
+  });
+  const addressRegistryDownload = await app.inject({ url: addressRegistryExportPath, headers: { cookie: warehouse } });
+  assert.equal(addressRegistryDownload.statusCode, 200, addressRegistryDownload.payload);
+  assert.equal(addressRegistryDownload.headers['content-disposition'], 'attachment; filename="enderecos-estoque.json"');
+  assert.equal(addressRegistryDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(addressRegistryDownload.json(), {
+    schemaVersion: 1, filters: { code: 'A-01', zone: 'EXPEDICAO', sku: 'CAIXA' }, ...addressRegistry,
+  });
   const addresses = await get(`${locationsPath}/history?sku=CAIXA`, controller);
   assert.equal(addresses.assignments[0].revision, 1);
   const addressHistoryExportPath = `${locationsPath}/history/export?sku=CAIXA`;

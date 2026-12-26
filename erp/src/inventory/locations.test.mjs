@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
-  listStockLocationHistory, listStockLocations } from './locations.mjs';
+import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, exportStockLocationRegistry,
+  listStockLocationCoverage, listStockLocationHistory, listStockLocations } from './locations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -57,6 +57,20 @@ test('endereços preservam o histórico por filial e registram atribuições con
   const list = await listStockLocations(db, controller, { sku: 'a' });
   assert.deepEqual(list.locations.map(row => row.code), ['A-01', 'A-02']);
   assert.deepEqual(list.assignments.map(row => [row.sku, row.locationId, row.revision]), [['A', second.id, 2]]);
+  const previous = await listStockLocations(db, warehouse, { code: ' a-01 ', zone: ' Área inicial ' });
+  assert.deepEqual(previous.locations.map(row => row.id), [first.id]);
+  assert.deepEqual(previous.assignments, []);
+  const current = await listStockLocations(db, warehouse, { code: 'A-02', sku: 'a', zone: 'A' });
+  assert.deepEqual(current.locations.map(row => row.id), [second.id]);
+  assert.deepEqual(current.assignments, list.assignments);
+  assert.deepEqual(await exportStockLocationRegistry(db, warehouse, { code: 'a-02', sku: 'a', zone: ' A ' }),
+    { schemaVersion: 1, filters: { code: 'A-02', sku: 'A', zone: 'A' }, ...current });
+  for (const actor of [target, outside]) {
+    assert.deepEqual(await listStockLocations(db, actor, { code: 'A-02' }), { locations: [], assignments: [], truncated: false });
+  }
+  assert.deepEqual(await listStockLocations(db, warehouse, { zone: 'a' }), { locations: [], assignments: [], truncated: false });
+  await assert.rejects(listStockLocations(null, warehouse, { code: 'A*' }), { code: 'INVALID_STOCK_LOCATION_CODE' });
+  await assert.rejects(exportStockLocationRegistry(null, { ...warehouse, role: 'requester' }), { code: 'STOCK_LOCATION_ACCESS_DENIED' });
   const history = await listStockLocationHistory(db, warehouse, { sku: 'A' });
   assert.deepEqual(history.assignments.map(row => [row.locationId, row.revision]),
     [[second.id, 2], [first.id, 1]]);
@@ -68,6 +82,17 @@ test('endereços preservam o histórico por filial e registram atribuições con
     { code: 'STOCK_LOCATION_ACCESS_DENIED' });
   assert.deepEqual((await listStockLocationHistory(db, target, { sku: 'A' })).assignments.map(row => row.locationId), [targetLocation.id]);
   assert.deepEqual(await listStockLocations(db, outside), { locations: [], assignments: [], truncated: false });
+  await db.query(`INSERT INTO erp_stock_location (company_id, branch_id, id, code, name, zone, reason, created_by)
+    SELECT 'co', 'main', gen_random_uuid(), 'B-' || value, 'Gaveta', 'B', $1, $2 FROM generate_series(1, 100) value`,
+  [reason, controller.id]);
+  const lastAddress = await create(controller, 'Z-01', 'Última zona');
+  const capped = await listStockLocations(db, warehouse);
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.locations.length, 100);
+  assert.ok(capped.locations.every(row => row.id !== lastAddress.id));
+  const found = await listStockLocations(db, warehouse, { zone: 'Última zona', code: 'Z-01' });
+  assert.deepEqual(found.locations.map(row => row.id), [lastAddress.id]);
+  assert.equal(found.truncated, false);
   await db.query(`INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand, reserved) VALUES
     ('co','main','A',9007199254740991,9007199254740990),
     ('co','main','B',0,0), ('co','target','A',7,2), ('outside','main','A',5,1)`);

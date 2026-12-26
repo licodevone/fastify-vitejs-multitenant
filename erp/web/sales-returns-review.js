@@ -9,7 +9,9 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   submit.type = 'submit';
   const orderField = field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true });
   const orderInput = orderField.querySelector('input');
-  form.append(orderField, field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
+  form.append(orderField, field('returnId', 'ID completo da devolução', { maxLength: 120, optional: true }),
+    field('refundId', 'ID completo do reembolso', { maxLength: 120, optional: true }),
+    field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: exceptionChoices, optional: true }), submit);
@@ -30,7 +32,10 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
 
   function loadFirstPage() {
     const params = new URLSearchParams();
-    for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim().toUpperCase());
+    for (const [key, value] of new FormData(form)) {
+      const input = value.trim();
+      if (input) params.set(key, key === 'currency' ? input.toUpperCase() : input);
+    }
     return load(params);
   }
 

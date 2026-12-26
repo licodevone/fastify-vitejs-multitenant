@@ -378,9 +378,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { cutover };
   });
   const rehearsalPath = '/api/rollout/waves/:id/rehearsals';
-  app.get(rehearsalPath, async request => listCutoverRehearsals(pool, requireActor(request), request.params.id));
+  const rehearsalFilters = ({ query }) => ({ status: query.status, outcome: query.outcome, reference: query.reference });
+  app.get(rehearsalPath, async request => listCutoverRehearsals(pool, requireActor(request), request.params.id, rehearsalFilters(request)));
   app.get(`${rehearsalPath}/export`, async (request, reply) => {
-    const report = await exportCutoverRehearsals(pool, requireActor(request), request.params.id);
+    const report = await exportCutoverRehearsals(pool, requireActor(request), request.params.id, rehearsalFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="ensaios-corte-retorno.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

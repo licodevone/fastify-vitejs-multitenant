@@ -37,7 +37,7 @@ function residualCredit(document, refunds) {
   return `greatest((${document}->>'amountMinor')::numeric - (${refunds}), 0)`;
 }
 
-function reviewedQuery(invoiceId) {
+function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::text') {
   return `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
               ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -64,6 +64,11 @@ function reviewedQuery(invoiceId) {
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
+    AND (${returnId} IS NULL OR document->>'id' = ${returnId})
+    AND (${refundId} IS NULL OR EXISTS (
+      SELECT 1 FROM jsonb_array_elements(sale.snapshot->'refunds') refund
+      WHERE refund->>'returnId' = document->>'id' AND refund->>'id' = ${refundId}
+    ))
     AND ((${invoiceId} IS NULL
       AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
       AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone))
@@ -107,7 +112,7 @@ function reviewedQuery(invoiceId) {
 )`;
 }
 
-const query = `${reviewedQuery('$12::text')}, invoice_allocations AS (
+const query = `${reviewedQuery('$12::text', '$16::text', '$17::text')}, invoice_allocations AS (
   SELECT order_id, occurred_at, document->>'id' AS return_id,
     CASE WHEN refundable IS NOT NULL THEN least(residual, greatest(0, refundable -
       coalesce(sum(residual) OVER (ORDER BY occurred_at, document->>'id'
@@ -276,26 +281,32 @@ function pageOf(returns, size, invoiceId, exception, windowKey) {
     invoiceId === undefined ? row : { ...row, allocatedRefundMinor }), truncated, nextCursor };
 }
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, cursor, limit = 50 } = {}) {
+function validDocumentId(value) {
+  return typeof value === 'string' && value.length > 0 && value.length <= 120 && value === value.trim() && !value.includes('\0');
+}
+
+export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, returnId, refundId, cursor, limit = 50 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (exception !== undefined && !exceptions.has(exception))
     || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
+    || (returnId !== undefined && !validDocumentId(returnId)) || (refundId !== undefined && !validDocumentId(refundId))
     || !Number.isInteger(size) || size < 1 || size > 100) {
-    fail(400, 'Informe filtros de devolução válidos. O pedido deve ser um UUID e o limite deve estar entre 1 e 100.',
+    fail(400, 'Informe filtros de devolução válidos. Use o UUID do pedido e IDs de devolução ou reembolso de até 120 caracteres.',
       'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null]);
+    exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null, returnId ?? null, refundId ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
   return { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
+    ...(returnId === undefined ? {} : { returnId }), ...(refundId === undefined ? {} : { refundId }),
     ...(cursor === undefined ? {} : { cursor }),
     ...pageOf(returns, size) };
 }
@@ -365,7 +376,7 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
   }
   const { rows: [report] } = await db.query(query,
     [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
-      ...position, invoiceId, before ?? null, from ?? null, to ?? null]);
+      ...position, invoiceId, before ?? null, from ?? null, to ?? null, null, null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
