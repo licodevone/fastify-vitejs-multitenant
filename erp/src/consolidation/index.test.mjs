@@ -8,7 +8,7 @@ import { createAccount } from '../accounting/chart.mjs';
 import { changePeriod, postJournalDelta } from '../accounting/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
-  readConsolidationBranchReview, readConsolidationMappingGaps,
+  readConsolidationBranchIssues, readConsolidationBranchReview, readConsolidationMappingGaps,
 } from './index.mjs';
 import {
   compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
@@ -127,6 +127,13 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   ]);
   await assert.rejects(readConsolidationBranchReview(db, { ...controller, branchId: 'horizonte-mg' }, april),
     { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+  const branchSelection = { ...april, companyId: 'horizonte', branchId: 'horizonte-sp' };
+  await assert.rejects(readConsolidationBranchIssues(db, { ...controller, branchId: 'horizonte-mg' }, branchSelection),
+    { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+  await assert.rejects(readConsolidationBranchIssues(db, controller, { ...branchSelection, companyId: 'outside', branchId: 'outside-sp' }),
+    { code: 'CONSOLIDATION_BRANCH_NOT_FOUND' });
+  await assert.rejects(readConsolidationBranchIssues(db, controller, { ...branchSelection, afterEntry: '9223372036854775808' }),
+    { code: 'INVALID_CONSOLIDATION_BRANCH_ISSUE_FILTERS' });
   const rollbackReview = new Error('Descartar lançamentos sintéticos da conferência');
   await assert.rejects(transaction(db, async client => {
     const { rows } = await client.query(`INSERT INTO erp_ledger_entry
@@ -141,6 +148,27 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       branchId: 'horizonte-sp', name: 'São Paulo', entryCount: '4', lineCount: '5', entriesWithoutLines: '1',
       invalidEntries: '1', unmappedLines: '1',
     });
+    const issues = await readConsolidationBranchIssues(client, reviewer, branchSelection);
+    assert.equal(issues.filteredCount, '3');
+    assert.deepEqual(issues.entries.map(row => row.issues), [['UNMAPPED_LINES'], ['MISSING_LINES'], ['INVALID_LINES']]);
+    const invalid = await readConsolidationBranchIssues(client, reviewer, { ...branchSelection, issue: 'INVALID_LINES' });
+    assert.equal(invalid.entries[0].entryId, String(inconsistent.id));
+    assert.equal(invalid.entries[0].debitMinor, '1');
+    assert.equal(invalid.filteredCount, '1');
+    await client.query(`INSERT INTO erp_ledger_entry
+      (company_id, branch_id, period, module, document_id, source_entry_id, source_type, source_reference, currency, occurred_at)
+      SELECT 'horizonte', 'horizonte-sp', date '2026-04-01', 'purchase', gen_random_uuid(), position::text,
+        'receipt', 'sintetico', 'BRL', '2026-04-02T12:00:00Z' FROM generate_series(1, 100) position`);
+    const missingSelection = { ...branchSelection, issue: 'MISSING_LINES' };
+    const head = await readConsolidationBranchIssues(client, reviewer, missingSelection);
+    const tail = await readConsolidationBranchIssues(client, reviewer, { ...missingSelection, afterEntry: head.nextAfterEntry });
+    assert.equal(head.filteredCount, '101');
+    assert.equal(head.entries.length, 100);
+    assert.equal(head.nextAfterEntry, head.entries.at(-1).entryId);
+    assert.equal(tail.filteredCount, head.filteredCount);
+    assert.equal(tail.entries.length, 1);
+    assert.equal(tail.nextAfterEntry, null);
+    assert.ok(BigInt(tail.entries[0].entryId) > BigInt(head.nextAfterEntry));
     throw rollbackReview;
   }), error => error === rollbackReview);
   const snapshot = await exportConsolidatedTrialBalance(db, controller, april);

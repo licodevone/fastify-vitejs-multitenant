@@ -14,6 +14,8 @@ Em **Ver contas e filiais**, a consulta `GET /api/consolidation/groups/:id/mappi
 
 A opção **Conferir cobertura das filiais** utiliza `GET /api/consolidation/groups/:id/branch-review?period=AAAA-MM`. A conferência percorre as empresas participantes na competência e inclui todas as filiais, inclusive aquelas com zero lançamentos. O relatório mostra o estado de fechamento da competência na empresa e o número exato de lançamentos, partidas, lançamentos sem partidas, lançamentos com partidas insuficientes ou valores inconsistentes e partidas sem equivalência por filial. Use `download=1` para baixar o JSON com a mesma cobertura.
 
+Em **Ver lançamentos com ocorrências**, a consulta `GET /api/consolidation/groups/:id/branch-review/issues` recebe `period`, `companyId` e `branchId`. O filtro opcional `issue` aceita `MISSING_LINES`, `INVALID_LINES` ou `UNMAPPED_LINES`. Cada lançamento aparece uma vez e pode ter mais de uma ocorrência. A consulta mostra o total do recorte e até 100 lançamentos ordenados pelo identificador do razão. Use `nextAfterEntry` em `afterEntry` para avançar e `download=1` para exportar a página com os mesmos filtros.
+
 ## Prévia de eliminação intercompanhia
 
 Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.

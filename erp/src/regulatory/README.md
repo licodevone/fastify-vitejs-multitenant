@@ -14,6 +14,8 @@ O estado **Ativação registrada** indica que a operação foi documentada. O m�
 
 A consulta e a exportação aceitam também o código exato de `jurisdiction` e um intervalo inclusivo da data de vigência (`effectiveFrom` e `effectiveTo`, em `AAAA-MM-DD`). O dossiê individual em `GET /api/regulatory/changes/:id/export` inclui a mudança vigente e o histórico com autoria, justificativas, referências de evidências e revisões registradas.
 
+O filtro `evidenceReference` localiza trechos literais de referências registradas em qualquer ciclo, sem distinção entre maiúsculas e minúsculas. Use `limit` de 1 a 100 e avance com `nextCursor` como `cursor`. A página e o JSON mostram `filteredCount` para todo o recorte, com ordenação decrescente por atualização e UUID. Como a página consulta o estado vigente, atualizações concorrentes podem mudar a posição dos registros.
+
 Em **Conferir ciclos de revisão**, o painel consulta `GET /api/regulatory/changes/:id/review-comparison` e separa as evidências do ciclo vigente das evidências do último ciclo devolvido. O quadro mostra a devolução, os campos cujo valor atual difere do registro devolvido e as etapas registradas, com autoria, data e evidência. Cada solicitação de ajustes inicia um novo ciclo, inclusive quando os campos do registro permanecem iguais. Use `?download=1` para baixar o mesmo relatório em JSON versionado no escopo da filial.
 
 ## Acompanhamento de vigências

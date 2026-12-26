@@ -25,6 +25,8 @@ test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta',
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
   await assert.rejects(listStockMovements(db, actor, { ...filter, checkPosition: 'yes' }),
     { code: 'INVALID_STOCK_HISTORY_POSITION_CHECK' });
+  await assert.rejects(listStockMovements(db, actor, { ...filter, checkPeriod: '0' }),
+    { code: 'INVALID_STOCK_HISTORY_PERIOD_CHECK' });
 });
 
 test('histórico por SKU preserva escopo, virada local, saldos históricos e paginação com IDs exatos', { skip: !testUrl }, async t => {
@@ -131,4 +133,18 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.deepEqual(absent.positionCheck, { status: 'NO_POSITION' });
   const separated = await listStockMovements(db, { ...actor, branchId: 'other' }, probe);
   assert.equal(separated.positionCheck.ledger.onHand, '99');
+  await movement('9007199254741003', 'inventory_count', '2026-12-19T05:00:00Z', 5, 0);
+  const periodSelection = { ...probe, checkPeriod: '1', cursor: page.nextCursor };
+  const periodReport = await listStockMovements(db, actor, periodSelection);
+  assert.deepEqual(periodReport.periodBalances, {
+    opening: { onHand: '15', reserved: '0', available: '15' },
+    closing: { onHand: '16', reserved: '3', available: '13' },
+    movement: { onHand: '1', reserved: '3', available: '-2' },
+  });
+  assert.equal(periodReport.summary.onHandDelta, '2');
+  assert.deepEqual(await exportStockMovements(db, actor, periodSelection), { schemaVersion: 1, ...periodReport });
+  const otherPeriod = await listStockMovements(db, { ...actor, branchId: 'other' }, periodSelection);
+  assert.equal(otherPeriod.periodBalances.closing.onHand, '99');
+  const exactPeriod = await listStockMovements(db, actor, { ...filter, sku: 'ABC-02', checkPeriod: '1' });
+  assert.equal(exactPeriod.periodBalances.closing.available, '9007199254740997');
 });

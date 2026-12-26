@@ -429,6 +429,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
     try {
       const params = new URLSearchParams(filters);
       params.set("checkPosition", "1");
+      params.set("checkPeriod", "1");
       if (append) params.set("cursor", cursor);
       const registry = await api(`${path}?${params}`);
       const totals = registry.summary;
@@ -442,6 +443,11 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
           ["Posição atual", position.recorded], ["Movimentos da filial", position.ledger], ["Diferença", position.difference],
         ].map(([label, row]) => [label, row.onHand, row.reserved, row.available])));
       }
+      const period = registry.periodBalances;
+      summary.append(element("h4", "Saldos pelos movimentos do período inteiro"),
+        makeTable(["Momento", "Físico", "Reservado", "Físico menos reservado"], [
+          ["Abertura", period.opening], ["Variação do período", period.movement], ["Fechamento", period.closing],
+        ].map(([label, row]) => [label, row.onHand, row.reserved, row.available])));
       if (totals.bySource.length) {
         const values = row => [row.count, row.onHandDelta, row.reservedDelta, row.availableDelta];
         const grouped = totals.bySource.map(row => [sourceLabels[row.sourceType] ?? row.sourceType, ...values(row)]);

@@ -24,6 +24,8 @@ O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, 
 
 `checkPosition=1` acrescenta ao painel, à API e ao JSON a conferência da posição atual do SKU na filial. Os saldos físico, reservado e disponível registrados são comparados com a soma de todos os movimentos do SKU, inclusive fora do intervalo e dos filtros da página. A diferença é a posição registrada menos a soma dos movimentos. O resultado distingue posição ausente (`NO_POSITION`), conferida (`MATCHED`) e divergente (`DIVERGENT`).
 
+`checkPeriod=1` inclui `periodBalances` com saldos de abertura e fechamento e a variação do intervalo. A abertura soma movimentos anteriores ao início da primeira data local, e o fechamento inclui toda a data final local. O cálculo abrange todas as origens do SKU na filial, independentemente dos filtros e da página. Movimentos registrados com data anterior podem alterar um período já consultado.
+
 `GET /api/stock/movements/export` usa os mesmos filtros, permissões e paginação. O arquivo JSON com `schemaVersion: 1` inclui o resumo integral do período, os detalhes da página e o próximo cursor. O painel oferece um download por página carregada e consulta o banco com os mesmos parâmetros no momento do download.
 
 # Transferências entre filiais

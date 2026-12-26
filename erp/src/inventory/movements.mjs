@@ -42,6 +42,13 @@ WITH zone AS (
   WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at >= starts_at AND occurred_at < ends_at
     AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
   GROUP BY GROUPING SETS ((source_type), ())
+), period_position AS (
+  SELECT coalesce(sum(on_hand_delta) FILTER (WHERE occurred_at < starts_at), 0)::text AS "openingOnHand",
+         coalesce(sum(reserved_delta) FILTER (WHERE occurred_at < starts_at), 0)::text AS "openingReserved",
+         coalesce(sum(on_hand_delta), 0)::text AS "closingOnHand",
+         coalesce(sum(reserved_delta), 0)::text AS "closingReserved"
+  FROM erp_stock_movement CROSS JOIN bounds
+  WHERE $11::boolean AND company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at < ends_at
 ), current_position AS (
   SELECT position.on_hand, position.reserved, ledger.on_hand AS ledger_on_hand, ledger.reserved AS ledger_reserved
   FROM erp_stock_position position
@@ -64,11 +71,19 @@ SELECT time_zone AS "timeZone",
            'available', (ledger_on_hand - ledger_reserved)::text),
          'difference', jsonb_build_object('onHand', (on_hand - ledger_on_hand)::text, 'reserved', (reserved - ledger_reserved)::text,
            'available', ((on_hand::numeric - reserved) - (ledger_on_hand - ledger_reserved))::text)
-       ) FROM current_position) AS "positionCheck"
+       ) FROM current_position) AS "positionCheck",
+       CASE WHEN $11 THEN (SELECT to_jsonb(period_position) FROM period_position) END AS "periodPosition"
 FROM bounds
 `;
 
-export async function listStockMovements(db, actor, { sku, from, to, sourceType, sourceId, cursor, limit = 50, checkPosition } = {}) {
+function periodBalances({ openingOnHand, openingReserved, closingOnHand, closingReserved }) {
+  const values = (onHand, reserved) => ({ onHand, reserved, available: String(BigInt(onHand) - BigInt(reserved)) });
+  return { opening: values(openingOnHand, openingReserved), closing: values(closingOnHand, closingReserved),
+    movement: values(String(BigInt(closingOnHand) - BigInt(openingOnHand)), String(BigInt(closingReserved) - BigInt(openingReserved))) };
+}
+
+export async function listStockMovements(db, actor,
+  { sku, from, to, sourceType, sourceId, cursor, limit = 50, checkPosition, checkPeriod } = {}) {
   if (!['warehouse', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso ao histórico de estoque.', 'STOCK_HISTORY_ACCESS_DENIED');
   }
@@ -88,13 +103,18 @@ export async function listStockMovements(db, actor, { sku, from, to, sourceType,
   if (checkPosition !== undefined && checkPosition !== '1') {
     fail(400, 'Use checkPosition=1 para conferir a posição atual.', 'INVALID_STOCK_HISTORY_POSITION_CHECK');
   }
+  if (checkPeriod !== undefined && checkPeriod !== '1') {
+    fail(400, 'Use checkPeriod=1 para consultar os saldos do período.', 'INVALID_STOCK_HISTORY_PERIOD_CHECK');
+  }
   const { rows: [snapshot] } = await db.query(history,
-    [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1, sourceType ?? null, sourceId ?? null, checkPosition === '1']);
+    [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1, sourceType ?? null, sourceId ?? null,
+      checkPosition === '1', checkPeriod === '1']);
   if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
   const movements = snapshot.movements.slice(0, pageSize);
   return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
     ...(sourceType === undefined ? {} : { sourceType }), ...(sourceId === undefined ? {} : { sourceId: sourceId.toLowerCase() }),
     ...(checkPosition === '1' ? { positionCheck: snapshot.positionCheck ?? { status: 'NO_POSITION' } } : {}),
+    ...(checkPeriod === '1' ? { periodBalances: periodBalances(snapshot.periodPosition) } : {}),
     nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };
 }
 

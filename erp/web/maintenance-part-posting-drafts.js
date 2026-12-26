@@ -245,17 +245,18 @@ function renderPanel(order, options) {
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', order ? 'Propostas contábeis de peças' : 'Fila de propostas contábeis de peças'));
   let loading = false;
-  let selection = new URLSearchParams({ status: 'PENDING' });
+  let selection = new URLSearchParams({ status: 'PENDING', limit: '100' });
   const lookup = order ? null : renderOrderLookup(options);
 
-  async function load() {
+  async function load(params = selection) {
     if (loading) return;
     loading = true;
     output.textContent = 'Consultando propostas contábeis…';
     try {
       const path = order ? pathFor(order.id) : basePath;
-      const query = order ? '' : `?${selection}`;
-      const { drafts, truncated, eligibleRows = [] } = await api(path + query);
+      const query = order ? '' : `?${params}`;
+      const { drafts, truncated, filteredCount, nextCursor, eligibleRows = [] } = await api(path + query);
+      selection = params;
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) {
         const choices = eligibleRows.map(row => [row.sku, `${row.sku} · ${formatQuantity(row.netQuantity)} unidades · ${row.currency} ${formatQuantity(row.costMinor)}`]);
@@ -265,11 +266,23 @@ function renderPanel(order, options) {
       }
       output.append(renderDraftTable(drafts, lookup ? { ...options, inspect: lookup.inspect } : options));
       if (drafts.length) output.append(element('p', 'Valores em unidades monetárias mínimas. As partidas propostas aguardam uma etapa própria para lançamento no razão.'));
-      if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
+      if (order && truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
       if (lookup) {
-        const download = element('a', 'Baixar fila de propostas em JSON', 'secondary');
+        const navigation = element('div', undefined, 'filter');
+        if (params.has('cursor')) {
+          const first = new URLSearchParams(params);
+          first.delete('cursor');
+          navigation.append(button('Primeira página', () => load(first)));
+        }
+        if (nextCursor) {
+          const next = new URLSearchParams(params);
+          next.set('cursor', nextCursor);
+          navigation.append(button('Próximas propostas', () => load(next)));
+        }
+        const download = element('a', 'Baixar página de propostas em JSON', 'secondary');
         download.href = `${path}/export${query}`;
-        output.append(download);
+        navigation.append(download);
+        output.append(element('p', `${filteredCount} proposta(s) no recorte.`), navigation);
       }
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
@@ -285,9 +298,10 @@ function renderPanel(order, options) {
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;
-      selection = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      params.set('limit', '100');
       submit.disabled = true;
-      try { await load(); } finally { submit.disabled = false; }
+      try { await load(params); } finally { submit.disabled = false; }
     });
     panel.append(filters);
   }

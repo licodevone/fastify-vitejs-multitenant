@@ -8,7 +8,7 @@ import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFisc
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
   getPrivacyRequest, listPrivacyRequestPage } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
-  listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
+  listRegulatoryChangeRegistry, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
   listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
@@ -145,9 +145,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   app.post('/api/fx/conversions', async request => ({ conversion: await convertFx(pool, requireActor(request), bodyObject(request)) }));
 
-  app.get('/api/regulatory/changes', async request => ({
-    changes: await listRegulatoryChanges(pool, requireActor(request), request.query),
-  }));
+  app.get('/api/regulatory/changes', async request => listRegulatoryChangeRegistry(pool, requireActor(request), request.query));
   app.get('/api/regulatory/changes/export', async (request, reply) => {
     const report = await exportRegulatoryRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="mudancas-regulatorias.json"')

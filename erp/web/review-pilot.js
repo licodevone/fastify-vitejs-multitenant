@@ -816,32 +816,46 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   submit.type = "submit";
   filters.append(field("status", "Situação da mudança", { optional: true, choices: [["", "Todas"], ...Object.entries(names)] }),
     field("jurisdiction", "Código da jurisdição", { optional: true, maxLength: 40, placeholder: "BR ou BR-SP" }),
+    field("evidenceReference", "Referência da evidência", { optional: true, maxLength: 400 }),
     field("effectiveFrom", "Vigência a partir de", { optional: true, type: "date" }),
     field("effectiveTo", "Vigência até", { optional: true, type: "date" }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const results = element("div");
-  function show(changes, query = "") {
+  function show({ changes, filteredCount, nextCursor }, params) {
     const download = element("a", "Baixar este recorte de mudanças em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+    download.href = `${base}/export?${params}`;
+    const navigation = element("div", undefined, "filter");
+    navigation.append(download);
+    if (params.has("cursor")) navigation.append(button("Primeira página", async () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      await consult(first);
+    }));
+    if (nextCursor) navigation.append(button("Próxima página", async () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      await consult(next);
+    }));
     results.replaceChildren(changes.length ? makeTable(columns, changes.map(changeRow))
-      : element("p", "Nenhuma mudança neste recorte da filial."), download);
-    feedback.textContent = changes.length === 100 ? "Exibindo até 100 mudanças." : "";
+      : element("p", "Nenhuma mudança nesta página da filial."), navigation);
+    feedback.textContent = `${changes.length} nesta página de ${filteredCount} mudanças no recorte.`;
+  }
+  async function consult(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    feedback.textContent = "Consultando mudanças…";
+    try { show(await api(`${base}?${params}`), params); }
+    catch (error) { feedback.textContent = error.message; }
+    finally { submit.disabled = false; }
   }
   filters.addEventListener("submit", async event => {
     event.preventDefault();
-    if (submit.disabled) return;
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
-    submit.disabled = true;
-    feedback.textContent = "Consultando mudanças…";
-    try {
-      const { changes } = await api(base + query);
-      show(changes, query);
-    } catch (error) { feedback.textContent = error.message; }
-    finally { submit.disabled = false; }
+    params.set("limit", "100");
+    await consult(params);
   });
-  show(data.changes);
+  show(data, new URLSearchParams({ limit: "100" }));
   const deadlines = element("details", undefined, "accounting-section");
   const deadlineForm = element("form", undefined, "filter");
   const deadlineSubmit = element("button", "Consultar prazos", "secondary");

@@ -2274,6 +2274,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${postingDraftQueuePath}/export?${postingQueueQuery}`, controller), {
     schemaVersion: 1, filters: postingQueueFilters, ...filteredPostingQueue,
   });
+  const laterPostingDrafts = await get(`${postingDraftQueuePath}?${postingQueueQuery}&limit=1&cursor=${draftPartPostingId}`, controller);
+  assert.deepEqual(laterPostingDrafts, { drafts: [], filteredCount: '1', nextCursor: null, truncated: false });
   const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
     await get(selectedPartPostingPath, controller);
   assert.equal(approvedReadiness.status, 'BLOCKED');
@@ -3623,6 +3625,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(groupBranchDownload.statusCode, 200, groupBranchDownload.payload);
   assert.equal(groupBranchDownload.headers['content-disposition'], 'attachment; filename="conferencia-filiais-grupo.json"');
   assert.deepEqual(groupBranchDownload.json(), groupBranchReview);
+  const branchIssuesPath = `${groupUrl}/${groupId}/branch-review/issues?period=${date}&companyId=horizonte&branchId=horizonte-sp`;
+  const branchIssues = await get(branchIssuesPath, groupController);
+  assert.equal(branchIssues.branchId, 'horizonte-sp');
+  assert.ok(branchIssues.entries.every(row => row.issues.length > 0));
+  assert.deepEqual(await get(`${branchIssuesPath}&download=1`, groupController), branchIssues);
+  await get(branchIssuesPath, controller, 403);
   const mappingGapsPath = `${groupUrl}/${groupId}/mapping-gaps?period=${date}&companyId=horizonte&currency=BRL`;
   await get(mappingGapsPath, controller, 403);
   const mappingGaps = await get(mappingGapsPath, groupController);
@@ -4353,6 +4361,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(regulatoryScoped.changes.map(change => change.id), [regulatoryRecorded.id]);
   assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryQuery}`, regulatoryAnalyst), {
     schemaVersion: 1, filters: regulatoryFilters, ...regulatoryScoped, truncated: false,
+  });
+  const regulatoryEvidenceQuery = '?evidenceReference=sim-01&limit=1';
+  const regulatoryEvidence = await get(`${regulatoryUrl}${regulatoryEvidenceQuery}`, regulatoryAnalyst);
+  assert.deepEqual(regulatoryEvidence.changes.map(change => change.id), [regulatoryRecorded.id]);
+  assert.equal(regulatoryEvidence.filteredCount, '1');
+  assert.equal(regulatoryEvidence.nextCursor, null);
+  assert.deepEqual(await get(`${regulatoryUrl}/export${regulatoryEvidenceQuery}`, regulatoryAnalyst), {
+    schemaVersion: 1, filters: { status: null, evidenceReference: 'sim-01', limit: 1 }, ...regulatoryEvidence,
   });
   const regulatoryDossier = await app.inject({ url: `${changePath}/export`, headers: { cookie: regulatoryAnalyst } });
   assert.equal(regulatoryDossier.statusCode, 200, regulatoryDossier.payload);
@@ -6219,6 +6235,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(stockDifference.onHand, String(BigInt(recordedStock.onHand) - BigInt(ledgerStock.onHand)));
   assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection + '&checkPosition=1', warehouse),
     { schemaVersion: 1, ...scopedStock });
+  const periodStock = await get(stockHistory + '&checkPeriod=1', warehouse);
+  const scopedPeriodStock = await get(stockHistory + movementSelection + '&checkPeriod=1', warehouse);
+  assert.deepEqual(scopedPeriodStock.periodBalances, periodStock.periodBalances);
+  const { opening: openingStockBalance, closing: closingStockBalance, movement: periodMovement } = periodStock.periodBalances;
+  assert.equal(periodMovement.available, String(BigInt(closingStockBalance.available) - BigInt(openingStockBalance.available)));
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection + '&checkPeriod=1', warehouse),
+    { schemaVersion: 1, ...scopedPeriodStock });
   assert.ok(BigInt(movementPage.summary.count) > 1n);
   assert.ok(movementPage.summary.bySource.some(row => row.sourceType === 'production_loss_reversal' && BigInt(row.onHandDelta) >= 1n));
   assert.equal(movementPage.summary.availableDelta,

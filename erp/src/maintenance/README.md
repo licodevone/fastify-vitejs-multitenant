@@ -132,6 +132,8 @@ Na fila, **Conferir proposta** compara a evidência original com o estado da com
 
 O painel baixa a fila em JSON por `GET /api/maintenance/part-posting-drafts/export`. O arquivo registra a situação consultada, as propostas na mesma ordem da listagem e a indicação de truncamento. A exportação mantém o escopo da filial, a autorização da controladoria e os valores exatos da evidência congelada.
 
+A fila e a exportação aceitam `limit` de 1 a 100. Use o valor de `nextCursor` como `cursor` para avançar pela data de criação e pelo UUID. `filteredCount` totaliza as propostas que correspondem aos filtros antes da paginação. O cursor usa a data de criação original e pode continuar mesmo se a proposta que encerrou a página tiver sido revisada. A fila reflete as situações vigentes a cada consulta.
+
 Os filtros `orderId` (UUID completo da ordem), `sku` (código completo da peça) e `period` (competência da data contábil congelada, em `AAAA-MM`) podem ser combinados com a situação. Tanto a consulta quanto o download aplicam os filtros antes do limite de 100 propostas.
 
 A fila da filial aceita `status=PENDING|APPROVED|REJECTED|ALL` e aplica o filtro antes do limite de 100 propostas. Sem o parâmetro, lista as pendências. A lista por ordem mantém o histórico da ordem.

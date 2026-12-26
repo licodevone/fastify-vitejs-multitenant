@@ -623,6 +623,26 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual((await postingDraftQueue('APPROVED')).drafts.map(row => row.id), [approvedDraft.id]);
     assert.deepEqual((await postingDraftQueue('REJECTED')).drafts.map(row => row.id), [rejectedDraft.id]);
     assert.deepEqual((await postingDraftQueue('ALL')).drafts.map(row => row.id), [rejectedDraft.id, approvedDraft.id]);
+    const firstPage = await listMaintenancePartPostingDraftQueue(db, controller, { status: 'ALL', limit: '1' });
+    assert.deepEqual(firstPage.drafts.map(row => row.id), [rejectedDraft.id]);
+    assert.equal(firstPage.filteredCount, '2');
+    assert.equal(firstPage.nextCursor, rejectedDraft.id);
+    const pageSelection = { status: 'ALL', limit: 1, cursor: firstPage.nextCursor };
+    const secondPage = await listMaintenancePartPostingDraftQueue(db, controller, pageSelection);
+    assert.deepEqual(secondPage.drafts.map(row => row.id), [approvedDraft.id]);
+    assert.equal(secondPage.filteredCount, '2');
+    assert.equal(secondPage.nextCursor, null);
+    assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, pageSelection),
+      { schemaVersion: 1, filters: pageSelection, ...secondPage });
+    const emptyPage = await listMaintenancePartPostingDraftQueue(db, controller, { ...pageSelection, cursor: approvedDraft.id });
+    assert.deepEqual(emptyPage, { drafts: [], truncated: false, filteredCount: '2', nextCursor: null });
+    const reviewedAnchor = await listMaintenancePartPostingDraftQueue(db, controller, { ...pageSelection, status: 'APPROVED' });
+    assert.equal(reviewedAnchor.drafts[0].id, approvedDraft.id);
+    assert.equal(reviewedAnchor.filteredCount, '1');
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, pageSelection),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR' });
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, controller, { limit: '101' }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_LIMIT' });
     const queueScope = { status: 'APPROVED', orderId: draft.orderId.toUpperCase(), sku: ` ${draft.sku} `,
       period: draft.snapshot.accountingPeriod.date.slice(0, 7) };
     const scopedQueue = await listMaintenancePartPostingDraftQueue(db, controller, queueScope);

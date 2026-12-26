@@ -12,7 +12,7 @@ import {
 } from '../budget/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
-  readConsolidationBranchReview, readConsolidationMappingGaps,
+  readConsolidationBranchIssues, readConsolidationBranchReview, readConsolidationMappingGaps,
 } from '../consolidation/index.mjs';
 import { compareIntercompanyReconciliation, createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
@@ -162,6 +162,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request, { group: true });
     const report = await readConsolidationBranchReview(pool, actor, { groupId: request.params.id, period: request.query.period });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-filiais-grupo.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/consolidation/groups/:id/branch-review/issues', async (request, reply) => {
+    const actor = requireActor(request, { group: true });
+    const { period, companyId, branchId, issue, afterEntry, download } = request.query;
+    const report = await readConsolidationBranchIssues(pool, actor, { groupId: request.params.id, period, companyId, branchId, issue, afterEntry });
+    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="ocorrencias-filial-grupo.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/consolidation/groups/:id/mapping-gaps', async (request, reply) => {

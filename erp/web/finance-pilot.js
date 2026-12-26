@@ -640,7 +640,8 @@ export function renderConsolidation(container, options) {
   });
 }
 
-function renderConsolidationBranchReview(base, period, { api, element, makeTable }) {
+function renderConsolidationBranchReview(base, period, options) {
+  const { api, element, makeTable } = options;
   const path = `${base}/branch-review`;
   const query = new URLSearchParams({ period });
   const section = element("details");
@@ -657,9 +658,11 @@ function renderConsolidationBranchReview(base, period, { api, element, makeTable
       const rows = companies.flatMap(company => company.branches.map(branch => [
         company.name, branch.name, periodLabels[company.periodStatus], branch.entryCount, branch.lineCount,
         branch.entriesWithoutLines, branch.invalidEntries, branch.unmappedLines,
+        [branch.entriesWithoutLines, branch.invalidEntries, branch.unmappedLines].some(value => value !== "0")
+          ? renderConsolidationBranchIssues(path, { period, companyId: company.companyId, branchId: branch.branchId }, options) : "—",
       ]));
       output.replaceChildren(rows.length ? makeTable(["Empresa", "Filial", "Competência da empresa", "Lançamentos", "Partidas",
-        "Sem partidas", "Partidas insuficientes ou valores inconsistentes", "Partidas sem equivalência"], rows)
+        "Sem partidas", "Partidas insuficientes ou valores inconsistentes", "Partidas sem equivalência", "Detalhes"], rows)
         : element("p", "Nenhuma filial participante nesta competência."));
       const download = element("a", "Baixar conferência em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
@@ -669,6 +672,51 @@ function renderConsolidationBranchReview(base, period, { api, element, makeTable
   });
   section.append(element("summary", "Conferir cobertura das filiais"), output);
   return section;
+}
+
+function renderConsolidationBranchIssues(path, scope, { api, element, field, makeTable, accountingMoney }) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  output.tabIndex = -1;
+  const labels = { MISSING_LINES: "Sem partidas", INVALID_LINES: "Partidas inconsistentes", UNMAPPED_LINES: "Sem equivalência" };
+  const submit = element("button", "Filtrar ocorrências", "secondary");
+  submit.type = "submit";
+  form.append(field("issue", "Ocorrência", { choices: [["", "Todas"], ...Object.entries(labels)], optional: true }), submit);
+  let loaded = false;
+  async function load(issue, afterEntry) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando ocorrências…";
+    try {
+      const query = new URLSearchParams(scope);
+      if (issue) query.set("issue", issue);
+      if (afterEntry) query.set("afterEntry", afterEntry);
+      const url = `${path}/issues?${query}`;
+      const { entries, filteredCount, nextAfterEntry } = await api(url);
+      const download = element("a", "Baixar página em JSON", "secondary");
+      download.href = `${url}&download=1`;
+      output.replaceChildren(element("p", `${filteredCount} lançamento(s) no recorte.`), download);
+      if (entries.length) output.append(makeTable(["Lançamento", "Módulo", "Documento", "Referência", "Partidas", "Sem equivalência",
+        "Débito", "Crédito", "Ocorrências"], entries.map(row => [row.entryId, row.module, row.documentId, row.sourceReference ?? "—",
+        row.lineCount, row.unmappedLines, accountingMoney(row.debitMinor, row.currency), accountingMoney(row.creditMinor, row.currency),
+        row.issues.map(code => labels[code]).join(", ")])));
+      for (const [label, cursor] of [["Primeira página", afterEntry ? "" : null], ["Próxima página", nextAfterEntry]]) {
+        if (cursor === null) continue;
+        const navigate = element("button", label, "secondary");
+        navigate.type = "button";
+        navigate.addEventListener("click", async () => { await load(issue, cursor); output.focus(); });
+        output.append(navigate);
+      }
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => { event.preventDefault(); void load(new FormData(form).get("issue")); });
+  details.addEventListener("toggle", () => { if (details.open && !loaded) void load(); });
+  details.append(element("summary", "Ver lançamentos com ocorrências"), form, output);
+  return details;
 }
 
 function renderMappingGaps(base, period, { companyId, currency }, { api, element, makeTable, accountingMoney }) {

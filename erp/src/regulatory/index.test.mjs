@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
-  listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
+  listRegulatoryChangeRegistry, listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('mudança por filial preserva revisões, evidências e papéis segregados', { skip: !url }, async t => {
@@ -234,6 +234,39 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual((await exportRegulatoryRegistry(db, external, activation)).changes, []);
     await assert.rejects(exportRegulatoryRegistry(db, analyst, { status: '' }), { code: 'INVALID_REGULATORY_STATUS' });
     await assert.rejects(exportRegulatoryRegistry(db, { ...analyst, role: 'controller' }, activation), { code: 'REGULATORY_ACCESS_DENIED' });
+  });
+
+  await t.test('busca referências do histórico e pagina o registro sem perder precisão do cursor', async () => {
+    const selection = { status: 'ACTIVATION_RECORDED', evidenceReference: ' sim-01 ', limit: '1' };
+    const historicalEvidence = await listRegulatoryChangeRegistry(db, reviewer, selection);
+    assert.equal(historicalEvidence.filteredCount, '1');
+    assert.deepEqual(historicalEvidence.changes.map(change => change.id), [registered.id]);
+    assert.equal(historicalEvidence.nextCursor, null);
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, selection), {
+      schemaVersion: 1, filters: { ...selection, evidenceReference: 'sim-01', limit: 1 }, ...historicalEvidence,
+    });
+    for (const actor of [other, external]) {
+      assert.equal((await listRegulatoryChangeRegistry(db, actor, selection)).filteredCount, '0');
+    }
+    assert.equal((await listRegulatoryChangeRegistry(db, reviewer, { limit: 1, evidenceReference: '%' })).filteredCount, '0');
+    await assert.rejects(listRegulatoryChangeRegistry(db, reviewer, { limit: 101 }), { code: 'INVALID_REGULATORY_REGISTRY_LIMIT' });
+    await assert.rejects(listRegulatoryChangeRegistry(db, reviewer, { cursor: 'inválido' }), { code: 'INVALID_REGULATORY_REGISTRY_CURSOR' });
+
+    const firstChange = await create(analyst);
+    const secondChange = await create(analyst);
+    await db.query(`UPDATE erp_regulatory_change SET updated_at = CASE WHEN id = $1
+      THEN '2099-01-01T00:00:00.000002Z'::timestamptz ELSE '2099-01-01T00:00:00.000001Z'::timestamptz END
+      WHERE id IN ($1, $2)`, [firstChange.id, secondChange.id]);
+    const firstPage = await listRegulatoryChangeRegistry(db, reviewer, { limit: 1 });
+    assert.deepEqual(firstPage.changes.map(change => change.id), [firstChange.id]);
+    assert.equal(firstPage.nextCursor, `2099-01-01T00:00:00.000002Z|${firstChange.id}`);
+    const nextPage = await listRegulatoryChangeRegistry(db, reviewer, { limit: 1, cursor: firstPage.nextCursor });
+    assert.deepEqual(nextPage.changes.map(change => change.id), [secondChange.id]);
+    assert.equal(nextPage.filteredCount, firstPage.filteredCount);
+    const largePage = await listRegulatoryChangeRegistry(db, reviewer, { limit: 100 });
+    const remainder = await listRegulatoryChangeRegistry(db, reviewer, { limit: 100, cursor: largePage.nextCursor });
+    assert.ok(remainder.changes.some(change => change.id === registered.id));
+    assert.ok(remainder.changes.every(change => !largePage.changes.some(previous => previous.id === change.id)));
   });
 
   await t.test('compara somente a devolução mais recente e a diferença líquida dos campos', async () => {

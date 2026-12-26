@@ -204,7 +204,7 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
     truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
-async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period } = {}) {
+async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period, cursor, limit } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
   if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
@@ -213,13 +213,42 @@ async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDI
   }
   const selectedOrder = orderId?.toLowerCase();
   const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120);
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
-    WHERE company_id = $1 AND branch_id = $2 AND ($3 = 'ALL' OR status = $3)
-     AND ($5::uuid IS NULL OR order_id = $5) AND ($6::text IS NULL OR sku = $6)
-     AND ($7::date IS NULL OR (posting_date >= $7 AND posting_date < $7::date + interval '1 month'))
-    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`]);
-  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period }).filter(([, value]) => value !== undefined)) };
-  return { filters, report: { drafts: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_LIMIT');
+  }
+  const paginate = limit !== undefined || cursor !== undefined;
+  const { rows } = await db.query(`WITH scoped AS (
+      SELECT * FROM erp_maintenance_part_posting_draft
+      WHERE company_id = $1 AND branch_id = $2 AND ($5::uuid IS NULL OR order_id = $5)
+        AND ($6::text IS NULL OR sku = $6)
+        AND ($7::date IS NULL OR (posting_date >= $7 AND posting_date < $7::date + interval '1 month'))
+    ), anchor AS (
+      SELECT created_at, id FROM scoped WHERE id = $8
+    ), filtered AS (
+      SELECT * FROM scoped WHERE $3 = 'ALL' OR status = $3
+    ), page AS (
+      SELECT ${columns} FROM filtered
+      WHERE ($8::uuid IS NULL OR (created_at, id) > (SELECT created_at, id FROM anchor))
+      ORDER BY created_at, id LIMIT $4
+    )
+    SELECT page.*, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
+    FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
+  [...keys, status, size + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`, cursor ?? null, paginate]);
+  const { cursorFound, filteredCount } = rows[0];
+  if (!cursorFound) {
+    fail(400, 'Use um cursor da filial, ordem, SKU e competência consultados.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_CURSOR');
+  }
+  const drafts = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...draft }) => draft) : [];
+  const truncated = rows.length > size;
+  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { drafts, truncated, ...(paginate ? { filteredCount } : {}),
+    ...(truncated || paginate ? { nextCursor: truncated ? drafts.at(-1).id : null } : {}) } };
 }
 
 export async function listMaintenancePartPostingDraftQueue(db, actor, selection) {

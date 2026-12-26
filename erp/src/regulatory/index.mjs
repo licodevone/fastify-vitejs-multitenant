@@ -90,7 +90,7 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effectiveFrom, effectiveTo } = {}) {
+async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effectiveFrom, effectiveTo, evidenceReference, limit, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
@@ -100,23 +100,57 @@ async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effecti
       || (effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)) {
     fail(400, 'Informe um intervalo válido de vigência para as mudanças.', 'INVALID_REGULATORY_EFFECTIVE_WINDOW');
   }
+  const evidence = evidenceReference === undefined ? undefined : text(evidenceReference, 'a referência da evidência', 400);
+  if (evidence?.includes('\0')) fail(400, 'Informe uma referência da evidência válida.', 'INVALID_REGULATORY_INPUT');
+  const pageSize = limit === undefined ? registryLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > registryLimit) {
+    fail(400, 'Informe um limite de 1 a 100 mudanças.', 'INVALID_REGULATORY_REGISTRY_LIMIT');
+  }
+  const position = typeof cursor === 'string' && cursor.length === 64 ? cursor.split('|') : [];
+  const [cursorTime, cursorId] = position;
+  if (cursor !== undefined && (position.length !== 2 || !uuid.test(cursorId) || !isBusinessDate(cursorTime.slice(0, 10))
+      || !/^.{10}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/.test(cursorTime))) {
+    fail(400, 'Informe um cursor válido para o registro de mudanças.', 'INVALID_REGULATORY_REGISTRY_CURSOR');
+  }
+  const showPage = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
-    `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
-     AND ($3::text IS NULL OR c.status = $3)
-     AND ($5::text IS NULL OR c.jurisdiction = $5)
-     AND ($6::date IS NULL OR c.effective_date >= $6) AND ($7::date IS NULL OR c.effective_date <= $7)
-     ORDER BY updated_at DESC, id DESC LIMIT $4`, [
-      actor.companyId, actor.branchId, status ?? null, registryLimit + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
+    `WITH filtered AS NOT MATERIALIZED (
+      SELECT c.* FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
+        AND ($3::text IS NULL OR c.status = $3) AND ($5::text IS NULL OR c.jurisdiction = $5)
+        AND ($6::date IS NULL OR c.effective_date >= $6) AND ($7::date IS NULL OR c.effective_date <= $7)
+        AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM erp_regulatory_change_event event
+          WHERE event.change_id = c.id AND strpos(lower(event.evidence_reference), lower($8)) > 0))
+    ), page AS (
+      SELECT * FROM filtered WHERE ($9::timestamptz IS NULL OR (updated_at, id) < ($9, $10::uuid))
+      ORDER BY updated_at DESC, id DESC LIMIT $4
+    ), totals AS (
+      SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
+    )
+    SELECT ${columns}, totals."filteredCount",
+      to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
+    FROM totals LEFT JOIN page c ON true ORDER BY c.updated_at DESC, c.id DESC`, [
+      actor.companyId, actor.branchId, status ?? null, pageSize + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
+      evidence ?? null, cursorTime ?? null, cursorId ?? null, showPage,
     ],
   );
+  const page = rows[0].id ? rows.slice(0, pageSize) : [];
+  const truncated = rows.length > pageSize;
+  const last = page.at(-1);
   const filters = { status: status ?? null,
-    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo }).filter(([, value]) => value !== undefined)) };
-  return { filters, changes: rows.slice(0, registryLimit).map(serialize), truncated: rows.length > registryLimit };
+    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo, evidenceReference: evidence,
+      limit: limit === undefined ? undefined : pageSize, cursor }).filter(([, value]) => value !== undefined)) };
+  return { filters, changes: page.map(serialize), truncated, ...(showPage ? { filteredCount: rows[0].filteredCount,
+    nextCursor: truncated ? `${last.cursor_time}|${last.id}` : null } : {}) };
 }
 
 export async function listRegulatoryChanges(db, actor, selection) {
   const { changes } = await readRegulatoryRegistry(db, actor, selection);
   return changes;
+}
+
+export async function listRegulatoryChangeRegistry(db, actor, selection) {
+  const { changes, filteredCount, nextCursor, truncated } = await readRegulatoryRegistry(db, actor, selection);
+  return { changes, ...(filteredCount === undefined ? {} : { filteredCount, nextCursor, truncated }) };
 }
 
 export async function exportRegulatoryRegistry(db, actor, selection) {
