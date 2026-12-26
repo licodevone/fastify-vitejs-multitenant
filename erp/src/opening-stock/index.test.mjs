@@ -214,6 +214,17 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const rejectedOnly = await readOpeningStockCoverage(db, warehouse, { status: 'REJECTED' });
     assert.deepEqual(rejectedOnly.summary, coverage.summary);
     assert.deepEqual(rejectedOnly.batches, [rejectedCoverage]);
+    const withDifferences = await readOpeningStockCoverage(db, checker, { status: 'REJECTED', differences: 'WITH_DIFFERENCES' });
+    assert.deepEqual(withDifferences.batches, [rejectedCoverage]);
+    assert.equal(withDifferences.filters.differences, 'WITH_DIFFERENCES');
+    assert.equal(withDifferences.matchingCount, '1');
+    assert.deepEqual(withDifferences.summary, coverage.summary);
+    const withoutDifferences = await readOpeningStockCoverage(db, checker, { differences: 'WITHOUT_DIFFERENCES' });
+    assert.ok(withoutDifferences.batches.some(row => row.batchId === applied.id));
+    assert.ok(withoutDifferences.batches.every(row => row.differenceCount === 0));
+    assert.equal(withoutDifferences.matchingCount, String(withoutDifferences.batches.length));
+    await assert.rejects(readOpeningStockCoverage(db, checker, { differences: 'all' }),
+      { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
     await assert.rejects(readOpeningStockCoverage(db, { ...checker, role: 'requester' }), { code: 'OPENING_STOCK_RECONCILIATION_ACCESS_DENIED' });
     await assert.rejects(readOpeningStockCoverage(db, checker, { from: '2030-01-02', to: '2030-01-01' }),
       { code: 'INVALID_OPENING_STOCK_COVERAGE_FILTER' });
@@ -227,13 +238,19 @@ test('saldo inicial usa aprovação segregada e bloqueia posição com históric
     const firstPage = await readOpeningStockCoverage(db, checker, coverageSelection);
     assert.deepEqual(firstPage.summary, { applied: '51', unchecked: '51', pending: '0', approved: '0', rejected: '0' });
     assert.equal(firstPage.batches.length, 50);
+    assert.equal(firstPage.matchingCount, '51');
     assert.equal(firstPage.truncated, true);
     const secondPage = await readOpeningStockCoverage(db, checker, { ...coverageSelection, cursor: firstPage.nextCursor });
     assert.deepEqual(secondPage.summary, firstPage.summary);
+    assert.equal(secondPage.matchingCount, firstPage.matchingCount);
     assert.equal(secondPage.batches.length, 1);
     assert.equal(secondPage.truncated, false);
     assert.ok(firstPage.batches.every(row => row.batchId !== secondPage.batches[0].batchId));
     assert.deepEqual((await readOpeningStockCoverage(db, { ...checker, branchId: 'other' }, coverageSelection)).batches, []);
+    const uncheckedWithFilter = await readOpeningStockCoverage(db, checker, { ...coverageSelection, differences: 'WITHOUT_DIFFERENCES' });
+    assert.equal(uncheckedWithFilter.matchingCount, '0');
+    assert.deepEqual(uncheckedWithFilter.batches, []);
+    assert.deepEqual(uncheckedWithFilter.summary, firstPage.summary);
 
     const recentIds = Array.from({ length: 101 }, () => randomUUID());
     await db.query(`INSERT INTO erp_opening_stock_reconciliation

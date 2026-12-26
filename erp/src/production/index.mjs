@@ -89,9 +89,13 @@ function productionOrderFilters(actor, { status, orderId, sku, componentSku }) {
   return filters;
 }
 
-async function readProductionOrders(db, actor, { status, orderId, sku, componentSku }, limit) {
+async function readProductionOrders(db, actor, { status, orderId, sku, componentSku }, limit, { cursor, paged = false } = {}) {
   const { rows } = await db.query(
-    `${withDetails} WHERE order_row.company_id = $1 AND order_row.branch_id = $2
+    `WITH anchor AS (
+       SELECT created_at, id FROM erp_production_order WHERE company_id = $1 AND branch_id = $2 AND id = $8::uuid
+     ), filtered AS NOT MATERIALIZED (
+       SELECT order_row.id, order_row.created_at FROM erp_production_order order_row
+       WHERE order_row.company_id = $1 AND order_row.branch_id = $2
        AND ($3::text IS NULL OR order_row.status = $3)
        AND ($4::uuid IS NULL OR order_row.id = $4)
        AND ($5::text IS NULL OR order_row.sku = $5)
@@ -99,26 +103,53 @@ async function readProductionOrders(db, actor, { status, orderId, sku, component
          SELECT 1 FROM erp_production_order_component part
          WHERE part.company_id = order_row.company_id AND part.order_id = order_row.id AND part.sku = $6
        ))
-     ORDER BY order_row.created_at DESC, order_row.id DESC LIMIT $7`,
-    [actor.companyId, actor.branchId, status, orderId ?? null, sku ?? null, componentSku ?? null, limit],
+     ), selected AS (
+       SELECT id FROM filtered WHERE $8::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+       ORDER BY created_at DESC, id DESC LIMIT $7
+     ), page AS (
+       ${withDetails} JOIN selected ON selected.id = order_row.id
+     )
+     SELECT page.*, meta.total, ($8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
+     FROM (SELECT CASE WHEN $9::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta
+     LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
+    [actor.companyId, actor.branchId, status, orderId ?? null, sku ?? null, componentSku ?? null, limit, cursor ?? null, paged],
   );
-  return rows;
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRODUCTION_ORDER_CURSOR');
+  return { rows: rows[0].id === null ? [] : rows, total: rows[0].total };
 }
 
 export async function listProductionOrders(db, actor, selection = {}) {
-  const rows = await readProductionOrders(db, actor, productionOrderFilters(actor, selection), orderPageSize);
+  const { rows } = await readProductionOrders(db, actor, productionOrderFilters(actor, selection), orderPageSize);
   return rows.map(expose);
 }
 
-export async function exportProductionOrderRegistry(db, actor, selection = {}) {
+async function readProductionOrderPage(db, actor, selection) {
   const filters = productionOrderFilters(actor, selection);
-  const rows = await readProductionOrders(db, actor, filters, orderPageSize + 1);
-  return {
-    schemaVersion: 1,
-    filters,
-    orders: rows.slice(0, orderPageSize).map(expose),
-    truncated: rows.length > orderPageSize,
-  };
+  const { limit, cursor } = selection;
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? orderPageSize;
+  if (!Number.isInteger(size) || size < 1 || size > orderPageSize) {
+    fail(400, 'Informe um limite de 1 a 100 ordens.', 'INVALID_PRODUCTION_ORDER_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !validId.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as ordens.', 'INVALID_PRODUCTION_ORDER_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows, total } = await readProductionOrders(db, actor, filters, size + 1, { cursor, paged });
+  const orders = rows.slice(0, size).map(expose);
+  const truncated = rows.length > size;
+  if (limit !== undefined) filters.limit = size;
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
+  return { filters, orders, truncated, pagination: paged ? { total, nextCursor: truncated ? orders.at(-1).id : null } : {} };
+}
+
+export async function listProductionOrderPage(db, actor, selection = {}) {
+  const { orders, pagination } = await readProductionOrderPage(db, actor, selection);
+  return { orders, ...pagination };
+}
+
+export async function exportProductionOrderRegistry(db, actor, selection = {}) {
+  const { filters, orders, truncated, pagination } = await readProductionOrderPage(db, actor, selection);
+  return { schemaVersion: 1, filters, orders, truncated, ...pagination };
 }
 
 export async function readProductionOrderYield(db, actor, orderId) {

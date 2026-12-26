@@ -8,29 +8,50 @@ export function renderMaintenancePlanCoverage({ api, element, field, makeTable }
   submit.type = 'submit';
   form.append(field('status', 'Situação dos planos', {
     optional: true, choices: [['', 'Todas'], ...Object.entries(labels)],
-  }), submit);
+  }), field('dueOnly', 'Geração de ordens', { optional: true, choices: [['', 'Todos os ativos'], ['1', 'Com ordem a gerar']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
 
-  async function load() {
+  function readFilters() {
+    return new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+  }
+
+  async function load(params = readFilters()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando ativos da filial…';
     try {
-      const status = new FormData(form).get('status');
-      const query = status ? '?' + new URLSearchParams({ status }) : '';
-      const { summary, assets, truncated } = await api(path + query);
+      const query = params.size ? `?${params}` : '';
+      const { summary, assets, filteredCount, nextCursor } = await api(path + query);
       output.replaceChildren(element('p', `${summary.total} ativos cadastrados na filial · ${summary.activePlan} com plano ativo · ${summary.pausedOnly} apenas com planos pausados · ${summary.noPlan} sem plano`));
       output.append(assets.length ? makeTable(['Ativo', 'Cobertura', 'Planos ativos', 'Planos pausados', 'Primeiro prazo ativo'], assets.map(row => [
         `${row.assetCode} · ${row.assetName}`, labels[row.status], row.activePlans, row.pausedPlans,
         row.nextDueOn ? `${row.nextDueOn}${row.hasDueActivePlan ? ' · Ordem a gerar' : ''}` : '—',
       ])) : element('p', 'Nenhum ativo na situação consultada.'));
-      if (truncated) output.append(element('p', 'Exibindo os primeiros 100 ativos. Use o filtro para refinar a consulta.'));
+      if (filteredCount !== undefined) output.append(element('p', `${filteredCount} ativos no recorte.`));
       const download = element('a', 'Baixar cobertura em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'cobertura-planos-manutencao.json';
       output.append(download);
+      if (params.has('cursor')) {
+        const first = element('button', 'Primeira página', 'secondary');
+        first.addEventListener('click', () => {
+          const selection = new URLSearchParams(params);
+          selection.delete('cursor');
+          void load(selection);
+        });
+        output.append(first);
+      }
+      if (nextCursor) {
+        const next = element('button', 'Próxima página', 'secondary');
+        next.addEventListener('click', () => {
+          const selection = new URLSearchParams(params);
+          selection.set('cursor', nextCursor);
+          void load(selection);
+        });
+        output.append(next);
+      }
       loaded = true;
     } catch (error) {
       output.textContent = error.message;

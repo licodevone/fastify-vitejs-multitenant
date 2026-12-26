@@ -1521,6 +1521,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { status: 'RELEASED', orderId: production.id, sku: 'KIT', componentSku: 'CAIXA' },
     ...foundProduction, truncated: false,
   });
+  const productionPage = await get(`${productionUrl}${productionSearch}&limit=1`, planner);
+  assert.deepEqual(productionPage, { ...foundProduction, total: '1', nextCursor: null });
+  const productionPageDownload = await get(`${productionUrl}/export${productionSearch}&limit=1`, planner);
+  assert.equal(productionPageDownload.filters.limit, 1);
+  assert.deepEqual(productionPageDownload.orders, productionPage.orders);
+  assert.equal(productionPageDownload.total, productionPage.total);
   const resourceCreated = await post(productionManager, '/api/planning/resources', { code: 'BANCADA-01', name: 'Bancada de montagem' });
   assert.equal(resourceCreated.statusCode, 201, resourceCreated.payload);
   const productionResourceRegistry = await get('/api/planning/resources', planner);
@@ -5404,6 +5410,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openingCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-abertura-estoque.json"');
   assert.equal(openingCoverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(openingCoverageDownload.json(), openingCoverage);
+  const noOpeningDifferencePath = `${openingCoveragePath}&differences=WITHOUT_DIFFERENCES`;
+  const noOpeningDifference = await get(noOpeningDifferencePath, warehouse);
+  assert.ok(noOpeningDifference.batches.some(row => row.batchId === openingBatch.json().batch.id));
+  assert.ok(BigInt(noOpeningDifference.matchingCount) >= 1n);
+  assert.deepEqual(await get(`${noOpeningDifferencePath}&download=1`, warehouse), noOpeningDifference);
 
   const [payrollPreparer, payrollOfficer, transportFiscalPreparer, transportFiscalReviewer] = await Promise.all(
     ['payroll_preparer', 'payroll_officer', 'transport_fiscal_preparer', 'transport_fiscal_reviewer'].map(role => login('horizonte-sp-' + role)),
@@ -5455,6 +5466,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(payrollReadinessExport.statusCode, 200, payrollReadinessExport.payload);
   assert.equal(payrollReadinessExport.headers['content-disposition'], 'attachment; filename="pendencias-competencia-folha.json"');
   assert.deepEqual(payrollReadinessExport.json(), payrollReadiness);
+  const readinessAgeQuery = '&revisionAge=1&minRevisionDays=0';
+  const agedPayrollReadiness = await get(`${payrollReadinessPath}${readinessAgeQuery}`, payrollOfficer);
+  assert.equal(agedPayrollReadiness.filters.minRevisionDays, 0);
+  assert.deepEqual(agedPayrollReadiness.total, payrollReadiness.total);
+  assert.deepEqual(await get(`${payrollReadinessPath}${readinessAgeQuery}&download=1`, payrollOfficer), agedPayrollReadiness);
   const payrollEvidenceFilter = '&categoryCode=H01&eventFrom=2026-12-20&eventTo=2026-12-20';
   const scopedPayrollReadiness = await get(`${payrollReadinessPath}${payrollEvidenceFilter}`, payrollOfficer);
   assert.equal(scopedPayrollReadiness.total, payrollReadiness.total);
@@ -6122,6 +6138,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(coverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-planos-manutencao.json"');
   assert.equal(coverageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(coverageDownload.json(), { schemaVersion: 1, ...planCoverage, filters: { status: 'ACTIVE_PLAN', limit: 100 } });
+  const duePlanCoverage = await get(`${coveragePath}&dueOnly=1`, technician);
+  assert.ok(duePlanCoverage.assets.some(row => row.assetCode === 'MONT-01'));
+  assert.ok(duePlanCoverage.assets.every(row => row.hasDueActivePlan));
+  assert.deepEqual(await get(`${coverageExportPath}&dueOnly=1`, technician),
+    { schemaVersion: 1, ...duePlanCoverage, filters: { status: 'ACTIVE_PLAN', limit: 100, dueOnly: '1' } });
   const generateUrl = plansUrl + '/' + maintenancePlan.id + '/actions/generate';
   const generated = await post(maintenancePlanner, generateUrl, { version: maintenancePlan.version, reason: 'Ocorrência conferida' });
   assert.equal(generated.statusCode, 200, generated.payload);

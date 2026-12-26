@@ -175,12 +175,16 @@ export async function exportMaintenancePlanDeadlines(db, actor, selection) {
   return { schemaVersion: 1, ...report, ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
-export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {
+export async function getMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly } = {}) {
   allow(actor);
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((status !== undefined && !['ACTIVE_PLAN', 'PAUSED_ONLY', 'NO_PLAN'].includes(status))
       || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de cobertura e um limite de 1 a 100 válidos.', 'INVALID_MAINTENANCE_COVERAGE_FILTER');
+  }
+  if (dueOnly !== undefined && dueOnly !== '1') fail(400, 'Use dueOnly=1 para consultar ativos com ordem a gerar.', 'INVALID_MAINTENANCE_COVERAGE_FILTER');
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.trim() !== cursor || !assetCodeFormat.test(cursor))) {
+    fail(400, 'Informe um código de ativo válido para avançar.', 'INVALID_MAINTENANCE_COVERAGE_CURSOR');
   }
   const { rows: [report] } = await db.query(`
     WITH scoped_plans AS (
@@ -197,8 +201,10 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
              to_char(plan.next_due_on, 'YYYY-MM-DD') AS "nextDueOn", coalesce(plan.due, false) AS "hasDueActivePlan"
       FROM erp_maintenance_asset asset LEFT JOIN scoped_plans plan ON plan.asset_code = asset.code
       WHERE asset.company_id = $1 AND asset.branch_id = $2
+    ), eligible AS (
+      SELECT * FROM coverage WHERE ($3::text IS NULL OR status = $3) AND (NOT $6::boolean OR "hasDueActivePlan")
     ), page AS (
-      SELECT * FROM coverage WHERE $3::text IS NULL OR status = $3
+      SELECT * FROM eligible WHERE $5::text IS NULL OR "assetCode" COLLATE "C" > $5
       ORDER BY "assetCode" COLLATE "C" LIMIT $4
     )
     SELECT (SELECT jsonb_build_object(
@@ -206,15 +212,20 @@ export async function getMaintenancePlanCoverage(db, actor, { status, limit = pa
       'activePlan', count(*) FILTER (WHERE status = 'ACTIVE_PLAN')::text,
       'pausedOnly', count(*) FILTER (WHERE status = 'PAUSED_ONLY')::text,
       'noPlan', count(*) FILTER (WHERE status = 'NO_PLAN')::text) FROM coverage) AS summary,
+      (SELECT count(*)::text FROM eligible) AS "filteredCount",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "assetCode" COLLATE "C") FROM page), '[]'::jsonb) AS assets`,
-    [actor.companyId, actor.branchId, status ?? null, size + 1],
+    [actor.companyId, actor.branchId, status ?? null, size + 1, cursor ?? null, dueOnly === '1'],
   );
-  return { summary: report.summary, assets: report.assets.slice(0, size), truncated: report.assets.length > size };
+  const assets = report.assets.slice(0, size);
+  const truncated = report.assets.length > size;
+  return { summary: report.summary, filteredCount: report.filteredCount, assets, truncated,
+    ...(truncated ? { nextCursor: assets.at(-1).assetCode } : {}) };
 }
 
-export async function exportMaintenancePlanCoverage(db, actor, { status, limit = pageSize } = {}) {
-  const report = await getMaintenancePlanCoverage(db, actor, { status, limit });
-  return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: Number(limit) } };
+export async function exportMaintenancePlanCoverage(db, actor, { status, limit = pageSize, cursor, dueOnly } = {}) {
+  const report = await getMaintenancePlanCoverage(db, actor, { status, limit, cursor, dueOnly });
+  return { schemaVersion: 1, ...report, filters: { status: status ?? null, limit: Number(limit),
+    ...(cursor !== undefined ? { cursor } : {}), ...(dueOnly !== undefined ? { dueOnly } : {}) } };
 }
 
 export async function getMaintenancePlan(db, actor, id) {

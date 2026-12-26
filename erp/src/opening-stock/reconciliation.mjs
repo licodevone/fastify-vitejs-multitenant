@@ -202,17 +202,19 @@ export async function exportOpeningStockReconciliationQueue(db, actor, selection
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function readOpeningStockCoverage(db, actor, { from, to, status, cursor } = {}) {
+export async function readOpeningStockCoverage(db, actor, { from, to, status, differences, cursor } = {}) {
   const params = scope(actor);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
-      || (status !== undefined && status !== 'UNCHECKED' && !statuses.has(status))) {
-    fail(400, 'Informe um intervalo de datas e uma situação válidos para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
+      || (status !== undefined && status !== 'UNCHECKED' && !statuses.has(status))
+      || (differences !== undefined && !['WITH_DIFFERENCES', 'WITHOUT_DIFFERENCES'].includes(differences))) {
+    fail(400, 'Informe datas, situação e divergências válidas para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_FILTER');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(position[0]) || position[1].length !== 36 || !uuid.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a cobertura.', 'INVALID_OPENING_STOCK_COVERAGE_CURSOR');
   }
   const pageSize = 50;
+  const hasDifferences = differences === undefined ? null : differences === 'WITH_DIFFERENCES';
   const { rows } = await db.query(`WITH classified AS (
     SELECT batch.id AS "batchId", batch.reference, batch.cutoff_date,
       latest.id AS "reconciliationId", latest.difference_count AS "differenceCount",
@@ -227,27 +229,31 @@ export async function readOpeningStockCoverage(db, actor, { from, to, status, cu
     ) latest ON true
     WHERE batch.company_id = $1 AND batch.branch_id = $2 AND batch.status = 'APPLIED'
       AND ($3::date IS NULL OR batch.cutoff_date >= $3) AND ($4::date IS NULL OR batch.cutoff_date <= $4)
-  ), page AS (
+  ), filtered AS (
     SELECT * FROM classified WHERE ($5::text IS NULL OR status = $5)
-      AND ($6::date IS NULL OR (cutoff_date, "batchId") < ($6, $7::uuid))
+      AND ($9::boolean IS NULL OR ("differenceCount" > 0) = $9)
+  ), page AS (
+    SELECT * FROM filtered WHERE ($6::date IS NULL OR (cutoff_date, "batchId") < ($6, $7::uuid))
     ORDER BY cutoff_date DESC, "batchId" DESC LIMIT $8
   ), totals AS (
     SELECT jsonb_build_object('applied', count(*)::text,
       'unchecked', count(*) FILTER (WHERE status = 'UNCHECKED')::text,
       'pending', count(*) FILTER (WHERE status = 'PENDING')::text,
       'approved', count(*) FILTER (WHERE status = 'APPROVED')::text,
-      'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text) AS summary
+      'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text) AS summary,
+      (SELECT count(*)::text FROM filtered) AS "matchingCount"
     FROM classified
   )
   SELECT page."batchId", page.reference, to_char(page.cutoff_date, 'YYYY-MM-DD') AS "cutoffDate",
-    page."reconciliationId", page."differenceCount", page."checkedAt", page."reviewedAt", page.status, totals.summary
+    page."reconciliationId", page."differenceCount", page."checkedAt", page."reviewedAt", page.status, totals.summary, totals."matchingCount"
   FROM totals LEFT JOIN page ON true ORDER BY page.cutoff_date DESC, page."batchId" DESC`,
-  [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1]);
-  const batches = rows[0].batchId ? rows.slice(0, pageSize).map(({ summary, ...batch }) => batch) : [];
+  [...params, from ?? null, to ?? null, status ?? null, position[0] ?? null, position[1] ?? null, pageSize + 1, hasDifferences]);
+  const batches = rows[0].batchId ? rows.slice(0, pageSize).map(({ summary, matchingCount, ...batch }) => batch) : [];
   const truncated = rows.length > pageSize;
   const last = batches.at(-1);
-  return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, status: status ?? null, cursor: cursor?.toLowerCase() ?? null },
-    summary: rows[0].summary, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
+  return { schemaVersion: 1, filters: { from: from ?? null, to: to ?? null, status: status ?? null, cursor: cursor?.toLowerCase() ?? null,
+    ...(differences === undefined ? {} : { differences }) },
+    summary: rows[0].summary, matchingCount: rows[0].matchingCount, batches, truncated, nextCursor: truncated ? `${last.cutoffDate}/${last.batchId}` : null };
 }
 
 export async function exportOpeningStockReconciliations(db, actor, batchId = '') {

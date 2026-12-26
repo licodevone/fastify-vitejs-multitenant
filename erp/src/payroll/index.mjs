@@ -336,12 +336,23 @@ export async function exportPayrollMonthSummary(db, actor, selection) {
   return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness };
 }
 
-export async function listPayrollReadiness(db, actor, { period, blocker, cursor = null, categoryCode, eventFrom, eventTo } = {}) {
+export async function listPayrollReadiness(db, actor, {
+  period, blocker, cursor = null, categoryCode, eventFrom, eventTo, revisionAge, minRevisionDays,
+} = {}) {
   requireRead(actor);
   const periodDate = month(period);
   if (blocker !== undefined && !blockerCodes.includes(blocker)) {
     fail(400, 'Selecione uma pendência válida da competência.', 'INVALID_PAYROLL_READINESS_BLOCKER');
   }
+  if (revisionAge !== undefined && revisionAge !== '1') {
+    fail(400, 'Use revisionAge=1 para consultar a idade da revisão vigente.', 'INVALID_PAYROLL_REVISION_AGE');
+  }
+  const minimumDays = typeof minRevisionDays === 'string' && /^(?:0|[1-9]\d{0,3})$/.test(minRevisionDays)
+    && String(Number(minRevisionDays)) === minRevisionDays ? Number(minRevisionDays) : minRevisionDays;
+  if (minimumDays !== undefined && (!Number.isInteger(minimumDays) || minimumDays < 0 || minimumDays > 3650)) {
+    fail(400, 'Informe uma idade mínima de revisão entre zero e 3650 dias completos.', 'INVALID_PAYROLL_MIN_REVISION_DAYS');
+  }
+  const includeAge = revisionAge === '1' || minimumDays !== undefined;
   validateEventWindow(eventFrom, eventTo);
   const category = categoryCode === undefined ? null : code(categoryCode);
   const start = cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR');
@@ -349,6 +360,7 @@ export async function listPayrollReadiness(db, actor, { period, blocker, cursor 
     `WITH pending AS MATERIALIZED (
        SELECT entry.id, entry.reference, entry.category_code AS "categoryCode", category.name AS "categoryName",
          revision.event_date, to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
+         CASE WHEN $10::boolean THEN greatest(0, floor(extract(epoch FROM statement_timestamp() - revision.acted_at) / 86400))::int END AS "revisionAgeDays",
          array_remove(ARRAY[CASE revision.status
            WHEN 'DRAFT' THEN '${statusBlockers.DRAFT}' WHEN 'SUBMITTED' THEN '${statusBlockers.SUBMITTED}'
            WHEN 'REJECTED' THEN '${statusBlockers.REJECTED}' END,
@@ -361,6 +373,7 @@ export async function listPayrollReadiness(db, actor, { period, blocker, cursor 
          AND ($7::text IS NULL OR "categoryCode" = $7)
          AND ($8::date IS NULL OR event_date >= $8)
          AND ($9::date IS NULL OR event_date <= $9)
+         AND ($11::int IS NULL OR "revisionAgeDays" >= $11)
      ), page AS (
        SELECT * FROM selected WHERE $5::uuid IS NULL OR id > $5 ORDER BY id LIMIT $6
      ), blocker_counts AS (
@@ -369,13 +382,16 @@ export async function listPayrollReadiness(db, actor, { period, blocker, cursor 
      SELECT (SELECT count(*)::int FROM pending) AS total,
        (SELECT count(*)::int FROM selected) AS "filteredTotal",
        coalesce((SELECT jsonb_object_agg(code, total) FROM blocker_counts), '{}') AS "blockerCounts",
-       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'event_date' ORDER BY id) FROM page), '[]') AS rows`,
-    [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null],
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - CASE WHEN $10 THEN ARRAY['event_date']
+         ELSE ARRAY['event_date', 'revisionAgeDays'] END ORDER BY id) FROM page), '[]') AS rows`,
+    [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null,
+      includeAge, minimumDays ?? null],
   );
   return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
     filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }),
       ...(categoryCode === undefined ? {} : { categoryCode: category }),
-      ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }) },
+      ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }),
+      ...(revisionAge === undefined ? {} : { revisionAge }), ...(minimumDays === undefined ? {} : { minRevisionDays: minimumDays }) },
     total: result.total, filteredTotal: result.filteredTotal, blockers: summarizeBlockers(result.blockerCounts),
     ...paginated(result.rows, 'inputs') };
 }

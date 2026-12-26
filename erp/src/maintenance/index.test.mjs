@@ -1041,6 +1041,17 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(coverage.summary, { total: '3', activePlan: '1', pausedOnly: '1', noPlan: '1' });
     assert.equal(coverage.truncated, true);
     assert.equal(coverage.assets.length, 1);
+    assert.equal(coverage.filteredCount, '3');
+    const secondCoverage = await getMaintenancePlanCoverage(db, tech, { limit: '1', cursor: coverage.nextCursor });
+    assert.notEqual(secondCoverage.assets[0].assetCode, coverage.assets[0].assetCode);
+    assert.equal(secondCoverage.filteredCount, '3');
+    assert.deepEqual(secondCoverage.summary, coverage.summary);
+    assert.deepEqual(await exportMaintenancePlanCoverage(db, tech, { limit: '1', cursor: coverage.nextCursor }),
+      { schemaVersion: 1, ...secondCoverage, filters: { status: null, limit: 1, cursor: coverage.nextCursor } });
+    const dueAssets = await getMaintenancePlanCoverage(db, tech, { dueOnly: '1' });
+    assert.deepEqual(dueAssets.assets.map(row => row.assetCode), [asset.code]);
+    assert.equal(dueAssets.filteredCount, '1');
+    assert.deepEqual((await getMaintenancePlanCoverage(db, tech, { dueOnly: '1', status: 'NO_PLAN' })).assets, []);
     assert.deepEqual(JSON.parse(JSON.stringify(await exportMaintenancePlanCoverage(db, tech, { limit: '1' }))),
       { schemaVersion: 1, ...coverage, filters: { status: null, limit: 1 } });
     const [coveredAsset] = coverage.assets;
@@ -1052,7 +1063,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       nextDueOn: current.filter(row => row.status === 'ACTIVE').map(row => row.nextDueOn).sort()[0], hasDueActivePlan: true,
     });
     const filtered = await getMaintenancePlanCoverage(db, planner, { status: 'PAUSED_ONLY', limit: 1 });
-    assert.deepEqual(filtered, { ...coverage, assets: [{ assetCode: pausedAsset.code, assetName: pausedAsset.name, status: 'PAUSED_ONLY',
+    assert.deepEqual(filtered, { summary: coverage.summary, filteredCount: '1', assets: [{ assetCode: pausedAsset.code, assetName: pausedAsset.name, status: 'PAUSED_ONLY',
       activePlans: '0', pausedPlans: '1', nextDueOn: null, hasDueActivePlan: false }], truncated: false });
     assert.deepEqual(await exportMaintenancePlanCoverage(db, planner, { status: 'PAUSED_ONLY', limit: '1' }),
       { schemaVersion: 1, ...filtered, filters: { status: 'PAUSED_ONLY', limit: 1 } });
@@ -1063,7 +1074,7 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual(await exportMaintenancePlanCoverage(db, { ...tech, branchId: 'mg' }),
       { schemaVersion: 1, ...otherBranch, filters: { status: null, limit: 100 } });
     assert.deepEqual(await getMaintenancePlanCoverage(db, { ...tech, companyId: 'b' }),
-      { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, assets: [], truncated: false });
+      { summary: { total: '0', activePlan: '0', pausedOnly: '0', noPlan: '0' }, filteredCount: '0', assets: [], truncated: false });
     const overdueSelection = { days: 4, assetCode: asset.code, deadlineStatus: 'OVERDUE', orderStatus: 'TO_GENERATE' };
     const overdueBefore = await listMaintenancePlanDeadlines(db, tech, overdueSelection);
     await db.query(`INSERT INTO erp_maintenance_plan (id, company_id, branch_id, asset_code, summary, interval_days, first_due_on,

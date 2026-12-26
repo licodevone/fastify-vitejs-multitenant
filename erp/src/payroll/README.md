@@ -24,4 +24,6 @@ O campo `readiness` usa a revisão vigente de todos os movimentos da competênci
 
 A fila também aceita `categoryCode` para o código completo da categoria e `eventFrom` e `eventTo` para o intervalo inclusivo de datas da revisão vigente. Os filtros podem ser combinados com o motivo e são reaplicados em cada página e no download. Os totais gerais continuam abrangendo a competência inteira.
 
+Use `revisionAge=1` para incluir `revisionAgeDays`, a quantidade de períodos completos de 24 horas desde o registro da revisão vigente. `minRevisionDays` aceita um inteiro de zero a 3650, também inclui a idade e filtra o recorte antes da paginação. Uma nova revisão reinicia a contagem. O painel e o JSON mantêm a idade, o recorte e os totais da competência.
+
 No eSocial, os eventos de remuneração ou pagamento dependem do vínculo, da natureza do fato e do leiaute aplicável. Para trabalhadores vinculados ao RGPS, o S-1200 trata de remuneração. O S-1210 trata de pagamentos de rendimentos. O S-1299 informa o encerramento dos eventos periódicos de um movimento. Aprovar um apontamento nesse piloto não produz qualquer um desses eventos. [Manual Web Geral do eSocial](https://www.gov.br/esocial/pt-br/empresas/manual-web-geral/manual-web-geral/) · [Documentação Técnica do eSocial](https://www.gov.br/esocial/pt-br/documentacao-tecnica/)

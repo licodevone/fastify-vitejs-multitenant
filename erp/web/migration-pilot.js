@@ -101,15 +101,19 @@ function renderOpeningStockCoverage({ actor, api, element, button, field, makeTa
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   form.append(field('from', 'Corte inicial', { type: 'date', optional: true }), field('to', 'Corte final', { type: 'date', optional: true }),
-    field('status', 'Situação da última conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+    field('status', 'Situação da última conferência', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+    field('differences', 'Divergências da última conferência', { optional: true, choices: [
+      ['', 'Todas'], ['WITH_DIFFERENCES', 'Com divergências'], ['WITHOUT_DIFFERENCES', 'Sem divergências'],
+    ] }), submit);
   async function load(params = new URLSearchParams()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando cobertura…';
     try {
-      const { summary, batches, nextCursor } = await api(`${path}?${params}`);
+      const { summary, matchingCount, batches, nextCursor } = await api(`${path}?${params}`);
       output.replaceChildren(makeTable(['Lotes aplicados', 'Sem conferência', 'Em revisão', 'Aprovada', 'Rejeitada'],
         [[summary.applied, summary.unchecked, summary.pending, summary.approved, summary.rejected]]));
+      output.append(element('p', `Lotes no recorte: ${matchingCount}`));
       output.append(batches.length ? makeTable(['Lote', 'Data de corte', 'Última conferência', 'Divergências registradas', 'Histórico'],
         batches.map(row => [row.reference, row.cutoffDate, statuses[row.status], row.differenceCount ?? '—',
           renderOpeningStockReconciliations({ batch: { id: row.batchId, reference: row.reference }, actor, api, element, field, button, makeTable, openOperationalForm })]))
@@ -485,7 +489,8 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
     choices: [['', 'Todos'], ...Object.entries(labels)] }),
     field('categoryCode', 'Categoria', { optional: true, choices: [['', 'Todas'], ...categories.map(item => [item.code, item.name])] }),
     field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
-    field('eventTo', 'Movimento até', { type: 'date', optional: true }), submit);
+    field('eventTo', 'Movimento até', { type: 'date', optional: true }),
+    field('minRevisionDays', 'Mínimo de dias desde a revisão vigente', { type: 'number', min: 0, max: 3650, optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', 'Pendências da competência'), filter, output);
@@ -494,6 +499,7 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
     if (submit.disabled) return;
     const query = new URLSearchParams(selection);
     query.set('period', period);
+    query.set('revisionAge', '1');
     if (cursors.length) query.set('cursor', cursors.at(-1));
     submit.disabled = true;
     output.textContent = 'Consultando pendências…';
@@ -509,10 +515,10 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
         dossier.href = `${base}/inputs/${encodeURIComponent(input.id)}/export`;
         dossier.setAttribute('aria-label', `Baixar dossiê do movimento ${input.reference}`);
         return [input.reference, input.categoryName, input.eventDate, statuses[input.status],
-          input.blockers.map(code => labels[code]).join(', '), dossier];
+          input.revisionAgeDays, input.blockers.map(code => labels[code]).join(', '), dossier];
       });
       output.replaceChildren(element('p', `${report.filteredTotal} de ${report.total} movimentos pendentes no recorte.`), summary,
-        rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Pendências', 'Dossiê'], rows)
+        rows.length ? makeTable(['Referência', 'Categoria', 'Data', 'Situação', 'Dias desde a revisão vigente', 'Pendências', 'Dossiê'], rows)
           : element('p', 'Nenhum movimento pendente nesta página.'), download);
       if (cursors.length) output.append(button('Página anterior', () => load(selection, cursors.slice(0, -1))));
       if (report.nextCursor) output.append(button('Próxima página', () => load(selection, [...cursors, report.nextCursor])));

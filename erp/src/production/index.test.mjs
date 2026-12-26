@@ -17,7 +17,7 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
-  exportProductionReportDossier, listProductionOrders, readProductionOrderYield } from './index.mjs';
+  exportProductionReportDossier, listProductionOrderPage, listProductionOrders, readProductionOrderYield } from './index.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist,
   recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -134,6 +134,22 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       assert.deepEqual(await exportProductionOrderRegistry(client, other, { status: 'COMPLETED' }), {
         schemaVersion: 1, filters: { status: 'COMPLETED' }, orders: [], truncated: false,
       });
+      const firstPage = await listProductionOrderPage(client, planner, { limit: '100', sku: 'leg' });
+      assert.equal(firstPage.total, '102');
+      assert.equal(firstPage.nextCursor, latest.at(-1).id);
+      assert.deepEqual(firstPage.orders, latest);
+      const nextFilters = { limit: 100, sku: 'leg', cursor: firstPage.nextCursor };
+      const nextPage = await listProductionOrderPage(client, planner, nextFilters);
+      assert.equal(nextPage.total, '102');
+      assert.equal(nextPage.nextCursor, null);
+      assert.equal(nextPage.orders.length, 2);
+      assert.deepEqual(nextPage.orders.at(-1), older);
+      assert.ok(!nextPage.orders.some(order => latest.some(first => first.id === order.id)));
+      assert.deepEqual(await exportProductionOrderRegistry(client, planner, nextFilters), {
+        schemaVersion: 1, filters: { ...nextFilters, sku: 'LEG', status: null }, ...nextPage, truncated: false,
+      });
+      await assert.rejects(listProductionOrderPage(client, other, nextFilters), { code: 'INVALID_PRODUCTION_ORDER_CURSOR' });
+      await assert.rejects(listProductionOrderPage(client, planner, { limit: 101 }), { code: 'INVALID_PRODUCTION_ORDER_LIMIT' });
       await assert.rejects(exportProductionOrderRegistry(client, planner, { status: '' }), { code: 'INVALID_PRODUCTION_ORDER_STATUS' });
       await assert.rejects(listProductionOrders(client, planner, { orderId: 'abc' }), { code: 'INVALID_PRODUCTION_ORDER_ID' });
       await assert.rejects(exportProductionOrderRegistry(client, planner, { componentSku: '%' }), { code: 'INVALID_PRODUCTION_ORDER_SKU' });

@@ -52,6 +52,8 @@ Para planos ativos, a linha da próxima ocorrência mostra quantas ordens ainda 
 
 O painel baixa essa cobertura em `GET /api/maintenance/plans/coverage/export`. O JSON versionado inclui os filtros efetivos, os totais exatos da filial e o indicador de truncamento. O download consulta os dados vigentes com os filtros da última consulta do painel e aplica as mesmas permissões.
 
+`dueOnly=1` foca os ativos com pelo menos um plano ativo cuja próxima ocorrência já pode ser gerada. `filteredCount` conta os ativos do recorte inteiro antes do limite e do cursor. Envie `nextCursor` como `cursor` com os mesmos filtros para avançar por código de ativo no painel e no JSON.
+
 ## Peças de manutenção
 
 O planejador reserva uma quantidade inteira de um produto ativo para cada lançamento de uma ordem aberta. O saldo disponível para outras operações diminui pela reserva. O técnico registra o consumo da reserva inteira durante a execução, baixando a quantidade física e a reserva em uma única transação. O planejador pode liberar peças ainda reservadas enquanto a ordem estiver aberta.

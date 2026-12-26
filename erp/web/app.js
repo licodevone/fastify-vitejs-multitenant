@@ -295,8 +295,8 @@ async function loadView() {
   } else if (view === "cadastros") {
     await loadCatalog(version);
   } else if (view === "manufatura") {
-    const [{ bills }, { orders }, policyRegistry, proposalRegistry, { routings }, productionResources] = await Promise.all([
-      state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
+    const [{ bills }, productionPage, policyRegistry, proposalRegistry, { routings }, productionResources] = await Promise.all([
+      state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders?limit=100"),
       canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
       canPlanMaterials() ? api("/api/planning/proposals?limit=50") : { proposals: [] },
       canPlanMaterials() ? api("/api/manufacturing/routings") : { routings: [] },
@@ -304,7 +304,8 @@ async function loadView() {
     ]);
     if (version !== state.selectionVersion) return;
     state.bills = bills;
-    state.production = orders;
+    state.production = productionPage.orders;
+    state.productionPage = productionPage;
     state.materialPolicies = policyRegistry;
     state.replenishmentProposals = proposalRegistry;
     state.manufacturingRoutings = routings;
@@ -1355,27 +1356,39 @@ function renderProductionOrders() {
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  const show = (orders, query = "") => {
-    const download = element("a", "Baixar este recorte de ordens em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+  const show = ({ orders, total, nextCursor }, params) => {
+    const download = element("a", "Baixar esta página de ordens em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
     output.replaceChildren(orders.length ? makeTable(["Ordem", "Produto", "Planejado", "Fabricado", "Perdido", "Restante", "Estrutura", "Roteiro", "Situação", "Insumos", "Ações"], orders.map(orderRow))
       : element("p", "Nenhuma ordem de produção neste recorte da filial.", "empty"), download);
-    feedback.textContent = orders.length === 100 ? "Exibindo até 100 ordens." : "";
+    feedback.textContent = `${total} ordens no recorte.`;
+    if (params.has("cursor")) output.append(button("Voltar à primeira página", () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      void load(first);
+    }));
+    if (nextCursor) output.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void load(next);
+    }));
   };
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando ordens de produção…";
     try {
-      const { orders } = await api(base + query);
-      show(orders, query);
+      show(await api(`${base}?${params}`), params);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    params.set("limit", "100");
+    void load(params);
   });
-  show(state.production);
+  show(state.productionPage, new URLSearchParams({ limit: "100" }));
   section.append(filters, feedback, output);
   section.append(renderProductionLots({ api, element, field, makeTable, activityDate }));
   return section;

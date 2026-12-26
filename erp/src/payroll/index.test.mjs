@@ -20,6 +20,10 @@ test('protege funções e rejeita valores monetários e competências inválidas
   await assert.rejects(listPayrollReadiness(null, officer, { period: '2026-13' }), { code: 'INVALID_PAYROLL_PERIOD' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, blocker: 'INVALID' }), { code: 'INVALID_PAYROLL_READINESS_BLOCKER' });
   await assert.rejects(listPayrollReadiness(null, officer, { period, cursor: 'INVALID' }), { code: 'INVALID_CURSOR' });
+  await assert.rejects(listPayrollReadiness(null, officer, { period, revisionAge: '0' }), { code: 'INVALID_PAYROLL_REVISION_AGE' });
+  for (const minRevisionDays of ['-1', '1.5', '01', '3651', null]) {
+    await assert.rejects(listPayrollReadiness(null, officer, { period, minRevisionDays }), { code: 'INVALID_PAYROLL_MIN_REVISION_DAYS' });
+  }
   await assert.rejects(createPayrollCategory(null, officer, { ...category, unit: 'BRL' }), { code: 'INVALID_PAYROLL_UNIT' });
   await assert.rejects(listPayrollAssignments({ query() { throw new Error('Banco não deve ser consultado.'); } },
     preparer, { period: '2026-13' }), { code: 'INVALID_PAYROLL_PERIOD' });
@@ -269,4 +273,24 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   await assert.rejects(listPayrollReadiness(null, officer, { period, eventFrom: '2026-04-30', eventTo: '2026-04-01' }), {
     code: 'INVALID_PAYROLL_EVENT_WINDOW',
   });
+  assert.equal(Object.hasOwn(selectedReadiness.inputs[0], 'revisionAgeDays'), false);
+  const older = randomUUID();
+  await db.query(`INSERT INTO erp_payroll_input
+    (id,company_id,branch_id,period,collaborator_id,assignment_id,category_code,reference,owner_id)
+    VALUES ($1,'a','sp','2026-04-01',$2,$3,$4,'D-OLD','prep')`, [older, worker, assignment, dayCategory.code]);
+  await db.query(`INSERT INTO erp_payroll_revision
+    (input_id,period,version,event_date,quantity,status,action,acted_by,acted_at)
+    VALUES ($1,'2026-04-01',1,'2026-04-14',1.2,'DRAFT','create','prep',clock_timestamp() - interval '97 hours')`, [older]);
+  const ageSelection = { period, ...readinessFilters, minRevisionDays: '4' };
+  const aged = await listPayrollReadiness(db, officer, ageSelection);
+  assert.equal(aged.filteredTotal, 1);
+  assert.equal(aged.total, completeReadiness.total + 1);
+  assert.equal(aged.filters.minRevisionDays, 4);
+  assert.deepEqual(aged.inputs.map(({ id, revisionAgeDays }) => [id, revisionAgeDays]), [[older, 4]]);
+  assert.equal((await listPayrollReadiness(db, officer, { ...ageSelection, minRevisionDays: '5' })).filteredTotal, 0);
+  assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, ageSelection)).filteredTotal, 0);
+  await transaction(db, client => applyPayrollAction(client, preparer, older, 'submit', { version: 1 }));
+  const submittedAge = await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS', revisionAge: '1', minRevisionDays: '0' });
+  assert.deepEqual(submittedAge.inputs.map(({ id, revisionAgeDays }) => [id, revisionAgeDays]), [[older, 0]]);
+  assert.equal((await listPayrollReadiness(db, officer, { ...ageSelection, blocker: 'SUBMITTED_INPUTS' })).filteredTotal, 0);
 });
