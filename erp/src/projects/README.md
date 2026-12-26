@@ -43,6 +43,8 @@ A gestão pode preparar um registro comercial a partir de uma medição aprovada
 
 `GET /api/projects/:id/billing/:billingId/readiness` reúne a preparação aprovada, o contrato e a medição com autoria, decisão, evidência e valores exatos. A mesma consulta pode ser baixada em JSON versionado pelo sufixo `/export`. Preparações pendentes ou rejeitadas retornam conflito. O diagnóstico fiscal distingue ausência de tomador, tomador que deixou de estar ativo como cliente e falta de vínculo com a operação fiscal. O diagnóstico contábil registra que a cobrança de projetos ainda não é uma origem integrada ao razão. A consulta é somente leitura.
 
+`POST /api/projects/:id/billing/:billingId/posting-preview` permite à controladoria da filial simular as partidas de uma preparação aprovada. Informe a competência contábil aberta existente em `period` (`AAAA-MM`), uma conta de ativo em `debitAccount` e uma conta de receita em `creditAccount`. O cenário exige um tomador ativo e valida que ambas as contas pertencem à empresa e estão ativas e postáveis. A resposta preserva o histórico comercial, usa o valor e a moeda do contrato e mantém os bloqueios fiscal e contábil no diagnóstico. A prévia retorna `status: BLOCKED` e apenas consulta dados.
+
 `GET /api/projects/:id/billing` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica à lista de preparações antes do limite de 100 registros e preserva a seleção de medições elegíveis.
 
 ## Custos indiretos documentados

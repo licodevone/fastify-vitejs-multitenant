@@ -11,7 +11,7 @@ const calendarBlockers = {
   CLOSED: 'ACCOUNTING_PERIOD_CLOSED',
 };
 
-function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, ...adjustment }) {
+function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, valuationBasis, ...adjustment }) {
   const blockers = [];
   if (adjustment.status !== 'ZERO_DIFFERENCE') {
     if (adjustment.status !== 'TRACE_CONFIRMED') blockers.push('PHYSICAL_TRACE_UNCONFIRMED');
@@ -21,9 +21,9 @@ function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postin
       if (!postingRule) blockers.push('POSTING_RULE_REQUIRED');
     }
   }
-  return { ...adjustment, postingReadiness: {
+  return { ...adjustment, valuationStatus: valuationBasis ? 'DOCUMENTED_COST_BASIS' : adjustment.valuationStatus, postingReadiness: {
     status: blockers.length ? 'BLOCKED' : 'NOT_REQUIRED',
-    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule,
+    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule, valuationBasis,
   } };
 }
 
@@ -96,7 +96,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       SELECT page.*, evidence.movements, to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
              CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
                   ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus",
-             rule.evidence AS "postingRule"
+             rule.evidence AS "postingRule", valuation.evidence AS "valuationBasis"
       FROM page CROSS JOIN bounds
       CROSS JOIN LATERAL (
         SELECT date_trunc('month', page."approvedAt" AT TIME ZONE bounds.accounting_zone)::date AS period
@@ -126,6 +126,18 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
               WHERE mov.company_id = $1 AND mov.branch_id = $2 AND mov.source_type = 'inventory_count' AND mov.source_id = page."countId"
               ORDER BY mov.id LIMIT 10) movement
       ) evidence
+      LEFT JOIN LATERAL (
+        SELECT jsonb_build_object('id', basis.id, 'countId', basis.count_id, 'movementId', basis.movement_id::text,
+          'currency', basis.currency, 'unitCostMinor', basis.unit_cost_minor::text, 'quantityDelta', basis.quantity_delta::text,
+          'valueDeltaMinor', basis.value_delta_minor::text, 'evidenceReference', basis.evidence_reference,
+          'reason', basis.reason, 'status', basis.status, 'createdBy', basis.created_by, 'createdAt', basis.created_at,
+          'reviewedBy', basis.reviewed_by, 'reviewedAt', basis.reviewed_at, 'reviewReason', basis.review_reason) AS evidence
+        FROM erp_inventory_adjustment_valuation_basis basis
+        WHERE basis.company_id = $1 AND basis.branch_id = $2 AND basis.count_id = page."countId"
+          AND page.status = 'TRACE_CONFIRMED' AND basis.status = 'APPROVED'
+          AND basis.movement_id = (evidence.movements->0->>'id')::bigint
+          AND basis.quantity_delta = page."expectedDelta"::bigint
+      ) valuation ON true
     )
     SELECT zone AS "timeZone", to_char(first_day, 'YYYY-MM-DD') AS "from", to_char(last_day, 'YYYY-MM-DD') AS "to",
            (SELECT jsonb_build_object('total', count(*)::text,

@@ -1,0 +1,82 @@
+import { randomUUID } from 'node:crypto';
+import { fail } from '../platform/errors.mjs';
+import { previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const columns = `id, count_id AS "countId", movement_id::text AS "movementId", currency,
+  unit_cost_minor::text AS "unitCostMinor", quantity_delta::text AS "quantityDelta", value_delta_minor::text AS "valueDeltaMinor",
+  evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
+  reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+const pageSize = 100;
+
+function scope(actor, countId, roles) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
+    fail(403, 'Perfil sem acesso às bases documentais de ajuste.', 'INVENTORY_ADJUSTMENT_BASIS_DENIED');
+  }
+  if (typeof countId !== 'string' || !uuid.test(countId)) {
+    fail(400, 'Informe uma contagem válida.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
+  }
+  return [actor.companyId, actor.branchId, countId];
+}
+
+function requiredText(value, limit, label) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text || text.length > limit || text.includes('\0')) {
+    fail(400, `Informe ${label} com até ${limit} caracteres.`, 'INVENTORY_ADJUSTMENT_BASIS_INVALID_TEXT');
+  }
+  return text;
+}
+
+export async function listInventoryAdjustmentValuationBases(db, actor, countId) {
+  const keys = scope(actor, countId, ['accounting_manager', 'controller']);
+  const { rows: [report] } = await db.query(`SELECT ARRAY(
+      SELECT row_to_json(entry) FROM (
+        SELECT ${columns} FROM erp_inventory_adjustment_valuation_basis basis
+        WHERE basis.company_id = $1 AND basis.branch_id = $2 AND basis.count_id = $3
+        ORDER BY basis.sequence DESC LIMIT $4
+      ) entry
+    ) AS bases FROM erp_inventory_count
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3 AND status = 'APPROVED'`, [...keys, pageSize + 1]);
+  if (!report) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
+  return { bases: report.bases.slice(0, pageSize), truncated: report.bases.length > pageSize };
+}
+
+export async function createInventoryAdjustmentValuationBasis(client, actor, countId, input = {}) {
+  const keys = scope(actor, countId, ['accounting_manager']);
+  const evidenceReference = requiredText(input.evidenceReference, 160, 'a referência documental');
+  const reason = requiredText(input.reason, 400, 'a justificativa');
+  const { currency, unitCostMinor, quantityDelta, adjustment } = await previewInventoryAdjustmentValuation(client, actor, countId, input);
+  const { rows: [basis] } = await client.query(`INSERT INTO erp_inventory_adjustment_valuation_basis
+    (company_id, branch_id, count_id, id, movement_id, quantity_delta, currency, unit_cost_minor, evidence_reference, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+    ON CONFLICT (count_id) WHERE status IN ('PENDING', 'APPROVED') DO NOTHING RETURNING ${columns}`,
+  [...keys, randomUUID(), adjustment.movements[0].id, quantityDelta, currency, unitCostMinor, evidenceReference, reason, actor.id]);
+  if (!basis) fail(409, 'A contagem já possui uma base em revisão ou aprovada.', 'INVENTORY_ADJUSTMENT_BASIS_EXISTS');
+  return basis;
+}
+
+export async function reviewInventoryAdjustmentValuationBasis(client, actor, countId, basisId, input = {}) {
+  const keys = scope(actor, countId, ['controller']);
+  if (typeof basisId !== 'string' || !uuid.test(basisId)) fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  if (!['approve', 'reject'].includes(input.decision)) {
+    fail(400, 'Informe aprovação ou rejeição.', 'INVENTORY_ADJUSTMENT_BASIS_INVALID_DECISION');
+  }
+  const reason = requiredText(input.reason, 400, 'a justificativa');
+  const params = [...keys, basisId];
+  const { rows: [current] } = await client.query(`SELECT ${columns} FROM erp_inventory_adjustment_valuation_basis
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 FOR UPDATE`, params);
+  if (!current) fail(404, 'Base documental não encontrada.', 'INVENTORY_ADJUSTMENT_BASIS_NOT_FOUND');
+  if (current.createdBy === actor.id) fail(403, 'A base exige revisão independente.', 'INVENTORY_ADJUSTMENT_BASIS_SEGREGATION');
+  if (current.status !== 'PENDING') fail(409, 'A base já recebeu uma decisão.', 'INVENTORY_ADJUSTMENT_BASIS_REVIEWED');
+  if (input.decision === 'approve') {
+    const preview = await previewInventoryAdjustmentValuation(client, actor, countId, current);
+    if (preview.adjustment.movements[0].id !== current.movementId || preview.quantityDelta !== current.quantityDelta) {
+      fail(409, 'O movimento conferido difere da evidência proposta.', 'INVENTORY_ADJUSTMENT_BASIS_MOVEMENT_CHANGED');
+    }
+  }
+  const { rows: [basis] } = await client.query(`UPDATE erp_inventory_adjustment_valuation_basis
+    SET status = $5, review_reason = $6, reviewed_by = $7, reviewed_at = greatest(clock_timestamp(), created_at)
+    WHERE company_id = $1 AND branch_id = $2 AND count_id = $3 AND id = $4 RETURNING ${columns}`,
+  [...params, input.decision === 'approve' ? 'APPROVED' : 'REJECTED', reason, actor.id]);
+  return basis;
+}

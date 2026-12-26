@@ -1,6 +1,6 @@
 import { downloadJson } from './migration-pilot.js';
 
-export function renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }) {
+export function renderInventoryAdjustmentReview({ actor, api, element, field, button, makeTable, activityDate, openOperationalForm }) {
   const path = '/api/stock/inventory-adjustments';
   const section = element('section', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
@@ -13,7 +13,8 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }), submit);
-  const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', NOT_REQUIRED: 'Sem quantidade a valorar' };
+  const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', DOCUMENTED_COST_BASIS: 'Base documental aprovada',
+    NOT_REQUIRED: 'Sem quantidade a valorar' };
   const postingBlockers = {
     PHYSICAL_TRACE_UNCONFIRMED: 'Movimento físico a conferir',
     ACCOUNTING_POLICY_MISSING: 'Política contábil ausente',
@@ -70,7 +71,9 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
-        if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId));
+        if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId),
+          renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
+            { actor, api, element, button, makeTable, activityDate, openOperationalForm }));
         const { period, blockers, rule } = row.postingReadiness;
         if (rule) details.append(element('p', `Regra aprovada · Débito ${rule.debitAccount} · Crédito ${rule.creditAccount} · Revisão por ${rule.reviewedBy}`));
         const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
@@ -97,6 +100,49 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
   section.append(element('h3', 'Conferência de ajustes de inventário'), form, output);
   void load();
   return section;
+}
+
+function renderValuationBases(path, { actor, api, element, button, makeTable, activityDate, openOperationalForm }) {
+  const details = element('details');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  let loaded = false;
+  let loading = false;
+  details.append(element('summary', 'Bases documentais de custo'), output);
+  details.addEventListener('toggle', async () => {
+    if (!details.open || loaded || loading) return;
+    loading = true;
+    output.textContent = 'Consultando bases documentais…';
+    try {
+      const { bases, truncated } = await api(path);
+      const rows = bases.map(basis => {
+        const controls = element('div', undefined, 'filter');
+        if (actor.role === 'controller' && basis.status === 'PENDING' && basis.createdBy !== actor.id) {
+          for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) controls.append(button(label,
+            () => openOperationalForm(`${label} base de custo`, `${path}/${encodeURIComponent(basis.id)}/review`, [reason], '', { decision })));
+        }
+        return [basis.evidenceReference, `${basis.unitCostMinor} ${basis.currency}`, basis.valueDeltaMinor, statuses[basis.status],
+          `${basis.createdBy} · ${activityDate(basis.createdAt)} · ${basis.reason}`,
+          basis.reviewedBy ? `${basis.reviewedBy} · ${activityDate(basis.reviewedAt)} · ${basis.reviewReason}` : '—', controls];
+      });
+      output.replaceChildren();
+      if (actor.role === 'accounting_manager' && !bases.some(basis => basis.status === 'PENDING' || basis.status === 'APPROVED')) {
+        output.append(button('Propor base documental', () => openOperationalForm('Propor base de custo do ajuste', path, [
+          { name: 'currency', label: 'Moeda', options: { maxLength: 3 } },
+          { name: 'unitCostMinor', label: 'Custo unitário em unidades monetárias mínimas', options: { maxLength: 26 } },
+          { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } }, reason,
+        ])));
+      }
+      output.append(rows.length ? makeTable(['Evidência', 'Custo unitário em unidades mínimas', 'Impacto em unidades mínimas',
+        'Situação', 'Proposta', 'Revisão', 'Ações'], rows) : element('p', 'Nenhuma base documental registrada.'));
+      if (truncated) output.append(element('p', 'Exibindo as bases mais recentes.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return details;
 }
 
 export function renderInventoryAdjustmentPostingRules({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {

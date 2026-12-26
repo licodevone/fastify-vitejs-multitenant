@@ -7,6 +7,8 @@ import { transaction } from '../platform/store.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
+import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
+  reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -48,7 +50,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
     '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
-    './179-inventory-adjustment-posting-rules.sql']) {
+    './179-inventory-adjustment-posting-rules.sql', './180-inventory-adjustment-valuation-basis.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -89,7 +91,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(report.adjustments.at(-1).movements.map(row => [row.id, row.onHandDelta]), [['9007199254740996', '-2']]);
   assert.equal(report.adjustments.at(-1).movementCount, '1');
   assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
-    status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null,
+    status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+    rule: null, valuationBasis: null,
   });
   const assumptions = { currency: ' brl ', unitCostMinor: '9007199254740993' };
   assert.deepEqual(await previewInventoryAdjustmentValuation(db, actor, trace, assumptions), {
@@ -105,7 +108,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     await assert.rejects(previewInventoryAdjustmentValuation(db, actor, id, assumptions), { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   }
   assert.deepEqual(report.adjustments.find(row => row.countId === noDifference).postingReadiness, {
-    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [], rule: null,
+    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [], rule: null, valuationBasis: null,
   });
   for (const row of report.adjustments.filter(row => [missing, diverging].includes(row.countId))) {
     assert.deepEqual(row.postingReadiness.blockers, ['PHYSICAL_TRACE_UNCONFIRMED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED']);
@@ -135,7 +138,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(closed.approvedOn, '2026-12-01');
   assert.deepEqual(closed.postingReadiness, {
     status: 'BLOCKED', period: '2026-11', periodStatus: 'CLOSED',
-    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null,
+    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null, valuationBasis: null,
   });
   const pastPreview = await previewInventoryAdjustmentValuation(db, lisbon, closed.countId, { currency: 'EUR', unitCostMinor: '199' });
   assert.equal(pastPreview.valueDeltaMinor, '597');
@@ -199,5 +202,45 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal((await diagnostic()).rule, null);
     assert.ok((await diagnostic()).blockers.includes('POSTING_RULE_REQUIRED'));
     await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_posting_rule WHERE id = $1', [first.id]), { code: '55000' });
+  });
+
+  await t.test('base documental preserva valores exatos e exige rastreio e revisão independente', async () => {
+    const manager = { ...actor, id: 'manager', role: 'accounting_manager' };
+    const reviewer = { ...actor, id: 'reviewer' };
+    const input = { ...assumptions, evidenceReference: 'CUSTO-EXTERNO-01', reason: 'Base documental da diferença' };
+    const approve = { decision: 'approve', reason: 'Evidência conferida' };
+    const create = (countId = trace, by = manager) =>
+      transaction(db, client => createInventoryAdjustmentValuationBasis(client, by, countId, input));
+    const review = (id, decision = approve, by = reviewer) =>
+      transaction(db, client => reviewInventoryAdjustmentValuationBasis(client, by, trace, id, decision));
+    await assert.rejects(create(trace, reviewer), { code: 'INVENTORY_ADJUSTMENT_BASIS_DENIED' });
+    await assert.rejects(create(trace, { ...manager, branchId: 'other' }), { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+    await assert.rejects(create(missing), { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
+    await assert.rejects(listInventoryAdjustmentValuationBases(db, { ...reviewer, companyId: 'foreign' }, trace),
+      { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+    const rejected = await create();
+    await review(rejected.id, { ...approve, decision: 'reject' });
+    const proposed = await create();
+    assert.equal(proposed.valueDeltaMinor, '-18014398509481986');
+    assert.equal(proposed.movementId, '9007199254740996');
+    await assert.rejects(create(), { code: 'INVENTORY_ADJUSTMENT_BASIS_EXISTS' });
+    await assert.rejects(review(proposed.id, approve, { ...reviewer, id: manager.id }), { code: 'INVENTORY_ADJUSTMENT_BASIS_SEGREGATION' });
+    const decisions = await Promise.allSettled([review(proposed.id), review(proposed.id)]);
+    assert.equal(decisions.find(item => item.status === 'fulfilled').value.status, 'APPROVED');
+    assert.equal(decisions.find(item => item.status === 'rejected').reason.code, 'INVENTORY_ADJUSTMENT_BASIS_REVIEWED');
+    assert.deepEqual((await listInventoryAdjustmentValuationBases(db, reviewer, trace)).bases.map(row => [row.id, row.status]),
+      [[proposed.id, 'APPROVED'], [rejected.id, 'REJECTED']]);
+    const diagnostic = async () => (await listInventoryAdjustmentReview(db, actor, filters)).adjustments.find(row => row.countId === trace);
+    let row = await diagnostic();
+    assert.equal(row.valuationStatus, 'DOCUMENTED_COST_BASIS');
+    assert.equal(row.postingReadiness.valuationBasis.id, proposed.id);
+    assert.ok(row.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+    await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_basis WHERE id = $1', [proposed.id]), { code: '55000' });
+    await db.query(`INSERT INTO erp_stock_movement
+      (company_id, branch_id, sku, source_id, source_type, occurred_at, on_hand_delta, reserved_delta)
+      VALUES ('test','main','ABC-01',$1,'inventory_count','2026-12-20T12:00:00Z',-2,0)`, [trace]);
+    row = await diagnostic();
+    assert.equal(row.status, 'DIVERGENT');
+    assert.equal(row.postingReadiness.valuationBasis, null);
   });
 });

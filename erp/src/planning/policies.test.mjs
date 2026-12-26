@@ -4,7 +4,9 @@ import test from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, selectMaterialPolicyCandidate } from './materials.mjs';
+import {
+  calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates, selectMaterialPolicyCandidate,
+} from './materials.mjs';
 import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
@@ -33,6 +35,18 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   await assert.rejects(exportMaterialPolicyComparison(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(compareMaterialPlans(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
   await assert.rejects(selectMaterialPolicyCandidate(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(generateMaterialPolicyCandidates(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  for (const grid of [
+    undefined,
+    { sku: ' ', safetyStocks: [0], leadTimeDays: [0] },
+    { sku: 'CX-01', safetyStocks: [], leadTimeDays: [0] },
+    { sku: 'CX-01', safetyStocks: [0, 0], leadTimeDays: [0] },
+    { sku: 'CX-01', safetyStocks: [0], leadTimeDays: [-1] },
+    { sku: 'CX-01', safetyStocks: [0], leadTimeDays: [1.5] },
+    { sku: 'CX-01', safetyStocks: [0, 1, 2], leadTimeDays: [0, 1, 2] },
+  ]) {
+    await assert.rejects(generateMaterialPolicyCandidates(null, planner, { grid }), { code: 'INVALID_MATERIAL_CANDIDATE_GRID' });
+  }
   const candidate = { id: 'fast', policies: [{ sku: 'CX-01', leadTimeDays: 0 }] };
   const selection = { objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0, candidates: [candidate] };
   for (const invalid of [
@@ -234,6 +248,22 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(infeasible.bestIds, []);
   await assert.rejects(select(planner, { ...selectionScenario, candidates: [{ id: 'OTHER', policies: [{ sku: 'CX-02' }] }] }),
     { code: 'INVALID_MATERIAL_SELECTION' });
+  const searchScenario = {
+    asOf, demands, objective: 'FEWEST_PURCHASE_SUGGESTIONS', maxLateSuggestions: 0,
+    grid: { sku: ' CX-01 ', safetyStocks: [2, 0], leadTimeDays: [8, 0] },
+  };
+  const generate = input => transaction(pool, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return generateMaterialPolicyCandidates(client, planner, input);
+  }, { consistentSnapshot: true });
+  const generated = await generate(searchScenario);
+  const { grid, generatedCandidates, ...selectionReport } = generated;
+  assert.deepEqual(grid, { sku: 'CX-01', safetyStocks: [0, 2], leadTimeDays: [0, 8] });
+  assert.deepEqual(generatedCandidates.map(({ id, policies: [policy] }) => [id, policy.sku, policy.safetyStock, policy.leadTimeDays]), [
+    ['G1', 'CX-01', 0, 0], ['G2', 'CX-01', 0, 8], ['G3', 'CX-01', 2, 0], ['G4', 'CX-01', 2, 8],
+  ]);
+  assert.deepEqual(selectionReport, await select(planner, { ...searchScenario, candidates: generatedCandidates }));
+  assert.deepEqual(await generate({ ...searchScenario, grid }), generated);
   const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
   const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
   const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,

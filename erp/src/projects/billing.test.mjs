@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, previewProjectBillingPosting, reviewProjectBilling } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -20,11 +20,16 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql', './106-project-billing.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
+    '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql',
+    './178-project-contract-customer-amendments.sql', './106-project-billing.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
+  for (const file of ['../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
   const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
   const reviewer = { ...manager, id: 'controller', role: 'controller' };
   const project = await transaction(db, client => createProject(client, manager, { name: 'Projeto', budgetMinor: 100, currency: 'EUR', dueDate: '2027-12-31' }));
@@ -110,7 +115,27 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.deepEqual(readiness.readiness.fiscal.blockers.map(row => row.code), ['FISCAL_OPERATION_NOT_LINKED']);
   assert.equal(readiness.readiness.accounting.status, 'BLOCKED');
   assert.deepEqual(readiness.readiness.accounting.blockers.map(row => row.code), ['ACCOUNTING_SOURCE_NOT_INTEGRATED']);
+  const accountingInput = { period: '2027-10', debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };
+  const preview = (input = accountingInput, actor = reviewer) => transaction(db,
+    client => previewProjectBillingPosting(client, actor, project.id, replacement.id, input), { consistentSnapshot: true });
+  await assert.rejects(preview(accountingInput, manager), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+  await assert.rejects(preview(accountingInput, { ...reviewer, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
+  await assert.rejects(preview({ ...accountingInput, period: '2027-10-30' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
+  await assert.rejects(preview(), { code: 'PROJECT_BILLING_PERIOD_NOT_OPEN' });
+  await db.query(`INSERT INTO erp_accounting_period (company_id, period, status)
+    VALUES ('co','2027-10-01','OPEN'), ('co','2027-11-01','CLOSED'), ('other','2027-12-01','OPEN')`);
+  await assert.rejects(preview({ ...accountingInput, period: '2027-11' }), { code: 'PROJECT_BILLING_PERIOD_NOT_OPEN' });
+  await assert.rejects(preview({ ...accountingInput, period: '2027-12' }), { code: 'PROJECT_BILLING_PERIOD_NOT_OPEN' });
+  await assert.rejects(preview({ ...accountingInput, debitAccount: '1' }), { code: 'PROJECT_BILLING_POSTING_ACCOUNTS_UNAVAILABLE' });
+  await assert.rejects(preview({ ...accountingInput, creditAccount: 'ACCOUNTS_PAYABLE' }), { code: 'PROJECT_BILLING_POSTING_ACCOUNTS_UNAVAILABLE' });
+  const scenario = await preview();
+  assert.deepEqual(scenario, { ...readiness, mode: 'SCENARIO', status: 'BLOCKED', period: '2027-10', currency: 'EUR', amountMinor, lines: [
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: amountMinor, creditMinor: '0' },
+    { account: 'SALES', debitMinor: '0', creditMinor: amountMinor },
+  ] });
+  assert.equal((await db.query('SELECT id FROM erp_ledger_entry')).rowCount, 0);
   await db.query("UPDATE erp_partner SET active = false, name = 'Tomador revisado', version = 8 WHERE id = $1", [customerId]);
+  await assert.rejects(preview(), { code: 'PROJECT_BILLING_CUSTOMER_REQUIRED' });
   const unavailable = await getProjectBillingReadiness(db, manager, project.id, replacement.id);
   assert.deepEqual(unavailable.contract.customer, customer);
   assert.deepEqual(unavailable.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_INACTIVE', 'FISCAL_OPERATION_NOT_LINKED']);

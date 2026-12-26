@@ -800,6 +800,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(selectedMaterial.statusCode, 200, selectedMaterial.payload);
   assert.equal(selectedMaterial.json().selectedId, 'BASE');
   assert.deepEqual(selectedMaterial.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['LONG', false]]);
+  const generatedMaterialsPath = '/api/planning/materials/generate';
+  const materialGrid = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
+    grid: { sku: 'KIT', safetyStocks: [0], leadTimeDays: [10, 0] } };
+  assert.equal((await post(warehouse, generatedMaterialsPath, materialGrid)).statusCode, 403);
+  const generatedMaterials = await post(planner, generatedMaterialsPath, materialGrid);
+  assert.equal(generatedMaterials.statusCode, 200, generatedMaterials.payload);
+  assert.deepEqual(generatedMaterials.json().grid.leadTimeDays, [0, 10]);
+  assert.deepEqual(generatedMaterials.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['G1', true], ['G2', false]]);
   const policyUrl = '/api/planning/policies';
   const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
@@ -1321,6 +1329,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(configuredAdjustment.postingReadiness.rule.id, adjustmentRuleId);
   assert.ok(!configuredAdjustment.postingReadiness.blockers.includes('POSTING_RULE_REQUIRED'));
   assert.ok(configuredAdjustment.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+  const basisPath = `/api/stock/inventory-adjustments/${count.id}/valuation-bases`;
+  const basisInput = { currency: 'BRL', unitCostMinor: '1250', evidenceReference: 'APURACAO-CUSTO-01', reason: 'Custo unitário conferido' };
+  assert.equal((await post(controller, basisPath, basisInput)).statusCode, 403);
+  const proposedBasis = await post(localAccountingManager, basisPath, basisInput);
+  assert.equal(proposedBasis.statusCode, 201, proposedBasis.payload);
+  const basisId = proposedBasis.json().basis.id;
+  const reviewedBasis = await post(controller, `${basisPath}/${basisId}/review`, { decision: 'approve', reason: 'Documento verificado' });
+  assert.equal(reviewedBasis.statusCode, 200, reviewedBasis.payload);
+  assert.deepEqual((await get(basisPath, controller)).bases.map(row => [row.id, row.status, row.valueDeltaMinor]),
+    [[basisId, 'APPROVED', '-2500']]);
+  const documentedAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
+  assert.equal(documentedAdjustment.valuationStatus, 'DOCUMENTED_COST_BASIS');
+  assert.equal(documentedAdjustment.postingReadiness.valuationBasis.id, basisId);
+  assert.ok(documentedAdjustment.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1640,6 +1662,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(readinessDownload.statusCode, 200, readinessDownload.payload);
   assert.equal(readinessDownload.headers['content-disposition'], 'attachment; filename="prontidao-cobranca-projeto.json"');
   assert.deepEqual(readinessDownload.json(), billingReadiness);
+  const billingPostingPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/posting-preview`;
+  const postingInput = { period: date, debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };
+  assert.equal((await post(projectManager, billingPostingPath, postingInput)).statusCode, 403);
+  const billingPosting = await post(controller, billingPostingPath, postingInput);
+  assert.equal(billingPosting.statusCode, 200, billingPosting.payload);
+  assert.equal(billingPosting.json().status, 'BLOCKED');
+  assert.deepEqual(billingPosting.json().lines, [
+    { account: 'ACCOUNTS_RECEIVABLE', debitMinor: '12500', creditMinor: '0' },
+    { account: 'SALES', debitMinor: '0', creditMinor: '12500' },
+  ]);
   const billingExportPath = `${projectBillingPath}/export?status=APPROVED`;
   await get(billingExportPath, projectMember, 403);
   const billingDownload = await app.inject({ url: billingExportPath, headers: { cookie: controller } });

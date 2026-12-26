@@ -165,6 +165,34 @@ export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   };
 }
 
+function readGridValues(values, field) {
+  if (!Array.isArray(values) || values.length < 1 || values.length > maxPolicyCandidates
+    || new Set(values).size !== values.length
+    || [...values].some(value => !Number.isSafeInteger(value) || value < 0)) {
+    fail(400, `Informe valores inteiros, distintos e não negativos para ${field}.`, 'INVALID_MATERIAL_CANDIDATE_GRID');
+  }
+  return [...values].sort((left, right) => left - right);
+}
+
+export async function generateMaterialPolicyCandidates(client, actor, scenario) {
+  authorize(actor);
+  const { grid, ...input } = scenario ?? {};
+  const sku = typeof grid?.sku === 'string' ? grid.sku.trim() : '';
+  if (!sku || sku.length > 120) {
+    fail(400, 'Informe o SKU para gerar alternativas de política.', 'INVALID_MATERIAL_CANDIDATE_GRID');
+  }
+  const safetyStocks = readGridValues(grid.safetyStocks, 'o estoque de segurança');
+  const leadTimeDays = readGridValues(grid.leadTimeDays, 'o prazo de reposição');
+  if (safetyStocks.length * leadTimeDays.length > maxPolicyCandidates) {
+    fail(400, 'Informe uma grade com até oito combinações de estoque de segurança e prazo.', 'INVALID_MATERIAL_CANDIDATE_GRID');
+  }
+
+  const combinations = safetyStocks.flatMap(safetyStock => leadTimeDays.map(days => ({ sku, safetyStock, leadTimeDays: days })));
+  const generatedCandidates = combinations.map((policy, index) => ({ id: `G${index + 1}`, policies: [policy] }));
+  const selected = await selectMaterialPolicyCandidate(client, actor, { ...input, candidates: generatedCandidates });
+  return { ...selected, grid: { sku, safetyStocks, leadTimeDays }, generatedCandidates };
+}
+
 export async function exportMaterialPlan(client, actor, input) {
   const plan = await calculateMaterialPlan(client, actor, input);
   const { asOf, demands, policies = [], scheduledReceipts = [] } = input;

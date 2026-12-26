@@ -22,7 +22,8 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAs
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, exportPartnerRegistry, exportProductRegistry, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
-import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, selectMaterialPolicyCandidate } from './planning/materials.mjs';
+import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
+  selectMaterialPolicyCandidate } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
@@ -42,7 +43,10 @@ import { createProjectContract, createProjectMeasurement, exportProjectContract,
   linkProjectContractCustomer, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
-import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
+import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
+  from './inventory/adjustment-valuation-basis.mjs';
+import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, previewProjectBillingPosting,
+  reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -431,6 +435,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="prontidao-cobranca-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.post(`${billingPath}/:billingId/posting-preview`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, billingId } = request.params;
+    const input = bodyObject(request);
+    const report = await transaction(pool, client => previewProjectBillingPosting(client, actor, id, billingId, input),
+      { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(billingPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;
@@ -689,6 +701,25 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await previewInventoryAdjustmentValuation(pool, actor, request.params.id, bodyObject(request));
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';
+  app.get(adjustmentBasisPath, async request =>
+    listInventoryAdjustmentValuationBases(pool, requireActor(request), request.params.id));
+  app.post(adjustmentBasisPath, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const basis = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-basis', action: 'create', id, payload },
+      client => createInventoryAdjustmentValuationBasis(client, actor, id, payload));
+    return reply.code(201).send({ basis });
+  });
+  app.post(`${adjustmentBasisPath}/:basisId/review`, async request => {
+    const actor = requireActor(request);
+    const { id, basisId } = request.params;
+    const payload = bodyObject(request);
+    const basis = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'inventory-adjustment-basis', action: 'review', id, basisId, payload },
+      client => reviewInventoryAdjustmentValuationBasis(client, actor, id, basisId, payload));
+    return { basis };
   });
   const adjustmentRulePath = '/api/stock/inventory-adjustment-rules';
   app.get(adjustmentRulePath, async request => {
@@ -1075,6 +1106,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const scenario = bodyObject(request);
     const report = await transaction(pool, client => selectMaterialPolicyCandidate(client, actor, scenario), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/planning/materials/generate', async (request, reply) => {
+    const actor = requireActor(request);
+    const scenario = bodyObject(request);
+    const report = await transaction(pool, client => generateMaterialPolicyCandidates(client, actor, scenario), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/periods', async request => ({

@@ -4,6 +4,7 @@ import { contractCustomerAmendmentFields, contractCustomerAmendmentJoin, contrac
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const accountPattern = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const pageSize = 100;
 const billingStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
@@ -122,6 +123,39 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
       },
     },
   };
+}
+
+export async function previewProjectBillingPosting(db, actor, projectId, billingId, { period, debitAccount, creditAccount } = {}) {
+  const [companyId] = scope(actor, projectId, ['controller']);
+  if (typeof period !== 'string' || !periodPattern.test(period)) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
+  }
+  if (typeof debitAccount !== 'string' || typeof creditAccount !== 'string'
+    || !accountPattern.test(debitAccount) || !accountPattern.test(creditAccount) || debitAccount === creditAccount) {
+    fail(400, 'Informe códigos distintos para as contas de débito e crédito.', 'PROJECT_BILLING_INVALID_POSTING_ACCOUNTS');
+  }
+
+  const evidence = await getProjectBillingReadiness(db, actor, projectId, billingId);
+  if (evidence.readiness.fiscal.blockers.some(({ code }) => code === 'CUSTOMER_NOT_LINKED' || code === 'CUSTOMER_INACTIVE')) {
+    fail(409, 'A prévia contábil exige um tomador ativo no cadastro da empresa.', 'PROJECT_BILLING_CUSTOMER_REQUIRED');
+  }
+  const { rows: [periodRow] } = await db.query('SELECT status FROM erp_accounting_period WHERE company_id = $1 AND period = $2',
+    [companyId, `${period}-01`]);
+  if (periodRow?.status !== 'OPEN') {
+    fail(409, 'A prévia contábil exige uma competência existente e aberta.', 'PROJECT_BILLING_PERIOD_NOT_OPEN');
+  }
+  const { rows: accounts } = await db.query(`SELECT code, type FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable`, [companyId, [debitAccount, creditAccount]]);
+  const accountTypes = new Map(accounts.map(({ code, type }) => [code, type]));
+  if (accountTypes.get(debitAccount) !== 'ASSET' || accountTypes.get(creditAccount) !== 'REVENUE') {
+    fail(409, 'Use uma conta de ativo para o débito e uma conta de receita para o crédito, ambas ativas e postáveis.',
+      'PROJECT_BILLING_POSTING_ACCOUNTS_UNAVAILABLE');
+  }
+  const { currency, amountMinor } = evidence.draft;
+  return { ...evidence, mode: 'SCENARIO', status: 'BLOCKED', period, currency, amountMinor, lines: [
+    { account: debitAccount, debitMinor: amountMinor, creditMinor: '0' },
+    { account: creditAccount, debitMinor: '0', creditMinor: amountMinor },
+  ] };
 }
 
 export async function createProjectBilling(client, actor, projectId, { measurementId, reference, reason } = {}) {
