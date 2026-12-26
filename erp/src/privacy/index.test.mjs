@@ -194,6 +194,16 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.equal(agedNext.filters.minStageDays, age('1991-01-01'));
   assert.doesNotMatch(JSON.stringify(agedNext), /externalReference|createdBy|evidenceReference/);
   assert.deepEqual((await listPrivacyRequestPage(db, other, agedSelection)).requests, []);
+  const summarySelection = { ...agedSelection, summary: '1' };
+  const summarized = await listPrivacyRequestPage(db, closer, summarySelection);
+  assert.equal(summarized.requests.length, 1);
+  assert.deepEqual(summarized.summary.map(row => [row.status, row.count]), [['DECIDED', '1'], ['RECEIVED', '1']]);
+  const summarizedExport = await exportPrivacyRequestRegistry(db, closer, { ...summarySelection, cursor: summarized.nextCursor });
+  assert.deepEqual(summarizedExport.summary, summarized.summary);
+  assert.equal(summarizedExport.filters.summary, '1');
+  assert.doesNotMatch(JSON.stringify(summarizedExport), /externalReference|createdBy|evidenceReference/);
+  assert.deepEqual((await listPrivacyRequestPage(db, other, summarySelection)).summary, []);
+  await assert.rejects(listPrivacyRequestPage(null, closer, { summary: '0' }), { code: 'INVALID_PRIVACY_SUMMARY' });
   assert.equal((await listPrivacyRequests(db, closer, { requestId: closed.id, stageAge: '1' }))[0].stageAgeDays, null);
   const future = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '9999-12-31' });
   assert.equal((await listPrivacyRequests(db, closer, { requestId: future.id, stageAge: '1' }))[0].stageAgeDays, null);

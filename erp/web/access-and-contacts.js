@@ -157,6 +157,7 @@ function renderAccessFollowUp({ api, element, field, makeTable, personLabel, rol
   const submit = element("button", "Consultar acompanhamento", "secondary");
   submit.type = "submit";
   form.append(field("minimumAge", "Idade mínima da decisão em dias completos", { type: "number", min: 0, max: 3650, value: 90 }),
+    field("minimumPendingAge", "Idade mínima da revisão pendente em dias completos", { type: "number", min: 0, max: 3650, optional: true }),
     field("reason", "Motivo do acompanhamento", { optional: true, choices: [["", "Todos"], ...Object.entries(labels)] }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
@@ -181,11 +182,11 @@ function renderAccessFollowUp({ api, element, field, makeTable, personLabel, rol
       download.href = `${path}?${params}&download=1`;
       output.replaceChildren(makeTable(["Motivo", "Concessões na filial"],
         Object.entries(labels).map(([code, label]) => [label, summary.byReason[code]])),
-      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Dias desde a decisão", "Última decisão", "Revisão pendente"],
-        entries.map(({ grant, reasons, decisionAgeDays, latestDecision, pendingReviewId }) => [
+      entries.length ? makeTable(["Perfil", "Papel", "Motivos", "Dias desde a decisão", "Última decisão", "Dias em revisão", "Revisão pendente"],
+        entries.map(({ grant, reasons, decisionAgeDays, latestDecision, pendingReviewId, pendingAgeDays }) => [
           personLabel(grant.personaId), roleLabel(grant.role), reasons.map(code => labels[code]).join(", "), decisionAgeDays ?? "—",
           latestDecision ? docket(latestDecision.reviewId, decisionLabels[latestDecision.decision], grant.personaId) : "—",
-          pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
+          pendingAgeDays ?? "—", pendingReviewId ? docket(pendingReviewId, "Revisão pendente", grant.personaId) : "—",
         ])) : element("p", "Nenhuma concessão corresponde ao recorte."), download);
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }

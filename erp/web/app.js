@@ -402,7 +402,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.complianceData = { ...registry, invoices };
   } else if (["regras-fiscais", "privacidade"].includes(view)) {
-    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50&stageAge=1");
+    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50&stageAge=1&summary=1");
     if (version !== state.selectionVersion) return;
     state.complianceData = data;
   } else if (["servicos-fiscais", "implantacao"].includes(view)) {

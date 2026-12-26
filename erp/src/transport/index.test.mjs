@@ -362,7 +362,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(fourthDeadlinePage.nextCursor, null);
     assert.deepEqual(fourthDeadlinePage.summary, report.summary);
     assert.deepEqual(firstDeadlinePage.summary.find(row => row.deadlineStatus === 'NO_DEADLINE'),
-      { deadlineStatus: 'NO_DEADLINE', loadCount: '1', pendingShipments: '2', pendingWithoutPromise: '2' });
+      { deadlineStatus: 'NO_DEADLINE', loadCount: '1', pendingShipments: '2', pendingReady: '2', pendingDispatched: '0',
+        pendingWithoutPromise: '2' });
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: thirdDeadlinePage.nextCursor }),
       { schemaVersion: 1, ...fourthDeadlinePage });
     const terminal = await listTransportLoadDeadlines(db, receiver, { ...deadlineSelection, cursor: `none/${without.id}` });
@@ -372,6 +373,8 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     await assert.rejects(listTransportLoadDeadlines(null, receiver, { cursor: `2026-02-30/${today.id}` }),
       { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_CURSOR' });
     await assert.rejects(listTransportLoadDeadlines(null, receiver, { limit: '101' }), { code: 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER' });
+    await assert.rejects(listTransportLoadDeadlines(null, receiver, { pendingStage: 'DELIVERED' }),
+      { code: 'INVALID_TRANSPORT_LOAD_PENDING_STAGE' });
     const exportFilters = { days: '1', status: 'NO_DEADLINE' };
     assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, exportFilters),
       { schemaVersion: 1, ...await listTransportLoadDeadlines(db, receiver, exportFilters) });
@@ -423,9 +426,27 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
       await transaction(db, client => actOnTransportRecord(client, dispatchShift, transport.id, 'dispatch', { reason: 'Despachar no teste' }));
       await transaction(db, client => actOnTransportRecord(client, receiver, transport.id, 'deliver', { reason: 'Confirmar entrega no teste' }));
     }
-    await deliver(overdue.transports[0]);
+    await transaction(db, client => actOnTransportRecord(client, dispatchShift, overdue.transports[0].id, 'dispatch',
+      { reason: 'Despachar o primeiro embarque e manter o segundo pendente' }));
+    const inTransitFilters = { pendingStage: 'DISPATCHED', status: 'OVERDUE', limit: 1 };
+    const inTransit = await listTransportLoadDeadlines(db, receiver, inTransitFilters);
+    assert.equal(inTransit.pendingStage, 'DISPATCHED');
+    assert.deepEqual(inTransit.loads.map(row => [row.id, row.pendingReady, row.pendingDispatched]), [[overdue.id, 1, 1]]);
+    assert.deepEqual(inTransit.summary, [{ deadlineStatus: 'OVERDUE', loadCount: '1', pendingShipments: '2', pendingReady: '1',
+      pendingDispatched: '1', pendingWithoutPromise: '0' }]);
+    assert.deepEqual(await exportTransportLoadDeadlines(db, receiver, inTransitFilters), { schemaVersion: 1, ...inTransit });
+    const ready = await listTransportLoadDeadlines(db, receiver, { pendingStage: 'READY', limit: 1 });
+    assert.equal(ready.loads[0].id, overdue.id);
+    assert.equal(ready.truncated, true);
+    const nextReady = await listTransportLoadDeadlines(db, receiver, { pendingStage: 'READY', limit: 1, cursor: ready.nextCursor });
+    assert.deepEqual(nextReady.summary, ready.summary);
+    assert.equal(nextReady.loads[0].id, today.id);
+    assert.deepEqual((await listTransportLoadDeadlines(db, other, inTransitFilters)).loads, []);
+    await transaction(db, client => actOnTransportRecord(client, receiver, overdue.transports[0].id, 'deliver',
+      { reason: 'Confirmar entrega no teste' }));
     const partiallyDelivered = (await listTransportLoadDeadlines(db, receiver)).loads.find(row => row.id === overdue.id);
     assert.equal(partiallyDelivered.pendingShipments, 1);
+    assert.deepEqual((await listTransportLoadDeadlines(db, receiver, inTransitFilters)).loads, []);
     assert.equal(partiallyDelivered.dueOn, dates.next);
     const afterFirst = (await evidence(overdue.id)).shipments;
     assert.equal(afterFirst[0].deadlineStatus, 'LATE_DELIVERED');

@@ -175,7 +175,15 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(pendingFollowUp.summary.byReason.REVIEW_AGE, 2);
   assert.equal(pendingFollowUp.summary.byReason.WITHOUT_DECISION, withPending.coverage.length - 2);
   assert.equal(pendingFollowUp.entries[0].pendingReviewId, changedId);
+  assert.equal(pendingFollowUp.entries[0].pendingAgeDays, 0);
+  assert.ok(pendingFollowUp.entries[0].pendingOpenedAt instanceof Date);
   assert.ok(pendingFollowUp.entries[0].reasons.includes('REVIEW_AGE'));
+  const pendingAgeOnly = await readAccessReviewFollowUp(db, reviewer, { minimumPendingAge: '0' });
+  assert.equal(pendingAgeOnly.filters.minimumPendingAge, 0);
+  assert.deepEqual(pendingAgeOnly.entries.map(row => row.pendingReviewId), [changedId]);
+  const olderThanNew = await readAccessReviewFollowUp(db, reviewer, { reason: 'PENDING_REVIEW', minimumPendingAge: '1' });
+  assert.deepEqual(olderThanNew.entries, []);
+  assert.equal(olderThanNew.summary.byReason.PENDING_REVIEW, 1);
   const changedDecision = await decide(backup, changedId, 'investigate');
   const priorComparison = await compareAccessReview(db, reviewer, changedId, { includePrevious: '1' });
   assert.equal(priorComparison.decisionHistory.currentDecision, 'investigate');
@@ -198,10 +206,20 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(investigate.summary.byReason.GRANT_CHANGED, 1);
   assert.deepEqual(investigate.entries.find(row => row.grant.personaId === input.personaId).reasons,
     ['INVESTIGATION_RECOMMENDED', 'GRANT_CHANGED']);
+  assert.equal(investigate.entries[0].pendingAgeDays, null);
+  const agingId = randomUUID();
+  await db.query(`INSERT INTO erp_access_review
+    (id, company_id, branch_id, persona_id, grant_role, reference, reason, created_by, created_at)
+    VALUES ($1, $2, $3, $4, 'controller', 'PILOTO-ACESSO-PENDENTE-ANTIGO', 'Revisão em aberto', $5, now() - interval '73 hours')`,
+  [agingId, requester.companyId, requester.branchId, input.personaId, requester.id]);
+  const aged = await readAccessReviewFollowUp(db, reviewer, { reason: 'INVESTIGATION_RECOMMENDED', minimumPendingAge: '3' });
+  assert.deepEqual(aged.entries.map(row => [row.pendingReviewId, row.pendingAgeDays]), [[agingId, 3]]);
+  assert.deepEqual((await readAccessReviewFollowUp(db, remote, { minimumPendingAge: '3' })).entries, []);
   const remoteFollowUp = await readAccessReviewFollowUp(db, remote, { reason: 'INVESTIGATION_RECOMMENDED' });
   assert.equal(remoteFollowUp.summary.byReason.INVESTIGATION_RECOMMENDED, 0);
   assert.deepEqual(remoteFollowUp.entries, []);
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { minimumAge: '3651' }), { code: 'INVALID_ACCESS_FOLLOW_UP_AGE' });
+  await assert.rejects(readAccessReviewFollowUp(null, reviewer, { minimumPendingAge: '3651' }), { code: 'INVALID_ACCESS_FOLLOW_UP_PENDING_AGE' });
   await assert.rejects(readAccessReviewFollowUp(null, reviewer, { reason: 'ANY' }), { code: 'INVALID_ACCESS_FOLLOW_UP_REASON' });
   await assert.rejects(readAccessReviewFollowUp(null, { ...reviewer, role: 'controller' }), { code: 'ACCESS_REVIEW_DENIED' });
   const remoteCoverage = await readAccessReviewCoverage(db, remote);

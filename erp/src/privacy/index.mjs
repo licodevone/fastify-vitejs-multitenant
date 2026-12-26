@@ -66,7 +66,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
 }
 
 async function readPrivacyRequests(db, actor,
-  { status, requestType, requestId, targetFrom, targetTo, targetStatus, limit, cursor, stageAge, minStageDays }, projection) {
+  { status, requestType, requestId, targetFrom, targetTo, targetStatus, limit, cursor, stageAge, minStageDays, summary }, projection) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -83,6 +83,9 @@ async function readPrivacyRequests(db, actor,
   }
   if (stageAge !== undefined && stageAge !== '1') {
     fail(400, 'Use stageAge=1 para consultar os dias na etapa.', 'INVALID_PRIVACY_STAGE_AGE');
+  }
+  if (summary !== undefined && summary !== '1') {
+    fail(400, 'Use summary=1 para consultar as contagens do recorte.', 'INVALID_PRIVACY_SUMMARY');
   }
   const minimum = typeof minStageDays === 'string' && /^(?:0|[1-9]\d{0,6})$/.test(minStageDays) ? Number(minStageDays) : minStageDays;
   if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3652058)) {
@@ -135,21 +138,23 @@ async function readPrivacyRequests(db, actor,
        FROM filtered r WHERE $10::uuid IS NULL OR (r.created_at, r.id) < (SELECT created_at, id FROM anchor)
        ORDER BY paging_at DESC, r.id DESC LIMIT $5
      )
-     SELECT page.*, meta.total, ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
-     FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta LEFT JOIN page ON true
+     SELECT page.*, meta.total, meta.summary, ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
+     FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total,
+       CASE WHEN $14::boolean THEN ARRAY(SELECT jsonb_build_object('status', status, 'targetStatus', target_status, 'count', count(*)::text)
+         FROM filtered GROUP BY status, target_status ORDER BY status, target_status) END AS summary) meta LEFT JOIN page ON true
      ORDER BY page.paging_at DESC, page.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, requestType ?? null, size + 1, id ?? null, targetFrom ?? null, targetTo ?? null,
-      targetStatus ?? null, anchor ?? null, paged, minimum ?? null, includeStageAge,
+      targetStatus ?? null, anchor ?? null, paged, minimum ?? null, includeStageAge, summary === '1',
     ],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRIVACY_PAGE_CURSOR');
   const filters = { status: status ?? null, requestType: requestType ?? null,
     ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus, cursor: anchor,
-      stageAge, minStageDays: minimum }).filter(([, value]) => value !== undefined)),
+      stageAge, minStageDays: minimum, summary }).filter(([, value]) => value !== undefined)),
     ...(limit === undefined ? {} : { limit: size }) };
   const truncated = rows.length > size;
   const page = rows[0].id ? rows.slice(0, size) : [];
-  return { rows: page, filters, truncated,
+  return { rows: page, filters, truncated, ...(summary === '1' ? { summary: rows[0].summary } : {}),
     ...(paged ? { pagination: { total: rows[0].total, nextCursor: truncated ? page.at(-1).id : null } } : {}) };
 }
 
@@ -158,15 +163,15 @@ export async function listPrivacyRequests(db, actor, selection = {}) {
 }
 
 export async function listPrivacyRequestPage(db, actor, selection = {}) {
-  const { rows, pagination } = await readPrivacyRequests(db, actor, selection, columns);
-  return { requests: rows.map(serialize), ...pagination };
+  const { rows, pagination, summary } = await readPrivacyRequests(db, actor, selection, columns);
+  return { requests: rows.map(serialize), ...pagination, ...(summary === undefined ? {} : { summary }) };
 }
 
 export async function exportPrivacyRequestRegistry(db, actor, selection = {}) {
-  const { rows, filters, truncated, pagination } = await readPrivacyRequests(db, actor, selection, registryColumns);
+  const { rows, filters, truncated, pagination, summary } = await readPrivacyRequests(db, actor, selection, registryColumns);
   return {
     schemaVersion: 1, filters,
-    requests: rows.map(registryRow), truncated, ...pagination,
+    requests: rows.map(registryRow), truncated, ...pagination, ...(summary === undefined ? {} : { summary }),
   };
 }
 

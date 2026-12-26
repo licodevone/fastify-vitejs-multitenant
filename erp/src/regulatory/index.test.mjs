@@ -162,6 +162,22 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.equal(second.changes[1].id, past.id);
     assert.ok(second.changes.every(row => unfiltered.changes.every(first => first.id !== row.id)));
     assert.deepEqual(second.summary, unfiltered.summary);
+    const overdueSelection = { days: 2, jurisdiction: 'BR-SP', overdueFrom: '8', overdueTo: '8', limit: '2' };
+    const overduePage = await exportRegulatoryDeadlines(db, analyst, overdueSelection);
+    assert.deepEqual(overduePage.filters, { days: 2, jurisdiction: 'BR-SP', overdueFrom: 8, overdueTo: 8, limit: 2 });
+    assert.deepEqual(overduePage.changes.map(row => row.daysUntilEffective), [-8, -8]);
+    assert.deepEqual(overduePage.summary, { total: '101', groups: [{ status: 'DRAFT', deadlineStatus: 'OVERDUE', total: '101' }] });
+    const nextOverduePage = await listRegulatoryDeadlines(db, analyst, { ...overdueSelection, cursor: overduePage.nextCursor });
+    assert.deepEqual(nextOverduePage.summary, overduePage.summary);
+    assert.ok(nextOverduePage.changes.every(row => overduePage.changes.every(first => first.id !== row.id)));
+    const recentOverdue = await listRegulatoryDeadlines(db, analyst, { days: 2, overdueTo: 2 });
+    assert.deepEqual(recentOverdue.changes.map(row => row.id), [past.id]);
+    const oldestOverdue = await listRegulatoryDeadlines(db, analyst, { days: 2, overdueFrom: '8' });
+    assert.equal(oldestOverdue.summary.total, '101');
+    assert.equal((await listRegulatoryDeadlines(db, analyst, { ...overdueSelection, deadlineStatus: 'UPCOMING' })).summary.total, '0');
+    for (const invalid of [{ overdueFrom: '0' }, { overdueFrom: '1.5' }, { overdueFrom: ['1', '2'] }, { overdueFrom: 5, overdueTo: 2 }]) {
+      await assert.rejects(listRegulatoryDeadlines(null, analyst, invalid), { code: 'INVALID_REGULATORY_OVERDUE_RANGE' });
+    }
     assert.deepEqual(await exportRegulatoryDeadlines(db, analyst, continuation), {
       schemaVersion: 1, ...second, filters: { days: 2, jurisdiction: null, limit: 2, cursor: continuation.cursor },
     });

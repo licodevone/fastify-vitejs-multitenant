@@ -16,6 +16,8 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 `GET /api/privacy/requests/export` gera um JSON versionado com os mesmos filtros e permissões. O arquivo contém apenas o identificador interno, tipo, situação, datas e situação do prazo atribuído. O indicador `truncated` sinaliza quando o recorte excede 100 solicitações.
 
+Com `summary=1`, a consulta e o download incluem `summary` com contagens em texto por situação da solicitação e da data-alvo interna. As contagens consideram todo o recorte filtrado da filial, inclusive registros fora da página.
+
 O painel pagina por data de registro e UUID. A lista e a exportação aceitam `limit` de 1 a 100 e `cursor` com o UUID devolvido em `nextCursor`. Ao usar paginação, o total textual cobre todo o recorte antes do cursor. O JSON contém somente os metadados da página. Consultas existentes sem esses parâmetros conservam a ordenação por atualização.
 
 `GET /api/privacy/requests/:id/export` baixa a trilha individual da filial em JSON. A exportação inclui as transições, as datas efetivas e os dias corridos entre etapas. Após o encerramento, inclui o tempo total e, quando houver data-alvo, a diferença em dias entre o encerramento e essa data. Valor negativo indica encerramento antecipado. O arquivo omite identidades de operadores e referências externas ou de evidência.

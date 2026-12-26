@@ -20,4 +20,6 @@ Na consulta e no JSON, `includePrevious=1` acrescenta o parecer desta revisão e
 
 `GET /api/access-review/coverage/follow-up` destaca concessões vigentes com recomendação de retirada ou investigação, alteração desde a última decisão, ausência de decisão, idade mínima atingida ou revisão pendente. `minimumAge` aceita de 0 a 3650 dias completos desde a decisão, com padrão de 90. O filtro opcional `reason` recorta as linhas e conserva as contagens da filial. Uma concessão pode aparecer em vários motivos. O painel inclui links para os dossiês e baixa o mesmo recorte com `download=1`.
 
+`minimumPendingAge` aceita de 0 a 3650 dias completos desde a abertura da revisão pendente. O filtro se combina com `reason` e mantém as contagens gerais da filial. A fila e o JSON incluem a data de abertura (`pendingOpenedAt`) e os dias completos em revisão (`pendingAgeDays`), que são nulos quando a concessão está sem revisão pendente.
+
 A recomendação fica registrada para acompanhamento. O catálogo de permissões, as sessões e o acesso efetivo são administrados pelo mecanismo existente de demonstração. Provisionamento, revogação efetiva, SSO e evidência com identidades corporativas são entregas posteriores.

@@ -4481,6 +4481,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
         filters: { days: 30, jurisdiction: 'BR', status: 'SIMULATED', deadlineStatus: inQueue.deadlineStatus },
       });
       const deadlinePage = await get(`${regulatoryUrl}/deadlines${regulatoryDeadlineQuery}&limit=1`, regulatoryAnalyst);
+      const overdueRangePath = `${regulatoryUrl}/deadlines/export?days=30&overdueFrom=1&overdueTo=3650`;
+      const overdueRange = await get(overdueRangePath, regulatoryAnalyst);
+      assert.equal(overdueRange.filters.overdueFrom, 1);
+      assert.equal(overdueRange.filters.overdueTo, 3650);
+      assert.ok(overdueRange.changes.every(row => row.deadlineStatus === 'OVERDUE'));
       assert.equal(deadlinePage.changes.length, 1);
       assert.deepEqual(deadlinePage.summary, regulatoryDeadlineSelection.summary);
       const deadlineExportPage = await get(`${regulatoryUrl}/deadlines/export${regulatoryDeadlineQuery}&limit=1`, regulatoryAnalyst);
@@ -4755,6 +4760,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(closedPrivacyAges.requests.length > 0 && closedPrivacyAges.requests.every(row => row.stageAgeDays === null));
   const closedPrivacyAgeFile = await get(`${privacyUrl}/export?status=CLOSED&stageAge=1`, privacyCloser);
   assert.ok(closedPrivacyAgeFile.requests.every(row => row.stageAgeDays === null));
+  const privacySummaryQuery = '?status=CLOSED&limit=1&summary=1';
+  const privacySummary = await get(`${privacyUrl}${privacySummaryQuery}`, privacyCloser);
+  assert.ok(privacySummary.summary.every(row => row.status === 'CLOSED'));
+  assert.equal(privacySummary.summary.reduce((sum, row) => sum + BigInt(row.count), 0n), BigInt(privacySummary.total));
+  assert.deepEqual((await get(`${privacyUrl}/export${privacySummaryQuery}`, privacyCloser)).summary, privacySummary.summary);
   assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
   assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);
@@ -6388,6 +6398,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessFollowUpDownload.headers['content-disposition'], 'attachment; filename="acompanhamento-revisoes-acesso.json"');
   assert.equal(accessFollowUpDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(accessFollowUpDownload.json(), accessFollowUp);
+  const pendingReviewPath = `${accessCoveragePath}/follow-up?reason=PENDING_REVIEW&minimumPendingAge=0`;
+  const pendingReviews = await get(pendingReviewPath, accessReviewer);
+  assert.equal(pendingReviews.filters.minimumPendingAge, 0);
+  assert.equal(pendingReviews.summary.grants, accessFollowUp.summary.grants);
+  assert.ok(pendingReviews.entries.every(row => row.pendingReviewId && row.pendingAgeDays >= 0));
+  assert.deepEqual(await get(`${pendingReviewPath}&download=1`, accessReviewer), pendingReviews);
+  const decidedWithPendingFilter = await get(`${accessFollowUpPath}&minimumPendingAge=0`, accessReviewer);
+  assert.deepEqual(decidedWithPendingFilter.entries, []);
+  assert.deepEqual(decidedWithPendingFilter.summary.byReason, accessFollowUp.summary.byReason);
   const grantsAfter = await get('/api/access-review/grants', accessReviewer);
   assert.ok(grantsAfter.grants.some(grant => grant.personaId === approverGrant.personaId));
 
@@ -6569,6 +6588,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pendingLoad.loadStatus, 'RELEASED');
   assert.equal(pendingLoad.deadlineStatus, 'NO_DEADLINE');
   assert.equal(pendingLoad.pendingShipments, 2);
+  assert.equal(pendingLoad.pendingReady, 2);
+  assert.equal(pendingLoad.pendingDispatched, 0);
   assert.equal(pendingLoad.pendingWithoutPromise, 2);
   assert.equal(pendingLoad.dueOn, null);
   const loadDeadlinesExportPath = `${loadDeadlinesPath}/export?status=NO_DEADLINE`;
@@ -6578,6 +6599,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(loadDeadlinesDownload.headers['content-disposition'], 'attachment; filename="fila-prazos-cargas.json"');
   assert.equal(loadDeadlinesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(loadDeadlinesDownload.json(), { schemaVersion: 1, ...loadDeadlines });
+  const readyLoadQuery = '?status=NO_DEADLINE&pendingStage=READY';
+  const readyLoads = await get(`${loadDeadlinesPath}${readyLoadQuery}`, deliveryReceiver);
+  assert.ok(readyLoads.loads.some(row => row.id === pendingLoad.id));
+  assert.ok(readyLoads.loads.every(row => row.pendingReady > 0));
+  assert.deepEqual(await get(`${loadDeadlinesPath}/export${readyLoadQuery}`, deliveryReceiver), { schemaVersion: 1, ...readyLoads });
   const carrierDeadlinesQuery = `status=NO_DEADLINE&limit=1&carrierId=${partner.id}`;
   const carrierDeadlines = await get(`${loadDeadlinesPath}?${carrierDeadlinesQuery}`, deliveryReceiver);
   assert.equal(carrierDeadlines.carrierId, partner.id);

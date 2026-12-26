@@ -13,6 +13,8 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
   submit.type = 'submit';
   filters.append(field('days', 'Dias à frente', { type: 'number', min: 1, max: 180, value: 30 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(deadlineLabels)] }),
+    field('pendingStage', 'Fase de embarque pendente', { optional: true, choices: [['', 'Todas'],
+      ['READY', 'Aguardando despacho'], ['DISPATCHED', 'Em trânsito']] }),
     field('carrierId', 'UUID da transportadora', { optional: true, maxLength: 36 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -80,12 +82,13 @@ export function renderTransportLoadDeadlines({ api, element, field, button, make
     try {
       const { asOf, through, timeZone, loads, summary, nextCursor } = await api(`${path}?${params}`);
       const rows = loads.map(row => [row.reference, row.carrierName, loadLabels[row.loadStatus], row.dueOn ?? '—',
-        deadlineLabels[row.deadlineStatus], row.pendingShipments, row.pendingWithoutPromise, shipmentEvidence(row)]);
+        deadlineLabels[row.deadlineStatus], row.pendingReady, row.pendingDispatched, row.pendingWithoutPromise, shipmentEvidence(row)]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`),
         rows.length ? makeTable(['Carga', 'Transportadora', 'Situação', 'Menor prazo pendente', 'Prazo',
-          'Embarques pendentes', 'Pendentes sem prazo', 'Embarques'], rows) : element('p', 'Nenhuma carga no recorte.'));
-      if (summary.length) output.prepend(makeTable(['Prazo no recorte', 'Cargas', 'Embarques pendentes', 'Embarques sem prazo'],
-        summary.map(row => [deadlineLabels[row.deadlineStatus], row.loadCount, row.pendingShipments, row.pendingWithoutPromise])));
+          'Aguardando despacho', 'Em trânsito', 'Pendentes sem prazo', 'Embarques'], rows) : element('p', 'Nenhuma carga no recorte.'));
+      if (summary.length) output.prepend(makeTable(['Prazo no recorte', 'Cargas', 'Aguardando despacho', 'Em trânsito', 'Embarques sem prazo'],
+        summary.map(row => [deadlineLabels[row.deadlineStatus], row.loadCount, row.pendingReady, row.pendingDispatched,
+          row.pendingWithoutPromise])));
       const download = element('a', 'Baixar página de cargas em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       download.download = 'fila-prazos-cargas.json';

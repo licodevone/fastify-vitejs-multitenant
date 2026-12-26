@@ -157,7 +157,18 @@ export async function exportRegulatoryRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readRegulatoryRegistry(db, actor, selection) };
 }
 
-async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, status, deadlineStatus, limit, cursor } = {}) {
+function overdueDayBound(value) {
+  if (value === undefined) return null;
+  const parsed = typeof value === 'string' && /^[1-9]\d{0,6}$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 3652058) {
+    fail(400, 'Informe uma quantidade inteira e positiva de dias de atraso.', 'INVALID_REGULATORY_OVERDUE_RANGE');
+  }
+  return parsed;
+}
+
+async function readRegulatoryDeadlines(db, actor, {
+  days = 30, jurisdiction, status, deadlineStatus, overdueFrom, overdueTo, limit, cursor,
+} = {}) {
   authorize(actor);
   const horizon = typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180) {
@@ -169,6 +180,11 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
   }
   if (deadlineStatus !== undefined && !deadlineStatuses.has(deadlineStatus)) {
     fail(400, 'Informe uma situação de prazo válida.', 'INVALID_REGULATORY_DEADLINE_STATUS');
+  }
+  const oldest = overdueDayBound(overdueTo);
+  const youngest = overdueDayBound(overdueFrom);
+  if (youngest !== null && oldest !== null && youngest > oldest) {
+    fail(400, 'Informe os limites de dias de atraso em ordem crescente.', 'INVALID_REGULATORY_OVERDUE_RANGE');
   }
   const pageSize = limit === undefined ? registryLimit
     : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -196,6 +212,9 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
       AND effective_date <= clock.as_of + $3::integer
       AND ($4::text IS NULL OR jurisdiction = $4)
       AND ($5::text IS NULL OR status = $5)
+      AND (($10::int IS NULL AND $11::int IS NULL) OR (effective_date < clock.as_of
+        AND ($10::int IS NULL OR clock.as_of - effective_date >= $10)
+        AND ($11::int IS NULL OR clock.as_of - effective_date <= $11)))
   ), filtered AS (
     SELECT * FROM classified WHERE ($6::text IS NULL OR deadline_status = $6)
   ), deadline_counts AS (
@@ -223,7 +242,7 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
           WHERE reset.change_id = c.id AND reset.next_status = 'DRAFT')
     ) evidence ON true ORDER BY c.effective_date, c.id`, [
     actor.companyId, actor.branchId, horizon, jurisdictionCode, status ?? null, deadlineStatus ?? null,
-    pageSize + 1, cursorDate ?? null, cursorId ?? null,
+    pageSize + 1, cursorDate ?? null, cursorId ?? null, youngest, oldest,
   ]);
   if (!rows.length) fail(404, 'Filial não encontrada.', 'REGULATORY_BRANCH_NOT_FOUND');
   const { asOf, through, timeZone, groups, cursorFound } = rows[0];
@@ -240,6 +259,7 @@ async function readRegulatoryDeadlines(db, actor, { days = 30, jurisdiction, sta
     report: { asOf, through, timeZone, days: horizon, changes, truncated, nextCursor,
       summary: { total: String(groups.reduce((total, group) => total + BigInt(group.total), 0n)), groups } },
     filters: { days: horizon, jurisdiction: jurisdictionCode, ...(status ? { status } : {}),
+      ...(youngest !== null ? { overdueFrom: youngest } : {}), ...(oldest !== null ? { overdueTo: oldest } : {}),
       ...(deadlineStatus ? { deadlineStatus } : {}), ...(limit !== undefined ? { limit: pageSize } : {}),
       ...(cursor !== undefined ? { cursor } : {}) },
   };

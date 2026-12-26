@@ -927,7 +927,9 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
     choices: [["", "Todas"], ...Object.entries(names).filter(([code]) => code !== "ACTIVATION_RECORDED")] });
   deadlineForm.append(field("days", "Dias no horizonte", { type: "number", min: 1, max: 180, value: 30 }), jurisdictionField,
     stageField,
-    field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }), deadlineSubmit);
+    field("deadlineStatus", "Situação do prazo", { optional: true, choices: [["", "Todas"], ...Object.entries(deadlineLabels)] }),
+    field("overdueFrom", "Mínimo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }),
+    field("overdueTo", "Máximo de dias em atraso", { type: "number", min: 1, max: 3652058, optional: true }), deadlineSubmit);
   if (actor.role === "regulatory_reviewer") deadlineForm.append(button("Aguardando revisão", () => {
     stageField.querySelector("select").value = "IN_REVIEW";
     deadlineForm.requestSubmit();
@@ -948,7 +950,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       deadlineOutput.replaceChildren(element("p", `Data de referência ${asOf} · Horizonte até ${through} · ${timeZone}`),
         element("p", `${summary.total} mudanças no recorte completo.`),
         rows.length ? makeTable(["Prazo", "Dias até a vigência", "Evidência de preparação", "Evidência de simulação", ...columns], rows)
-          : element("p", "Nenhuma mudança em aberto neste horizonte."));
+          : element("p", "Nenhuma mudança em aberto neste recorte."));
       if (summary.groups.length) {
         const breakdown = element("details");
         breakdown.append(element("summary", "Totais por etapa e prazo"),

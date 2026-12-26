@@ -5,6 +5,7 @@ const pageSize = 100;
 const roles = new Set(['transport_dispatcher', 'transport_receiver']);
 const statuses = new Set(['ALL', 'OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE']);
 const shipmentDeadlineStatuses = new Set([...statuses, 'ON_TIME_DELIVERED', 'LATE_DELIVERED']);
+const pendingStages = new Set(['READY', 'DISPATCHED']);
 const shipmentPageSize = 30;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const validId = value => typeof value === 'string' && value.length === 36 && uuid.test(value);
@@ -29,11 +30,14 @@ function deadlineScope(actor) {
   return [actor.companyId, actor.branchId];
 }
 
-export async function listTransportLoadDeadlines(db, actor, { days = 30, status = 'ALL', carrierId, cursor, limit = pageSize } = {}) {
+export async function listTransportLoadDeadlines(db, actor, { days = 30, status = 'ALL', carrierId, pendingStage, cursor, limit = pageSize } = {}) {
   const scope = deadlineScope(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !statuses.has(status)) {
     fail(400, 'Escolha um filtro de prazo válido e uma janela de 1 a 180 dias.', 'INVALID_TRANSPORT_LOAD_DEADLINE_FILTER');
+  }
+  if (pendingStage !== undefined && !pendingStages.has(pendingStage)) {
+    fail(400, 'Selecione uma fase pendente válida para os embarques.', 'INVALID_TRANSPORT_LOAD_PENDING_STAGE');
   }
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
   if (!Number.isInteger(size) || size < 1 || size > pageSize || (carrierId !== undefined && !validId(carrierId))) {
@@ -47,6 +51,8 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
   const { rows: [result] } = await db.query(`${localClock}, pending_loads AS (
       SELECT load.id, load.reference, load.status AS "loadStatus", load.carrier_name AS "carrierName",
         min(record.promised_delivery_on) AS due_on, count(*)::integer AS "pendingShipments",
+        count(*) FILTER (WHERE record.status = 'READY')::integer AS "pendingReady",
+        count(*) FILTER (WHERE record.status = 'DISPATCHED')::integer AS "pendingDispatched",
         count(*) FILTER (WHERE record.promised_delivery_on IS NULL)::integer AS "pendingWithoutPromise"
       FROM erp_transport_load load
       JOIN erp_transport_load_shipment shipment ON shipment.load_id = load.id AND shipment.cancelled_at IS NULL
@@ -56,14 +62,17 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
       GROUP BY load.id
     ), candidates AS (
       SELECT load.id, load.reference, load."loadStatus", load."carrierName", load."pendingShipments",
+        load."pendingReady", load."pendingDispatched",
         load."pendingWithoutPromise", to_char(load.due_on, 'YYYY-MM-DD') AS "dueOn", load.due_on - clock.as_of AS "daysUntilDue",
         ${pendingDeadlineStatus('load.due_on', 'clock.as_of')} AS "deadlineStatus"
       FROM pending_loads load CROSS JOIN local_clock clock
       WHERE load.due_on IS NULL OR load.due_on <= clock.as_of + $3::integer
     ), filtered AS (
-      SELECT * FROM candidates WHERE $4 = 'ALL' OR "deadlineStatus" = $4
+      SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4)
+        AND ($9::text IS NULL OR ($9 = 'READY' AND "pendingReady" > 0) OR ($9 = 'DISPATCHED' AND "pendingDispatched" > 0))
     ), groups AS (
       SELECT "deadlineStatus", count(*)::text AS "loadCount", sum("pendingShipments")::text AS "pendingShipments",
+        sum("pendingReady")::text AS "pendingReady", sum("pendingDispatched")::text AS "pendingDispatched",
         sum("pendingWithoutPromise")::text AS "pendingWithoutPromise" FROM filtered GROUP BY "deadlineStatus"
     ), page AS (
       SELECT * FROM filtered
@@ -74,13 +83,15 @@ export async function listTransportLoadDeadlines(db, actor, { days = 30, status 
       to_char(as_of + $3::integer, 'YYYY-MM-DD') AS through,
       ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY "deadlineStatus") AS summary,
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueOn" NULLS LAST, id) FROM page), '[]') AS loads
-    FROM local_clock`, [...scope, horizon, status, size + 1, carrierId ?? null, afterDue === 'none' ? null : afterDue ?? null, afterId ?? null]);
+    FROM local_clock`, [...scope, horizon, status, size + 1, carrierId ?? null, afterDue === 'none' ? null : afterDue ?? null,
+    afterId ?? null, pendingStage ?? null]);
   if (!result) fail(404, 'Filial não encontrada no escopo do perfil.', 'TRANSPORT_BRANCH_NOT_FOUND');
   const { loads, ...window } = result;
   const page = loads.slice(0, size);
   const truncated = loads.length > size;
   const last = page.at(-1);
   return { ...window, days: horizon, status, ...(carrierId === undefined ? {} : { carrierId: carrierId.toLowerCase() }),
+    ...(pendingStage === undefined ? {} : { pendingStage }),
     ...(size === pageSize ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }),
     loads: page, truncated, nextCursor: truncated ? `${last.dueOn ?? 'none'}/${last.id}` : null };
 }

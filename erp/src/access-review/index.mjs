@@ -58,12 +58,12 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-export async function readAccessReviewCoverage(db, actor) {
+async function readCoverage(db, actor, includePendingOpenedAt) {
   const { grants } = listAccessGrants(db, actor);
   const { rows } = await db.query(
     `SELECT subject.persona_id AS "personaId", completed.id AS "reviewId", completed.decision,
        completed.decided_at AS "decidedAt", completed.grant_role AS "recordedRole",
-       completed.approval_limit_minor AS "recordedLimit", pending.id AS "pendingReviewId"
+       completed.approval_limit_minor AS "recordedLimit", pending.id AS "pendingReviewId", pending.created_at AS "pendingOpenedAt"
      FROM unnest($3::text[]) AS subject(persona_id)
      LEFT JOIN LATERAL (
        SELECT id, decision, decided_at, grant_role, approval_limit_minor FROM erp_access_review
@@ -76,7 +76,7 @@ export async function readAccessReviewCoverage(db, actor) {
   const byPersona = new Map(rows.map(row => [row.personaId, row]));
   const totals = { withoutDecision: 0, matchingDecision: 0, changedGrant: 0, pending: 0 };
   const coverage = grants.map(grant => {
-    const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId } = byPersona.get(grant.personaId);
+    const { reviewId, decision, decidedAt, recordedRole, recordedLimit, pendingReviewId, pendingOpenedAt } = byPersona.get(grant.personaId);
     const recordedGrant = reviewId ? { role: recordedRole, approvalLimitMinor: recordedLimit === null ? null : Number(recordedLimit) } : null;
     const latestDecision = reviewId ? { reviewId, decision, decidedAt } : null;
     const changedFields = recordedGrant ? grantDifferences(recordedGrant, grant) : [];
@@ -84,29 +84,39 @@ export async function readAccessReviewCoverage(db, actor) {
     if (!latestDecision) totals.withoutDecision += 1;
     else if (changedFields.length) totals.changedGrant += 1;
     else totals.matchingDecision += 1;
-    return { grant, latestDecision, pendingReviewId, changedFields };
+    return { grant, latestDecision, pendingReviewId, changedFields, ...(includePendingOpenedAt ? { pendingOpenedAt } : {}) };
   });
   return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, totals, coverage };
 }
 
-export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', reason } = {}) {
-  authorize(actor);
-  if (typeof minimumAge !== 'string' || minimumAge.trim() !== minimumAge
-    || !/^(?:0|[1-9][0-9]{0,3})$/.test(minimumAge) || Number(minimumAge) > 3650) {
-    fail(400, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
+export async function readAccessReviewCoverage(db, actor) {
+  return readCoverage(db, actor, false);
+}
+
+function ageFilter(value, message, code) {
+  if (typeof value !== 'string' || !/^(?:0|[1-9][0-9]{0,3})$/.test(value) || value.trim() !== value || Number(value) > 3650) {
+    fail(400, message, code);
   }
+  return Number(value);
+}
+
+export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', minimumPendingAge, reason } = {}) {
+  authorize(actor);
+  const ageLimit = ageFilter(minimumAge, 'Informe uma idade entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_AGE');
+  const pendingAgeLimit = minimumPendingAge === undefined ? null : ageFilter(minimumPendingAge,
+    'Informe uma idade de revisão pendente entre zero e 3650 dias completos.', 'INVALID_ACCESS_FOLLOW_UP_PENDING_AGE');
   if (reason !== undefined && !followUpReasons.includes(reason)) {
     fail(400, 'Informe um motivo válido para o acompanhamento.', 'INVALID_ACCESS_FOLLOW_UP_REASON');
   }
-  const ageLimit = Number(minimumAge);
   const observedAt = Date.now();
-  const { companyId, branchId, coverage } = await readAccessReviewCoverage(db, actor);
+  const ageDays = value => value === null ? null : Math.max(0, Math.floor((observedAt - new Date(value).getTime()) / millisecondsPerDay));
+  const { companyId, branchId, coverage } = await readCoverage(db, actor, true);
   const byReason = Object.fromEntries(followUpReasons.map(code => [code, 0]));
   const pending = [];
   for (const row of coverage) {
-    const { latestDecision, changedFields, pendingReviewId } = row;
-    const decisionAgeDays = latestDecision
-      ? Math.max(0, Math.floor((observedAt - new Date(latestDecision.decidedAt).getTime()) / millisecondsPerDay)) : null;
+    const { latestDecision, changedFields, pendingReviewId, pendingOpenedAt } = row;
+    const decisionAgeDays = ageDays(latestDecision?.decidedAt ?? null);
+    const pendingAgeDays = ageDays(pendingOpenedAt);
     const reasons = [];
     if (latestDecision?.decision === 'remove') reasons.push('REMOVAL_RECOMMENDED');
     if (latestDecision?.decision === 'investigate') reasons.push('INVESTIGATION_RECOMMENDED');
@@ -116,13 +126,15 @@ export async function readAccessReviewFollowUp(db, actor, { minimumAge = '90', r
     if (pendingReviewId) reasons.push('PENDING_REVIEW');
     if (!reasons.length) continue;
     for (const code of reasons) byReason[code] += 1;
-    pending.push({ ...row, decisionAgeDays, reasons });
+    pending.push({ ...row, decisionAgeDays, pendingAgeDays, reasons });
   }
-  const entries = pending.filter(row => !reason || row.reasons.includes(reason)).sort((left, right) =>
+  const entries = pending.filter(row => (!reason || row.reasons.includes(reason))
+    && (pendingAgeLimit === null || (row.pendingAgeDays !== null && row.pendingAgeDays >= pendingAgeLimit))).sort((left, right) =>
     followUpReasons.indexOf(left.reasons[0]) - followUpReasons.indexOf(right.reasons[0])
     || (right.decisionAgeDays ?? -1) - (left.decisionAgeDays ?? -1)
     || left.grant.personaId.localeCompare(right.grant.personaId));
-  return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null },
+  return { schemaVersion: 1, companyId, branchId, filters: { minimumAge: ageLimit, reason: reason ?? null,
+    ...(pendingAgeLimit === null ? {} : { minimumPendingAge: pendingAgeLimit }) },
     summary: { grants: coverage.length, followUp: pending.length, matching: entries.length, byReason }, entries };
 }
 

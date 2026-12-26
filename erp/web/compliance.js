@@ -405,12 +405,14 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show({ requests, total, nextCursor }, params) {
+  function show({ requests, total, nextCursor, summary }, params) {
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(requests.length
       ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Dias na etapa", "Decisão", "Ações"], requests.map(renderRow))
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
+    if (summary?.length) output.prepend(makeTable(["Situação da solicitação", "Situação do prazo", "Solicitações no recorte"],
+      summary.map(row => [statuses[row.status], targetStatuses[row.targetStatus], row.count])));
     feedback.textContent = `${total} solicitações no recorte.`;
     if (params.has("cursor")) output.append(button("Primeira página", () => {
       const first = new URLSearchParams(params);
@@ -437,9 +439,10 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     params.set("limit", "50");
     params.set("stageAge", "1");
+    params.set("summary", "1");
     void load(params);
   });
-  show(data, new URLSearchParams({ limit: "50", stageAge: "1" }));
+  show(data, new URLSearchParams({ limit: "50", stageAge: "1", summary: "1" }));
   container.replaceChildren(header, element("p", "A trilha interna registra decisões. A resposta e eventuais ações sobre dados ocorrem pelo processo autorizado."),
     filters, feedback, output);
 }

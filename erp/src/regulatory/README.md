@@ -30,4 +30,6 @@ Com `includeTiming=1`, a comparação e o JSON incluem os minutos completos entr
 
 A fila combina jurisdição e horizonte com a etapa do processo (`status` de `DRAFT` a `APPROVED`) e a situação do prazo (`deadlineStatus` com `OVERDUE`, `DUE_TODAY` ou `UPCOMING`). A situação do prazo usa a data local da filial. Os dois filtros valem antes do limite e são preservados na exportação.
 
+Para triar vigências vencidas, informe `overdueFrom`, `overdueTo` ou ambos. Os limites aceitam números inteiros positivos e são inclusivos. A diferença em dias corridos usa a data local da filial. O recorte exclui vigências de hoje e futuras e é aplicado antes dos totais e da paginação. O JSON preserva os limites numéricos consultados.
+
 A lista e a exportação aceitam `limit` de 1 a 100, com padrão 100. Quando houver continuidade, use `nextCursor` como parâmetro `cursor` junto aos filtros da página anterior. O cursor verifica a filial, a jurisdição selecionada e a data de vigência. A navegação pode prosseguir quando a última mudança da página avança de etapa. A resposta inclui o total e a distribuição por etapa e prazo em `summary`, calculados antes da paginação e representados como textos decimais exatos. O painel permite avançar e voltar à primeira página com os filtros aplicados. O atalho **Aguardando revisão** seleciona `IN_REVIEW` para o perfil revisor.
