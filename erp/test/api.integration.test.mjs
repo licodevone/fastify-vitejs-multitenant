@@ -89,6 +89,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const supplierWorklist = await get(supplierWorklistPath, controller);
   const pendingDelivery = supplierWorklist.orders.find(order => order.id === id);
   assert.deepEqual(pendingDelivery.items, [{ sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', pendingQuantity: '20' }]);
+  assert.equal(pendingDelivery.receiptProgress, 'PARTIALLY_RECEIVED');
+  assert.equal(pendingDelivery.activeReceiptCount, '1');
+  assert.equal(pendingDelivery.reversedReceiptCount, '0');
+  assert.ok(Date.parse(pendingDelivery.lastReceiptAt));
+  const awaitingFirstReceipt = await get(`${supplierWorklistPath}&orderId=${id}&receiptProgress=AWAITING_FIRST_RECEIPT`, controller);
+  assert.deepEqual(awaitingFirstReceipt.orders, []);
   const supplierDeliveryExportPath = '/api/procurement/supplier-delivery/worklist/export?status=UPCOMING';
   await get(supplierDeliveryExportPath, requester, 403);
   const supplierDeliveryDownload = await app.inject({ url: supplierDeliveryExportPath, headers: { cookie: controller } });
@@ -110,6 +116,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(selectedDeliveryQueue.orders, [pendingDelivery]);
   assert.deepEqual(await get(`${supplierDeliveryExportPath}&${selectedDeliveryFilters}`, controller), {
     schemaVersion: 1, ...selectedDeliveryQueue, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, sku: 'CAIXA' },
+  });
+  const partialDeliveryFilter = `${selectedDeliveryFilters}&receiptProgress=PARTIALLY_RECEIVED`;
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}&${partialDeliveryFilter}`, controller), {
+    schemaVersion: 1, ...selectedDeliveryQueue,
+    filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, sku: 'CAIXA', receiptProgress: 'PARTIALLY_RECEIVED' },
   });
   assert.deepEqual((await get(`${supplierWorklistPath}&orderId=${id}&sku=OUTRO`, controller)).orders, []);
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
@@ -1865,6 +1876,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const movementTracePath = `${maintenanceCostPath}/movements`;
   const movementTrace = await get(`${movementTracePath}?sku=CAIXA`, technician);
   assert.deepEqual(movementTrace.operations.map(row => [row.sourceId, row.status]), [[consumedPart.json().part.id, 'MATCHED']]);
+  const reservationEvidencePath = `${maintenanceCostPath}/reservations`;
+  await get(reservationEvidencePath, requester, 403);
+  const reservationEvidence = await get(reservationEvidencePath, technician);
+  assert.deepEqual(reservationEvidence.rows, [{
+    sku: 'CAIXA', originalQuantity: '2', openQuantity: '1', releasedQuantity: '0', consumedQuantity: '1', reservationMismatches: '0',
+  }]);
+  const reservationFile = await app.inject({ url: `${reservationEvidencePath}?download=1`, headers: { cookie: technician } });
+  assert.equal(reservationFile.headers['content-disposition'], 'attachment; filename="conferencia-reservas-manutencao.json"');
+  assert.deepEqual(reservationFile.json(), reservationEvidence);
+  const traceWithReservations = await get(`${movementTracePath}?sku=CAIXA&scope=with-reservations`, technician);
+  assert.equal(traceWithReservations.scope, 'with-reservations');
+  assert.equal(traceWithReservations.operations.filter(row => row.sourceType === 'maintenance_part_reserve' && row.status === 'MATCHED').length, 2);
   const movementTraceExport = `${movementTracePath}/export?sku=CAIXA`;
   await get(movementTraceExport, requester, 403);
   const movementTraceFile = await app.inject({ url: movementTraceExport, headers: { cookie: technician } });
@@ -3815,6 +3838,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankActivityDownload.statusCode, 200, bankActivityDownload.payload);
   assert.equal(bankActivityDownload.headers['content-disposition'], 'attachment; filename="trilha-conciliacao-bancaria.json"');
   assert.deepEqual(bankActivityDownload.json(), bankActivity);
+  const debitActivity = await get(`${bankActivityPath}&direction=DEBIT`, treasury);
+  assert.equal(debitActivity.filters.direction, 'DEBIT');
+  assert.ok(debitActivity.events.length && debitActivity.events.every(event => event.direction === 'DEBIT'));
+  assert.ok(debitActivity.activityByDirection.some(row => row.direction === 'DEBIT' && row.currency === 'BRL'
+    && BigInt(row.unmatchedAmountMinor) > 0n));
+  assert.deepEqual(await get(`${bankActivityPath}&direction=DEBIT&download=1`, treasury), debitActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
   const commercialInvoiceFile = await app.inject({ url: commercialInvoicePath, headers: { cookie: treasury } });
@@ -4299,6 +4328,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   }
   const closure = await app.inject({ url: requestPath, headers: { cookie: privacyCloser } });
   assert.equal(closure.json().request.status, 'CLOSED');
+  await get(`${requestPath}/export`, controller, 403);
+  const privacyDossier = await app.inject({ url: `${requestPath}/export`, headers: { cookie: privacyCloser } });
+  assert.equal(privacyDossier.statusCode, 200, privacyDossier.payload);
+  assert.equal(privacyDossier.headers['content-disposition'], 'attachment; filename="trilha-solicitacao-privacidade.json"');
+  assert.equal(privacyDossier.headers['cache-control'], 'private, no-store');
+  const privacyDossierReport = privacyDossier.json();
+  assert.equal(privacyDossierReport.requestId, closure.json().request.id);
+  assert.equal(privacyDossierReport.elapsedToClosureDays, 0);
+  assert.deepEqual(privacyDossierReport.stages.map(stage => stage.daysSincePrevious), [null, 0, 0, 0]);
+  assert.doesNotMatch(privacyDossier.payload, /externalReference|evidenceReference|actorId|createdBy/);
   const closedPrivacyRequests = await get(`${privacyUrl}?status=CLOSED`, privacyCloser);
   assert.ok(closedPrivacyRequests.requests.some(row => row.id === recordedRequest.json().request.id));
   assert.ok(closedPrivacyRequests.requests.every(row => row.status === 'CLOSED'));

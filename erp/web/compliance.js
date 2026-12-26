@@ -358,7 +358,10 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
         history.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
     });
-    tools.append(history);
+    const download = element("a", "Baixar trilha em JSON", "secondary");
+    download.href = `${path}/export`;
+    download.setAttribute("aria-label", `Baixar trilha da solicitação ${request.id} em JSON`);
+    tools.append(history, download);
     const action = actor.role === "privacy_officer" && request.status === "RECEIVED" ? "verify" :
       actor.role === "privacy_decider" && ["VERIFIED", "VERIFICATION_FAILED"].includes(request.status) ? "decide" :
         actor.role === "privacy_closer" && request.status === "DECIDED" ? "close" : null;

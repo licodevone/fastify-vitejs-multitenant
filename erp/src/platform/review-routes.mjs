@@ -5,7 +5,8 @@ import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from
 import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
-import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
+  getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
@@ -284,6 +285,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/privacy/requests/:id', async request => ({ request: await getPrivacyRequest(pool, requireActor(request, { privacy: true }), request.params.id) }));
+  app.get('/api/privacy/requests/:id/export', async (request, reply) => {
+    const report = await exportPrivacyRequestDossier(pool, requireActor(request, { privacy: true }), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="trilha-solicitacao-privacidade.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/privacy/requests', async (request, reply) => {
     const actor = requireActor(request, { privacy: true });
     const payload = privacyPayload(bodyObject(request), ['externalReference', 'requestType', 'receivedDate', 'targetDate']);

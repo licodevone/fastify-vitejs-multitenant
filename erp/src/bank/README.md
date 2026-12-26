@@ -78,6 +78,8 @@ O extrato é declarado pelo operador. Conectores bancários, confirmação exter
 
 ### Trilha de conciliações e desconciliações
 
-`GET /api/bank/reconciliation-events` consulta a trilha registrada da filial para tesouraria e controladoria. Os filtros opcionais `eventFrom` e `eventTo` delimitam a data UTC da ação, inclusive nas duas datas. Também é possível filtrar por `accountCode`, `currency` ou `action` (`MATCHED` ou `UNMATCHED`). Cada linha mostra a conta, o lançamento do extrato, o documento vinculado, a autoria e o valor exato em unidades monetárias mínimas.
+`GET /api/bank/reconciliation-events` consulta a trilha registrada da filial para tesouraria e controladoria. Os filtros opcionais `eventFrom` e `eventTo` delimitam a data UTC da ação, inclusive nas duas datas. Também é possível filtrar por `accountCode`, `currency`, `direction` (`CREDIT` ou `DEBIT`) ou `action` (`MATCHED` ou `UNMATCHED`). Cada linha mostra a conta, o lançamento do extrato, o documento vinculado, a autoria, a direção e o valor exato em unidades monetárias mínimas.
 
 A resposta totaliza todo o recorte por ação, tipo de documento e moeda. A soma agrega o valor da linha a cada ação registrada. A contagem de linhas distintas permite identificar recortes em que a mesma linha teve várias ações. A trilha abrange os eventos persistidos desde sua implantação. Use `nextCursor` para continuar a consulta por identificador de evento decrescente e `limit` de 1 a 100, com padrão 50. O painel abre o dossiê do lançamento e baixa a página e o resumo em JSON versionado via `download=1`.
+
+`activityByDirection` reúne, por moeda e direção, as contagens de linhas distintas, as contagens de conciliações e desconciliações e as respectivas somas por ação. As contagens e os valores são textos decimais exatos. O painel e a exportação preservam o resumo do recorte completo em cada página, inclusive quando as mesmas linhas aparecem em vários eventos.

@@ -153,6 +153,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const actions = { MATCHED: "Conciliação", UNMATCHED: "Desconciliação" };
+  const directions = { CREDIT: "Entrada", DEBIT: "Saída" };
   const documents = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
   const today = new Date().toISOString().slice(0, 10);
   const submit = element("button", "Consultar trilha", "secondary");
@@ -161,6 +162,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("eventTo", "Ações até (UTC)", { type: "date", value: today, optional: true }),
     field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("direction", "Direção do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(directions)] }),
     field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }), submit);
 
   async function load(params) {
@@ -171,12 +173,19 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
       const query = params.toString();
       const report = await api(`${path}?${query}`);
       output.replaceChildren();
+      if (report.activityByDirection.length) output.append(element("h4", "Atividade por moeda e direção"),
+        makeTable(["Moeda", "Direção", "Linhas distintas", "Conciliações", "Valor das conciliações",
+          "Desconciliações", "Valor das desconciliações"], report.activityByDirection.map(row => [
+          row.currency, directions[row.direction], row.statementEntryCount, row.matchedEventCount,
+          accountingMoney(row.matchedAmountMinor, row.currency), row.unmatchedEventCount,
+          accountingMoney(row.unmatchedAmountMinor, row.currency),
+        ])));
       if (report.summary.length) output.append(makeTable(["Ação", "Tipo de documento", "Moeda", "Ações no recorte", "Linhas distintas",
         "Soma dos valores por ação"], report.summary.map(row => [actions[row.action], documents[row.documentType], row.currency,
         row.eventCount, row.statementEntryCount, accountingMoney(row.amountMinor, row.currency)])));
-      if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Valor da linha", "Responsável", "Dossiê"],
+      if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Direção", "Valor da linha", "Responsável", "Dossiê"],
         report.events.map(row => [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
-          `${documents[row.documentType]} · ${row.documentId}`, accountingMoney(row.amountMinor, row.currency), row.actorId,
+          `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency), row.actorId,
           bankEntryDossierLink(element, row.statementEntryId, row.reference)])));
       else output.append(element("p", "Nenhuma ação registrada nesta página."));
       const download = element("a", "Baixar trilha em JSON", "secondary");

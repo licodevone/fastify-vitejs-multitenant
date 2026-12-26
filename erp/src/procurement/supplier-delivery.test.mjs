@@ -33,6 +33,8 @@ test('relatório de entrega exige escopo e limita o intervalo antes de acessar o
   await assert.rejects(exportSupplierDeliveryPerformance(null, actor, { ...window, supplierId: 'inválido' }), { code: 'INVALID_SUPPLIER_DELIVERY_SUPPLIER' });
   await assert.rejects(listSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { status: 'OPEN' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { receiptProgress: ['PARTIALLY_RECEIVED'] }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS' });
   await assert.rejects(listSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
   await assert.rejects(exportSupplierDeliveryWorklist(null, { ...actor, role: 'warehouse' }), { code: 'SUPPLIER_DELIVERY_ACCESS_DENIED' });
   await assert.rejects(exportSupplierDeliveryWorklist(null, actor, { limit: '101' }), { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER' });
@@ -98,7 +100,8 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
 
   const { rows: [clock] } = await db.query(`SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date::text AS today,
     ((now() AT TIME ZONE 'America/Sao_Paulo')::date + 1)::text AS tomorrow`);
-  const today = await insert({ status: 'APPROVED', deliveryDueDate: clock.today, receipts: [] });
+  const today = await insert({ status: 'APPROVED', deliveryDueDate: clock.today,
+    receipts: [receipt('2026-01-01T03:00:00.000Z', [item('A', 1)], 'REVERSED')] });
   const tomorrow = await insert({ status: 'PARTIALLY_RECEIVED', deliveryDueDate: clock.tomorrow,
     receipts: [receipt('2026-01-01T02:30:00.000Z', [item('A', 2), item('B', 1)]),
       receipt('2026-01-01T03:00:00.000Z', [item('A', 1)], 'REVERSED')] });
@@ -118,6 +121,25 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.deepEqual(worklist.orders[2].items, [
     { sku: 'A', orderedQuantity: '3', receivedQuantity: '2', pendingQuantity: '1' },
   ]);
+  assert.equal(worklist.orders[1].receiptProgress, 'AWAITING_FIRST_RECEIPT');
+  assert.equal(worklist.orders[1].activeReceiptCount, '0');
+  assert.equal(worklist.orders[1].reversedReceiptCount, '1');
+  assert.equal(worklist.orders[1].lastReceiptAt, null);
+  assert.equal(worklist.orders[2].receiptProgress, 'PARTIALLY_RECEIVED');
+  assert.equal(worklist.orders[2].activeReceiptCount, '1');
+  assert.equal(worklist.orders[2].reversedReceiptCount, '1');
+  assert.equal(new Date(worklist.orders[2].lastReceiptAt).toISOString(), '2026-01-01T02:30:00.000Z');
+  const partialFilter = { receiptProgress: 'PARTIALLY_RECEIVED', limit: 1 };
+  const firstPartial = await listSupplierDeliveryWorklist(db, actor, partialFilter);
+  assert.deepEqual(firstPartial.orders.map(row => row.id), [incomplete]);
+  assert.deepEqual(firstPartial.summary, [worklist.summary[0], worklist.summary[2]]);
+  const restFilter = { ...partialFilter, cursor: firstPartial.nextCursor };
+  const rest = await listSupplierDeliveryWorklist(db, actor, restFilter);
+  assert.deepEqual(rest.orders.map(row => row.id), [tomorrow]);
+  assert.deepEqual(rest.summary, firstPartial.summary);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, restFilter), {
+    schemaVersion: 1, ...rest, filters: { supplierId: null, status: null, ...restFilter },
+  });
   const bounded = await listSupplierDeliveryWorklist(db, actor, { supplierId: supplierId.toUpperCase(), limit: '1' });
   assert.deepEqual(bounded.orders, [worklist.orders[0]]);
   assert.equal(bounded.truncated, true);

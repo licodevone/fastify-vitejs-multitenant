@@ -140,6 +140,21 @@ export async function getPrivacyRequest(db, actor, id) {
   return { ...serialize(row), history: row.history };
 }
 
+export async function exportPrivacyRequestDossier(db, actor, id) {
+  const { id: requestId, companyId, branchId, requestType, status, receivedDate, targetDate, closureDate,
+    verificationOutcome, decision, history } = await getPrivacyRequest(db, actor, id);
+  const elapsedDays = (start, end) => (Date.parse(end) - Date.parse(start)) / 86_400_000;
+  const stages = history.map(({ action, previousStatus, nextStatus, effectiveDate }, index) => ({
+    action, previousStatus, nextStatus, effectiveDate,
+    daysSincePrevious: index === 0 ? null : elapsedDays(history[index - 1].effectiveDate, effectiveDate),
+  }));
+  return { schemaVersion: 1, companyId, branchId, requestId, requestType, status, receivedDate, targetDate,
+    closureDate, verificationOutcome, decision, stages,
+    elapsedToClosureDays: closureDate ? elapsedDays(receivedDate, closureDate) : null,
+    closureDaysFromTarget: closureDate && targetDate ? elapsedDays(targetDate, closureDate) : null,
+  };
+}
+
 export async function createPrivacyRequest(client, actor, { externalReference, requestType, receivedDate, targetDate }) {
   authorize(actor, 'privacy_intake');
   identifier(externalReference, 'a referência externa');

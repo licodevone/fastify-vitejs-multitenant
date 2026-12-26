@@ -6,6 +6,7 @@ const pageSize = 100;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const dayMillis = 86400000;
 const pendingStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET']);
+const receiptProgressStates = new Set(['AWAITING_FIRST_RECEIPT', 'PARTIALLY_RECEIVED']);
 
 const scopeQuery = `
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -59,27 +60,40 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
     AND ($6::uuid IS NULL OR purchase.id = $6)
 ), filtered AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
-    order_row."deliveryStatus", details.items
+    order_row."deliveryStatus", progress."receiptProgress", details."activeReceiptCount",
+    details."reversedReceiptCount", details."lastReceiptAt", details.items
   FROM candidates order_row
   CROSS JOIN LATERAL (
-    WITH received AS (
-      SELECT item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+    WITH receipts AS (
+      SELECT receipt->>'status' AS status, receipt->'items' AS items,
+        (receipt->>'occurredAt')::timestamptz AS occurred_at
       FROM jsonb_array_elements(order_row.snapshot->'receipts') delivery(receipt)
-      CROSS JOIN LATERAL jsonb_array_elements(receipt->'items') line(item)
-      WHERE receipt->>'status' = 'RECORDED'
+    ), received AS (
+      SELECT item->>'sku' AS sku, sum((item->>'quantity')::numeric) AS quantity
+      FROM receipts CROSS JOIN LATERAL jsonb_array_elements(receipts.items) line(item)
+      WHERE status = 'RECORDED'
       GROUP BY item->>'sku'
     ), quantities AS (
       SELECT item->>'sku' AS sku, (item->>'quantity')::numeric AS ordered, coalesce(received.quantity, 0) AS received
       FROM jsonb_array_elements(order_row.snapshot->'items') line(item)
       LEFT JOIN received ON received.sku = item->>'sku'
+    ), receipt_stats AS (
+      SELECT count(*) FILTER (WHERE status = 'RECORDED')::text AS "activeReceiptCount",
+        count(*) FILTER (WHERE status = 'REVERSED')::text AS "reversedReceiptCount",
+        max(occurred_at) FILTER (WHERE status = 'RECORDED') AS "lastReceiptAt"
+      FROM receipts
+    ), pending_lines AS (
+      SELECT jsonb_agg(jsonb_build_object('sku', sku, 'orderedQuantity', ordered::text,
+        'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items,
+        bool_or(sku = $7::text) AS matches_sku
+      FROM quantities WHERE ordered > received
     )
-    SELECT jsonb_agg(jsonb_build_object('sku', sku, 'orderedQuantity', ordered::text,
-      'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items,
-      bool_or(sku = $7::text) AS matches_sku
-    FROM quantities WHERE ordered > received
+    SELECT receipt_stats.*, pending_lines.* FROM receipt_stats CROSS JOIN pending_lines
   ) details
+  CROSS JOIN LATERAL (SELECT CASE WHEN details."activeReceiptCount" = '0' THEN 'AWAITING_FIRST_RECEIPT'
+    ELSE 'PARTIALLY_RECEIVED' END AS "receiptProgress") progress
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
-    AND ($7::text IS NULL OR details.matches_sku)
+    AND ($7::text IS NULL OR details.matches_sku) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -174,7 +188,7 @@ export async function exportSupplierDeliveryPerformance(db, actor, selection) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, limit = pageSize, cursor } = {}) {
+async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, receiptProgress, limit = pageSize, cursor } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
@@ -182,6 +196,9 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
     fail(400, 'Informe o SKU completo do item pendente.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_SKU');
+  }
+  if (receiptProgress !== undefined && !receiptProgressStates.has(receiptProgress)) {
+    fail(400, 'Informe uma etapa de recebimento válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   const [afterDue, afterId] = position;
@@ -196,11 +213,12 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
-      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null]);
+      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
+    ...(receiptProgress === undefined ? {} : { receiptProgress }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   const page = orders.slice(0, size);
   const truncated = orders.length > size;

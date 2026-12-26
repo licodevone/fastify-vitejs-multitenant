@@ -3,7 +3,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['maintenance_planner', 'maintenance_technician', 'controller']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
-const cursorFormat = /^(maintenance_part_consume|maintenance_part_reversal):([a-f0-9-]+)$/;
+const cursorFormat = /^(maintenance_part_consume|maintenance_part_reversal|maintenance_part_reserve):([a-f0-9-]+)$/;
 
 function scope(actor, orderId) {
   if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
@@ -15,9 +15,11 @@ function scope(actor, orderId) {
   return [actor.companyId, actor.branchId, orderId];
 }
 
-const reconciliation = (skuFilter = '') => `WITH consumed AS (
-      SELECT id, sku, quantity FROM erp_maintenance_part
-      WHERE company_id = $1 AND branch_id = $2 AND order_id = $3 AND status = 'CONSUMED' ${skuFilter}
+const reconciliation = (skuFilter = '', includeReservations = false) => `WITH parts AS (
+      SELECT id, sku, quantity, status FROM erp_maintenance_part
+      WHERE company_id = $1 AND branch_id = $2 AND order_id = $3 ${skuFilter}
+    ), consumed AS (
+      SELECT id, sku, quantity FROM parts WHERE status = 'CONSUMED'
     ), reversals AS (
       SELECT request.id, request.part_id, part.sku, request.quantity
       FROM erp_maintenance_part_reversal request JOIN consumed part ON part.id = request.part_id
@@ -26,6 +28,8 @@ const reconciliation = (skuFilter = '') => `WITH consumed AS (
       SELECT id, id AS part_id, sku, 'maintenance_part_consume' AS source_type, -quantity AS on_hand, -quantity AS reserved FROM consumed
       UNION ALL
       SELECT id, part_id, sku, 'maintenance_part_reversal', quantity, 0 FROM reversals
+      ${includeReservations ? `UNION ALL
+      SELECT id, id, sku, 'maintenance_part_reserve', 0, quantity FROM parts` : ''}
     ), checked AS (
       SELECT expected.*, count(movement.id) AS movement_count,
         count(movement.id) = 1 AND bool_and((movement.sku, movement.on_hand_delta, movement.reserved_delta) =
@@ -61,16 +65,40 @@ export async function getMaintenancePartCostEvidence(db, actor, orderId) {
   return report;
 }
 
-export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor } = {}) {
+export async function getMaintenanceReservationEvidence(db, actor, orderId) {
+  const key = scope(actor, orderId);
+  const { rows: [report] } = await db.query(`${reconciliation('', true)}, reservation_rows AS (
+    SELECT part.sku, sum(part.quantity)::text AS "originalQuantity",
+      coalesce(sum(part.quantity) FILTER (WHERE part.status = 'RESERVED'), 0)::text AS "openQuantity",
+      coalesce(sum(part.quantity) FILTER (WHERE part.status = 'RELEASED'), 0)::text AS "releasedQuantity",
+      coalesce(sum(part.quantity) FILTER (WHERE part.status = 'CONSUMED'), 0)::text AS "consumedQuantity",
+      count(*) FILTER (WHERE NOT checked.matches)::text AS "reservationMismatches"
+    FROM parts part JOIN checked ON checked.id = part.id AND checked.source_type = 'maintenance_part_reserve'
+    GROUP BY part.sku
+  )
+  SELECT work.id AS "orderId", coalesce(
+    (SELECT jsonb_agg(to_jsonb(reservation_rows) ORDER BY sku) FROM reservation_rows), '[]') AS rows
+  FROM erp_maintenance_order work WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3`,
+  key);
+  if (!report) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  return { schemaVersion: 1, ...report };
+}
+
+export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor, scope: traceScope } = {}) {
   const key = scope(actor, orderId);
   if (typeof sku !== 'string' || !skuFormat.test(sku)) {
     fail(400, 'Informe o código completo do SKU para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_SKU');
   }
+  if (traceScope !== undefined && traceScope !== 'with-reservations') {
+    fail(400, 'Informe um escopo válido para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_SCOPE');
+  }
+  const includeReservations = traceScope === 'with-reservations';
   const position = typeof cursor === 'string' ? cursorFormat.exec(cursor) : null;
-  if (cursor !== undefined && (!position || !uuid.test(position[2]))) {
+  if (cursor !== undefined && (!position || !uuid.test(position[2])
+      || (!includeReservations && position[1] === 'maintenance_part_reserve'))) {
     fail(400, 'Cursor inválido para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_CURSOR');
   }
-  const { rows: [order] } = await db.query(`${reconciliation('AND sku = $4')}, page AS (
+  const { rows: [order] } = await db.query(`${reconciliation('AND sku = $4', includeReservations)}, page AS (
     SELECT * FROM checked
     WHERE $5::text IS NULL OR (source_type, id) > ($5, $6::uuid)
     ORDER BY source_type, id LIMIT 101
@@ -103,5 +131,5 @@ export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku,
   const operations = order.operations.slice(0, 100);
   const last = operations.at(-1);
   const nextCursor = order.operations.length > 100 ? `${last.sourceType}:${last.sourceId}` : null;
-  return { orderId: order.orderId, sku, operations, nextCursor };
+  return { orderId: order.orderId, sku, ...(includeReservations ? { scope: traceScope } : {}), operations, nextCursor };
 }

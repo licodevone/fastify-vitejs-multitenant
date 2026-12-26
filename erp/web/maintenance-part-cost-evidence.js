@@ -4,12 +4,17 @@ const movementStates = {
   MULTIPLE: 'Mais de um movimento',
   MISMATCH: 'SKU ou quantidades divergentes',
 };
+const movementLabels = {
+  maintenance_part_consume: 'Consumo',
+  maintenance_part_reserve: 'Reserva original',
+  maintenance_part_reversal: 'Estorno aprovado',
+};
 
 function renderMovementTrace(path, sku, { api, element, makeTable }) {
   const section = element('details');
   const result = element('div');
   result.setAttribute('aria-live', 'polite');
-  let query = new URLSearchParams({ sku });
+  let query = new URLSearchParams({ sku, scope: 'with-reservations' });
   let loaded = false;
   let loading = false;
 
@@ -31,7 +36,7 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
           if (operation.movementsTruncated) {
             movements.append(element('p', `Exibidos 20 de ${operation.movementCount} movimentos.`));
           }
-          return [operation.sourceType === 'maintenance_part_consume' ? 'Consumo' : 'Estorno aprovado',
+          return [movementLabels[operation.sourceType],
             operation.sourceId, operation.expectedOnHandDelta, operation.expectedReservedDelta, movementStates[operation.status], movements];
         }),
       ) : element('p', 'Nenhuma operação neste recorte.'));
@@ -42,7 +47,7 @@ function renderMovementTrace(path, sku, { api, element, makeTable }) {
       if (nextCursor) {
         const next = element('button', 'Próximas operações', 'secondary');
         next.type = 'button';
-        const nextQuery = new URLSearchParams({ sku, cursor: nextCursor });
+        const nextQuery = new URLSearchParams({ sku, scope: 'with-reservations', cursor: nextCursor });
         next.addEventListener('click', () => void load(nextQuery));
         result.append(next);
       }
@@ -70,14 +75,21 @@ export function renderMaintenancePartCostEvidence(order, { api, element, makeTab
   section.addEventListener('toggle', async () => {
     if (!section.open || loading || loaded) return;
     loading = true;
-    result.textContent = 'Consultando consumo e estornos…';
+    result.textContent = 'Consultando reservas, consumo e estornos…';
     try {
-      const { rows } = await api(path);
-      result.replaceChildren(rows.length ? makeTable(['SKU', 'Consumido', 'Estornado', 'Líquido',
+      const [{ rows }, { rows: reservations }] = await Promise.all([api(path), api(`${path}/reservations`)]);
+      const download = element('a', 'Baixar conferência das reservas em JSON', 'secondary');
+      download.href = `${path}/reservations?download=1`;
+      result.replaceChildren(element('h4', 'Reservas de peças'),
+        reservations.length ? makeTable(['SKU', 'Reservado originalmente', 'Reserva em aberto', 'Liberado', 'Consumido',
+          'Divergências na reserva original'], reservations.map(row => [row.sku, row.originalQuantity, row.openQuantity,
+          row.releasedQuantity, row.consumedQuantity, row.reservationMismatches]))
+          : element('p', 'Nenhuma reserva registrada nesta ordem.'), download, element('h4', 'Consumo e estornos'),
+        rows.length ? makeTable(['SKU', 'Consumido', 'Estornado', 'Líquido',
         'Divergências de consumo', 'Divergências de estorno', 'Situação'], rows.map(row => [row.sku, row.consumedQuantity,
         row.reversedQuantity, row.netQuantity, row.consumptionMismatches, row.reversalMismatches, statuses[row.status]]))
-        : element('p', 'Nenhuma peça consumida nesta ordem.'));
-      for (const row of rows) result.append(renderMovementTrace(`${path}/movements`, row.sku, { api, element, makeTable }));
+          : element('p', 'Nenhuma peça consumida nesta ordem.'));
+      for (const row of reservations) result.append(renderMovementTrace(`${path}/movements`, row.sku, { api, element, makeTable }));
       loaded = true;
     } catch (error) { result.textContent = error.message; }
     finally { loading = false; }

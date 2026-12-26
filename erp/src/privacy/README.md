@@ -16,4 +16,6 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 `GET /api/privacy/requests/export` gera um JSON versionado com os mesmos filtros e permissões. O arquivo contém apenas o identificador interno, tipo, situação, datas e situação do prazo atribuído. O indicador `truncated` sinaliza quando o recorte excede 100 solicitações.
 
+`GET /api/privacy/requests/:id/export` baixa a trilha individual da filial em JSON. A exportação inclui as transições, as datas efetivas e os dias corridos entre etapas. Após o encerramento, inclui o tempo total e, quando houver data-alvo, a diferença em dias entre o encerramento e essa data. Valor negativo indica encerramento antecipado. O arquivo omite identidades de operadores e referências externas ou de evidência.
+
 O filtro `targetStatus` aplica antes do limite a classificação operacional da data-alvo atribuída. Para pedidos abertos, `OVERDUE`, `DUE_TODAY` e `UPCOMING` usam a data local da filial no momento da consulta. Para encerrados, `CLOSED_ON_TARGET` inclui encerramento até a data-alvo inclusive e `CLOSED_AFTER_TARGET` indica encerramento posterior. `NO_TARGET` reúne pedidos sem data-alvo, inclusive encerrados.

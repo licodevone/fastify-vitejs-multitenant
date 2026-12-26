@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from './index.mjs';
+import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry, getPrivacyRequest,
+  listPrivacyRequests } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('registro exige etapas independentes e conserva somente referências opacas e datas declaradas', { skip: !url }, async t => {
@@ -38,6 +39,12 @@ test('registro exige etapas independentes e conserva somente referências opacas
   const received = await create(intake, { ...input, contact: 'email@example.invalid' });
   assert.equal(received.status, 'RECEIVED');
   assert.equal(received.targetDate, null);
+  const openDossier = await exportPrivacyRequestDossier(db, intake, received.id);
+  assert.deepEqual(openDossier.stages, [
+    { action: 'create', previousStatus: null, nextStatus: 'RECEIVED', effectiveDate: input.receivedDate, daysSincePrevious: null },
+  ]);
+  assert.equal(openDossier.elapsedToClosureDays, null);
+  assert.equal(openDossier.closureDaysFromTarget, null);
   assert.doesNotMatch(JSON.stringify(received), /email@example.invalid/);
   await assert.rejects(create(other), { code: 'PRIVACY_REFERENCE_DUPLICATE' });
   assert.equal((await create(external)).externalReference, input.externalReference);
@@ -73,6 +80,20 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.equal(finished.targetDate, '2027-02-15');
   assert.equal(finished.closureDate, '2027-02-16');
   assert.equal(finished.status, 'CLOSED');
+  const dossier = await exportPrivacyRequestDossier(db, closer, finished.id);
+  assert.deepEqual(dossier, {
+    schemaVersion: 1, companyId: 'co', branchId: 'main', requestId: finished.id, requestType: 'ACCESS', status: 'CLOSED',
+    receivedDate: '2027-02-01', targetDate: '2027-02-15', closureDate: '2027-02-16',
+    verificationOutcome: 'VERIFIED', decision: 'PARTIALLY_APPROVED', elapsedToClosureDays: 15, closureDaysFromTarget: 1,
+    stages: [
+      { action: 'create', previousStatus: null, nextStatus: 'RECEIVED', effectiveDate: '2027-02-01', daysSincePrevious: null },
+      { action: 'verify', previousStatus: 'RECEIVED', nextStatus: 'VERIFIED', effectiveDate: '2027-02-03', daysSincePrevious: 2 },
+      { action: 'decide', previousStatus: 'VERIFIED', nextStatus: 'DECIDED', effectiveDate: '2027-02-03', daysSincePrevious: 0 },
+      { action: 'close', previousStatus: 'DECIDED', nextStatus: 'CLOSED', effectiveDate: '2027-02-16', daysSincePrevious: 13 },
+    ],
+  });
+  await assert.rejects(exportPrivacyRequestDossier(db, other, finished.id), { code: 'PRIVACY_REQUEST_NOT_FOUND' });
+  await assert.rejects(exportPrivacyRequestDossier(db, external, finished.id), { code: 'PRIVACY_REQUEST_NOT_FOUND' });
 
   await db.query(`INSERT INTO erp_privacy_request (id, company_id, branch_id, external_reference, request_type,
     status, received_date, created_by, updated_at)

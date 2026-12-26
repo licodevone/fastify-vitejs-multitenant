@@ -46,7 +46,7 @@ import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLot
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
-import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace } from '../maintenance/part-cost-evidence.mjs';
+import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace, getMaintenanceReservationEvidence } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
@@ -1229,6 +1229,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/maintenance/orders/:id/part-cost-evidence', async request => getMaintenancePartCostEvidence(pool, requireActor(request), request.params.id));
+  app.get('/api/maintenance/orders/:id/part-cost-evidence/reservations', async (request, reply) => {
+    const report = await getMaintenanceReservationEvidence(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-reservas-manutencao.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   const movementTracePath = '/api/maintenance/orders/:id/part-cost-evidence/movements';
   app.get(movementTracePath, async (request, reply) => {
     const report = await getMaintenancePartMovementTrace(pool, requireActor(request), request.params.id, request.query);
