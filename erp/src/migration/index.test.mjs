@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './reconciliation.mjs';
+import { exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const actor = { id: 'analyst-1', role: 'master_data', companyId: 'a', branchId: 'sp' };
@@ -171,6 +171,19 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   const approvedByEvidence = await listMasterImportBatches(db, reviewer, { status: 'APPROVED', q: ' lista-rev ' });
   assert.deepEqual(approvedByEvidence.batches.map(batch => batch.id), [batchId]);
   assert.equal(approvedByEvidence.truncated, false);
+  const registryProjection = ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt }) =>
+    ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt });
+  assert.deepEqual(await exportMasterImportRegistry(db, reviewer, { status: 'APPROVED', q: ' lista-rev ' }), {
+    schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true },
+    batches: approvedByEvidence.batches.map(registryProjection), truncated: false,
+  });
+  assert.deepEqual(await exportMasterImportRegistry(db, reviewer, { q: ' ' }), {
+    schemaVersion: 1, filters: { status: null, searchApplied: false },
+    batches: all.batches.map(registryProjection), truncated: true,
+  });
+  assert.deepEqual((await exportMasterImportRegistry(db, foreignBranch, { q: 'lista-rev' })).batches, []);
+  await assert.rejects(exportMasterImportRegistry(db, reviewer, { q: 'x'.repeat(161) }), { code: 'INVALID_MASTER_IMPORT_BATCH_SEARCH' });
+  await assert.rejects(exportMasterImportRegistry(db, { ...reviewer, role: 'warehouse' }), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
   const approvedById = await listMasterImportBatches(db, reviewer, { q: batchId.toUpperCase() });
   assert.deepEqual(approvedById, approvedByEvidence);
   assert.deepEqual(await listMasterImportBatches(db, reviewer, { status: 'PENDING', q: 'lista-rev' }), { batches: [], truncated: false });

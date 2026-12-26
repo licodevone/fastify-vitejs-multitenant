@@ -14,6 +14,8 @@ O controle e a tesouraria podem filtrar por moeda, direção, origem e faixa de 
 
 O filtro opcional `accountCode` usa o código cadastrado da conta, em maiúsculas. O recorte inclui somente linhas pendentes do extrato dessa conta na filial. A combinação com uma origem de documento interno retorna uma fila vazia. A distribuição por idade também considera a conta selecionada, e a exportação registra o filtro efetivo.
 
+O filtro opcional `reference` localiza linhas pendentes do extrato por trecho literal, sem distinção de maiúsculas e minúsculas. Pode ser combinado com a conta. Os totais e as faixas de idade usam o mesmo recorte antes do limite, e a exportação inclui o trecho consultado quando preenchido.
+
 O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 61 ou mais dias corridos. Ele considera data, moeda, direção e origem e preserva o total de cada faixa com pendências quando a seleção de idade restringe a lista e os totais do recorte.
 
 `GET /api/bank/reconciliation-worklist/export` disponibiliza o mesmo relatório em JSON versionado (`schemaVersion: 1`), com filtros efetivos em `filters`. O download aplica as permissões da consulta e recalcula as pendências vigentes no momento em que é solicitado. O arquivo preserva o limite de linhas, o indicador de truncamento e os totais exatos de todo o recorte.

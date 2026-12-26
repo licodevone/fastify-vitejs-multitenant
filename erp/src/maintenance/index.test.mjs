@@ -13,7 +13,7 @@ import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, res
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
 import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
-import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
+import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from './part-cost-basis.mjs';
 import { createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDrafts, listMaintenancePartPostingDraftQueue,
@@ -439,6 +439,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       assert.equal(pendingMappings.truncated, true);
       assert.equal(pendingMappings.mappings.length, 100);
       assert.ok(pendingMappings.mappings.every(row => row.status === 'PENDING'));
+      assert.deepEqual(await exportMaintenancePartAccountMappings(probeMappings, controller),
+        { schemaVersion: 1, filters: { status: null }, ...allMappings });
+      assert.deepEqual(await exportMaintenancePartAccountMappings(probeMappings, accountingManager, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedMappings });
+      assert.deepEqual(await exportMaintenancePartAccountMappings(probeMappings, { ...controller, branchId: 'mg' }, { status: 'APPROVED' }),
+        { schemaVersion: 1, filters: { status: 'APPROVED' }, mappings: [], truncated: false });
+      await assert.rejects(exportMaintenancePartAccountMappings(probeMappings, tech, { status: 'APPROVED' }),
+        { code: 'MAINTENANCE_PART_MAPPING_DENIED', statusCode: 403 });
+      await assert.rejects(exportMaintenancePartAccountMappings(probeMappings, controller, { status: '' }),
+        { code: 'MAINTENANCE_PART_MAPPING_INVALID_STATUS', statusCode: 400 });
       assert.deepEqual(await listMaintenancePartAccountMappings(probeMappings, { ...controller, branchId: 'mg' }, { status: 'APPROVED' }),
         { mappings: [], truncated: false });
       await assert.rejects(listMaintenancePartAccountMappings(probeMappings, tech, { status: 'APPROVED' }),

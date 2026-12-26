@@ -42,6 +42,9 @@ export function renderMaintenancePartAccountMappings({ api, actor, element, fiel
       output.append(rows.length ? makeTable(['Moeda', 'Débito', 'Crédito', 'Situação', 'Data', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhum mapeamento neste recorte da filial.'));
       if (truncated) output.append(element('p', 'Exibindo os mapeamentos mais recentes.'));
+      const download = element('a', 'Baixar mapeamentos do recorte em JSON', 'secondary');
+      download.href = `${path}/export${query}`;
+      output.append(download);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

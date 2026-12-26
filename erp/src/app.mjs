@@ -53,7 +53,7 @@ import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procur
 import { exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { exportMasterImportBatch, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
+import { exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
 import { listStock } from './platform/stock.mjs';
@@ -598,6 +598,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), {
     status: request.query.status, q: request.query.q,
   }));
+  app.get(`${masterImportBatchPath}/export`, async (request, reply) => {
+    const { q, status } = request.query;
+    const report = await exportMasterImportRegistry(pool, requireActor(request), { q, status });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-importacoes-cadastrais.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${masterImportBatchPath}/:id`, async request => ({ batch: await getMasterImportBatch(pool, requireActor(request), request.params.id) }));
   app.get(`${masterImportBatchPath}/:id/export`, async (request, reply) => {
     const report = await exportMasterImportBatch(pool, requireActor(request), request.params.id);

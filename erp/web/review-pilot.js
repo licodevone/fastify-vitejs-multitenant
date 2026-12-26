@@ -102,6 +102,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
+    field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -115,8 +116,10 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const params = new URLSearchParams({ asOf: fields.get("asOf") });
     const currency = fields.get("currency").trim().toUpperCase();
     const accountCode = fields.get("accountCode").trim().toUpperCase();
+    const reference = fields.get("reference").trim();
     if (currency) params.set("currency", currency);
     if (accountCode) params.set("accountCode", accountCode);
+    if (reference) params.set("reference", reference);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
@@ -146,7 +149,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     finally { submit.disabled = false; }
   });
   section.append(element("h3", "Pendências de conciliação"),
-    element("p", "A consulta mostra itens pendentes hoje e calcula sua idade na data de referência. O código da conta restringe a consulta às linhas daquele extrato."),
+    element("p", "A consulta mostra itens pendentes hoje e calcula sua idade na data de referência. Os filtros de conta e referência se aplicam às linhas de extrato."),
     form, output);
   return section;
 }

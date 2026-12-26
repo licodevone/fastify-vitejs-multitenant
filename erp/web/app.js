@@ -2804,6 +2804,9 @@ function renderMasterImportBatches() {
       output.replaceChildren(rows.length ? makeTable(["Lote", "Importado em", "Parceiros", "Produtos", "Situação", "Evidência", "Parecer", "Origem", "Ações"], rows)
         : element("p", "Nenhum lote neste recorte da filial."));
       if (truncated) output.append(element("p", "Exibindo os lotes mais recentes."));
+      const downloadRegistry = element("a", "Baixar metadados dos lotes em JSON", "secondary");
+      downloadRegistry.href = `${path}/export${query}`;
+      output.append(downloadRegistry);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

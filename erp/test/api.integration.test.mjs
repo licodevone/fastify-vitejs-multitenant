@@ -443,6 +443,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const importedBatchPrefix = importedBatch.id.slice(0, 8).toUpperCase();
   const importByReference = await get(`${importRegistryPath}?status=APPROVED&q=${importedBatchPrefix}`, controller);
   assert.deepEqual(importByReference.batches.map(row => row.id), [importedBatch.id]);
+  const importRegistryExport = `${importRegistryPath}/export?status=APPROVED&q=${importedBatchPrefix}`;
+  await get(importRegistryExport, requester, 403);
+  const importRegistryFile = await app.inject({ url: importRegistryExport, headers: { cookie: controller } });
+  assert.equal(importRegistryFile.statusCode, 200, importRegistryFile.payload);
+  assert.equal(importRegistryFile.headers['content-disposition'], 'attachment; filename="fila-importacoes-cadastrais.json"');
+  assert.equal(importRegistryFile.headers['cache-control'], 'private, no-store');
+  const importMetadata = importByReference.batches.map(({ id, partnerCount, productCount, total, createdAt, status, reviewedAt }) =>
+    ({ id, partnerCount, productCount, total, createdAt, status, reviewedAt }));
+  assert.deepEqual(importRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true },
+    batches: importMetadata, truncated: importByReference.truncated });
   assert.deepEqual((await get(`${importRegistryPath}?status=PENDING&q=${importedBatchPrefix}`, controller)).batches, []);
   assert.equal((await get(`${importRegistryPath}?q=%00`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   const importExportPath = `${importBatchPath}/export`;
@@ -1271,6 +1281,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const approvedPartMappings = await get(`${mappingPath}?status=APPROVED`, controller);
   assert.ok(approvedPartMappings.mappings.some(row => row.id === mappingId));
   assert.ok(approvedPartMappings.mappings.every(row => row.status === 'APPROVED'));
+  const partMappingExport = `${mappingPath}/export?status=APPROVED`;
+  await get(partMappingExport, requester, 403);
+  const partMappingFile = await app.inject({ url: partMappingExport, headers: { cookie: controller } });
+  assert.equal(partMappingFile.statusCode, 200, partMappingFile.payload);
+  assert.equal(partMappingFile.headers['content-disposition'], 'attachment; filename="contas-pecas-manutencao.json"');
+  assert.equal(partMappingFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(partMappingFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedPartMappings });
   assert.ok(!(await get(`${mappingPath}?status=PENDING`, localAccountingManager)).mappings.some(row => row.id === mappingId));
   assert.equal((await get(`${mappingPath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_MAPPING_INVALID_STATUS');
   await get(`${mappingPath}?status=APPROVED`, warehouse, 403);
@@ -3367,6 +3384,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(bankWorklistDownload.json(), { schemaVersion: 1, ...byBankAccount,
     filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT', source: null, accountCode: 'TES-01', ageBucket: 'DAYS_0_7', limit: 50 },
   });
+  const bankReferenceQueue = await get(`${worklistUrl}&accountCode=TES-01&ageBucket=DAYS_0_7&reference=limite-incorreto`, controller);
+  assert.deepEqual(bankReferenceQueue.lines.map(line => line.statementEntryId), [wrongEntry.id]);
+  assert.deepEqual(await get(`${bankExportPath}&reference=limite-incorreto`, controller), {
+    schemaVersion: 1, ...bankReferenceQueue, filters: { ...bankWorklistDownload.json().filters, reference: 'limite-incorreto' },
+  });
+  assert.equal((await get(`${worklistUrl}&reference=%00`, controller, 400)).code, 'INVALID_BANK_WORKLIST_FILTER');
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(
     ['crm_agent', 'crm_manager', 'access_review_requester', 'access_review_reviewer'].map(role => login('horizonte-sp-' + role)),

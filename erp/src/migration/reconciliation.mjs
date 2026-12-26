@@ -5,10 +5,11 @@ const readers = ['master_data', 'controller'];
 const pageSize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END";
-const columns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
-  (batch.partner_count + batch.product_count) AS total, batch.created_by AS "createdBy", batch.created_at AS "createdAt",
-  ${reviewStatus} AS status,
-  review.reviewed_by AS "reviewedBy", review.reviewed_at AS "reviewedAt", review.reason AS "reviewReason",
+const registryColumns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
+  (batch.partner_count + batch.product_count) AS total, batch.created_at AS "createdAt",
+  ${reviewStatus} AS status, review.reviewed_at AS "reviewedAt"`;
+const columns = `${registryColumns}, batch.created_by AS "createdBy",
+  review.reviewed_by AS "reviewedBy", review.reason AS "reviewReason",
   review.evidence_reference AS "evidenceReference"`;
 const scopeQuery = `FROM erp_master_import_batch batch LEFT JOIN erp_master_import_review review ON review.batch_id = batch.id
   WHERE batch.company_id = $1 AND batch.branch_id = $2`;
@@ -46,7 +47,7 @@ export async function recordMasterImportBatch(client, actor, created) {
   return id;
 }
 
-export async function listMasterImportBatches(db, actor, { status, q = '' } = {}) {
+async function readMasterImportRegistry(db, actor, { status, q = '' } = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_STATUS');
@@ -55,10 +56,20 @@ export async function listMasterImportBatches(db, actor, { status, q = '' } = {}
     fail(400, 'Informe até 160 caracteres do identificador do lote ou da referência da evidência.', 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   }
   const term = q.trim();
-  const { rows } = await db.query(`SELECT ${columns} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
+  const { rows } = await db.query(`SELECT ${projection} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
     AND ($4 = '' OR strpos(batch.id::text, lower($4)) > 0 OR strpos(lower(review.evidence_reference), lower($4)) > 0)
     ORDER BY batch.created_at DESC, batch.id DESC LIMIT $5`, [...keys, status ?? null, term, pageSize + 1]);
-  return { batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  return { filters: { status: status ?? null, searchApplied: Boolean(term) },
+    batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function listMasterImportBatches(db, actor, selection) {
+  const { batches, truncated } = await readMasterImportRegistry(db, actor, selection, columns);
+  return { batches, truncated };
+}
+
+export async function exportMasterImportRegistry(db, actor, selection) {
+  return { schemaVersion: 1, ...await readMasterImportRegistry(db, actor, selection, registryColumns) };
 }
 
 export async function getMasterImportBatch(db, actor, id) {

@@ -47,6 +47,7 @@ WITH source_rows AS (
   WHERE recorded_on <= $3::date AND ($4::text IS NULL OR currency = $4) AND ($5::text IS NULL OR direction = $5)
     AND ($6::text IS NULL OR source = $6)
     AND ($7::text IS NULL OR account_code = $7)
+    AND ($10::text IS NULL OR (source = 'STATEMENT' AND strpos(lower(reference), lower($10)) > 0))
 ), pending AS MATERIALIZED (
   SELECT *, CASE WHEN age_days <= 7 THEN 'DAYS_0_7'
                  WHEN age_days <= 30 THEN 'DAYS_8_30'
@@ -75,27 +76,37 @@ SELECT coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction
        coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
 `;
 
-export async function listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit = defaultLimit } = {}) {
+async function readBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, reference, ageBucket, limit = defaultLimit } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
   }
   const limitText = typeof limit === 'number' || typeof limit === 'string' ? String(limit) : '';
+  const referenceTerm = typeof reference === 'string' ? reference.trim().normalize('NFC') : '';
   if (!isBusinessDate(asOf) || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction)) || (source !== undefined && !sources.has(source))
     || (accountCode !== undefined && (typeof accountCode !== 'string' || !accountCodePattern.test(accountCode)))
+    || (reference !== undefined && (typeof reference !== 'string' || referenceTerm.length > 120 || /[\u0000-\u001f\u007f]/.test(reference)))
     || (ageBucket !== undefined && !ageBuckets.has(ageBucket)) || !/^(?:[1-9][0-9]?|100)$/.test(limitText)) {
     fail(400, 'Informe data de referência, filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
   const { rows: [{ summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
-      ageBucket ?? null, pageSize + 1]);
-  return { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize };
+      ageBucket ?? null, pageSize + 1, referenceTerm || null]);
+  return {
+    report: { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize },
+    filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
+      accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
+      ...(referenceTerm ? { reference: referenceTerm } : {}) },
+  };
 }
 
-export async function exportBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit = defaultLimit } = {}) {
-  const report = await listBankReconciliationWorklist(db, actor, { asOf, currency, direction, source, accountCode, ageBucket, limit });
-  return { schemaVersion: 1, ...report,
-    filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
-      accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: Number(limit) } };
+export async function listBankReconciliationWorklist(db, actor, selection) {
+  const { report } = await readBankReconciliationWorklist(db, actor, selection);
+  return report;
+}
+
+export async function exportBankReconciliationWorklist(db, actor, selection) {
+  const { report, filters } = await readBankReconciliationWorklist(db, actor, selection);
+  return { schemaVersion: 1, ...report, filters };
 }

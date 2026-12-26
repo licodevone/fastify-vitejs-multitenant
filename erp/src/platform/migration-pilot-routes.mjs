@@ -45,7 +45,7 @@ import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, li
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
 import { compareMaintenancePartValuationScenario, createMaintenancePartPostingDraft, exportMaintenancePartPostingDraftQueue, exportMaintenancePartPostingReadiness, listMaintenancePartPostingDraftQueue,
   listMaintenancePartPostingDrafts, reviewMaintenancePartPostingDraft } from '../maintenance/part-posting-drafts.mjs';
-import { createMaintenancePartAccountMapping, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
+import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from '../maintenance/part-account-mapping.mjs';
 import { createMaintenancePartReversal, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
@@ -1090,6 +1090,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const partAccountMappingPath = '/api/maintenance/part-account-mappings';
   app.get(partAccountMappingPath, async request => listMaintenancePartAccountMappings(pool, requireActor(request), { status: request.query.status }));
+  app.get(`${partAccountMappingPath}/export`, async (request, reply) => {
+    const report = await exportMaintenancePartAccountMappings(pool, requireActor(request), { status: request.query.status });
+    return reply.header('Content-Disposition', 'attachment; filename="contas-pecas-manutencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(partAccountMappingPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

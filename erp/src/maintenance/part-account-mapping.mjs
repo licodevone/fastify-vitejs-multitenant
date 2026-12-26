@@ -51,6 +51,11 @@ export async function listMaintenancePartAccountMappings(db, actor, { status } =
   return { mappings: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
+export async function exportMaintenancePartAccountMappings(db, actor, { status } = {}) {
+  const registry = await listMaintenancePartAccountMappings(db, actor, { status });
+  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+}
+
 export async function createMaintenancePartAccountMapping(client, actor, input = {}) {
   const keys = scope(actor, ['accounting_manager']);
   const currency = typeof input.currency === 'string' ? input.currency.trim().toUpperCase() : '';

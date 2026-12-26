@@ -169,7 +169,8 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
     { code: 'BANK_WORKLIST_ACCESS_DENIED' });
   for (const filters of [{ asOf: '2026-02-29' }, { limit: '1000' }, { limit: 0 }, { currency: 'usd' }, { direction: 'BOTH' },
     { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
-    { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] }]) {
+    { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] },
+    { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
@@ -271,6 +272,20 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     assert.deepEqual(await listBankReconciliationWorklist(db, actor, { asOf, ...filters }),
       { asOf, summary: [], agingBuckets: [], lines: [], truncated: false });
   }
+
+  const referenceFilters = { ...accountFilters, reference: ' d-0 ' };
+  const referenceReport = await listBankReconciliationWorklist(db, treasury, referenceFilters);
+  assert.deepEqual(referenceReport.lines.map(row => row.reference), ['D-01']);
+  assert.equal(referenceReport.truncated, true);
+  assert.deepEqual(referenceReport.summary, [summary[0]]);
+  assert.deepEqual(referenceReport.agingBuckets, [agingBuckets[0]]);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, referenceFilters), {
+    schemaVersion: 1, ...referenceReport, filters: { currency: null, direction: null, source: null, ...referenceFilters, reference: 'd-0' },
+  });
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, reference: 'c-' })).lines.map(row => row.reference), ['C-01']);
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, reference: 'c-', source: 'CUSTOMER_RECEIPT' })).lines, []);
+  assert.deepEqual((await listBankReconciliationWorklist(db, remote, referenceFilters)).lines, []);
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, reference: 'D-_' })).lines, []);
 });
 
 test('as faixas da conciliação cobrem seus dias limite sem depender da página', { skip: !url }, async t => {
