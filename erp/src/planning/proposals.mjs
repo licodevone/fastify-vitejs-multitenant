@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { findActiveSupplier } from '../master-data/index.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { applyPurchaseAction } from '../procurement/index.mjs';
 import { createProductionOrder } from '../production/index.mjs';
 import { planMaterialRequirements } from './index.mjs';
 import { generateMaterialPolicyCandidates, selectMaterialPolicyCandidate } from './materials.mjs';
@@ -549,7 +551,7 @@ export async function exportReplenishmentPurchaseProposals(db, actor) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function convertPurchaseSuggestion(client, actor, id, payload, createDraft) {
+function parsePurchaseSuggestion(actor, id, payload) {
   authorize(actor, ['requester']);
   if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   const { lineNumber, supplierId, unitPriceMinor, currency = 'BRL' } = payload;
@@ -561,9 +563,13 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
   }
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
   const scope = [actor.companyId, actor.branchId, id, lineNumber];
+  return { scope, lineNumber, supplierId, unitPriceMinor, currency, reason };
+}
+
+async function readPurchaseSuggestion(client, actor, { scope, supplierId, unitPriceMinor, currency }, { lock = false } = {}) {
   const { rows: [proposal] } = await client.query(
     `SELECT id, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
-     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   ensureNotReplaced(proposal);
@@ -578,14 +584,40 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
   if (rowCount) fail(409, 'Esta linha já tem uma requisição de compra vinculada.', 'REPLENISHMENT_ALREADY_CONVERTED');
   const { sku, quantity } = proposal.suggestion;
   const product = await client.query(
-    'SELECT 1 FROM erp_product WHERE company_id = $1 AND sku = $2 AND active FOR SHARE', [actor.companyId, sku],
+    `SELECT 1 FROM erp_product WHERE company_id = $1 AND sku = $2 AND active${lock ? ' FOR SHARE' : ''}`, [actor.companyId, sku],
   );
   if (!product.rowCount) fail(409, 'O produto da sugestão deve estar ativo no cadastro.', 'REPLENISHMENT_PRODUCT_UNAVAILABLE');
   // Only this internal read evaluates current planning data. Creation and audit keep the requester.
   await requireCurrentSelection(client, {
     id: actor.id, companyId: actor.companyId, branchId: actor.branchId, role: 'manufacturing_planner',
   }, proposal);
-  const purchase = await createDraft(client, actor, { supplierId, currency, items: [{ sku, quantity, unitPriceMinor }] });
+  return { proposal, input: { supplierId, currency, items: [{ sku, quantity, unitPriceMinor }] } };
+}
+
+export async function previewPurchaseSuggestion(client, actor, id, payload) {
+  const request = parsePurchaseSuggestion(actor, id, payload);
+  const report = { schemaVersion: 1, proposalId: id.toLowerCase(), lineNumber: request.lineNumber };
+  try {
+    const { input } = await readPurchaseSuggestion(client, actor, request);
+    const supplier = await findActiveSupplier(client, actor, input.supplierId);
+    const purchase = applyPurchaseAction(null, 'create', { ...input, id: 'preview', supplier: supplier.name }, actor);
+    return { ...report, ready: true, blocker: null, draft: {
+      supplierId: supplier.id, supplier: supplier.name, currency: purchase.currency,
+      items: purchase.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) =>
+        ({ sku, quantity, unitPriceMinor: String(unitPriceMinor), totalMinor: String(totalMinor) })),
+      totalMinor: String(purchase.totalMinor),
+    } };
+  } catch (error) {
+    if (error.statusCode !== 409 && error.statusCode !== 422) throw error;
+    return { ...report, ready: false, blocker: { code: error.code, message: error.message }, draft: null };
+  }
+}
+
+export async function convertPurchaseSuggestion(client, actor, id, payload, createDraft) {
+  const request = parsePurchaseSuggestion(actor, id, payload);
+  const { scope, reason } = request;
+  const { proposal, input } = await readPurchaseSuggestion(client, actor, request, { lock: true });
+  const purchase = await createDraft(client, actor, input);
   const { rows: [conversion] } = await client.query(
     `INSERT INTO erp_replenishment_purchase_conversion
        (company_id, branch_id, proposal_id, line_number, purchase_id, created_by, reason)

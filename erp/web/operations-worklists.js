@@ -236,18 +236,14 @@ function renderReplacementComparison(path, { api, element, field, makeTable, act
   return details;
 }
 
-export function renderReplenishmentPurchaseProposals(container, { proposals, truncated }, { element, button, makeTable, openOperationalForm, purchaseNumber }) {
+export function renderReplenishmentPurchaseProposals(container, { proposals, truncated }, context) {
+  const { element, makeTable, purchaseNumber } = context;
   const details = element("details");
   details.append(element("summary", "Sugestões de compra aprovadas"));
   const rows = proposals.flatMap(proposal => proposal.lines.map(line => {
     const conversion = proposal.purchaseConversions.find(item => item.lineNumber === line.lineNumber);
     const control = conversion ? `Compra ${purchaseNumber({ id: conversion.purchaseId })}` :
-      button("Criar rascunho", () => openOperationalForm(`Criar rascunho para ${line.sku}`,
-        `/api/planning/proposals/${encodeURIComponent(proposal.id)}/purchases`, [
-          { name: "supplierId", supplier: true },
-          { name: "unitPriceMinor", label: "Preço unitário (R$)", minor: true, options: { inputMode: "decimal" } },
-          { name: "reason", label: "Justificativa" },
-        ], "A compra segue o fluxo usual de aprovação.", { lineNumber: line.lineNumber }));
+      renderReplenishmentPurchasePreview(proposal.id, line, context);
     return [proposal.reference, line.sku, line.quantity, line.dueDate, line.releaseDate, control];
   }));
   details.append(rows.length ? makeTable(["Proposta", "SKU", "Quantidade", "Necessário em", "Liberar em", "Compra"], rows)
@@ -257,6 +253,61 @@ export function renderReplenishmentPurchaseProposals(container, { proposals, tru
   download.href = "/api/planning/proposals/purchases/export";
   details.append(download);
   container.replaceChildren(details);
+}
+
+function renderReplenishmentPurchasePreview(proposalId, line, context) {
+  const { api, element, field, button, makeTable, openOperationalForm, partnerPicker, asMinor, accountingMoney } = context;
+  const path = `/api/planning/proposals/${encodeURIComponent(proposalId)}/purchases`;
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  const submit = element("button", "Conferir requisição", "secondary");
+  submit.type = "submit";
+  details.append(element("summary", "Preparar requisição"), form, result);
+  details.addEventListener("toggle", () => {
+    if (!details.open || form.children.length) return;
+    form.append(partnerPicker("supplierId", false, null, "supplier"),
+      field("unitPrice", "Preço unitário (R$)", { inputMode: "decimal" }),
+      field("reason", "Justificativa", { maxLength: 400 }), submit);
+  });
+  let revision = 0;
+  form.addEventListener("input", () => {
+    revision++;
+    result.replaceChildren();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    result.textContent = "Conferindo requisição…";
+    const currentRevision = revision;
+    try {
+      const values = new FormData(form);
+      const payload = { lineNumber: line.lineNumber, supplierId: values.get("supplierId"),
+        unitPriceMinor: asMinor(values.get("unitPrice")), reason: values.get("reason").trim() };
+      const report = await api(`${path}/preview`, payload);
+      if (currentRevision !== revision) return;
+      if (report.blocker) result.replaceChildren(element("p", report.blocker.message));
+      if (report.draft) {
+        const { draft } = report;
+        result.replaceChildren(element("p", `${draft.supplier} · Total ${accountingMoney(draft.totalMinor, draft.currency)}`),
+          makeTable(["SKU", "Quantidade", "Preço unitário", "Subtotal"], draft.items.map(item => [
+            item.sku, item.quantity, accountingMoney(item.unitPriceMinor, draft.currency), accountingMoney(item.totalMinor, draft.currency),
+          ])));
+        if (report.ready) result.append(button("Criar rascunho", () => {
+          if (new FormData(form).get("supplierId") !== payload.supplierId) {
+            result.textContent = "Confira a requisição novamente com o fornecedor selecionado.";
+            return;
+          }
+          openOperationalForm(`Criar rascunho para ${line.sku}`, path, [],
+            "A requisição será conferida novamente e seguirá para aprovação.", payload);
+        }));
+      }
+    } catch (error) { if (currentRevision === revision) result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return details;
 }
 
 export function renderStockMovements({ api, element, field, button, makeTable, activityDate }) {

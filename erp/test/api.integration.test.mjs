@@ -883,6 +883,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(stalePurchaseConversion.statusCode, 409, stalePurchaseConversion.payload);
   assert.equal(stalePurchaseConversion.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
+  const stalePurchasePreview = await post(requester, `${proposalConversionPath}/purchases/preview`, {
+    lineNumber: changedPurchaseLine, supplierId: partner.id, unitPriceMinor: 1200, reason: 'Conferir cenário após mudança',
+  });
+  assert.equal(stalePurchasePreview.statusCode, 200, stalePurchasePreview.payload);
+  assert.equal(stalePurchasePreview.json().ready, false);
+  assert.equal(stalePurchasePreview.json().blocker.code, 'REPLENISHMENT_SELECTION_CHANGED');
   const staleProductionConversion = await post(planner, `${proposalConversionPath}/production-orders`, {
     lineNumber: changedProductionLine, reason: 'Conferir cenário após mudança',
   });
@@ -2658,7 +2664,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await post(treasury, bankUrl, submittedStatement, statementImportKey)).json().imported.receipt, originalImportReceipt);
   await get(receiptHistoryPath, requester, 403);
   const statementReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}`, controller);
-  assert.deepEqual(statementReceipts.receipts, [originalImportReceipt]);
+  assert.deepEqual(statementReceipts.receipts, [{ ...originalImportReceipt, reconciliationStatus: 'UNMATCHED',
+    unmatchedLineCount: String(submittedStatement.entries.length) }]);
   assert.equal(statementReceipts.nextCursor, null);
   const receiptDossierPath = `${receiptHistoryPath}/${originalImportReceipt.id}`;
   await get(receiptDossierPath, requester, 403);
@@ -2691,6 +2698,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const pendingImportReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=UNMATCHED`, controller);
+  assert.equal(pendingImportReceipts.receipts[0].unmatchedLineCount, String(submittedStatement.entries.length - 1));
+  assert.deepEqual((await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=MATCHED`, controller)).receipts, []);
+  assert.deepEqual(await get(`${receiptHistoryPath}/export${receiptHistoryQuery}&reconciliationStatus=UNMATCHED`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', cursor: null, limit: 1, reconciliationStatus: 'UNMATCHED' }, ...pendingImportReceipts,
+  });
   const reconciledReceipt = await get(`${receiptDossierPath}?reconciliationStatus=MATCHED`, controller);
   assert.deepEqual(reconciledReceipt.lines.map(line => [line.statementEntryId, line.status, line.reconciliationStatus]),
     [[correctEntry.id, 'NEW', 'MATCHED']]);
@@ -2775,6 +2788,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openInvoiceRefunds.invoices.length, 1);
   assert.equal(openInvoiceRefunds.invoices[0].orderId, refunded.id);
   assert.equal(openInvoiceRefunds.summary[0].invoiceCount, '1');
+  assert.equal(openInvoiceRefunds.nextCursor, null);
+  assert.equal((await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}&cursor=invalido`, treasury, 400)).code,
+    'SALES_RETURN_REVIEW_INVALID_FILTER');
   const invoiceRefundExportQuery = `${invoiceRefundQuery}&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${invoiceRefundExportQuery}`, treasury),
     { schemaVersion: 1, ...openInvoiceRefunds });
@@ -3774,6 +3790,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const purchaseConversionUrl = proposalsUrl + '/' + proposal.id + '/purchases';
   const purchaseConversion = { lineNumber: purchaseSuggestion.lineNumber, supplierId: partner.id,
     unitPriceMinor: 1200, reason: 'Abrir requisição da necessidade aprovada' };
+  assert.equal((await post(warehouse, `${purchaseConversionUrl}/preview`, purchaseConversion)).statusCode, 403);
+  const purchasePreview = await post(requester, `${purchaseConversionUrl}/preview`, purchaseConversion);
+  assert.equal(purchasePreview.statusCode, 200, purchasePreview.payload);
+  assert.equal(purchasePreview.json().ready, true);
+  assert.equal(purchasePreview.json().draft.supplierId, partner.id);
+  assert.equal(String(purchasePreview.json().draft.totalMinor), String(1200n * BigInt(purchaseSuggestion.quantity)));
+  const registryAfterPreview = await get(`${proposalsUrl}/purchases`, requester);
+  assert.ok(!registryAfterPreview.proposals.find(row => row.id === proposal.id).purchaseConversions
+    .some(row => row.lineNumber === purchaseSuggestion.lineNumber));
   const purchaseConversionKey = randomUUID();
   const convertedPurchase = await post(requester, purchaseConversionUrl, purchaseConversion, purchaseConversionKey);
   assert.equal(convertedPurchase.statusCode, 201, convertedPurchase.payload);

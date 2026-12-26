@@ -58,7 +58,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
-  getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
+  getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
   reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
@@ -945,6 +945,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       client => convertPurchaseSuggestion(client, actor, id, payload, (transactionClient, purchaser, draft) =>
         purchases.mutateWithClient(transactionClient, { actor: purchaser, action: 'create', payload: draft, key })), { consistentSnapshot: true });
     return reply.code(201).send(result);
+  });
+  app.post('/api/planning/proposals/:id/purchases/preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const report = await transaction(pool, client => previewPurchaseSuggestion(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/stock/movements', async request => {
     const { sku, from, to, cursor, limit } = request.query;

@@ -15,7 +15,8 @@ import {
 import {
   compareReplenishmentReplacement, convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal,
   getReplenishmentReplacementChain, listReplenishmentProposals,
-  getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
+  getReplenishmentSelectionReviewBatch, previewPurchaseSuggestion, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
+  reviewReplenishmentProposal,
 } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -439,10 +440,28 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       await review(manager, ready.id);
       await review(manager, stale.id);
       const requester = { ...planner, id: 'requester', role: 'requester' };
+      const supplierId = randomUUID();
+      await pool.query("INSERT INTO erp_partner (id, company_id, name, tax_id, kind) VALUES ($1, 'horizonte', 'Fornecedor piloto', '12345678000100', 'supplier')",
+        [supplierId]);
       const manufacture = { lineNumber: ready.plan.suggestions.findIndex(line => line.action === 'MANUFACTURE') + 1, reason: 'Criar rascunho de produção' };
       const purchase = { lineNumber: ready.plan.suggestions.findIndex(line => line.action === 'PURCHASE') + 1,
-        supplierId: randomUUID(), unitPriceMinor: 100, reason: 'Criar rascunho de requisição' };
+        supplierId, unitPriceMinor: 100, reason: 'Criar rascunho de requisição' };
       assert.ok(manufacture.lineNumber > 0 && purchase.lineNumber > 0);
+      const preview = (id, actor = requester, input = purchase) =>
+        transaction(pool, client => previewPurchaseSuggestion(client, actor, id, input), { consistentSnapshot: true });
+      const { quantity, sku } = ready.plan.suggestions[purchase.lineNumber - 1];
+      const totalMinor = String(quantity * purchase.unitPriceMinor);
+      assert.deepEqual(await preview(ready.id), { schemaVersion: 1, proposalId: ready.id, lineNumber: purchase.lineNumber,
+        ready: true, blocker: null, draft: { supplierId, supplier: 'Fornecedor piloto', currency: 'BRL',
+          items: [{ sku, quantity, unitPriceMinor: '100', totalMinor }], totalMinor } });
+      const { rows: [beforePreview] } = await pool.query(`SELECT
+        (SELECT count(*)::text FROM erp_purchase) AS drafts,
+        (SELECT count(*)::text FROM erp_replenishment_purchase_conversion) AS conversions`);
+      assert.deepEqual(beforePreview, { drafts: '0', conversions: '0' });
+      await assert.rejects(preview(ready.id, manager), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+      await assert.rejects(preview(ready.id, { ...requester, branchId: 'horizonte-mg' }), { code: 'REPLENISHMENT_NOT_FOUND' });
+      await assert.rejects(preview(ready.id, requester, { ...purchase, supplierId: randomUUID() }), { code: 'SUPPLIER_NOT_FOUND' });
+      await assert.rejects(preview(ready.id, requester, { ...purchase, unitPriceMinor: Number.MAX_SAFE_INTEGER }), { statusCode: 400 });
       let drafts = 0;
       const createDraft = async (client, actor, input) => {
         drafts++;
@@ -465,6 +484,11 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.equal(bought.purchase.status, 'DRAFT');
       await assert.rejects(buy(stale.id, randomUUID(), { ...requester, branchId: 'horizonte-mg' }), { code: 'REPLENISHMENT_NOT_FOUND' });
       await pool.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('horizonte', 'horizonte-sp', 'KIT', 1)");
+      const stalePreview = await preview(stale.id);
+      assert.equal(stalePreview.ready, false);
+      assert.equal(stalePreview.draft, null);
+      assert.equal(stalePreview.blocker.code, 'REPLENISHMENT_SELECTION_CHANGED');
+      assert.equal((await preview(ready.id)).blocker.code, 'REPLENISHMENT_ALREADY_CONVERTED');
       await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
       await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_SELECTION_CHANGED' });
       await assert.rejects(buy(ready.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_CONVERTED' });

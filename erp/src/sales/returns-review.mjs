@@ -5,29 +5,30 @@ const roles = new Set(['controller', 'sales_manager', 'treasury']);
 const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
+const invoiceWorklistCursorScope = 1;
 
-function readCursor(value, invoiceId, exception) {
+function readCursor(value, scopeKey, exception) {
   if (value === undefined) return [null, null, null];
-  const maxLength = invoiceId === undefined ? 1200 : 2400;
+  const maxLength = scopeKey === undefined ? 1200 : 2400;
   if (typeof value === 'string' && value.length <= maxLength && /^[A-Za-z0-9_-]+$/.test(value)) {
     try {
       const bytes = Buffer.from(value, 'base64url');
       const position = JSON.parse(bytes.toString('utf8'));
-      const length = invoiceId === undefined ? 3 : exception === undefined ? 4 : 5;
-      if (Array.isArray(position) && position.length === length && position[3] === invoiceId && position[4] === exception
+      const length = scopeKey === undefined ? 3 : exception === undefined ? 4 : 5;
+      if (Array.isArray(position) && position.length === length && position[3] === scopeKey && position[4] === exception
         && bytes.toString('base64url') === value) {
-        const [instant, orderId, returnId] = position;
+        const [instant, orderId, documentId] = position;
         const date = typeof instant === 'string' && cursorInstant.exec(instant)?.[1];
         if (date && isBusinessDate(date) && typeof orderId === 'string' && uuid.test(orderId)
-          && typeof returnId === 'string' && returnId.trim().length > 0 && returnId.length <= 120 && !returnId.includes('\0')) {
-          return [instant, orderId, returnId];
+          && typeof documentId === 'string' && documentId.trim().length > 0 && documentId.length <= 120 && !documentId.includes('\0')) {
+          return [instant, orderId, documentId];
         }
       }
     } catch {
       // Fall through to the validation error for a malformed cursor.
     }
   }
-  fail(400, 'Informe um cursor de devolução válido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  fail(400, 'Informe um cursor válido para esta consulta.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
 }
 
 function reviewedQuery(invoiceId) {
@@ -189,7 +190,11 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
 ), page AS (
-  SELECT * FROM cases ORDER BY last_returned_at DESC, "orderId", "invoiceId" LIMIT $6
+  SELECT *, to_char(last_returned_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt"
+  FROM cases
+  WHERE $9::timestamptz IS NULL OR last_returned_at < $9
+    OR (last_returned_at = $9 AND ("orderId", "invoiceId") > ($10::uuid, $11::text))
+  ORDER BY last_returned_at DESC, "orderId", "invoiceId" LIMIT $6
 ), summary AS (
   SELECT currency, count(*)::text AS "invoiceCount", sum("returnCount"::numeric)::text AS "returnCount",
     sum("creditMinor"::numeric)::text AS "creditMinor", sum("residualCreditMinor"::numeric)::text AS "residualCreditMinor",
@@ -254,7 +259,7 @@ export async function exportSalesReturnsReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, limit = 50 } = {}) {
+export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, currency, orderId, exception, cursor, limit = 50 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
@@ -264,18 +269,27 @@ export async function listSalesInvoiceRefundWorklist(db, actor, { from, to, curr
     fail(400, 'Informe filtros válidos para a fila de reembolsos por fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
+  const position = readCursor(cursor, invoiceWorklistCursorScope);
   const { rows: [report] } = await db.query(invoiceWorklistQuery, [
     actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1, exception ?? null, normalizedOrderId ?? null,
+    ...position,
   ]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  const page = report.invoices.slice(0, size);
+  const truncated = report.invoices.length > size;
+  const last = page.at(-1);
   return {
     ...report,
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(currency === undefined ? {} : { currency }),
     ...(exception === undefined ? {} : { exception }),
-    invoices: report.invoices.slice(0, size),
-    truncated: report.invoices.length > size,
+    ...(cursor === undefined ? {} : { cursor }),
+    invoices: page.map(({ cursorAt, ...row }) => row),
+    truncated,
+    nextCursor: truncated
+      ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.invoiceId, invoiceWorklistCursorScope])).toString('base64url')
+      : null,
   };
 }
 

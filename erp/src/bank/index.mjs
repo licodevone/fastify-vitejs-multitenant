@@ -263,9 +263,26 @@ export async function importBankStatement(client, actor, payload) {
   return { ...result, receipt: { ...receipt, accountCode } };
 }
 
-async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50 } = {}) {
+const receiptLineClassification = `
+  SELECT line.evidence, line.ordinal, CASE
+    WHEN entry.id IS NULL THEN 'UNAVAILABLE'
+    WHEN entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL THEN 'MATCHED'
+    ELSE 'UNMATCHED' END AS status
+  FROM jsonb_array_elements(receipt.line_evidence) WITH ORDINALITY AS line(evidence, ordinal)
+  LEFT JOIN erp_bank_statement_entry entry ON entry.company_id = receipt.company_id AND entry.branch_id = receipt.branch_id
+    AND entry.account_id = receipt.account_id AND entry.id = (line.evidence->>'statementEntryId')::uuid`;
+
+function validateReceiptReconciliationStatus(status) {
+  if (status !== undefined && !['MATCHED', 'UNMATCHED', 'UNAVAILABLE'].includes(status)) {
+    fail(400, 'Informe uma situação de conciliação válida para as linhas do recibo.',
+      'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS');
+  }
+}
+
+async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, limit = 50, reconciliationStatus } = {}) {
   authorize(actor, ['treasury', 'controller']);
   const accountFilter = accountCode === undefined ? null : code(accountCode);
+  validateReceiptReconciliationStatus(reconciliationStatus);
   if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
     fail(400, 'Informe um cursor válido para os recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
   }
@@ -283,17 +300,28 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
          AND ($3::text IS NULL OR account.code = $3)
      ), page AS (
        SELECT receipt.id, receipt.sequence, account.code AS "accountCode",
-         receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary
+         receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
+         reconciliation.status AS "reconciliationStatus", reconciliation.unmatched AS "unmatchedLineCount"
        FROM erp_bank_statement_import_receipt receipt
        JOIN erp_bank_statement_account account ON account.company_id = receipt.company_id AND account.branch_id = receipt.branch_id
          AND account.id = receipt.account_id
+       CROSS JOIN LATERAL (
+         SELECT CASE
+           WHEN bool_or(classified.status = 'UNMATCHED') THEN 'UNMATCHED'
+           WHEN count(*) = 0 OR bool_or(classified.status = 'UNAVAILABLE') THEN 'UNAVAILABLE'
+           ELSE 'MATCHED' END AS status,
+           CASE WHEN receipt.line_evidence IS NOT NULL
+             THEN (count(*) FILTER (WHERE classified.status = 'UNMATCHED'))::text END AS unmatched
+         FROM (${receiptLineClassification}) classified
+       ) reconciliation
        WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
+         AND ($6::text IS NULL OR reconciliation.status = $6)
        ORDER BY receipt.sequence DESC LIMIT $5
      )
      SELECT ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM cursor_position)) AS "validCursor",
        coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS receipts`,
-    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1],
+    [actor.companyId, actor.branchId, accountFilter, normalizedCursor, size + 1, reconciliationStatus ?? null],
   );
   if (!registry.validCursor) {
     fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
@@ -301,7 +329,8 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
   const truncated = registry.receipts.length > size;
   const receipts = registry.receipts.slice(0, size).map(row => ({ ...row, importedAt: new Date(row.importedAt) }));
   return {
-    filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size },
+    filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size,
+      ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }) },
     report: { receipts, truncated, nextCursor: truncated ? receipts.at(-1).id : null },
   };
 }
@@ -321,10 +350,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
   if (typeof receiptId !== 'string' || !uuid.test(receiptId)) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
-  if (reconciliationStatus !== undefined && !['MATCHED', 'UNMATCHED', 'UNAVAILABLE'].includes(reconciliationStatus)) {
-    fail(400, 'Informe uma situação de conciliação válida para as linhas do recibo.',
-      'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS');
-  }
+  validateReceiptReconciliationStatus(reconciliationStatus);
   const { rows: [record] } = await db.query(
     `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
        receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
@@ -336,15 +362,7 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
      CROSS JOIN LATERAL (
        SELECT coalesce(jsonb_agg(classified.evidence || jsonb_build_object('reconciliationStatus', classified.status)
          ORDER BY classified.ordinal), '[]'::jsonb) AS lines
-       FROM (
-         SELECT line.evidence, line.ordinal, CASE
-           WHEN entry.id IS NULL THEN 'UNAVAILABLE'
-           WHEN entry.matched_purchase_id IS NOT NULL OR entry.matched_sale_id IS NOT NULL THEN 'MATCHED'
-           ELSE 'UNMATCHED' END AS status
-         FROM jsonb_array_elements(receipt.line_evidence) WITH ORDINALITY AS line(evidence, ordinal)
-         LEFT JOIN erp_bank_statement_entry entry ON entry.company_id = receipt.company_id AND entry.branch_id = receipt.branch_id
-           AND entry.account_id = receipt.account_id AND entry.id = (line.evidence->>'statementEntryId')::uuid
-       ) classified
+       FROM (${receiptLineClassification}) classified
        WHERE $4::text IS NULL OR classified.status = $4
      ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,

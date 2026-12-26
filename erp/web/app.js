@@ -277,7 +277,7 @@ async function loadView() {
       try {
         const registry = await api("/api/planning/proposals/purchases");
         if (version === state.selectionVersion) renderReplenishmentPurchaseProposals(proposalPanel, registry, {
-          element, button, makeTable, openOperationalForm, purchaseNumber,
+          api, element, field, button, makeTable, openOperationalForm, purchaseNumber, partnerPicker, asMinor, accountingMoney,
         });
       } catch (error) {
         if (version === state.selectionVersion) proposalPanel.textContent = error.message;

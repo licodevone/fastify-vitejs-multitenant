@@ -87,9 +87,11 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
 
   const filters = { accountCode: 'B01', limit: '1' };
   const page = await listBankStatementImportReceipts(db, controller, filters);
-  assert.deepEqual(page, { receipts: [repeat.receipt], truncated: true, nextCursor: repeat.receipt.id });
+  assert.deepEqual(page, { receipts: [{ ...repeat.receipt, reconciliationStatus: 'UNMATCHED', unmatchedLineCount: '3' }],
+    truncated: true, nextCursor: repeat.receipt.id });
   const next = await listBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor.toUpperCase() });
-  assert.deepEqual(next, { receipts: [first.receipt], truncated: false, nextCursor: null });
+  assert.deepEqual(next, { receipts: [{ ...first.receipt, reconciliationStatus: 'UNMATCHED', unmatchedLineCount: '3' }],
+    truncated: false, nextCursor: null });
   assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, cursor: page.nextCursor }), {
     schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1 }, ...next,
   });
@@ -117,7 +119,19 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     schemaVersion: 1, receipt: { ...first.receipt, id: legacyId }, lineEvidenceStatus: 'UNAVAILABLE',
     filters: { reconciliationStatus: null }, lines: [], reconciliationSummary: [],
   });
+  const pendingPage = await listBankStatementImportReceipts(db, controller, { ...filters, reconciliationStatus: 'UNMATCHED' });
+  assert.deepEqual(pendingPage, page);
+  assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...filters, reconciliationStatus: 'UNMATCHED' }), {
+    schemaVersion: 1, filters: { accountCode: 'B01', cursor: null, limit: 1, reconciliationStatus: 'UNMATCHED' }, ...pendingPage,
+  });
+  assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'UNAVAILABLE' }), {
+    receipts: [{ ...first.receipt, id: legacyId, reconciliationStatus: 'UNAVAILABLE', unmatchedLineCount: null }],
+    truncated: false, nextCursor: null,
+  });
+  await assert.rejects(listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'INVALID' }),
+    { code: 'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS' });
 
+  const singleEntry = await importEntries([entries[0]]);
   const purchase = {
     id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
     payments: [{ id: 'PAY-1', status: 'RECORDED', amountMinor: base.amountMinor }],
@@ -126,6 +140,12 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     [purchase.id, purchase.companyId, purchase.branchId, purchase]);
   const statementEntryId = first.entries[0].id;
   await transaction(db, client => matchBankStatementEntry(client, controller, { statementEntryId, purchase, paymentId: 'PAY-1' }));
+  assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'MATCHED' }), {
+    receipts: [{ ...singleEntry.receipt, reconciliationStatus: 'MATCHED', unmatchedLineCount: '0' }],
+    truncated: false, nextCursor: null,
+  });
+  const pendingAfterMatch = await listBankStatementImportReceipts(db, controller, { ...filters, reconciliationStatus: 'UNMATCHED' });
+  assert.deepEqual(pendingAfterMatch.receipts, [{ ...repeat.receipt, reconciliationStatus: 'UNMATCHED', unmatchedLineCount: '1' }]);
 
   const matched = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reconciliationStatus: 'MATCHED' });
   assert.deepEqual(matched, {

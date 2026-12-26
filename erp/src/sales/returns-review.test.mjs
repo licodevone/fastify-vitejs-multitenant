@@ -190,7 +190,7 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(cursor, null);
 
   const legacyA = { ...document, id: 'DEV-A', occurredAt: '2025-01-02T01:30:00Z' };
-  const legacyB = { ...legacyA, id: 'DEV-B', occurredAt: '2025-01-03T01:30:00Z' };
+  const legacyB = { ...legacyA, id: 'DEV-B', occurredAt: '2025-01-03T01:30:00.000001Z' };
   const invoiceA = { id: 'FAT-1', totalMinor: Number.MAX_SAFE_INTEGER, outstandingMinor: 0, refundableMinor: 99 };
   const invoiceB = { ...invoiceA, id: 'FAT-2', refundableMinor: 12 };
   const invoiceC = { ...invoiceA, id: 'FAT-3', refundableMinor: 0 };
@@ -238,6 +238,27 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.deepEqual(worklist.summary.map(row => [row.invoiceCount, row.returnCount, row.eligibleRefundMinor, row.pendingRefundMinor]),
     [['2', '4', '111', '5']]);
   assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, worklistFilters), { schemaVersion: 1, ...worklist });
+  assert.equal(typeof worklist.nextCursor, 'string');
+  assert.equal(Object.hasOwn(worklist.invoices[0], 'cursorAt'), false);
+  const nextWorklistFilters = { ...worklistFilters, cursor: worklist.nextCursor };
+  const nextWorklist = await listSalesInvoiceRefundWorklist(db, actor, nextWorklistFilters);
+  assert.deepEqual(nextWorklist.invoices.map(row => [row.invoiceId, row.eligibleRefundMinor]), [[invoiceB.id, '12']]);
+  assert.deepEqual(nextWorklist.summary, worklist.summary);
+  assert.equal(nextWorklist.cursor, worklist.nextCursor);
+  assert.equal(nextWorklist.truncated, false);
+  assert.equal(nextWorklist.nextCursor, null);
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, nextWorklistFilters), { schemaVersion: 1, ...nextWorklist });
+  const emptyWorklistPage = await listSalesInvoiceRefundWorklist(db, actor,
+    { ...nextWorklistFilters, exception: 'RECONCILIATION_PENDING' });
+  assert.deepEqual(emptyWorklistPage.invoices, []);
+  assert.equal(emptyWorklistPage.summary[0].invoiceCount, '1');
+  assert.equal(emptyWorklistPage.nextCursor, null);
+  await assert.rejects(listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, cursor: dossier.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, cursor: 'invalido' }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { cursor: worklist.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const pendingWork = await listSalesInvoiceRefundWorklist(db, actor, { ...worklistFilters, exception: 'RECONCILIATION_PENDING' });
   assert.equal(pendingWork.truncated, false);
   assert.deepEqual(pendingWork.invoices.map(row => [row.invoiceId, row.returnCount]), [[invoiceA.id, '2']]);

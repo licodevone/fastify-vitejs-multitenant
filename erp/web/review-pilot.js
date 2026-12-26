@@ -119,7 +119,9 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   const output = element("div");
   const submit = element("button", "Consultar recibos", "secondary");
   submit.type = "submit";
-  form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }), submit);
+  const states = { MATCHED: "Conciliado", UNMATCHED: "Com linhas a conciliar", UNAVAILABLE: "Conciliação indisponível" };
+  form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
+    field("reconciliationStatus", "Conciliação atual", { choices: [["", "Todas"], ...Object.entries(states)], optional: true }), submit);
   let current = new URLSearchParams();
   let cursor;
   let loaded = false;
@@ -142,11 +144,13 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
             row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
             row.count, accountingMoney(row.amountMinor, row.currency)])));
         totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, field, makeTable, accountingMoney }));
-        return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated, totals];
+        return [receipt.id, receipt.accountCode, activityDate(receipt.importedAt), receipt.importedBy, receipt.inserted, receipt.repeated,
+          states[receipt.reconciliationStatus], receipt.unmatchedLineCount ?? "—", totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
       download.href = `${path}/export?${params}`;
-      output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Data", "Responsável", "Inseridas", "Repetidas", "Totais"], rows)
+      output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Data", "Responsável", "Inseridas", "Repetidas",
+        "Conciliação atual", "Linhas a conciliar", "Totais"], rows)
         : element("p", "Nenhum recibo registrado no recorte."), download);
       notice.textContent = `${rows.length} recibo(s) nesta página.`;
       current = params;
@@ -158,8 +162,9 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const accountCode = new FormData(form).get("accountCode").trim().toUpperCase();
-    void load(new URLSearchParams(accountCode ? { accountCode } : {}));
+    const data = new FormData(form);
+    const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim().toUpperCase()]).filter(([, value]) => value));
+    void load(params);
   });
   details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
   details.append(element("summary", "Recibos de importação de extratos"), form, notice, output, next);
