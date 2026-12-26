@@ -1049,19 +1049,23 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar transferências", "secondary");
   search.type = "submit";
-  filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), search);
+  filters.append(field("status", "Situação da transferência", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("sku", "SKU do item", { optional: true, maxLength: 80 }),
+    field("lotCode", "Código do lote", { optional: true, maxLength: 80 }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), search);
   details.append(element("summary", "Transferências entre filiais"), filters, output);
   const labels = { create: "Criação", dispatch: "Despachar", receive: "Recebimento", cancel: "Cancelar" };
   const warehouse = actor.role === "warehouse";
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
-  let selectedStatus = "";
+  let transferQuery = "";
   let selectedCustodySku = "";
   let selectedReleaseStatus = "";
   const custodyUrl = sku => sku ? `${custodyPath}?${new URLSearchParams({ sku })}` : custodyPath;
   filters.addEventListener("submit", event => {
     event.preventDefault();
     if (search.disabled) return;
-    selectedStatus = new FormData(filters).get("status");
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    transferQuery = params.size ? `?${params}` : "";
     void refresh();
   });
   async function refresh() {
@@ -1070,7 +1074,7 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
     search.disabled = true;
     output.textContent = "Consultando transferências…";
     try {
-      const query = selectedStatus ? `?${new URLSearchParams({ status: selectedStatus })}` : "";
+      const query = transferQuery;
       const [{ branches, transfers, truncated }, custody, releaseRegistry] = await Promise.all([
         api(`${path}${query}`), api(custodyUrl(selectedCustodySku)), api(releasePath),
       ]);
@@ -1731,27 +1735,33 @@ export function renderProductionSchedule(registry, orders, { actor, api, element
   const submit = element("button", "Consultar agenda", "secondary");
   submit.type = "submit";
   form.append(field("from", "Data inicial", { type: "date", value: today }), field("to", "Data final", { type: "date", value: today }),
-    field("resourceId", "Filtrar por recurso", { optional: true, choices: [["", "Todos"], ...resourceChoices] }), submit);
+    field("resourceId", "Filtrar por recurso", { optional: true, choices: [["", "Todos"], ...resourceChoices] }),
+    field("orderId", "UUID da ordem", { optional: true, maxLength: 36 }), field("sku", "SKU completo", { optional: true, maxLength: 80 }),
+    field("status", "Situação do horário", { optional: true, choices: [["", "Todas"], ["SCHEDULED", "Agendada"], ["CANCELLED", "Cancelada"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   form.addEventListener("submit", async event => {
     event.preventDefault();
     submit.disabled = true;
     output.textContent = "Consultando agenda…";
-    const params = new URLSearchParams(new FormData(form));
-    if (!params.get("resourceId")) params.delete("resourceId");
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     try {
       const { slots, timeZone, truncated } = await api(`${scheduleUrl}?${params}`);
       const dateTime = new Intl.DateTimeFormat("pt-BR", { timeZone, dateStyle: "short", timeStyle: "short" });
-      output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`),
-        slots.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], slots.map(slot => [
-          slot.orderId.slice(0, 8).toUpperCase(), slot.sku, slot.stepDescription, slot.resourceName,
+      const rows = slots.map(slot => {
+        const order = element("details");
+        order.append(element("summary", slot.orderId.slice(0, 8).toUpperCase()), element("p", `UUID da ordem: ${slot.orderId}`));
+        return [order, slot.sku, slot.stepDescription, slot.resourceName,
           dateTime.format(new Date(slot.startsAt)), dateTime.format(new Date(slot.endsAt)),
           slot.status === "SCHEDULED" ? "Agendada" : "Cancelada",
           planner && slot.status === "SCHEDULED" ? button("Cancelar horário", () => openOperationalForm("Cancelar horário",
             `${scheduleUrl}/${encodeURIComponent(slot.id)}/cancel`, [reason])) : "—",
-        ])) : element("p", "Nenhuma etapa no período consultado."));
-      if (truncated) output.append(element("p", "Refine o período ou selecione um recurso para ver um recorte menor."));
+        ];
+      });
+      output.replaceChildren(element("p", `Horários no fuso ${timeZone}.`),
+        rows.length ? makeTable(["Ordem", "Produto", "Etapa", "Recurso", "Início", "Fim", "Situação", "Ações"], rows)
+          : element("p", "Nenhuma etapa no recorte consultado."));
+      if (truncated) output.append(element("p", "Exibindo os primeiros 200 horários do recorte."));
       const download = element("a", "Baixar agenda em JSON", "secondary");
       download.href = `${scheduleUrl}/export?${params}`;
       output.append(download);

@@ -37,7 +37,7 @@ function text(value, label, max) {
 }
 
 function identifier(value, message, code) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(404, message, code);
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(404, message, code);
   return value;
 }
 
@@ -228,26 +228,40 @@ export async function setProductionCalendarDay(client, actor, input = {}) {
   return day;
 }
 
-export async function listProductionSchedule(db, actor, { from, to, resourceId } = {}) {
+async function readProductionSchedule(db, actor, { from, to, resourceId, orderId, sku, status } = {}) {
   const scope = authorize(actor);
   if (!isBusinessDate(from) || !isBusinessDate(to) || from > to || Date.parse(to) - Date.parse(from) > 365 * 86400000) {
     fail(400, 'Informe um intervalo de 1 a 366 datas locais.', 'INVALID_PRODUCTION_SCHEDULE_RANGE');
   }
   if (resourceId !== undefined) identifier(resourceId, 'Recurso não encontrado.', 'PRODUCTION_RESOURCE_NOT_FOUND');
+  if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
+      || (status !== undefined && !['SCHEDULED', 'CANCELLED'].includes(status))) {
+    fail(400, 'Informe uma ordem e uma situação válidas para filtrar a agenda.', 'INVALID_PRODUCTION_SCHEDULE_FILTERS');
+  }
+  const code = sku === undefined ? undefined : text(sku, 'o SKU completo', 80).toUpperCase();
+  const order = orderId?.toLowerCase();
   const zone = await resolvePlanningTimeZone(db, scope);
   const { rows } = await db.query(
     `SELECT ${slotColumns} FROM erp_production_slot slot JOIN erp_production_resource resource ON resource.id = slot.resource_id
      WHERE slot.company_id = $1 AND slot.branch_id = $2 AND ($3::uuid IS NULL OR slot.resource_id = $3)
        AND slot.starts_at < (($5::date + 1)::timestamp AT TIME ZONE $6)
        AND slot.ends_at > ($4::date::timestamp AT TIME ZONE $6)
-     ORDER BY slot.starts_at, slot.id LIMIT 201`, [...scope, resourceId ?? null, from, to, zone],
+       AND ($7::uuid IS NULL OR slot.order_id = $7) AND ($8::text IS NULL OR slot.sku = $8)
+       AND ($9::text IS NULL OR slot.status = $9)
+     ORDER BY slot.starts_at, slot.id LIMIT 201`, [...scope, resourceId ?? null, from, to, zone, order ?? null, code ?? null, status ?? null],
   );
-  return { slots: rows.slice(0, 200).map(serialize), timeZone: zone, truncated: rows.length > 200 };
+  const filters = { from, to, resourceId: resourceId?.toLowerCase() ?? null,
+    ...Object.fromEntries(Object.entries({ orderId: order, sku: code, status }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { slots: rows.slice(0, 200).map(serialize), timeZone: zone, truncated: rows.length > 200 } };
 }
 
-export async function exportProductionSchedule(db, actor, { from, to, resourceId } = {}) {
-  const report = await listProductionSchedule(db, actor, { from, to, resourceId });
-  return { schemaVersion: 1, filters: { from, to, resourceId: resourceId?.toLowerCase() ?? null }, ...report };
+export async function listProductionSchedule(db, actor, selection) {
+  return (await readProductionSchedule(db, actor, selection)).report;
+}
+
+export async function exportProductionSchedule(db, actor, selection) {
+  const { filters, report } = await readProductionSchedule(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function scheduleProductionStep(client, actor, input = {}) {

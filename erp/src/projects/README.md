@@ -81,6 +81,8 @@ Cada marco mostra as contagens de medições por decisão, a última medição r
 
 O painel oferece `GET /api/projects/milestone-deadlines/export` para baixar a fila em JSON. O arquivo registra `schemaVersion: 1` e os filtros efetivos da última consulta. A exportação consulta o estado vigente da filial e preserva escopo, permissões, ordenação, limite de detalhes e totais do recorte completo.
 
+Na fila e no JSON, `milestoneId` localiza o UUID completo do marco, e `milestoneName` aceita até 120 caracteres de um trecho literal do nome, sem distinção de maiúsculas e minúsculas. Os filtros são combináveis com projeto, horizonte, situação do prazo e aceite. Eles restringem os totais por projeto antes do limite de detalhes.
+
 ## Aceite formal de marcos
 
 `GET /api/projects/:id/milestones/:milestoneId/acceptances` apresenta o estado atual, o histórico das solicitações e as medições aprovadas do marco. O gerente solicita o aceite pelo `POST` na mesma rota, com evidência e justificativa. Se informar uma medição, ela precisa estar aprovada e pertencer ao marco. A controladoria revisa em `POST .../:acceptanceId/review` com aprovação ou rejeição justificada por outra identidade. Uma rejeição permite nova solicitação e preserva a anterior. Um marco legado sem solicitação aparece como aberto. Medições e preparações de cobrança continuam com suas próprias decisões.

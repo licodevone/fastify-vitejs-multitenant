@@ -169,11 +169,19 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
   };
 }
 
-export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus } = {}) {
+export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus, reviewStatus, waveId } = {}) {
   const keys = branchScope(actor);
   validateRolloutWaveStatus(waveStatus);
+  if (reviewStatus !== undefined && !['PENDING', 'NONE'].includes(reviewStatus)) {
+    fail(400, 'Informe uma situação válida para a revisão da conferência.', 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_REVIEW_STATUS');
+  }
+  if (waveId !== undefined && (typeof waveId !== 'string' || waveId.length !== 36 || !uuid.test(waveId))) {
+    fail(400, 'Informe o UUID completo da onda de implantação.', 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_WAVE_ID');
+  }
+  const selectedWave = waveId?.toLowerCase();
+  const pendingReview = reviewStatus === undefined ? null : reviewStatus === 'PENDING';
   if (cursor !== undefined) {
-    if (typeof cursor !== 'string' || !uuid.test(cursor)) fail(400, 'Informe um cursor válido para a fila.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
+    if (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor)) fail(400, 'Informe um cursor válido para a fila.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
     const { rowCount } = await client.query(`SELECT 1 FROM erp_rollout_wave
       WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [...keys, cursor]);
     if (!rowCount) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
@@ -181,6 +189,11 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
   const { rows } = await client.query(`WITH page AS (
       SELECT id, name, status, created_at FROM erp_rollout_wave wave
       WHERE company_id = $1 AND branch_id = $2 AND ($5::text IS NULL OR wave.status = $5)
+        AND ($6::uuid IS NULL OR wave.id = $6)
+        AND ($7::boolean IS NULL OR EXISTS (
+          SELECT 1 FROM erp_rollout_evidence_attestation request
+          WHERE request.company_id = $1 AND request.branch_id = $2 AND request.wave_id = wave.id AND request.status = 'PENDING'
+        ) = $7)
         AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
         SELECT anchor.created_at, anchor.id FROM erp_rollout_wave anchor
         WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
@@ -194,7 +207,8 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
       ORDER BY created_at DESC, id DESC LIMIT 1
     ) confirmed ON true LEFT JOIN erp_rollout_evidence_attestation pending
       ON pending.company_id = $1 AND pending.branch_id = $2 AND pending.wave_id = wave.id AND pending.status = 'PENDING'
-    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null]);
+    ORDER BY wave.created_at DESC, wave.id DESC`,
+  [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null, selectedWave ?? null, pendingReview]);
 
   const entries = [];
   const page = rows.slice(0, worklistPageSize);
@@ -214,8 +228,9 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
     summary.byStatus[status]++;
     if (status !== 'CURRENT' || wave.pendingAttestationId) entries.push({ ...wave, status, changedSections, partialSections });
   }
+  const filters = Object.fromEntries(Object.entries({ waveStatus, reviewStatus, waveId: selectedWave }).filter(([, value]) => value !== undefined));
   return { entries, scannedCount: page.length, summary, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
-    ...(waveStatus === undefined ? {} : { filters: { waveStatus } }) };
+    ...(Object.keys(filters).length ? { filters } : {}) };
 }
 
 export async function exportEvidenceAttestationWorklist(client, actor, filters) {

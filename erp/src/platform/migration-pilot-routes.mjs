@@ -277,9 +277,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { lot };
   });
   const stockTransferPath = '/api/stock/transfers';
-  app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request), { status: request.query.status }));
+  app.get(stockTransferPath, async request => listStockTransfers(pool, requireActor(request), request.query));
   app.get(`${stockTransferPath}/export`, async (request, reply) => {
-    const report = await exportStockTransfers(pool, requireActor(request), { status: request.query.status });
+    const report = await exportStockTransfers(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="transferencias-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -597,14 +597,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       client => createProductionResource(client, actor, payload));
     return reply.code(201).send({ resource });
   });
-  app.get('/api/planning/schedule', async request => {
-    const { from, to, resourceId } = request.query;
-    return listProductionSchedule(pool, requireActor(request), { from, to, resourceId });
-  });
+  app.get('/api/planning/schedule', async request => listProductionSchedule(pool, requireActor(request), request.query));
   app.get('/api/planning/schedule/export', async (request, reply) => {
     const actor = requireActor(request);
-    const { from, to, resourceId } = request.query;
-    const report = await transaction(pool, client => exportProductionSchedule(client, actor, { from, to, resourceId }),
+    const report = await transaction(pool, client => exportProductionSchedule(client, actor, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="agenda-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);

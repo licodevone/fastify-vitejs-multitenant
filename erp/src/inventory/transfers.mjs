@@ -75,23 +75,43 @@ async function getTransfer(db, params, id) {
   return transfer;
 }
 
-export async function listStockTransfers(db, actor, { status } = {}) {
+function transferSearchCode(value, field) {
+  const code = requiredText(value, field, 80).toUpperCase();
+  if (!skuPattern.test(code)) fail(400, `Informe ${field} válido.`, 'INVALID_STOCK_TRANSFER_FILTER');
+  return code;
+}
+
+async function readStockTransfers(db, actor, { status, sku, lotCode, reference } = {}) {
   const params = scope(actor, ['warehouse', 'controller']);
   if (status !== undefined && !transferStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a transferência.', 'INVALID_STOCK_TRANSFER_STATUS');
   }
+  const itemSku = sku === undefined ? undefined : transferSearchCode(sku, 'o SKU');
+  const itemLot = lotCode === undefined ? undefined : transferSearchCode(lotCode, 'o código do lote');
+  const term = reference === undefined ? undefined : requiredText(reference, 'um trecho da referência', 120);
   const [destinations, records] = await Promise.all([
     db.query('SELECT id, name FROM erp_branch WHERE company_id = $1 AND id <> $2 ORDER BY name, id', params),
     db.query(`${projection} WHERE transfer.company_id = $1 AND ${visible}
       AND ($3::text IS NULL OR ${transferStatus} = $3)
-      ORDER BY transfer.created_at DESC, transfer.id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1]),
+      AND (($5::text IS NULL AND $6::text IS NULL) OR EXISTS (
+        SELECT 1 FROM jsonb_array_elements(transfer.items) AS item
+        WHERE ($5::text IS NULL OR item->>'sku' = $5) AND ($6::text IS NULL OR item->>'lotCode' = $6)
+      )) AND ($7::text IS NULL OR strpos(lower(transfer.reference), lower($7)) > 0)
+      ORDER BY transfer.created_at DESC, transfer.id DESC LIMIT $4`,
+    [...params, status ?? null, pageSize + 1, itemSku ?? null, itemLot ?? null, term ?? null]),
   ]);
-  return { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize };
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ sku: itemSku, lotCode: itemLot, reference: term })
+    .filter(([, value]) => value !== undefined)) };
+  return { filters, registry: { branches: destinations.rows, transfers: records.rows.slice(0, pageSize), truncated: records.rows.length > pageSize } };
 }
 
-export async function exportStockTransfers(db, actor, { status } = {}) {
-  const registry = await listStockTransfers(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function listStockTransfers(db, actor, selection) {
+  return (await readStockTransfers(db, actor, selection)).registry;
+}
+
+export async function exportStockTransfers(db, actor, selection) {
+  const { filters, registry } = await readStockTransfers(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function exportStockTransfer(db, actor, id) {

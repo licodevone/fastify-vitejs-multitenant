@@ -125,6 +125,15 @@ test('agenda preserva exclusividade, escopo, roteiro congelado e histórico', { 
   const exported = await exportProductionSchedule(db, manager, { ...range, resourceId: machine.id.toUpperCase() });
   assert.deepEqual(exported, { schemaVersion: 1, filters: { ...range, resourceId: machine.id }, ...listing });
   assert.equal(exported.slots.find(slot => slot.id === stored.id).cancellationReason, 'Mudança de sequência');
+  const slotSelection = { ...range, resourceId: machine.id, orderId: stored.orderId.toUpperCase(), sku: ` ${stored.sku.toLowerCase()} `, status: 'CANCELLED' };
+  const cancelledSlots = await listProductionSchedule(db, manager, slotSelection);
+  assert.deepEqual(cancelledSlots.slots.map(slot => slot.id), [stored.id]);
+  assert.deepEqual(await exportProductionSchedule(db, manager, slotSelection), {
+    schemaVersion: 1, filters: { ...slotSelection, orderId: stored.orderId, sku: stored.sku }, ...cancelledSlots,
+  });
+  assert.deepEqual((await listProductionSchedule(db, manager, { ...slotSelection, sku: 'INEXISTENTE' })).slots, []);
+  assert.deepEqual((await listProductionSchedule(db, { ...manager, branchId: 'other' }, slotSelection)).slots, []);
+  await assert.rejects(listProductionSchedule(db, manager, { ...range, status: 'PENDING' }), { code: 'INVALID_PRODUCTION_SCHEDULE_FILTERS' });
   assert.deepEqual(await exportProductionSchedule(db, { ...manager, branchId: 'other' }, range), {
     schemaVersion: 1, filters: { ...range, resourceId: null }, slots: [], timeZone: 'America/Sao_Paulo', truncated: false,
   });

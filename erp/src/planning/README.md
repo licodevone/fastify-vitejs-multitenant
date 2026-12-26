@@ -114,6 +114,8 @@ O cancelamento libera a capacidade e preserva o registro original e a justificat
 
 `GET /api/planning/schedule/export` baixa a agenda em JSON versionado. Informe `from` e `to` em datas locais inclusivas e, se necessário, `resourceId`. O arquivo registra os filtros, o fuso, as alocações agendadas e canceladas e o indicador de truncamento acima de 200 registros. O painel usa os filtros da última consulta concluída e o download consulta novamente a agenda com as mesmas permissões de leitura da filial.
 
+A consulta e o JSON também aceitam filtros combináveis por UUID da ordem (`orderId`), SKU completo (`sku`) e situação do horário (`status=SCHEDULED|CANCELLED`). O recorte é aplicado antes do limite.
+
 ### Sugestão de horário
 
 A consulta recebe `orderId`, `stepSequence`, até 12 `resourceIds` da filial, datas inclusivas `from` e `to`, horários locais `dayStartsAt` e `dayEndsAt` e duração em `minutes`. A janela vale para cada dia do intervalo, incluindo fins de semana, e cobre até 31 datas. A consulta exige uma etapa sem reserva ativa em uma ordem em rascunho ou liberada.

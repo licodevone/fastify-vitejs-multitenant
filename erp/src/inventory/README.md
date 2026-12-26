@@ -26,9 +26,9 @@ O objeto `summary` soma os movimentos do recorte em todas as datas consultadas, 
 
 Uma pessoa do estoque registra itens ativos, quantidades inteiras e referência única na filial de origem. A expedição baixa o saldo disponível para movimentos genéricos na origem e torna a transferência visível ao destino. Outra pessoa na filial de destino registra o recebimento por SKU, em etapas ou de uma vez. Cada etapa credita apenas as unidades recebidas e grava um movimento vinculado à transferência na filial responsável.
 
-A consulta de transferências aceita o filtro opcional `status` com `DRAFT`, `IN_TRANSIT`, `RECEIVED` ou `CANCELLED`. O filtro é aplicado antes do limite e mantém a visibilidade por filial, incluindo a restrição de rascunhos à origem.
+A consulta de transferências combina `status` (`DRAFT`, `IN_TRANSIT`, `RECEIVED` ou `CANCELLED`), SKU exato (`sku`), código exato do lote (`lotCode`) e trecho literal da referência (`reference`, sem distinção de maiúsculas e minúsculas). O SKU e o lote, quando combinados, correspondem ao mesmo item. O filtro é aplicado antes do limite, mantém todos os itens e o histórico das transferências selecionadas e preserva a visibilidade por filial, incluindo a restrição de rascunhos à origem.
 
-`GET /api/stock/transfers/export` baixa em JSON versionado o recorte consultado com as mesmas permissões. O arquivo registra a situação selecionada em `filters.status` e indica em `truncated` quando o recorte supera 100 transferências.
+`GET /api/stock/transfers/export` baixa em JSON versionado o recorte consultado com os mesmos filtros e permissões. O arquivo inclui os filtros aplicados e indica em `truncated` quando o recorte supera 100 transferências.
 
 O dossiê individual da transferência está disponível no painel e em `GET /api/stock/transfers/:id/export`. O JSON versionado contém os itens enviados, recebidos e pendentes, o histórico e as referências de recebimento. A origem pode consultar o dossiê desde o rascunho. O destino ganha acesso após a expedição.
 

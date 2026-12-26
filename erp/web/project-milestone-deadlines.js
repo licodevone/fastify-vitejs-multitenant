@@ -49,6 +49,8 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
   const decisions = { PENDING: 'Em análise', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const { searchForm, searchMessage, projectField } = buildProjectLookup({ api, element, field, projects });
   filters.append(projectField,
+    field('milestoneId', 'UUID do marco', { maxLength: 36, optional: true }),
+    field('milestoneName', 'Trecho do nome do marco', { maxLength: 120, optional: true }),
     field('days', 'Dias à frente', { type: 'number', value: 30, min: 1, max: 180 }),
     field('status', 'Prazo', { choices: [['ALL', 'Todos'], ...Object.entries(statuses)] }),
     field('acceptance', 'Aceite', { choices: [['ALL', 'Todos'], ...Object.entries(acceptanceStatuses)] }), submit);
@@ -71,7 +73,11 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
     result.textContent = 'Consultando prazos…';
     try {
       const params = new URLSearchParams(new FormData(filters));
-      if (!params.get('projectId')) params.delete('projectId');
+      for (const key of ['projectId', 'milestoneId', 'milestoneName']) {
+        const value = params.get(key)?.trim();
+        if (value) params.set(key, value);
+        else params.delete(key);
+      }
       const { asOf, through, timeZone, milestones, projectSummary, truncated } = await api(`${deadlinesPath}?${params}`);
       const rows = milestones.map(row => {
         const { pending, approved, rejected } = row.measurementCounts;
@@ -81,7 +87,9 @@ export function renderProjectMilestoneDeadlines({ api, element, field, makeTable
           evidence.append(evidenceDetail('Última aprovação', row.latestApprovedEvidence));
         }
         const acceptance = [acceptanceStatuses[row.acceptanceStatus], row.acceptedAt ? activityDate(row.acceptedAt) : null].filter(Boolean).join(' · ');
-        return [row.projectName, row.name, row.dueOn, statuses[row.deadlineStatus], acceptance, pending, approved, rejected,
+        const milestone = element('details');
+        milestone.append(element('summary', row.name), element('p', `UUID do marco: ${row.id}`));
+        return [row.projectName, milestone, row.dueOn, statuses[row.deadlineStatus], acceptance, pending, approved, rejected,
           evidence.childElementCount ? evidence : 'Sem medições'];
       });
       result.replaceChildren(element('p', `Data local ${asOf} · ${timeZone} · Prazos até ${through}`));

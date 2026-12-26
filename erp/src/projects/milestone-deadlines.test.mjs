@@ -130,6 +130,19 @@ test('reúne prazos locais e evidências por filial sem inferir conclusão do ma
   assert.equal(narrowed.truncated, false);
   assert.deepEqual(narrowed.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '2',
     awaitingAcceptance: '0', accepted: '0', overdue: '0', dueToday: '1', upcoming: '1' }]);
+  const milestoneSelection = { days: 1, acceptance: 'OPEN', milestoneId: current.id.toUpperCase(), milestoneName: ` ${current.name.toUpperCase()} ` };
+  const matchingMilestone = await listProjectMilestoneDeadlines(db, reviewer, milestoneSelection);
+  assert.deepEqual(matchingMilestone.milestones.map(row => row.id), [current.id]);
+  assert.deepEqual(matchingMilestone.projectSummary, [{ projectId: project.id, projectName: 'Execução', open: '1',
+    awaitingAcceptance: '0', accepted: '0', overdue: '0', dueToday: '1', upcoming: '0' }]);
+  assert.deepEqual(await exportProjectMilestoneDeadlines(db, reviewer, milestoneSelection), {
+    schemaVersion: 1, ...matchingMilestone,
+    filters: { ...milestoneSelection, status: 'ALL', projectId: null, milestoneId: current.id, milestoneName: current.name.toUpperCase() },
+  });
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, { ...milestoneSelection, milestoneName: '%' })).milestones, []);
+  assert.deepEqual((await listProjectMilestoneDeadlines(db, reviewer, { ...milestoneSelection, projectId: outside.id })).milestones, []);
+  await assert.rejects(listProjectMilestoneDeadlines(null, reviewer, { milestoneId: `${current.id}\n` }),
+    { code: 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER' });
   const crowdedOnly = await listProjectMilestoneDeadlines(db, manager, { projectId: crowded.id, days: 1, acceptance: 'OPEN' });
   assert.equal(crowdedOnly.truncated, true);
   assert.deepEqual(crowdedOnly.projectSummary, truncated.projectSummary);

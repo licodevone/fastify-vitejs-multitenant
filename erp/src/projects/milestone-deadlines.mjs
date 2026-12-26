@@ -23,13 +23,19 @@ export async function searchMilestoneDeadlineProjects(db, actor, { q = '' } = {}
   return { projects: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId } = {}) {
+async function readProjectMilestoneDeadlines(db, actor, { days = 30, status = 'ALL', acceptance = 'ALL', projectId, milestoneId, milestoneName } = {}) {
   requirePortfolioRead(actor);
   const horizon = typeof days === 'string' && /^[1-9][0-9]{0,2}$/.test(days) ? Number(days) : days;
   if (!Number.isInteger(horizon) || horizon < 1 || horizon > 180 || !deadlineStatuses.has(status) || !acceptanceStatuses.has(acceptance)
-    || (projectId !== undefined && (typeof projectId !== 'string' || !identifier.test(projectId)))) {
+    || [projectId, milestoneId].some(id => id !== undefined && (typeof id !== 'string' || id.length !== 36 || !identifier.test(id)))) {
     fail(400, 'Escolha filtros válidos de projeto, prazo, aceite e janela de 1 a 180 dias.', 'INVALID_PROJECT_MILESTONE_DEADLINE_FILTER');
   }
+  if (milestoneName !== undefined && (typeof milestoneName !== 'string' || !milestoneName.trim()
+    || milestoneName.trim().length > 120 || milestoneName.includes('\0'))) {
+    fail(400, 'Informe até 120 caracteres do nome do marco.', 'INVALID_PROJECT_MILESTONE_DEADLINE_SEARCH');
+  }
+  const name = milestoneName?.trim();
+  const id = milestoneId?.toLowerCase();
   const { rows: [result] } = await db.query(`WITH zone AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
         ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -51,6 +57,7 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       CROSS JOIN local_clock clock
       WHERE mark.company_id = $1 AND mark.branch_id = $2 AND mark.due_date <= clock.as_of + $3::integer
         AND ($7::uuid IS NULL OR mark.project_id = $7)
+        AND ($8::uuid IS NULL OR mark.id = $8) AND ($9::text IS NULL OR strpos(lower(mark.name), lower($9)) > 0)
     ), filtered AS (
       SELECT * FROM candidates WHERE ($4 = 'ALL' OR "deadlineStatus" = $4) AND ($6 = 'ALL' OR "acceptanceStatus" = $6)
     ), project_summary AS (
@@ -93,18 +100,19 @@ export async function listProjectMilestoneDeadlines(db, actor, { days = 30, stat
       coalesce((SELECT jsonb_agg(to_jsonb(project_summary) ORDER BY "projectName" COLLATE "C", "projectId")
         FROM project_summary), '[]') AS "projectSummary",
       coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "dueOn", id) FROM details), '[]') AS milestones
-    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance, projectId ?? null]);
+    FROM local_clock`, [actor.companyId, actor.branchId, horizon, status, pageSize + 1, acceptance, projectId ?? null, id ?? null, name ?? null]);
   if (!result) fail(404, 'Filial não encontrada.', 'PROJECT_MILESTONE_BRANCH_NOT_FOUND');
   const { milestones, ...window } = result;
-  return { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize };
+  const filters = { days: horizon, status, acceptance, projectId: projectId?.toLowerCase() ?? null,
+    ...(id === undefined ? {} : { milestoneId: id }), ...(name === undefined ? {} : { milestoneName: name }) };
+  return { filters, report: { ...window, days: horizon, status, acceptance, milestones: milestones.slice(0, pageSize), truncated: milestones.length > pageSize } };
 }
 
-export async function exportProjectMilestoneDeadlines(db, actor, { projectId, ...filters } = {}) {
-  const report = await listProjectMilestoneDeadlines(db, actor, { ...filters, projectId });
-  const { days, status, acceptance } = report;
-  return {
-    schemaVersion: 1,
-    ...report,
-    filters: { days, status, acceptance, projectId: projectId?.toLowerCase() ?? null },
-  };
+export async function listProjectMilestoneDeadlines(db, actor, selection) {
+  return (await readProjectMilestoneDeadlines(db, actor, selection)).report;
+}
+
+export async function exportProjectMilestoneDeadlines(db, actor, selection) {
+  const { filters, report } = await readProjectMilestoneDeadlines(db, actor, selection);
+  return { schemaVersion: 1, ...report, filters };
 }

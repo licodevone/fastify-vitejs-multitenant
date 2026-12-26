@@ -168,6 +168,19 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       exportEvidenceAttestationWorklist(client, actor, params), { consistentSnapshot: true });
     assert.deepEqual(await exportPage(), { schemaVersion: 1, ...page });
     assert.deepEqual(await exportPage({ cursor: page.nextCursor }, approver), { schemaVersion: 1, ...tail });
+    const pendingFilter = { waveStatus: 'DRAFT', reviewStatus: 'PENDING' };
+    const pendingPage = await worklist(pendingFilter);
+    assert.deepEqual(pendingPage.entries, [page.entries.at(-1), tail.entries[0]]);
+    assert.equal(pendingPage.scannedCount, 2);
+    assert.equal(pendingPage.summary.pendingReview, 2);
+    assert.equal(pendingPage.nextCursor, null);
+    assert.deepEqual(await exportPage(pendingFilter), { schemaVersion: 1, ...pendingPage });
+    const target = await worklist({ ...pendingFilter, waveId: current.id.toUpperCase() });
+    assert.deepEqual(target.filters, { ...pendingFilter, waveId: current.id });
+    assert.deepEqual(target.entries, [page.entries.at(-1)]);
+    assert.equal((await worklist({ reviewStatus: 'NONE', waveId: current.id })).scannedCount, 0);
+    assert.equal((await worklist({ waveId: remote.id })).scannedCount, 0);
+    await assert.rejects(worklist({ reviewStatus: 'CLOSED' }), { code: 'INVALID_EVIDENCE_ATTESTATION_WORKLIST_REVIEW_STATUS' });
     assert.deepEqual(await exportPage({ cursor: remote.id }, other), {
       schemaVersion: 1, entries: [], scannedCount: 0, nextCursor: null,
       summary: { byStatus: { CURRENT: 0, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 0 }, pendingReview: 0 },

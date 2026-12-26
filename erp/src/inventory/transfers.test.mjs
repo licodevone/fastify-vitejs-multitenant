@@ -147,6 +147,9 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   });
 
   await t.test('filtra a situação antes de limitar o recorte e preserva a visibilidade por filial', async () => {
+    const mixed = await create({ reference: 'MIX-100%_X', items: [
+      { sku: 'A', lotCode: 'LOT-A', quantity: 1 }, { sku: 'B', lotCode: 'LOT-B', quantity: 1 },
+    ] });
     const newerDrafts = Array.from({ length: 101 }, () => randomUUID());
     await db.query(`INSERT INTO erp_stock_transfer (id, company_id, origin_branch_id, destination_branch_id,
       reference, reason, items, created_by, created_at)
@@ -157,6 +160,18 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(unfiltered.truncated, true);
     assert.equal(unfiltered.transfers.length, 100);
     assert.ok(unfiltered.transfers.every(transfer => transfer.status === 'DRAFT'));
+    assert.ok(!unfiltered.transfers.some(transfer => transfer.id === mixed.id));
+    const filters = { status: 'DRAFT', sku: ' b ', lotCode: 'lot-b', reference: ' 100%_x ' };
+    const matching = await listStockTransfers(db, controller, filters);
+    assert.deepEqual(matching.transfers, [mixed]);
+    assert.equal(matching.truncated, false);
+    assert.deepEqual(await exportStockTransfers(db, controller, filters), {
+      schemaVersion: 1, filters: { status: 'DRAFT', sku: 'B', lotCode: 'LOT-B', reference: '100%_x' }, ...matching,
+    });
+    assert.deepEqual((await listStockTransfers(db, controller, { ...filters, sku: 'A' })).transfers, []);
+    assert.deepEqual((await listStockTransfers(db, target, filters)).transfers, []);
+    assert.deepEqual((await listStockTransfers(db, controller, { reference: 'CONCORRENCIA', sku: 'B' })).transfers[0].items,
+      [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 1 }]);
     const cancelled = await listStockTransfers(db, controller, { status: 'CANCELLED' });
     assert.equal(cancelled.truncated, false);
     assert.deepEqual(cancelled.transfers.map(row => row.id), [rollback.id]);

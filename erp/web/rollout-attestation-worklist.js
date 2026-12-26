@@ -14,7 +14,10 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar ondas', 'secondary');
   submit.type = 'submit';
-  form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatusLabels)] }), submit);
+  form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatusLabels)] }),
+    field('reviewStatus', 'Solicitação de conferência', { optional: true, choices: [
+      ['', 'Todas'], ['PENDING', 'Em revisão'], ['NONE', 'Sem revisão pendente'],
+    ] }), field('waveId', 'UUID da onda', { optional: true, maxLength: 36 }), submit);
   const output = element('div');
   const progress = element('p');
   const summary = element('div');
@@ -24,7 +27,7 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
   let pendingReview = 0;
   let counts = {};
   let loaded = false;
-  let waveStatus = '';
+  let activeFilters = new URLSearchParams();
   progress.setAttribute('aria-live', 'polite');
 
   async function load() {
@@ -32,8 +35,7 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
     submit.disabled = true;
     progress.textContent = 'Verificando conferências da filial…';
     try {
-      const filter = new URLSearchParams();
-      if (waveStatus) filter.set('waveStatus', waveStatus);
+      const filter = new URLSearchParams(activeFilters);
       if (cursor) filter.set('cursor', cursor);
       const query = filter.size ? `?${filter}` : '';
       const page = await api(worklistPath + query);
@@ -70,7 +72,9 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
         }
         const finding = [entry.changedSections.length ? `Alteradas: ${entry.changedSections.map(key => sectionLabels[key] ?? key).join(', ')}.` : '',
           entry.partialSections.length ? `Parciais: ${entry.partialSections.map(key => sectionLabels[key] ?? key).join(', ')}.` : ''].filter(Boolean).join(' ');
-        rows.push([entry.waveName, waveStatusLabels[entry.waveStatus], statusLabels[entry.status], finding || '—', actions]);
+        const wave = element('details');
+        wave.append(element('summary', entry.waveName), element('p', `UUID da onda: ${entry.waveId}`));
+        rows.push([wave, waveStatusLabels[entry.waveStatus], statusLabels[entry.status], finding || '—', actions]);
       }
       output.replaceChildren(rows.length ? makeTable(['Onda', 'Situação', 'Conferência', 'Evidências', 'Ações'], rows)
         : element('p', 'Nenhuma pendência entre as ondas verificadas.'));
@@ -89,7 +93,7 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (submit.disabled) return;
-    waveStatus = new FormData(form).get('waveStatus');
+    activeFilters = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     cursor = null;
     scanned = 0;
     pendingReview = 0;

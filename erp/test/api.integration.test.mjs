@@ -1221,6 +1221,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const canceledSlot = await post(planner, agenda + '/' + scheduledSlot.json().slot.id + '/cancel', { reason: 'Replanejar a bancada' });
   assert.equal(canceledSlot.statusCode, 200, canceledSlot.payload);
   assert.equal(canceledSlot.json().slot.status, 'CANCELLED');
+  const agendaSlotFilters = { from: '2026-12-21', to: '2026-12-21', resourceId: slotPayload.resourceId,
+    orderId: production.id, sku: production.sku, status: 'CANCELLED' };
+  const agendaSlotQuery = new URLSearchParams(agendaSlotFilters);
+  const cancelledAgendaSlots = await get(`${agenda}?${agendaSlotQuery}`, planner);
+  assert.deepEqual(cancelledAgendaSlots.slots.map(slot => slot.id), [scheduledSlot.json().slot.id]);
+  assert.deepEqual(await get(`${agenda}/export?${agendaSlotQuery}`, planner), {
+    schemaVersion: 1, filters: agendaSlotFilters, ...cancelledAgendaSlots,
+  });
   const batchAgenda = await post(planner, agenda + '/simulation', {
     resourceIds: [slotPayload.resourceId], from: '2026-12-21', to: '2026-12-21', dayStartsAt: '09:00', dayEndsAt: '10:00',
     requests: [1, 2].map(stepSequence => ({ orderId: production.id, stepSequence, minutes: 30 })),
@@ -2028,6 +2036,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(projectDeadlinesDownload.json(), { schemaVersion: 1, ...scopedDeadlines, filters: {
     days: 90, status: 'ALL', acceptance: 'APPROVED', projectId: projectRes.json().project.id,
   } });
+  const milestoneSearchFilters = { milestoneId: milestone.json().milestone.id, milestoneName: milestone.json().milestone.name.toUpperCase() };
+  const milestoneSearchQuery = new URLSearchParams(milestoneSearchFilters);
+  assert.deepEqual(await get(`${projectDeadlinesPath}&acceptance=APPROVED&${milestoneSearchQuery}`, controller), scopedDeadlines);
+  assert.deepEqual(await get(`${projectDeadlinesExportPath}&${milestoneSearchQuery}`, controller), {
+    schemaVersion: 1, ...scopedDeadlines, filters: { ...projectDeadlinesDownload.json().filters, ...milestoneSearchFilters },
+  });
   const projectSearchPath = '/api/projects/milestone-deadlines/projects';
   await get(`${projectSearchPath}?q=piloto`, projectMember, 403);
   const matchingProjects = await get(`${projectSearchPath}?q=PILOTO`, controller);
@@ -3783,6 +3797,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(driftDownload.headers['content-disposition'], 'attachment; filename="fila-conferencia-corte.json"');
   assert.equal(driftDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(driftDownload.json(), { schemaVersion: 1, ...driftWorklist });
+  const driftFilters = { reviewStatus: driftEntry.pendingAttestationId ? 'PENDING' : 'NONE', waveId: driftEntry.waveId };
+  const filteredDriftQuery = new URLSearchParams(driftFilters);
+  const filteredDrift = await get(`${driftWorklistPath}?${filteredDriftQuery}`, rolloutPlanner);
+  assert.deepEqual(filteredDrift.entries, [driftEntry]);
+  assert.deepEqual(filteredDrift.filters, driftFilters);
+  assert.equal(filteredDrift.scannedCount, 1);
+  assert.deepEqual(await get(`${driftExportPath}?${filteredDriftQuery}`, rolloutPlanner), { schemaVersion: 1, ...filteredDrift });
 
   const openingUrl = '/api/stock/opening-batches';
   const opening = { reference: 'CORTE-01', cutoffDate: '2026-12-20', entries: [{ sku: 'CX-01', quantity: 8 }] };
@@ -5235,6 +5256,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(transferDossier.headers['content-disposition'], 'attachment; filename="dossie-transferencia-estoque.json"');
   assert.equal(transferDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(transferDossier.json(), { schemaVersion: 1, ...firstReceipt.json() });
+  const transferFilters = { status: 'IN_TRANSIT', sku: 'CAIXA', reference: 'mt-001' };
+  const transferQuery = new URLSearchParams(transferFilters);
+  const filteredTransfers = await get(`${transferPath}?${transferQuery}`, receivingWarehouse);
+  assert.deepEqual(filteredTransfers.transfers, [firstReceipt.json().transfer]);
+  assert.deepEqual(await get(`${transferPath}/export?${transferQuery}`, receivingWarehouse), {
+    schemaVersion: 1, filters: transferFilters, ...filteredTransfers,
+  });
   assert.equal(await quantityAtDestination(), destinationBefore + 1);
   const receivedTransfer = await post(receivingWarehouse, `${transferPath}/${transferId}/actions/receive`, { reason: 'Volume conferido' });
   assert.equal(receivedTransfer.statusCode, 200, receivedTransfer.payload);
