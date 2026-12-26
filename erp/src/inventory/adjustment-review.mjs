@@ -158,23 +158,56 @@ export async function exportInventoryAdjustmentReview(db, actor, filters) {
   return { schemaVersion: 1, ...report };
 }
 
-export async function previewInventoryAdjustmentValuation(db, actor, countId, input) {
+function validateAdjustmentPreviewRequest(actor, countId) {
   requireAdjustmentAccess(actor);
   if (typeof countId !== 'string' || !validCountId.test(countId)) {
     fail(400, 'Informe uma contagem válida.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
   }
+}
+
+async function readTracedAdjustment(db, actor, countId) {
+  const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
+  if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
+  if (adjustment.status !== 'TRACE_CONFIRMED') {
+    fail(409, 'A prévia exige uma diferença com movimento físico conferido.', 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED');
+  }
+  return adjustment;
+}
+
+export async function previewInventoryAdjustmentValuation(db, actor, countId, input) {
+  validateAdjustmentPreviewRequest(actor, countId);
   const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   const amount = input?.unitCostMinor;
   const unitCostMinor = Number.isSafeInteger(amount) ? String(amount) : amount;
   if (!/^[A-Z]{3}$/.test(currency) || typeof unitCostMinor !== 'string' || !validMinorAmount.test(unitCostMinor)) {
     fail(400, 'Informe a moeda e um custo unitário não negativo em unidades monetárias mínimas.', 'INVALID_INVENTORY_ADJUSTMENT_VALUATION');
   }
-  const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
-  if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
-  if (adjustment.status !== 'TRACE_CONFIRMED') {
-    fail(409, 'A prévia exige uma diferença com movimento físico conferido.', 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED');
-  }
+  const adjustment = await readTracedAdjustment(db, actor, countId);
   const quantityDelta = adjustment.expectedDelta;
   const valueDeltaMinor = (BigInt(quantityDelta) * BigInt(unitCostMinor)).toString();
   return { schemaVersion: 1, mode: 'SCENARIO', currency, unitCostMinor, quantityDelta, valueDeltaMinor, adjustment };
+}
+
+export async function previewInventoryAdjustmentPosting(db, actor, countId) {
+  validateAdjustmentPreviewRequest(actor, countId);
+  const adjustment = await readTracedAdjustment(db, actor, countId);
+  const { period, periodStatus, rule, valuationBasis } = adjustment.postingReadiness;
+  if (periodStatus !== 'OPEN') {
+    fail(409, 'A prévia contábil exige uma competência existente e aberta.', 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN');
+  }
+  if (!rule) {
+    fail(409, 'A prévia contábil exige uma regra aprovada para este ajuste.', 'INVENTORY_ADJUSTMENT_POSTING_RULE_REQUIRED');
+  }
+  if (!valuationBasis) {
+    fail(409, 'A prévia contábil exige uma base de custo documental aprovada para o movimento conferido.',
+      'INVENTORY_ADJUSTMENT_POSTING_BASIS_REQUIRED');
+  }
+
+  const { currency, valueDeltaMinor } = valuationBasis;
+  const amountMinor = valueDeltaMinor.startsWith('-') ? valueDeltaMinor.slice(1) : valueDeltaMinor;
+  const lines = amountMinor === '0' ? [] : [
+    { account: rule.debitAccount, debitMinor: amountMinor, creditMinor: '0' },
+    { account: rule.creditAccount, debitMinor: '0', creditMinor: amountMinor },
+  ];
+  return { schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', period, currency, amountMinor, lines, adjustment };
 }

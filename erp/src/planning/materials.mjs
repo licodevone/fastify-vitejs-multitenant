@@ -105,6 +105,10 @@ function comparisonScenario(inputs) {
   };
 }
 
+function isSuggestionLimit(value) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= 50_000;
+}
+
 export async function compareMaterialPlans(client, actor, scenario) {
   authorize(actor);
   const { objective, alternativePolicies } = scenario;
@@ -126,12 +130,15 @@ export async function compareMaterialPlans(client, actor, scenario) {
 
 export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   authorize(actor);
-  const { objective, maxLateSuggestions, candidates } = scenario;
+  const { objective, maxLateSuggestions, maxPurchaseSuggestions, candidates } = scenario;
   const metric = comparisonObjectives.get(objective);
   const errorCode = 'INVALID_MATERIAL_SELECTION';
-  if (!metric || !Number.isSafeInteger(maxLateSuggestions) || maxLateSuggestions < 0 || maxLateSuggestions > 50_000
+  if (!metric || !isSuggestionLimit(maxLateSuggestions)
     || !Array.isArray(candidates) || candidates.length < 1 || candidates.length > maxPolicyCandidates) {
     fail(400, 'Informe o objetivo, o limite de atrasos entre 0 e 50.000 e de um a oito candidatos.', errorCode);
+  }
+  if (maxPurchaseSuggestions !== undefined && !isSuggestionLimit(maxPurchaseSuggestions)) {
+    fail(400, 'Informe o limite de sugestões de compra entre 0 e 50.000.', errorCode);
   }
 
   const alternatives = new Map();
@@ -148,7 +155,12 @@ export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   const candidateReports = [];
   function evaluate(id, planPolicies) {
     const { policies, policyVersions, metrics } = summarizePlan(inputs, planPolicies);
-    candidateReports.push({ id, feasible: metrics.lateSuggestions <= maxLateSuggestions, policies, policyVersions, metrics });
+    const violations = [];
+    if (metrics.lateSuggestions > maxLateSuggestions) violations.push('MAX_LATE_SUGGESTIONS_EXCEEDED');
+    if (maxPurchaseSuggestions !== undefined && metrics.purchaseSuggestions > maxPurchaseSuggestions) {
+      violations.push('MAX_PURCHASE_SUGGESTIONS_EXCEEDED');
+    }
+    candidateReports.push({ id, feasible: violations.length === 0, violations, policies, policyVersions, metrics });
   }
 
   evaluate('BASE', resolved);
@@ -160,6 +172,7 @@ export async function selectMaterialPolicyCandidate(client, actor, scenario) {
   const selectedId = bestIds.length === 1 ? bestIds[0] : null;
   return {
     schemaVersion: 1, asOf: inputs.asOf, objective, maxLateSuggestions, scenario: comparisonScenario(inputs),
+    ...(maxPurchaseSuggestions === undefined ? {} : { maxPurchaseSuggestions }),
     status: selectedId ? 'SELECTED' : bestIds.length ? 'TIE' : 'INFEASIBLE',
     selectedId, bestIds, candidates: candidateReports,
   };

@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, previewProjectBillingPosting, reviewProjectBilling } from './billing.mjs';
+import { createProjectBilling, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness,
+  listProjectBilling, listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -22,7 +23,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
     '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql',
-    './178-project-contract-customer-amendments.sql', './106-project-billing.sql']) {
+    './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './181-project-billing-fiscal-queue.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -187,6 +188,33 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     const before = await getProjectBillingReadiness(db, manager, legacy.id, legacyDraft.id);
     assert.equal(before.contract.customer, null);
     assert.deepEqual(before.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+    const fiscalQueue = filters => listProjectBillingFiscalQueue(db, reviewer, filters);
+    const period = '2027-10';
+    const missing = { id: legacyDraft.id, projectId: legacy.id, reference: legacyDraft.reference, period, customerStatus: 'MISSING',
+      fiscalBlockerCodes: before.readiness.fiscal.blockers.map(row => row.code) };
+    const inactive = { id: replacement.id, projectId: project.id, reference: replacement.reference, period, customerStatus: 'INACTIVE',
+      fiscalBlockerCodes: unavailable.readiness.fiscal.blockers.map(row => row.code) };
+    const firstPage = await fiscalQueue({ period, limit: '1' });
+    assert.equal(firstPage.truncated, true);
+    assert.equal(firstPage.nextCursor, firstPage.rows[0].id);
+    const secondPage = await fiscalQueue({ period, limit: 1, cursor: firstPage.nextCursor });
+    assert.deepEqual([...firstPage.rows, ...secondPage.rows], [missing, inactive].sort((left, right) => left.id.localeCompare(right.id)));
+    assert.equal(secondPage.truncated, false);
+    assert.equal(secondPage.nextCursor, null);
+    assert.deepEqual((await fiscalQueue({ period, customerStatus: 'MISSING', limit: 1 })).rows, [missing]);
+    assert.deepEqual((await fiscalQueue({ period, customerStatus: 'INACTIVE' })).rows, [inactive]);
+    assert.deepEqual((await fiscalQueue({ period, customerStatus: 'ACTIVE' })).rows, []);
+    assert.deepEqual((await fiscalQueue({ period: '2027-11' })).rows, []);
+    assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' })).rows, []);
+    assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, companyId: 'other' })).rows, []);
+    const fiscalFilters = { period, customerStatus: 'MISSING', limit: 1 };
+    assert.deepEqual(await exportProjectBillingFiscalQueue(db, reviewer, fiscalFilters),
+      { schemaVersion: 1, ...await fiscalQueue(fiscalFilters) });
+    await assert.rejects(listProjectBillingFiscalQueue(null, manager), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+    await assert.rejects(fiscalQueue({ period: '2027-11-01' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
+    await assert.rejects(fiscalQueue({ customerStatus: 'PENDING' }), { code: 'PROJECT_BILLING_INVALID_CUSTOMER_STATUS' });
+    await assert.rejects(fiscalQueue({ cursor: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_CURSOR' });
+    await assert.rejects(fiscalQueue({ limit: '101' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_LIMIT' });
 
     const link = (id, actor = manager, projectId = legacy.id) => transaction(db, client =>
       linkProjectContractCustomer(client, actor, projectId, { customerId: id, reason: 'Tomador confirmado no instrumento' }));
@@ -213,6 +241,9 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.deepEqual(after.contract.customer, amended.customer);
     assert.deepEqual(after.draft, before.draft);
     assert.deepEqual(after.readiness.fiscal.blockers.map(row => row.code), ['FISCAL_OPERATION_NOT_LINKED']);
+    assert.deepEqual((await fiscalQueue({ customerStatus: 'MISSING' })).rows, []);
+    assert.deepEqual((await fiscalQueue({ period, customerStatus: 'ACTIVE' })).rows.find(row => row.id === legacyDraft.id),
+      { ...missing, customerStatus: 'ACTIVE', fiscalBlockerCodes: after.readiness.fiscal.blockers.map(row => row.code) });
     const { rows: [original] } = await db.query('SELECT customer_id FROM erp_project_contract WHERE id = $1', [legacyContract.id]);
     assert.equal(original.customer_id, null);
     await assert.rejects(db.query("UPDATE erp_project_contract_customer_amendment SET reason = 'Alteração' WHERE contract_id = $1",

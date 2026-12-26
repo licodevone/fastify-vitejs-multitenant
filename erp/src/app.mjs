@@ -14,7 +14,8 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentPosting,
+  previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
@@ -45,8 +46,8 @@ import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRul
   from './inventory/adjustment-posting-rules.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases, reviewInventoryAdjustmentValuationBasis }
   from './inventory/adjustment-valuation-basis.mjs';
-import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, previewProjectBillingPosting,
-  reviewProjectBilling } from './projects/billing.mjs';
+import { createProjectBilling, exportProjectBilling, exportProjectBillingFiscalQueue, getProjectBillingReadiness, listProjectBilling,
+  listProjectBillingFiscalQueue, previewProjectBillingPosting, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -408,6 +409,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { measurement };
   });
   const billingPath = '/api/projects/:id/billing';
+  const fiscalQueuePath = '/api/projects/billing/fiscal-queue';
+  const fiscalQueueFilters = ({ query }) => ({ period: query.period, customerStatus: query.customerStatus, cursor: query.cursor, limit: query.limit });
+  app.get(fiscalQueuePath, async request => listProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request)));
+  app.get(`${fiscalQueuePath}/export`, async (request, reply) => {
+    const report = await exportProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="fila-fiscal-cobrancas-projetos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(billingPath, async request => {
     const actor = requireActor(request);
     const { status, period } = request.query;
@@ -700,6 +709,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.post('/api/stock/inventory-adjustments/:id/valuation-preview', async (request, reply) => {
     const actor = requireActor(request);
     const report = await previewInventoryAdjustmentValuation(pool, actor, request.params.id, bodyObject(request));
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/stock/inventory-adjustments/:id/posting-preview', async (request, reply) => {
+    const report = await previewInventoryAdjustmentPosting(pool, requireActor(request), request.params.id);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const adjustmentBasisPath = '/api/stock/inventory-adjustments/:id/valuation-bases';

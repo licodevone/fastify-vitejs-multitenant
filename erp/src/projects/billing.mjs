@@ -7,6 +7,14 @@ const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const accountPattern = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const pageSize = 100;
 const billingStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
+const customerStatuses = ['ACTIVE', 'INACTIVE', 'MISSING'];
+const customerStatusField = `CASE
+    WHEN coalesce(contract.customer_id, amendment.customer_id) IS NULL THEN 'MISSING'
+    WHEN customer.active AND customer.kind IN ('customer', 'both') THEN 'ACTIVE'
+    ELSE 'INACTIVE' END`;
+const effectiveCustomerJoin = `${contractCustomerAmendmentJoin}
+  LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id
+    AND customer.id = coalesce(contract.customer_id, amendment.customer_id)`;
 const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.measurement_id AS "measurementId",
     measurement.reference AS "measurementReference", draft.reference, contract.currency, measurement.amount_minor::text AS "amountMinor",
     draft.reason, draft.status, draft.created_by AS "createdBy", draft.created_at AS "createdAt",
@@ -16,10 +24,14 @@ const draftsQuery = `SELECT draft.id, draft.project_id AS "projectId", draft.mea
   JOIN erp_project_contract contract ON contract.id = measurement.contract_id
   WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.project_id = $3`;
 
-function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+function requireBillingRole(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
     fail(403, 'Perfil sem acesso à preparação comercial do projeto.', 'PROJECT_BILLING_ACCESS_DENIED');
   }
+}
+
+function scope(actor, projectId, roles = ['project_manager', 'controller']) {
+  requireBillingRole(actor, roles);
   if (typeof projectId !== 'string' || !uuid.test(projectId)) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   return [actor.companyId, actor.branchId, projectId];
 }
@@ -69,13 +81,70 @@ export async function exportProjectBilling(db, actor, projectId, { status, perio
     filters: { status: status ?? null, ...(period === undefined ? {} : { period }) }, ...report };
 }
 
+function fiscalBillingBlockers(customerStatus) {
+  const blockers = [];
+  if (customerStatus === 'MISSING') {
+    blockers.push({ code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' });
+  } else if (customerStatus === 'INACTIVE') {
+    blockers.push({ code: 'CUSTOMER_INACTIVE', description: 'O tomador vinculado não está ativo como cliente no cadastro atual.' });
+  }
+  blockers.push({ code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' });
+  return blockers;
+}
+
+export async function listProjectBillingFiscalQueue(db, actor, { period, customerStatus, cursor, limit = 50 } = {}) {
+  requireBillingRole(actor, ['controller']);
+  if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
+    fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
+  }
+  if (customerStatus !== undefined && !customerStatuses.includes(customerStatus)) {
+    fail(400, 'Informe um estado válido para o tomador.', 'PROJECT_BILLING_INVALID_CUSTOMER_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido da fila.', 'PROJECT_BILLING_INVALID_QUEUE_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite inteiro entre 1 e 100.', 'PROJECT_BILLING_INVALID_QUEUE_LIMIT');
+  }
+  const periodStart = period === undefined ? null : `${period}-01`;
+  const normalizedCursor = cursor?.toLowerCase() ?? null;
+  const { rows } = await db.query(`SELECT draft.id, draft.project_id AS "projectId", draft.reference,
+      to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus"
+    FROM erp_project_billing draft
+    JOIN erp_project_measurement measurement ON measurement.company_id = draft.company_id
+      AND measurement.branch_id = draft.branch_id AND measurement.project_id = draft.project_id
+      AND measurement.id = draft.measurement_id
+    JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
+      AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
+      AND contract.id = measurement.contract_id
+    ${effectiveCustomerJoin}
+    WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.status = 'APPROVED'
+      AND ($3::date IS NULL OR (measurement.measured_on >= $3::date AND measurement.measured_on < $3::date + interval '1 month'))
+      AND ($4::text IS NULL OR (${customerStatusField}) = $4)
+      AND ($5::uuid IS NULL OR draft.id > $5)
+    ORDER BY draft.id LIMIT $6`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null, normalizedCursor, size + 1]);
+  const truncated = rows.length > size;
+  const page = rows.slice(0, size).map(row => ({
+    ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus).map(blocker => blocker.code),
+  }));
+  return {
+    filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size },
+    rows: page, truncated, nextCursor: truncated ? page.at(-1).id : null,
+  };
+}
+
+export async function exportProjectBillingFiscalQueue(db, actor, filters) {
+  return { schemaVersion: 1, ...await listProjectBillingFiscalQueue(db, actor, filters) };
+}
+
 export async function getProjectBillingReadiness(db, actor, projectId, billingId) {
   const keys = scope(actor, projectId);
   const draft = await findDraft(db, keys, billingId);
   if (draft.status !== 'APPROVED') {
     fail(409, 'A conferência exige uma preparação de cobrança aprovada.', 'PROJECT_BILLING_NOT_APPROVED');
   }
-  const { rows: [{ contract, measurement, customerActive }] } = await db.query(
+  const { rows: [{ contract, measurement, customerStatus }] } = await db.query(
     `SELECT json_build_object(
        'id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
        'agreedMinor', contract.agreed_minor::text, 'customer', ${contractCustomerFields},
@@ -87,24 +156,15 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
        'reason', measurement.reason, 'createdBy', measurement.created_by, 'createdAt', measurement.created_at,
        'reviewedBy', measurement.reviewed_by, 'reviewedAt', measurement.reviewed_at, 'reviewReason', measurement.review_reason
      ) AS measurement,
-     coalesce(customer.active AND customer.kind IN ('customer', 'both'), false) AS "customerActive"
+     ${customerStatusField} AS "customerStatus"
      FROM erp_project_measurement measurement
      JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
        AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
        AND contract.id = measurement.contract_id
-     ${contractCustomerAmendmentJoin}
-     LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id
-       AND customer.id = coalesce(contract.customer_id, amendment.customer_id)
+     ${effectiveCustomerJoin}
      WHERE measurement.company_id = $1 AND measurement.branch_id = $2
        AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId],
   );
-  const fiscalBlockers = [];
-  if (!contract.customer) {
-    fiscalBlockers.push({ code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' });
-  } else if (!customerActive) {
-    fiscalBlockers.push({ code: 'CUSTOMER_INACTIVE', description: 'O tomador vinculado não está ativo como cliente no cadastro atual.' });
-  }
-  fiscalBlockers.push({ code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' });
   return {
     schemaVersion: 1,
     draft,
@@ -113,7 +173,7 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
     readiness: {
       fiscal: {
         status: 'BLOCKED',
-        blockers: fiscalBlockers,
+        blockers: fiscalBillingBlockers(customerStatus),
       },
       accounting: {
         status: 'BLOCKED',

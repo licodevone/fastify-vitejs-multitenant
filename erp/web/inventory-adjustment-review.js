@@ -55,6 +55,27 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     return section;
   }
 
+  function postingScenario(countId) {
+    const section = element('div');
+    const result = element('div');
+    result.setAttribute('aria-live', 'polite');
+    const preview = button('Consultar prévia de partidas', async () => {
+      preview.disabled = true;
+      result.textContent = 'Consultando prévia…';
+      try {
+        const report = await api(`${path}/${encodeURIComponent(countId)}/posting-preview`);
+        result.replaceChildren(element('p', `${report.period} · ${report.currency} · Valoração oficial pendente`),
+          report.lines.length ? makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
+            report.lines.map(line => [line.account, line.debitMinor, line.creditMinor]))
+            : element('p', 'A base aprovada resulta em valor zero.'),
+          button('Baixar prévia em JSON', () => downloadJson(element, report, 'previa-partidas-ajuste.json')));
+      } catch (error) { result.textContent = error.message; }
+      finally { preview.disabled = false; }
+    });
+    section.append(preview, result);
+    return section;
+  }
+
   async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -74,8 +95,11 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
         if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId),
           renderValuationBases(`${path}/${encodeURIComponent(row.countId)}/valuation-bases`,
             { actor, api, element, button, makeTable, activityDate, openOperationalForm }));
-        const { period, blockers, rule } = row.postingReadiness;
+        const { period, periodStatus, blockers, rule, valuationBasis } = row.postingReadiness;
         if (rule) details.append(element('p', `Regra aprovada · Débito ${rule.debitAccount} · Crédito ${rule.creditAccount} · Revisão por ${rule.reviewedBy}`));
+        if (row.status === 'TRACE_CONFIRMED' && rule && valuationBasis && periodStatus === 'OPEN') {
+          details.append(postingScenario(row.countId));
+        }
         const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
           : 'Sem lançamento a preparar';
         return [row.sku, row.approvedOn, row.expectedQuantity, row.countedQuantity, row.expectedDelta,

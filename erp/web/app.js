@@ -797,7 +797,7 @@ function renderMaterialPolicySelection(scenario) {
     form.append(candidate);
   }
   form.append(field("objective", "Objetivo da seleção", { choices: materialObjectives }),
-    field("maxLate", "Máximo de sugestões em atraso", { type: "number", min: 0, max: 50000, value: 0 }), submit);
+    ...materialSelectionLimitFields(), submit);
   details.append(element("summary", "Selecionar política com limite de atraso"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -812,7 +812,7 @@ function renderMaterialPolicySelection(scenario) {
         leadTimeDays: Number(data.get(`lead${id}`)),
       }] }));
       const report = await api("/api/planning/materials/select", {
-        ...scenario, objective: data.get("objective"), maxLateSuggestions: Number(data.get("maxLate")), candidates,
+        ...scenario, objective: data.get("objective"), ...materialSelectionLimits(data), candidates,
       });
       showMaterialPolicySelection(output, report, labels);
     } catch (error) { output.textContent = error.message; }
@@ -823,15 +823,30 @@ function renderMaterialPolicySelection(scenario) {
 
 function showMaterialPolicySelection(output, report, labels) {
   const outcome = {
-    INFEASIBLE: "Nenhum cenário atende ao limite de atraso.",
+    INFEASIBLE: "Nenhum cenário atende aos limites informados.",
     SELECTED: `Cenário selecionado: ${labels[report.selectedId] ?? report.selectedId}.`,
     TIE: `Empate entre ${report.bestIds.map(id => labels[id] ?? id).join(", ")}.`,
   };
+  const restrictions = { MAX_LATE_SUGGESTIONS_EXCEEDED: "Acima do limite de atrasos",
+    MAX_PURCHASE_SUGGESTIONS_EXCEEDED: "Acima do limite de sugestões de compra" };
   output.replaceChildren(element("p", outcome[report.status]),
-    makeTable(["Cenário", "Situação", "Em atraso", "Compras", "Fabricação"], report.candidates.map(({ id, feasible, metrics }) =>
-      [labels[id] ?? id, feasible ? "Dentro do limite" : "Acima do limite", metrics.lateSuggestions,
+    makeTable(["Cenário", "Restrições", "Em atraso", "Compras", "Fabricação"], report.candidates.map(({ id, feasible, metrics, violations }) =>
+      [labels[id] ?? id, feasible ? "Dentro dos limites" : violations.map(code => restrictions[code] ?? code).join(" · "), metrics.lateSuggestions,
         metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
     button("Baixar seleção em JSON", () => downloadJson(element, report, "selecao-politica-reposicao.json")));
+}
+
+function materialSelectionLimitFields() {
+  return [
+    field("maxLate", "Máximo de sugestões em atraso", { type: "number", min: 0, max: 50000, value: 0 }),
+    field("maxPurchase", "Máximo de sugestões de compra (opcional)", { type: "number", min: 0, max: 50000, optional: true }),
+  ];
+}
+
+function materialSelectionLimits(data) {
+  const maxPurchase = data.get("maxPurchase");
+  return { maxLateSuggestions: Number(data.get("maxLate")),
+    ...(maxPurchase === "" ? {} : { maxPurchaseSuggestions: Number(maxPurchase) }) };
 }
 
 function renderMaterialPolicyGeneration(scenario) {
@@ -845,7 +860,7 @@ function renderMaterialPolicyGeneration(scenario) {
     field("stocks", "Estoques de segurança, separados por vírgula", { value: "0, 10" }),
     field("days", "Prazos em dias, separados por vírgula", { value: "0, 7" }),
     field("objective", "Objetivo da seleção", { choices: materialObjectives }),
-    field("maxLate", "Máximo de sugestões em atraso", { type: "number", min: 0, max: 50000, value: 0 }), submit);
+    ...materialSelectionLimitFields(), submit);
   details.append(element("summary", "Gerar alternativas de política"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -856,7 +871,7 @@ function renderMaterialPolicyGeneration(scenario) {
     const integers = value => value.split(",").map(item => /^\s*\d+\s*$/.test(item) ? Number(item) : null);
     try {
       const report = await api("/api/planning/materials/generate", {
-        ...scenario, objective: data.get("objective"), maxLateSuggestions: Number(data.get("maxLate")),
+        ...scenario, objective: data.get("objective"), ...materialSelectionLimits(data),
         grid: { sku: data.get("sku").trim(), safetyStocks: integers(data.get("stocks")), leadTimeDays: integers(data.get("days")) },
       });
       const labels = { BASE: "Base" };
@@ -1506,6 +1521,7 @@ function renderProjects(container) {
     }
   });
   showProjects(state.projects);
+  if (state.actor.role === "controller") container.append(renderProjectBillingFiscalQueue());
   container.append(form, status, download, results);
 
   function renderProject(project) {
@@ -1623,6 +1639,62 @@ function renderProjectContract(project) {
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }
   });
+  return details;
+}
+
+function renderProjectBillingFiscalQueue() {
+  const path = "/api/projects/billing/fiscal-queue";
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const output = element("div");
+  const customers = { ACTIVE: "Ativo", INACTIVE: "Inativo", MISSING: "Sem tomador" };
+  const blockers = { CUSTOMER_NOT_LINKED: "Tomador ausente", CUSTOMER_INACTIVE: "Tomador inativo",
+    FISCAL_OPERATION_NOT_LINKED: "Operação fiscal pendente" };
+  const submit = element("button", "Consultar fila fiscal", "secondary");
+  submit.type = "submit";
+  form.append(field("period", "Competência da medição", { type: "month", optional: true }),
+    field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }), submit);
+  const next = button("Próxima página", () => {
+    const params = new URLSearchParams(current);
+    params.set("cursor", cursor);
+    void load(params);
+  });
+  next.hidden = true;
+  let current = new URLSearchParams();
+  let cursor = null;
+  let loaded = false;
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = next.disabled = true;
+    status.textContent = "Consultando fila fiscal…";
+    try {
+      const report = await api(`${path}?${params}`);
+      const rows = report.rows.map(row => {
+        const dossier = element("a", "Baixar dossiê em JSON", "secondary");
+        dossier.href = `/api/projects/${encodeURIComponent(row.projectId)}/billing/${encodeURIComponent(row.id)}/readiness/export`;
+        return [row.reference, row.projectId, row.period, customers[row.customerStatus],
+          row.fiscalBlockerCodes.map(code => blockers[code] ?? code).join(" · "), dossier];
+      });
+      const exportPage = element("a", "Baixar página em JSON", "secondary");
+      exportPage.href = `${path}/export?${params}`;
+      output.replaceChildren(rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Pendências fiscais", "Dossiê"], rows)
+        : element("p", "Nenhuma cobrança aprovada no recorte."), exportPage);
+      status.textContent = `${rows.length} preparação(ões) de cobrança nesta página.`;
+      current = params;
+      cursor = report.nextCursor;
+      next.hidden = !cursor;
+      loaded = true;
+    } catch (error) { status.textContent = error.message; }
+    finally { submit.disabled = next.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load(new URLSearchParams([...new FormData(form)].filter(([, value]) => value)));
+  });
+  details.addEventListener("toggle", () => { if (details.open && !loaded) void load(current); });
+  details.append(element("summary", "Fila fiscal de cobranças da filial"), form, status, output, next);
   return details;
 }
 

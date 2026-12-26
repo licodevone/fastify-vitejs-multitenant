@@ -808,6 +808,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(generatedMaterials.statusCode, 200, generatedMaterials.payload);
   assert.deepEqual(generatedMaterials.json().grid.leadTimeDays, [0, 10]);
   assert.deepEqual(generatedMaterials.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['G1', true], ['G2', false]]);
+  const purchaseLimitedMaterials = await post(planner, generatedMaterialsPath, { ...materialGrid, maxPurchaseSuggestions: 0 });
+  assert.equal(purchaseLimitedMaterials.statusCode, 200, purchaseLimitedMaterials.payload);
+  assert.equal(purchaseLimitedMaterials.json().status, 'INFEASIBLE');
+  assert.deepEqual(purchaseLimitedMaterials.json().candidates[0].violations, ['MAX_PURCHASE_SUGGESTIONS_EXCEEDED']);
+  assert.deepEqual(purchaseLimitedMaterials.json().candidates[2].violations,
+    ['MAX_LATE_SUGGESTIONS_EXCEEDED', 'MAX_PURCHASE_SUGGESTIONS_EXCEEDED']);
   const policyUrl = '/api/planning/policies';
   const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
@@ -1343,6 +1349,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(documentedAdjustment.valuationStatus, 'DOCUMENTED_COST_BASIS');
   assert.equal(documentedAdjustment.postingReadiness.valuationBasis.id, basisId);
   assert.ok(documentedAdjustment.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+  const inventoryPostingPreviewPath = `/api/stock/inventory-adjustments/${count.id}/posting-preview`;
+  await get(inventoryPostingPreviewPath, warehouse, 403);
+  const inventoryPostingPreview = await get(inventoryPostingPreviewPath, controller);
+  assert.equal(inventoryPostingPreview.mode, 'SCENARIO');
+  assert.equal(inventoryPostingPreview.status, 'BLOCKED');
+  assert.deepEqual(inventoryPostingPreview.lines, [
+    { account: 'MAINTENANCE_EXPENSE', debitMinor: '2500', creditMinor: '0' },
+    { account: 'INVENTORY', debitMinor: '0', creditMinor: '2500' },
+  ]);
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1662,6 +1677,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(readinessDownload.statusCode, 200, readinessDownload.payload);
   assert.equal(readinessDownload.headers['content-disposition'], 'attachment; filename="prontidao-cobranca-projeto.json"');
   assert.deepEqual(readinessDownload.json(), billingReadiness);
+  const fiscalQueuePath = '/api/projects/billing/fiscal-queue';
+  const fiscalQueueQuery = '?period=2026-12&customerStatus=ACTIVE&limit=1';
+  await get(fiscalQueuePath, projectManager, 403);
+  const fiscalQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller);
+  assert.deepEqual(fiscalQueue.rows, [{
+    id: preparedBilling.json().draft.id, projectId: projectRes.json().project.id, reference: 'COBRANCA-PILOTO-01',
+    period: '2026-12', customerStatus: 'ACTIVE', fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
+  }]);
+  assert.deepEqual((await get(`${fiscalQueuePath}?period=2026-12&customerStatus=MISSING`, controller)).rows, []);
+  const fiscalQueueDownload = await app.inject({ url: `${fiscalQueuePath}/export${fiscalQueueQuery}`, headers: { cookie: controller } });
+  assert.equal(fiscalQueueDownload.statusCode, 200, fiscalQueueDownload.payload);
+  assert.equal(fiscalQueueDownload.headers['content-disposition'], 'attachment; filename="fila-fiscal-cobrancas-projetos.json"');
+  assert.deepEqual(fiscalQueueDownload.json(), { schemaVersion: 1, ...fiscalQueue });
   const billingPostingPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/posting-preview`;
   const postingInput = { period: date, debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };
   assert.equal((await post(projectManager, billingPostingPath, postingInput)).statusCode, 403);

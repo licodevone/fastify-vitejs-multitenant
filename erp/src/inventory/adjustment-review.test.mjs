@@ -6,7 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
   reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentPosting,
+  previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 import { createInventoryAdjustmentValuationBasis, listInventoryAdjustmentValuationBases,
   reviewInventoryAdjustmentValuationBasis } from './adjustment-valuation-basis.mjs';
 
@@ -30,6 +31,10 @@ test('prévia de valoração valida acesso, contagem e premissas antes da consul
   await assert.rejects(previewInventoryAdjustmentValuation(db, { ...actor, role: 'warehouse' }, id, input),
     { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
   await assert.rejects(previewInventoryAdjustmentValuation(db, actor, 'contagem', input),
+    { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
+  await assert.rejects(previewInventoryAdjustmentPosting(db, { ...actor, role: 'warehouse' }, id),
+    { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  await assert.rejects(previewInventoryAdjustmentPosting(db, actor, 'contagem'),
     { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
   for (const assumptions of [null, { ...input, currency: 'BRL1' }, ...['-1', '1.5', '0'.repeat(30), 9007199254740992]
     .map(unitCostMinor => ({ ...input, unitCostMinor }))]) {
@@ -72,7 +77,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     }
     return id;
   }
-  await count('2026-12-20T02:59:59Z', 13, [['9007199254740995', 3]]);
+  const surplusTrace = await count('2026-12-20T02:59:59Z', 13, [['9007199254740995', 3]]);
   const trace = await count('2026-12-20T03:00:00Z', 8, [['9007199254740996', -2], ['9007199254740997', 7, 0, 'ABC-01', { ...actor, branchId: 'other' }]]);
   const noDifference = await count('2026-12-20T08:00:00Z', 10);
   const missing = await count('2026-12-20T09:00:00Z', 12);
@@ -188,6 +193,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(rule.id, first.id);
     assert.equal(rule.reviewedBy, reviewer.id);
     assert.deepEqual(blockers, ['STOCK_VALUATION_REQUIRED']);
+    await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
+      { code: 'INVENTORY_ADJUSTMENT_POSTING_BASIS_REQUIRED' });
     const rejected = await create({ ...shortage, debitAccount: 'LOSS2' });
     await review(rejected.id, { decision: 'reject', reason: 'Conta incorreta para a operação' });
     assert.equal((await diagnostic()).rule.id, first.id);
@@ -235,6 +242,30 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(row.valuationStatus, 'DOCUMENTED_COST_BASIS');
     assert.equal(row.postingReadiness.valuationBasis.id, proposed.id);
     assert.ok(row.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+    await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
+      { code: 'INVENTORY_ADJUSTMENT_POSTING_RULE_REQUIRED' });
+    await assert.rejects(previewInventoryAdjustmentPosting(db, { ...actor, branchId: 'other' }, trace),
+      { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+    await assert.rejects(previewInventoryAdjustmentPosting(db, lisbon, closed.countId),
+      { code: 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN' });
+    await db.query(`UPDATE erp_chart_account SET active = true WHERE company_id = 'test' AND code = 'LOSS2'`);
+    const posting = await previewInventoryAdjustmentPosting(db, reviewer, trace);
+    assert.deepEqual(posting, {
+      schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', period: '2026-12', currency: 'BRL',
+      amountMinor: '18014398509481986',
+      lines: [
+        { account: 'LOSS2', debitMinor: '18014398509481986', creditMinor: '0' },
+        { account: 'STOCK', debitMinor: '0', creditMinor: '18014398509481986' },
+      ],
+      adjustment: await diagnostic(),
+    });
+    const zero = await transaction(db, client => createInventoryAdjustmentValuationBasis(client, manager, surplusTrace,
+      { ...input, unitCostMinor: '0' }));
+    await transaction(db, client => reviewInventoryAdjustmentValuationBasis(client, reviewer, surplusTrace, zero.id, approve));
+    const zeroPosting = await previewInventoryAdjustmentPosting(db, manager, surplusTrace);
+    assert.equal(zeroPosting.amountMinor, '0');
+    assert.deepEqual(zeroPosting.lines, []);
+    assert.equal(zeroPosting.status, 'BLOCKED');
     await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_basis WHERE id = $1', [proposed.id]), { code: '55000' });
     await db.query(`INSERT INTO erp_stock_movement
       (company_id, branch_id, sku, source_id, source_type, occurred_at, on_hand_delta, reserved_delta)
@@ -242,5 +273,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     row = await diagnostic();
     assert.equal(row.status, 'DIVERGENT');
     assert.equal(row.postingReadiness.valuationBasis, null);
+    await assert.rejects(previewInventoryAdjustmentPosting(db, actor, trace),
+      { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   });
 });

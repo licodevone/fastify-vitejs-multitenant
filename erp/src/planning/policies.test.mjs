@@ -52,6 +52,11 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   for (const invalid of [
     { ...selection, maxLateSuggestions: -1 },
     { ...selection, maxLateSuggestions: 50_001 },
+    { ...selection, maxPurchaseSuggestions: -1 },
+    { ...selection, maxPurchaseSuggestions: 50_001 },
+    { ...selection, maxPurchaseSuggestions: 0.5 },
+    { ...selection, maxPurchaseSuggestions: '0' },
+    { ...selection, maxPurchaseSuggestions: null },
     { ...selection, objective: 'UNKNOWN' },
     { ...selection, candidates: [] },
     { ...selection, candidates: Array(9).fill(candidate) },
@@ -236,7 +241,21 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(selected.candidates[0].policyVersions, baseline.plan.policyVersions);
   assert.deepEqual(selected.candidates[2].policyVersions, []);
   assert.deepEqual(selected.scenario, compared.scenario);
+  assert.ok(!Object.hasOwn(selected, 'maxPurchaseSuggestions'));
   assert.deepEqual(await select(planner, selectionScenario), selected);
+
+  const limited = await select(planner, { ...selectionScenario, maxPurchaseSuggestions: 1 });
+  assert.equal(limited.maxPurchaseSuggestions, 1);
+  assert.equal(limited.selectedId, 'FAST');
+  assert.deepEqual(limited.candidates.map(({ id, feasible, violations }) => [id, feasible, violations]), [
+    ['BASE', false, ['MAX_LATE_SUGGESTIONS_EXCEEDED', 'MAX_PURCHASE_SUGGESTIONS_EXCEEDED']],
+    ['SLOW', false, ['MAX_LATE_SUGGESTIONS_EXCEEDED']],
+    ['FAST', true, []],
+  ]);
+  const noPurchases = await select(planner, { ...selectionScenario, maxPurchaseSuggestions: 0 });
+  assert.equal(noPurchases.status, 'INFEASIBLE');
+  assert.equal(noPurchases.selectedId, null);
+  assert.deepEqual(noPurchases.candidates[2].violations, ['MAX_PURCHASE_SUGGESTIONS_EXCEEDED']);
 
   const tied = await select(planner, { ...selectionScenario, maxLateSuggestions: 1 });
   assert.equal(tied.status, 'TIE');
@@ -264,6 +283,12 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   ]);
   assert.deepEqual(selectionReport, await select(planner, { ...searchScenario, candidates: generatedCandidates }));
   assert.deepEqual(await generate({ ...searchScenario, grid }), generated);
+  const constrainedSearch = { ...searchScenario, maxPurchaseSuggestions: 0 };
+  const { grid: constrainedGrid, generatedCandidates: constrainedCandidates, ...constrainedReport } = await generate(constrainedSearch);
+  assert.equal(constrainedReport.status, 'INFEASIBLE');
+  assert.equal(constrainedReport.maxPurchaseSuggestions, 0);
+  assert.deepEqual(constrainedGrid, grid);
+  assert.deepEqual(constrainedReport, await select(planner, { ...constrainedSearch, candidates: constrainedCandidates }));
   const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
   const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
   const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,
