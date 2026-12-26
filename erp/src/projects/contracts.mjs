@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { findActiveCustomer } from '../master-data/index.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
@@ -9,6 +10,9 @@ const measurementColumns = `id, contract_id AS "contractId", project_id AS "proj
   evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 const contractQuery = `SELECT contract.id, contract.project_id AS "projectId", contract.currency, contract.reference,
+    CASE WHEN contract.customer_id IS NOT NULL THEN json_build_object(
+      'id', contract.customer_id, 'name', contract.customer_name, 'version', contract.customer_version
+    ) END AS customer,
     contract.agreed_minor::text AS "agreedMinor", balance.pending::text AS "pendingMinor",
     balance.approved::text AS "approvedMinor", (contract.agreed_minor - balance.pending - balance.approved)::text AS "availableMinor",
     contract.reason, contract.created_by AS "createdBy", contract.created_at AS "createdAt"
@@ -71,16 +75,18 @@ export async function exportProjectContract(db, actor, projectId) {
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report };
 }
 
-export async function createProjectContract(client, actor, projectId, { reference, agreedMinor, reason } = {}) {
+export async function createProjectContract(client, actor, projectId, { reference, agreedMinor, reason, customerId } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const document = requiredText(reference, 'a referência do contrato', 120);
   const agreed = positiveMinor(agreedMinor);
   const justification = requiredText(reason, 'a justificativa', 400);
   const { currency } = await findProject(client, keys);
+  const customer = customerId === undefined ? null : await findActiveCustomer(client, actor, customerId);
   const { rowCount } = await client.query(`INSERT INTO erp_project_contract
-    (id, company_id, branch_id, project_id, currency, reference, agreed_minor, reason, created_by)
-    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING`,
-  [...keys, randomUUID(), currency, document, agreed, justification, actor.id]);
+    (id, company_id, branch_id, project_id, currency, reference, agreed_minor, reason, created_by, customer_id, customer_name, customer_version)
+    VALUES ($4,$1,$2,$3,$5,$6,$7,$8,$9,$10,$11,$12) ON CONFLICT DO NOTHING`,
+  [...keys, randomUUID(), currency, document, agreed, justification, actor.id,
+    customer?.id ?? null, customer?.name ?? null, customer?.version ?? null]);
   if (!rowCount) fail(409, 'Já existe contrato para este projeto ou com a referência informada.', 'PROJECT_CONTRACT_CONFLICT');
   return getContract(client, keys);
 }

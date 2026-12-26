@@ -25,6 +25,8 @@ A controladoria aprova ou rejeita a solicitação com justificativa e identidade
 
 Cada projeto admite um contrato interno com referência, valor acordado e moeda herdada do projeto. A gestão registra medições com referência própria, marco do mesmo projeto, data até o prazo do projeto, valor exato em unidades monetárias mínimas e evidência da entrega. A controladoria aprova ou rejeita cada medição com justificativa e identidade distinta.
 
+Ao cadastrar o contrato, a gestão pode informar `customerId` de um cliente ativo da mesma empresa. A consulta e o dossiê do contrato preservam o identificador, o nome e a versão do tomador no momento do vínculo. Contratos cadastrados sem tomador retornam `customer: null`.
+
 Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição libera o valor e preserva a referência já utilizada. Solicitações concorrentes são serializadas por contrato. A consulta mostra valores acordado, em revisão, aprovado e disponível e os registros de medição. O fluxo registra o aceite interno da entrega. Faturamento e contabilização são etapas futuras.
 
 `GET /api/projects/:id/contract/export` baixa o dossiê JSON versionado do projeto para gestão e controladoria da filial. O arquivo preserva as condições do contrato, os valores exatos e até as 100 medições mais recentes com suas referências, evidências e pareceres. O indicador de truncamento informa quando há outros registros. O saldo acumulado considera todas as medições do contrato.
@@ -37,7 +39,7 @@ A gestão pode preparar um registro comercial a partir de uma medição aprovada
 
 `GET /api/projects/:id/billing/export` baixa a mesma consulta em JSON versionado para a gestão de projetos e a controladoria da filial. O arquivo registra o projeto, os filtros aplicados às preparações, as medições elegíveis e a indicação de truncamento das listas. Ao omitir filtros, o arquivo inclui `status: null` e omite a propriedade `period`. Valores em unidades monetárias mínimas permanecem em texto e acompanham a moeda do contrato.
 
-`GET /api/projects/:id/billing/:billingId/readiness` reúne a preparação aprovada, o contrato e a medição com autoria, decisão, evidência e valores exatos. A mesma consulta pode ser baixada em JSON versionado pelo sufixo `/export`. Preparações pendentes ou rejeitadas retornam conflito. O diagnóstico fiscal identifica a falta de vínculo com o tomador e com a operação fiscal. O diagnóstico contábil registra que a cobrança de projetos ainda não é uma origem integrada ao razão. A consulta é somente leitura.
+`GET /api/projects/:id/billing/:billingId/readiness` reúne a preparação aprovada, o contrato e a medição com autoria, decisão, evidência e valores exatos. A mesma consulta pode ser baixada em JSON versionado pelo sufixo `/export`. Preparações pendentes ou rejeitadas retornam conflito. O diagnóstico fiscal distingue ausência de tomador, tomador que deixou de estar ativo como cliente e falta de vínculo com a operação fiscal. O diagnóstico contábil registra que a cobrança de projetos ainda não é uma origem integrada ao razão. A consulta é somente leitura.
 
 `GET /api/projects/:id/billing` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica à lista de preparações antes do limite de 100 registros e preserva a seleção de medições elegíveis.
 

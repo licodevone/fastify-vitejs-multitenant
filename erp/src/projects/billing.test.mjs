@@ -20,18 +20,36 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './104-project-contracts.sql', './106-project-billing.sql']) {
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './106-project-billing.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
-  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
+  await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
   const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
   const reviewer = { ...manager, id: 'controller', role: 'controller' };
   const project = await transaction(db, client => createProject(client, manager, { name: 'Projeto', budgetMinor: 100, currency: 'EUR', dueDate: '2027-12-31' }));
   const milestone = await transaction(db, client => addProjectMilestone(client, manager, project.id, { name: 'Marco', dueDate: '2027-10-31' }));
   const amountMinor = '9007199254740991';
-  await transaction(db, client => createProjectContract(client, manager, project.id,
-    { reference: 'CONTRATO-01', agreedMinor: amountMinor, reason: 'Valor pactuado' }));
+  const [customerId, inactiveId, supplierId, outsideId] = Array.from({ length: 4 }, () => randomUUID());
+  await db.query(`INSERT INTO erp_partner (id, company_id, name, tax_id, kind, active, version)
+    VALUES ($1,'co','Tomador original','11111111111111','customer',true,7),
+           ($2,'co','Cliente inativo','22222222222222','customer',false,1),
+           ($3,'co','Fornecedor','33333333333333','supplier',true,1),
+           ($4,'other','Cliente externo','44444444444444','customer',true,1)`,
+  [customerId, inactiveId, supplierId, outsideId]);
+  const createContract = id => transaction(db, client => createProjectContract(client, manager, project.id,
+    { reference: 'CONTRATO-01', agreedMinor: amountMinor, reason: 'Valor pactuado', customerId: id }));
+  await assert.rejects(createContract('texto'), { code: 'INVALID_CUSTOMER_ID' });
+  await assert.rejects(createContract(outsideId), { code: 'CUSTOMER_NOT_FOUND' });
+  await assert.rejects(createContract(inactiveId), { code: 'INVALID_CUSTOMER' });
+  await assert.rejects(createContract(supplierId), { code: 'INVALID_CUSTOMER' });
+  await assert.rejects(db.query(`INSERT INTO erp_project_contract
+    (id, company_id, branch_id, project_id, currency, reference, agreed_minor, reason, created_by,
+      customer_id, customer_name, customer_version)
+    VALUES ($1,'co','main',$2,'EUR','FORA-ESCOPO',100,'Teste de isolamento','manager',$3,'Cliente externo',1)`,
+  [randomUUID(), project.id, outsideId]), { code: '23503', constraint: 'erp_project_contract_customer_scope' });
+  const customer = { id: customerId, name: 'Tomador original', version: 7 };
+  assert.deepEqual((await createContract(customerId)).customer, customer);
   const measurement = await transaction(db, client => createProjectMeasurement(client, manager, project.id, {
     milestoneId: milestone.id, reference: 'MED-01', measuredOn: '2027-10-30', amountMinor, evidenceReference: 'ACEITE-01', reason: 'Entrega indicada',
   }));
@@ -80,6 +98,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(readiness.contract.reference, 'CONTRATO-01');
   assert.equal(readiness.contract.currency, 'EUR');
   assert.equal(readiness.contract.agreedMinor, amountMinor);
+  assert.deepEqual(readiness.contract.customer, customer);
   assert.equal(readiness.measurement.id, measurement.id);
   assert.equal(readiness.measurement.milestoneId, milestone.id);
   assert.equal(readiness.measurement.measuredOn, '2027-10-30');
@@ -88,9 +107,13 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(readiness.measurement.reviewedBy, reviewer.id);
   assert.equal(readiness.measurement.reviewReason, 'Aceite conferido');
   assert.equal(readiness.readiness.fiscal.status, 'BLOCKED');
-  assert.deepEqual(readiness.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+  assert.deepEqual(readiness.readiness.fiscal.blockers.map(row => row.code), ['FISCAL_OPERATION_NOT_LINKED']);
   assert.equal(readiness.readiness.accounting.status, 'BLOCKED');
   assert.deepEqual(readiness.readiness.accounting.blockers.map(row => row.code), ['ACCOUNTING_SOURCE_NOT_INTEGRATED']);
+  await db.query("UPDATE erp_partner SET active = false, name = 'Tomador revisado', version = 8 WHERE id = $1", [customerId]);
+  const unavailable = await getProjectBillingReadiness(db, manager, project.id, replacement.id);
+  assert.deepEqual(unavailable.contract.customer, customer);
+  assert.deepEqual(unavailable.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_INACTIVE', 'FISCAL_OPERATION_NOT_LINKED']);
   await assert.rejects(getProjectBillingReadiness(db, { ...reviewer, branchId: 'other' }, project.id, replacement.id),
     { code: 'PROJECT_BILLING_NOT_FOUND' });
   await assert.rejects(getProjectBillingReadiness(db, { ...reviewer, companyId: 'other' }, project.id, replacement.id),

@@ -24,7 +24,7 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
     await admin.end();
   });
   for (const file of ['../platform/001-initial.sql', './014-projects.sql', './101-project-labor-costs.sql',
-    './104-project-contracts.sql', './106-project-billing.sql', './113-project-indirect-costs.sql']) {
+    '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './106-project-billing.sql', './113-project-indirect-costs.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');

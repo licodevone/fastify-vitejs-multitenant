@@ -785,6 +785,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(materialDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(materialDownload.json(), { schemaVersion: 1,
     scenario: { ...materialScenario, policies: [], scheduledReceipts: [] }, plan: materialPlan.json().plan });
+  const comparisonPath = '/api/planning/materials/compare';
+  const comparisonInput = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
+    alternativePolicies: [{ sku: 'KIT', safetyStock: 0, leadTimeDays: 10 }] };
+  assert.equal((await post(warehouse, comparisonPath, comparisonInput)).statusCode, 403);
+  const materialComparison = await post(planner, comparisonPath, comparisonInput);
+  assert.equal(materialComparison.statusCode, 200, materialComparison.payload);
+  assert.equal(materialComparison.json().preferred, 'BASE');
+  assert.deepEqual(materialComparison.json().base.suggestions, suggestions);
+  assert.ok(materialComparison.json().alternative.metrics.lateSuggestions > materialComparison.json().base.metrics.lateSuggestions);
   const policyUrl = '/api/planning/policies';
   const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
@@ -1488,10 +1497,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
       filters: { period: '2026-11', toPeriod: '2027-01', status: 'APPROVED', limit: 100 } });
   assert.equal((await get(`${indirectCostPath}?period=2027-01&toPeriod=2026-12`, controller, 400)).code, 'PROJECT_INDIRECT_COST_INVALID_PERIOD');
   const projectContractPath = `${projectUrl}/contract`;
+  const customerResponse = await post(masterData, '/api/catalog/partners', {
+    name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
+  });
+  assert.equal(customerResponse.statusCode, 201, customerResponse.payload);
+  const customerId = customerResponse.json().partner.id;
+  assert.deepEqual((await get('/api/catalog/customers?search=CRM', projectManager)).customers,
+    [{ id: customerId, name: 'Cliente de teste para CRM' }]);
   const createdProjectContract = await post(projectManager, projectContractPath, {
-    reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
+    reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação', customerId,
   });
   assert.equal(createdProjectContract.statusCode, 201, createdProjectContract.payload);
+  assert.equal(createdProjectContract.json().contract.customer.id, customerId);
   const projectMeasurementPath = `${projectContractPath}/measurements`;
   const requestedMeasurement = await post(projectManager, projectMeasurementPath, {
     milestoneId: milestone.json().milestone.id, reference: 'MED-PILOTO-01', measuredOn: '2026-12-20', amountMinor: '12500',
@@ -1584,8 +1601,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${billingReadinessPath}/export`, projectMember, 403);
   const billingReadiness = await get(billingReadinessPath, controller);
   assert.equal(billingReadiness.measurement.amountMinor, '12500');
+  assert.equal(billingReadiness.contract.customer.id, customerId);
   assert.deepEqual(billingReadiness.readiness.fiscal.blockers.map(row => row.code),
-    ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+    ['FISCAL_OPERATION_NOT_LINKED']);
   const readinessDownload = await app.inject({ url: `${billingReadinessPath}/export`, headers: { cookie: controller } });
   assert.equal(readinessDownload.statusCode, 200, readinessDownload.payload);
   assert.equal(readinessDownload.headers['content-disposition'], 'attachment; filename="prontidao-cobranca-projeto.json"');
@@ -1659,11 +1677,6 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED' }, ...approvedRevisions });
   assert.equal((await get(`${projectBudgetRevisionsPath}?status=INVALID`, controller, 400)).code, 'PROJECT_BUDGET_REVISION_INVALID_STATUS');
 
-  const customerResponse = await post(masterData, '/api/catalog/partners', {
-    name: 'Cliente de teste para CRM', taxCountry: 'PT', taxId: '500000050', kind: 'customer',
-  });
-  assert.equal(customerResponse.statusCode, 201, customerResponse.payload);
-  const customerId = customerResponse.json().partner.id;
   const found = await app.inject({ url: '/api/catalog/customers?search=CRM', headers: { cookie: crmAgent } });
   assert.equal(found.statusCode, 200, found.payload);
   assert.equal(found.json().customers[0].id, customerId);
@@ -4316,6 +4329,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(integrationCoverageDownload.statusCode, 200, integrationCoverageDownload.payload);
   assert.equal(integrationCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-alertas-integracao.json"');
   assert.equal(integrationCoverageDownload.json().schemaVersion, 1);
+  const scanPath = `${integrationCoveragePath}/scan`;
+  assert.equal((await post(controller, scanPath)).statusCode, 403);
+  const firstScan = await post(technicalActor, scanPath);
+  assert.equal(firstScan.statusCode, 200, firstScan.payload);
+  const { created: alertsCreated, batchLimit } = firstScan.json();
+  assert.ok(Number.isInteger(alertsCreated) && alertsCreated >= 0 && alertsCreated <= batchLimit);
+  assert.equal(batchLimit, 250);
+  if (alertsCreated < batchLimit) assert.deepEqual((await post(technicalActor, scanPath)).json(), { created: 0, batchLimit });
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);

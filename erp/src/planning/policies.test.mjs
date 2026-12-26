@@ -4,7 +4,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { calculateMaterialPlan, exportMaterialPlan } from './materials.mjs';
+import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan } from './materials.mjs';
 import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
@@ -31,6 +31,12 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
     { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(exportMaterialPolicyComparison(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
+  await assert.rejects(compareMaterialPlans(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(compareMaterialPlans(null, planner, { objective: 'INVALID', alternativePolicies: [{ sku: 'CX-01' }] }),
+    { code: 'INVALID_MATERIAL_COMPARISON' });
+  await assert.rejects(compareMaterialPlans(null, planner, {
+    objective: 'FEWEST_LATE_SUGGESTIONS', alternativePolicies: [{ sku: 'CX-01' }, { sku: ' CX-01 ' }],
+  }), { code: 'INVALID_MATERIAL_COMPARISON' });
   await assert.rejects(exportMaterialPolicyComparison(null, planner, { sku: 'CX-01', from: '2026-12-11', to: '2026-12-10' }),
     { code: 'INVALID_MATERIAL_POLICY_DATES' });
   await assert.rejects(saveMaterialPolicy(null, planner, {}), { statusCode: 403 });
@@ -159,6 +165,29 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(baseline.scenario, { asOf, demands, policies: [], scheduledReceipts: [] });
   assert.equal(baseline.plan.policyVersions[0].version, 2);
   assert.equal((await exportMaterialPlan(pool, otherBranch, { asOf, demands })).plan.policyVersions[0].safetyStock, 40);
+  const comparisonScenario = {
+    asOf, demands, objective: 'FEWEST_LATE_SUGGESTIONS',
+    alternativePolicies: [{ sku: ' CX-01 ', safetyStock: 0, leadTimeDays: 8 }],
+  };
+  const compare = (actor, input) => transaction(pool, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return compareMaterialPlans(client, actor, input);
+  }, { consistentSnapshot: true });
+  const compared = await compare(planner, comparisonScenario);
+  assert.deepEqual(compared.base.suggestions, baseline.plan.suggestions);
+  assert.deepEqual(compared.base.policyVersions, baseline.plan.policyVersions);
+  assert.deepEqual(compared.alternative.policies, [{ sku: 'CX-01', safetyStock: 0, leadTimeDays: 8 }]);
+  assert.deepEqual(compared.alternative.policyVersions, []);
+  assert.deepEqual(compared.base.metrics, { suggestions: 2, lateSuggestions: 1, purchaseSuggestions: 2, manufactureSuggestions: 0 });
+  assert.deepEqual(compared.alternative.metrics, { suggestions: 1, lateSuggestions: 1, purchaseSuggestions: 1, manufactureSuggestions: 0 });
+  assert.equal(compared.preferred, 'TIE');
+  assert.deepEqual(await compare(planner, comparisonScenario), compared);
+  assert.equal((await compare(planner, { ...comparisonScenario, objective: 'FEWEST_PURCHASE_SUGGESTIONS' })).preferred, 'ALTERNATIVE');
+  assert.equal((await compare(otherBranch, comparisonScenario)).base.policies[0].safetyStock, 40);
+  await assert.rejects(compare(planner, { ...comparisonScenario, alternativePolicies: [{ sku: 'CX-02' }] }),
+    { code: 'INVALID_MATERIAL_COMPARISON' });
+  await assert.rejects(compare({ ...planner, companyId: 'vertice', branchId: 'vertice-pr' }, comparisonScenario),
+    { code: 'PLANNING_PRODUCT_UNAVAILABLE' });
   const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
   const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
   const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,

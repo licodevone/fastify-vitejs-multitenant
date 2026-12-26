@@ -724,6 +724,7 @@ function renderMaterialsPlanning() {
         finally { download.disabled = false; }
       });
       result.append(download);
+      result.append(renderMaterialPlanComparison(scenario));
       if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
           [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
@@ -735,6 +736,43 @@ function renderMaterialsPlanning() {
     }
   });
   return section;
+}
+
+function renderMaterialPlanComparison(scenario) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar cenários", "secondary");
+  submit.type = "submit";
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  form.append(field("sku", "SKU da política alternativa", { value: scenario.demands[0].sku }),
+    field("safetyStock", "Estoque de segurança alternativo", { type: "number", min: 0, value: 0 }),
+    field("leadTimeDays", "Prazo alternativo em dias", { type: "number", min: 0, value: 0 }),
+    field("objective", "Objetivo da comparação", { choices: [
+      ["FEWEST_LATE_SUGGESTIONS", "Menos sugestões em atraso"], ["FEWEST_PURCHASE_SUGGESTIONS", "Menos sugestões de compra"],
+    ] }), submit);
+  details.append(element("summary", "Comparar política alternativa"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando cenários…";
+    const data = new FormData(form);
+    try {
+      const report = await api("/api/planning/materials/compare", { ...scenario, objective: data.get("objective"), alternativePolicies: [{
+        sku: data.get("sku").trim(), safetyStock: Number(data.get("safetyStock")), leadTimeDays: Number(data.get("leadTimeDays")),
+      }] });
+      const results = { BASE: "Cenário base favorecido", ALTERNATIVE: "Cenário alternativo favorecido", TIE: "Empate no objetivo selecionado" };
+      const download = button("Baixar comparação em JSON", () => downloadJson(element, report, "comparacao-planejamento-materiais.json"));
+      output.replaceChildren(element("p", results[report.preferred]),
+        makeTable(["Cenário", "Sugestões", "Em atraso", "Compras", "Fabricação"],
+          [["Base", report.base.metrics], ["Alternativo", report.alternative.metrics]].map(([label, metrics]) =>
+            [label, metrics.suggestions, metrics.lateSuggestions, metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
+        download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return details;
 }
 
 function renderMaterialPolicies(initialRegistry) {
@@ -859,7 +897,7 @@ function openOperationalForm(title, path, fields, note = "", initial = {}) {
   const inputs = fields.map(({ name, label, options, customer, supplier, country, serviceSale }) => {
     if (serviceSale) return field(name, "Venda vinculada (opcional)", { optional: true, choices: [["", "Nenhuma"]] });
     if (supplier) return partnerPicker(name, false, null, "supplier");
-    return customer ? partnerPicker(name, false, country) : field(name, label, options);
+    return customer ? partnerPicker(name, options?.optional, country) : field(name, label, options);
   });
   if (note) inputs.unshift(element("p", note));
   const fieldsNode = select("command-fields");
@@ -1445,6 +1483,7 @@ function renderProjectContract(project) {
         output.replaceChildren(element("p", "Nenhum contrato interno registrado neste projeto."));
         if (actor.role === "project_manager") output.append(button("Registrar contrato", () => openOperationalForm("Registrar contrato interno", path, [
           { name: "reference", label: "Referência do acordo", options: { maxLength: 120 } },
+          { name: "customerId", customer: true, options: { optional: true } },
           { name: "agreedMinor", label: `Valor acordado em unidades mínimas (${project.currency})`, options: { maxLength: 19 } }, reason,
         ])));
       } else {
@@ -1452,6 +1491,7 @@ function renderProjectContract(project) {
         output.replaceChildren(element("h4", contract.reference), makeTable(["Acordado", "Em revisão", "Aprovado", "Saldo para medir"], [[
           ...[contract.agreedMinor, contract.pendingMinor, contract.approvedMinor, contract.availableMinor].map(amount),
         ]]));
+        if (contract.customer) output.prepend(element("p", `Tomador do contrato · ${contract.customer.name}`));
         if (actor.role === "project_manager" && BigInt(contract.availableMinor) > 0n && project.milestones.length) output.append(button("Registrar medição",
           () => openOperationalForm("Registrar medição de entrega", `${path}/measurements`, [
             { name: "milestoneId", label: "Marco", options: { choices: project.milestones.map(row => [row.id, row.name]) } },
@@ -2091,14 +2131,17 @@ function renderIntegrationAlertCoverage() {
   output.setAttribute("aria-live", "polite");
   const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
     OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial" };
+  async function loadCoverage() {
+    output.textContent = "Consultando cobertura…";
+    const { from, to, sources } = await api(path);
+    output.replaceChildren(element("p", `${activityDate(from)} a ${activityDate(to)}`),
+      makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
+        sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+  }
   const consult = button("Consultar cobertura", async () => {
     consult.disabled = true;
-    output.textContent = "Consultando cobertura…";
     try {
-      const { from, to, sources } = await api(path);
-      output.replaceChildren(element("p", `${activityDate(from)} a ${activityDate(to)}`),
-        makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
-          sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+      await loadCoverage();
     } catch (error) { output.textContent = error.message; }
     finally { consult.disabled = false; }
   });
@@ -2106,7 +2149,23 @@ function renderIntegrationAlertCoverage() {
   download.href = `${path}/export`;
   const controls = element("div", undefined, "filter");
   controls.append(consult, download);
-  section.append(element("h3", "Cobertura dos alertas de integração"), controls, output);
+  const status = element("p");
+  status.setAttribute("role", "status");
+  if (state.actor.role === "operations") {
+    const scan = button("Executar varredura da filial", async () => {
+      if (consult.disabled) return;
+      scan.disabled = consult.disabled = true;
+      status.textContent = "Executando varredura…";
+      try {
+        const { created } = await api(`${path}/scan`, {});
+        status.textContent = `Alertas registrados na varredura: ${created}.`;
+        await loadCoverage().catch(error => { output.textContent = error.message; });
+      } catch (error) { status.textContent = error.message; }
+      finally { scan.disabled = consult.disabled = false; }
+    });
+    controls.append(scan);
+  }
+  section.append(element("h3", "Cobertura dos alertas de integração"), controls, status, output);
   return section;
 }
 

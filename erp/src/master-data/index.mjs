@@ -174,7 +174,9 @@ export async function findActiveCustomer(client, actor, id) {
 }
 
 export async function listActiveCustomers(db, actor, search = '', country = null) {
-  if (!['sales', 'crm_agent', 'crm_manager', 'billing'].includes(actor.role)) fail(403, 'Perfil sem acesso à seleção de clientes.', 'CUSTOMER_ACCESS_DENIED');
+  if (!['sales', 'crm_agent', 'crm_manager', 'billing', 'project_manager'].includes(actor.role)) {
+    fail(403, 'Perfil sem acesso à seleção de clientes.', 'CUSTOMER_ACCESS_DENIED');
+  }
   if (typeof search !== 'string' || search.length > 160) fail(400, 'Informe uma busca de até 160 caracteres.', 'INVALID_CUSTOMER_SEARCH');
   const { rows } = await db.query(
     `SELECT id, name FROM erp_partner WHERE company_id = $1 AND active AND kind IN ('customer', 'both')

@@ -59,19 +59,31 @@ export async function getIntegrationAlertCoverage(db, actor) {
   };
 }
 
-export async function detectIntegrationAlerts(db) {
-  const { rowCount } = await db.query(`${integrationEvidence()}, pending AS (
+async function insertIntegrationAlerts(db, scope = []) {
+  const { rowCount } = await db.query(`${integrationEvidence({ scoped: scope.length > 0 })}, pending AS (
     SELECT * FROM coverage WHERE NOT materialized
     ORDER BY observed_at, reference
-    LIMIT $1
+    LIMIT $${scope.length + 1}
   )
   INSERT INTO erp_operational_alert
     (id, company_id, branch_id, reference, category, severity, summary, evidence_reference, created_by)
   SELECT gen_random_uuid(), company_id, branch_id, reference, 'INTEGRATION', 'MEDIUM', summary,
     evidence_reference, 'system:integration-evidence'
   FROM pending ORDER BY observed_at, reference
-  ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING`, [batchSize]);
+  ON CONFLICT (company_id, branch_id, lower(reference)) DO NOTHING`, [...scope, batchSize]);
   return rowCount;
+}
+
+export function detectIntegrationAlerts(db) {
+  return insertIntegrationAlerts(db);
+}
+
+export async function scanBranchIntegrationAlerts(db, actor) {
+  if (!actor?.id || !actor.companyId || !actor.branchId || actor.role !== 'operations') {
+    fail(403, 'Somente a operação técnica da filial pode iniciar uma varredura de integração.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
+  }
+  const created = await insertIntegrationAlerts(db, [actor.companyId, actor.branchId]);
+  return { created, batchLimit: batchSize };
 }
 
 export function createIntegrationAlertMonitor(pool) {

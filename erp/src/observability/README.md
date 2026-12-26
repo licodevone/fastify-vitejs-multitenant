@@ -20,6 +20,8 @@ A varredura prioriza ocorrências mais antigas entre as ainda sem alerta e regis
 
 A operação técnica e a controladoria podem consultar a cobertura dos detectores da filial em `GET /api/ops/alerts/integration-coverage`. Os limites `from` e `to` mostram a janela de sete dias usada na consulta. O relatório informa por fonte as contagens exatas de evidências elegíveis, alertas já registrados e evidências que ainda aguardam registro. A contagem inclui alertas reconhecidos e encerrados e omite os identificadores individuais e os detalhes de origem.
 
+A operação técnica pode acionar `POST /api/ops/alerts/integration-coverage/scan` para varrer imediatamente as evidências da filial autenticada. A solicitação usa a mesma janela, prioridade e deduplicação da varredura automática. O retorno agrega a quantidade de alertas efetivamente criados em `created` e o limite por execução em `batchLimit`.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

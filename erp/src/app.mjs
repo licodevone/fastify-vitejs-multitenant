@@ -22,7 +22,7 @@ import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAs
   listMaintenanceWorkOrderWorklist, listWorkOrders } from './maintenance/index.mjs';
 import { createPartner, createProduct, exportPartnerRegistry, exportProductRegistry, listActiveCustomers, listActiveSuppliers, listPartners, listProducts, revisePartner, reviseProduct } from './master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
-import { calculateMaterialPlan, exportMaterialPlan } from './planning/materials.mjs';
+import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot, listProductionOrders } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
@@ -36,7 +36,7 @@ import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
-import { createIntegrationAlertMonitor, getIntegrationAlertCoverage } from './observability/integration-alerts.mjs';
+import { createIntegrationAlertMonitor, getIntegrationAlertCoverage, scanBranchIntegrationAlerts } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts,
   reviewProjectMeasurement } from './projects/contracts.mjs';
@@ -245,6 +245,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await getIntegrationAlertCoverage(pool, alertActor(request));
     return reply.header('Content-Disposition', 'attachment; filename="cobertura-alertas-integracao.json"')
       .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
+  });
+  app.post(`${alertPath}/integration-coverage/scan`, async (request, reply) => {
+    const report = await scanBranchIntegrationAlerts(pool, requireActor(request, { operations: true }));
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${alertPath}/export`, async (request, reply) => {
     const report = await exportOperationalAlerts(pool, alertActor(request), alertFilters(request));
@@ -1030,6 +1034,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => exportMaterialPlan(client, actor, scenario), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="planejamento-materiais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/planning/materials/compare', async (request, reply) => {
+    const actor = requireActor(request);
+    const scenario = bodyObject(request);
+    const report = await transaction(pool, client => compareMaterialPlans(client, actor, scenario), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/periods', async request => ({
     periods: await listPeriods(pool, requireActor(request), { status: request.query.status }),

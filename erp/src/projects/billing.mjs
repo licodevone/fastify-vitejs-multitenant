@@ -73,24 +73,36 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
   if (draft.status !== 'APPROVED') {
     fail(409, 'A conferência exige uma preparação de cobrança aprovada.', 'PROJECT_BILLING_NOT_APPROVED');
   }
-  const { rows: [{ contract, measurement }] } = await db.query(
+  const { rows: [{ contract, measurement, customerActive }] } = await db.query(
     `SELECT json_build_object(
        'id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
-       'agreedMinor', contract.agreed_minor::text
+       'agreedMinor', contract.agreed_minor::text, 'customer',
+       CASE WHEN contract.customer_id IS NOT NULL THEN json_build_object(
+         'id', contract.customer_id, 'name', contract.customer_name, 'version', contract.customer_version
+       ) END
      ) AS contract, json_build_object(
        'id', measurement.id, 'reference', measurement.reference, 'milestoneId', measurement.milestone_id,
        'measuredOn', measurement.measured_on::text, 'amountMinor', measurement.amount_minor::text,
        'evidenceReference', measurement.evidence_reference, 'status', measurement.status,
        'reason', measurement.reason, 'createdBy', measurement.created_by, 'createdAt', measurement.created_at,
        'reviewedBy', measurement.reviewed_by, 'reviewedAt', measurement.reviewed_at, 'reviewReason', measurement.review_reason
-     ) AS measurement
+     ) AS measurement,
+     coalesce(customer.active AND customer.kind IN ('customer', 'both'), false) AS "customerActive"
      FROM erp_project_measurement measurement
      JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
        AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
        AND contract.id = measurement.contract_id
+     LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id AND customer.id = contract.customer_id
      WHERE measurement.company_id = $1 AND measurement.branch_id = $2
        AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId],
   );
+  const fiscalBlockers = [];
+  if (!contract.customer) {
+    fiscalBlockers.push({ code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' });
+  } else if (!customerActive) {
+    fiscalBlockers.push({ code: 'CUSTOMER_INACTIVE', description: 'O tomador vinculado não está ativo como cliente no cadastro atual.' });
+  }
+  fiscalBlockers.push({ code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' });
   return {
     schemaVersion: 1,
     draft,
@@ -99,10 +111,7 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
     readiness: {
       fiscal: {
         status: 'BLOCKED',
-        blockers: [
-          { code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' },
-          { code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' },
-        ],
+        blockers: fiscalBlockers,
       },
       accounting: {
         status: 'BLOCKED',
