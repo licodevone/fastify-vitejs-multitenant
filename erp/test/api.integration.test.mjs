@@ -91,6 +91,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(supplierWorklistPath, requester, 403);
   const supplierWorklist = await get(supplierWorklistPath, controller);
   const pendingDelivery = supplierWorklist.orders.find(order => order.id === id);
+  assert.equal(pendingDelivery.daysOverdue, 0);
+  assert.deepEqual((await get(`${supplierWorklistPath}&orderId=${id}&minOverdueDays=1`, controller)).orders, []);
   assert.deepEqual(pendingDelivery.items, [{ sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', pendingQuantity: '20' }]);
   assert.equal(pendingDelivery.receiptProgress, 'PARTIALLY_RECEIVED');
   assert.equal(pendingDelivery.activeReceiptCount, '1');
@@ -117,6 +119,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const selectedDeliveryFilters = new URLSearchParams({ orderId: id.toUpperCase(), sku: 'CAIXA' });
   const selectedDeliveryQueue = await get(`${supplierWorklistPath}&${selectedDeliveryFilters}`, controller);
   assert.deepEqual(selectedDeliveryQueue.orders, [pendingDelivery]);
+  assert.deepEqual(selectedDeliveryQueue.skuSummary, { sku: 'CAIXA', pendingQuantity: '20', overdueQuantity: '0' });
   assert.deepEqual(await get(`${supplierDeliveryExportPath}&${selectedDeliveryFilters}`, controller), {
     schemaVersion: 1, ...selectedDeliveryQueue, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, sku: 'CAIXA' },
   });
@@ -1012,6 +1015,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scenarioDownload.headers['content-disposition'], 'attachment; filename="comparacao-cenarios-liquidez.json"');
   assert.equal(scenarioDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(scenarioDownload.json(), { schemaVersion: 1, ...scenarioComparison });
+  const adjustmentQuery = '&adjustmentDate=2026-12-20&adjustmentDirection=OUTFLOW&adjustmentMinor=1200';
+  const adjustedLiquidity = await get(`${scenarioPath}${adjustmentQuery}`, treasury);
+  assert.deepEqual(adjustedLiquidity.projection, cashProjection);
+  assert.deepEqual(adjustedLiquidity.scenario.adjustment, { date: '2026-12-20', direction: 'OUTFLOW', amountMinor: '1200' });
+  assert.equal(adjustedLiquidity.scenario.projection.days[0].closingMinor, '1800');
+  assert.deepEqual(await get(`${scenarioExportPath}${adjustmentQuery}`, treasury), { schemaVersion: 1, ...adjustedLiquidity });
   const delayedLiquidity = await get(`${scenarioPath}&receiptDelayDays=1`, treasury);
   assert.deepEqual(delayedLiquidity.projection, cashProjection);
   assert.equal(delayedLiquidity.scenario.receiptDelay.days, 1);
@@ -1228,6 +1237,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(emptyDemandTimeline.coverageTimeline, { dateCount: 0, truncated: false, dates: [] });
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&demandQuantity=4`, planner),
     { schemaVersion: 1, ...demandReceipts });
+  const requiredReceiptQuery = `${purchaseReceiptsQuery}&demandQuantity=4&requiredBy=2026-12-22`;
+  const requiredReceipts = await get(`${purchaseReceiptsPath}${requiredReceiptQuery}`, planner);
+  assert.deepEqual(requiredReceipts.coverageByRequiredDate, { requiredBy: '2026-12-22', quantityThroughDate: '0',
+    quantityAfterDate: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
+  assert.deepEqual(await get(`${purchaseReceiptsPath}/export${requiredReceiptQuery}`, planner), { schemaVersion: 1, ...requiredReceipts });
   const comparisonPath = '/api/planning/materials/compare';
   const comparisonInput = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
     alternativePolicies: [{ sku: 'KIT', safetyStock: 0, leadTimeDays: 10 }] };
@@ -6457,6 +6471,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const loadQuoteApproved = await post(crmManager, loadQuotePath + '/actions/approve',
     { version: loadQuoteSubmitted.json().quotation.version, reason: 'Preço revisado e aprovado' });
   assert.equal(loadQuoteApproved.statusCode, 200, loadQuoteApproved.payload);
+  const quotationReadinessPath = '/api/crm/quotations/sale-readiness';
+  await get(`${quotationReadinessPath}?status=READY`, crmAgent, 403);
+  const readyQuotes = await get(`${quotationReadinessPath}?status=READY`, seller);
+  assert.ok(readyQuotes.quotations.some(row => row.id === loadQuote.json().quotation.id && row.blockers.length === 0));
+  assert.deepEqual(await get(`${quotationReadinessPath}?status=READY&download=1`, seller), readyQuotes);
   const saleConversion = { version: loadQuoteApproved.json().quotation.version, reason: 'Criar a venda aprovada' };
   const conversionKey = randomUUID();
   const convertedQuote = await post(seller, loadQuotePath + '/sales-orders', saleConversion, conversionKey);
@@ -6464,6 +6483,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const saleForLoad = convertedQuote.json().order;
   assert.equal(saleForLoad.status, 'DRAFT');
   assert.equal(saleForLoad.totalMinor, 2400);
+  const convertedQuotes = await get(`${quotationReadinessPath}?status=CONVERTED`, seller);
+  assert.ok(convertedQuotes.quotations.some(row => row.id === loadQuote.json().quotation.id && row.conversion.salesOrderId === saleForLoad.id));
   assert.equal((await post(seller, loadQuotePath + '/sales-orders', saleConversion, conversionKey)).json().order.id, saleForLoad.id);
   assert.equal((await post(seller, loadQuotePath + '/sales-orders', saleConversion)).statusCode, 409);
 

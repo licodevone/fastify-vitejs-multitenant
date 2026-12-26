@@ -42,6 +42,8 @@ O painel baixa o dossiê de cada revisão por `GET /api/crm/quotations/:id/revis
 
 A conversão verifica cliente e produtos ativos e copia preços positivos e quantidades da revisão aprovada na moeda original. Cotações cujo total excede a precisão suportada pelo pedido exigem uma revisão comercial. Apenas uma conversão por cotação é permitida, e sua execução preserva o estoque e o razão.
 
+`GET /api/crm/quotations/sale-readiness` mostra ao vendedor da filial quais cotações aprovadas estão prontas, bloqueadas ou convertidas. O filtro `status=READY|BLOCKED|CONVERTED` é aplicado antes do limite de 100 registros e os totais abrangem toda a filial. A consulta identifica oportunidade perdida ou vinculada a pedido, cliente ou produtos indisponíveis e valores incompatíveis com o pedido. Uma cotação convertida exibe a revisão efetivamente usada e o vínculo registrado. `download=1` retorna o mesmo relatório em JSON. A conversão revalida os requisitos no momento de criar o pedido.
+
 ## Atendimento comercial
 
 O agente pode abrir um atendimento para um cliente ativo e vincular opcionalmente um pedido da mesma filial e cliente. O protocolo guarda a identificação do cliente na abertura. A consulta de pedidos elegíveis exclui pedidos cancelados e clientes inativos.

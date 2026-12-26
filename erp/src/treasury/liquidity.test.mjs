@@ -228,6 +228,25 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       alternative: { daysBelowMinimum: 0, lowestClosingDate: '2026-12-21', lowestClosingMinor: '9007199254740899',
         requiredOpeningMinor: '9007199254741000', additionalOpeningMinor: '0' },
     });
+    const expenseSelection = { ...alternative, adjustmentDate: '2026-12-21', adjustmentDirection: 'OUTFLOW',
+      adjustmentMinor: '9007199254741001' };
+    const expense = await compareLiquidityPlanScenario(pool, controller, plan.id, expenseSelection);
+    assert.deepEqual(expense.projection, projection);
+    assert.deepEqual(expense.scenario.adjustment, { date: '2026-12-21', direction: 'OUTFLOW', amountMinor: '9007199254741001' });
+    assert.deepEqual(expense.scenario.projection.days.map(row => [row.outflowMinor, row.closingMinor]), [
+      ['100', '9007199254740900'], ['9007199254741002', '-102'], ['0', '-52'],
+    ]);
+    assert.equal(expense.scenario.projection.firstShortfallDate, '2026-12-21');
+    assert.equal(expense.shortfall.alternative.additionalOpeningMinor, '9007199254741001');
+    assert.deepEqual(await exportLiquidityPlanScenario(pool, controller, plan.id, expenseSelection), { schemaVersion: 1, ...expense });
+    for (const assumptions of [
+      { ...alternative, adjustmentDate: expenseSelection.adjustmentDate },
+      { ...expenseSelection, adjustmentDate: '2026-12-19' }, { ...expenseSelection, adjustmentDate: '2026-12-23' },
+      { ...expenseSelection, adjustmentDate: '2026-02-30' }, { ...expenseSelection, adjustmentDirection: 'DEBIT' },
+      { ...expenseSelection, adjustmentMinor: '0' }, { ...expenseSelection, adjustmentMinor: '-1' },
+      { ...expenseSelection, adjustmentMinor: Number.MAX_SAFE_INTEGER + 1 },
+    ]) await assert.rejects(compareLiquidityPlanScenario(pool, controller, plan.id, assumptions),
+      { code: 'INVALID_LIQUIDITY_SCENARIO_ADJUSTMENT' });
     const stressed = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, openingMinor: '-9007199254741000' });
     assert.equal(stressed.shortfall.alternative.daysBelowMinimum, 3);
     assert.equal(stressed.shortfall.alternative.additionalOpeningMinor, '18014398509482000');
@@ -248,6 +267,13 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(combined.scenario.projection.days[0].outflowMinor, String(BigInt(projection.days[0].outflowMinor) + 1n));
     assert.equal(combined.scenario.projection.days[1].outflowMinor, '0');
     assert.equal(combined.scenario.projection.blockedMinor, projection.blockedMinor);
+    const injection = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...combinedSelection, shiftedLimit: 1,
+      adjustmentDate: plan.through, adjustmentDirection: 'INFLOW', adjustmentMinor: '350' });
+    assert.deepEqual(injection.scenario.projection.days.slice(0, 2), combined.scenario.projection.days.slice(0, 2));
+    assert.equal(injection.scenario.projection.days[2].inflowMinor, '350');
+    assert.deepEqual(injection.scenario.receiptDelay, combined.scenario.receiptDelay);
+    assert.deepEqual(injection.scenario.outflowAdvance, combined.scenario.outflowAdvance);
+    assert.equal(injection.scenario.shiftedDocuments.pagination.total, 2);
     const firstShift = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...combinedSelection, shiftedLimit: '1' });
     const secondShift = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...combinedSelection, shiftedLimit: '1', shiftedOffset: '1' });
     assert.deepEqual(firstShift.scenario.projection, combined.scenario.projection);

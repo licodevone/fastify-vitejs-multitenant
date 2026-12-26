@@ -724,6 +724,7 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(result.coverage, undefined);
     assert.equal(result.coverageDate, undefined);
     assert.equal(result.coverageTimeline, undefined);
+    assert.equal(result.coverageByRequiredDate, undefined);
     const inHorizon = 101n * BigInt(limit) + 7n;
     const single = await listMaterialPurchaseReceipts(pool, planner, { ...scope, window: 'OVERDUE', demandQuantity: String(inHorizon + 2n) });
     assert.equal(single.truncated, false);
@@ -736,24 +737,45 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     const firstDayQuantity = inHorizon - 7n;
     const coveredAtStart = await listMaterialPurchaseReceipts(pool, planner, { ...scope, demandQuantity: String(firstDayQuantity) });
     assert.deepEqual(coveredAtStart.coverageDate, { date: asOf, quantityBeforeDate: '0', quantityThroughDate: String(firstDayQuantity) });
+    const demandQuantity = String(firstDayQuantity + 1n);
     const coveredLater = await listMaterialPurchaseReceipts(pool, planner, { ...scope, window: 'UNDATED',
-      demandQuantity: String(firstDayQuantity + 1n), timeline: '1' });
+      demandQuantity, timeline: '1', requiredBy: asOf });
     assert.equal(coveredLater.orders.length, 1);
     assert.deepEqual(coveredLater.coverageDate, { date: through, quantityBeforeDate: String(firstDayQuantity), quantityThroughDate: String(inHorizon) });
     assert.deepEqual(coveredLater.coverageTimeline, { dateCount: 2, truncated: false, dates: [
       { date: asOf, expectedQuantity: String(firstDayQuantity), cumulativeQuantity: String(firstDayQuantity), uncoveredQuantity: '1' },
       { date: through, expectedQuantity: '7', cumulativeQuantity: String(inHorizon), uncoveredQuantity: '0' },
     ] });
+    const onTime = { requiredBy: asOf, quantityThroughDate: String(firstDayQuantity), quantityAfterDate: '7',
+      uncoveredQuantity: '1', status: 'PARTIAL' };
+    assert.deepEqual(coveredLater.coverageByRequiredDate, onTime);
+    assert.equal(coveredLater.coverage.status, 'COVERED');
+    const unfiltered = await listMaterialPurchaseReceipts(pool, planner, { ...scope, demandQuantity, requiredBy: asOf });
+    assert.equal(unfiltered.truncated, true);
+    assert.deepEqual(unfiltered.coverageByRequiredDate, onTime);
+    const throughDeadline = await listMaterialPurchaseReceipts(pool, planner, { ...scope, demandQuantity, requiredBy: through });
+    assert.deepEqual(throughDeadline.coverageByRequiredDate, { requiredBy: through, quantityThroughDate: String(inHorizon),
+      quantityAfterDate: '0', uncoveredQuantity: '0', status: 'COVERED' });
     const isolated = await listMaterialPurchaseReceipts(pool, { ...planner, branchId: 'horizonte-mg' }, { ...scope, demandQuantity: '6' });
     assert.deepEqual(isolated.summary, [{ status: 'IN_HORIZON', orderCount: '1', remainingQuantity: '7' }]);
     assert.deepEqual(isolated.coverage, { demandQuantity: '6', inHorizonQuantity: '7', uncoveredQuantity: '0', status: 'COVERED' });
     assert.deepEqual(isolated.coverageDate, { date: through, quantityBeforeDate: '0', quantityThroughDate: '7' });
+    const lateInIsolatedBranch = await listMaterialPurchaseReceipts(pool, { ...planner, branchId: 'horizonte-mg' },
+      { ...scope, demandQuantity: '6', requiredBy: asOf });
+    assert.deepEqual(lateInIsolatedBranch.coverageByRequiredDate, { requiredBy: asOf, quantityThroughDate: '0',
+      quantityAfterDate: '7', uncoveredQuantity: '6', status: 'NO_PURCHASE_RECEIPTS' });
     const noPurchases = await listMaterialPurchaseReceipts(pool, planner, { ...scope, sku: 'SEM-COMPRA', demandQuantity: 4, timeline: '1' });
     assert.deepEqual(noPurchases.coverage, { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
     assert.equal(noPurchases.coverageDate, null);
     assert.deepEqual(noPurchases.coverageTimeline, { dateCount: 0, truncated: false, dates: [] });
     await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, timeline: '1' }),
       { code: 'INVALID_MATERIAL_RECEIPT_TIMELINE' });
+    await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, requiredBy: asOf }),
+      { code: 'INVALID_MATERIAL_RECEIPT_REQUIRED_BY' });
+    for (const requiredBy of ['2026-12-19', '2026-12-27', '2026-12-40', [asOf]]) {
+      await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, demandQuantity, requiredBy }),
+        { code: 'INVALID_MATERIAL_RECEIPT_REQUIRED_BY' });
+    }
     for (const demandQuantity of ['0', '1.5', '1\n', [], 1.5, Number.MAX_SAFE_INTEGER + 1]) {
       await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, demandQuantity }),
         { code: 'INVALID_MATERIAL_RECEIPT_DEMAND' });

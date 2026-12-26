@@ -10,7 +10,8 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
   form.append(field('status', 'Situação do prazo', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('receiptProgress', 'Etapa do recebimento', { optional: true, choices: [['', 'Todas'], ...Object.entries(receiptProgressLabels)] }),
     field('supplierId', 'UUID do fornecedor', { optional: true, maxLength: 36 }),
-    field('orderId', 'UUID do pedido', { optional: true, maxLength: 36 }), field('sku', 'SKU pendente', { optional: true, maxLength: 120 }), submit);
+    field('orderId', 'UUID do pedido', { optional: true, maxLength: 36 }), field('sku', 'SKU pendente', { optional: true, maxLength: 120 }),
+    field('minOverdueDays', 'Mínimo de dias em atraso', { optional: true, inputMode: 'numeric', maxLength: 7 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -24,7 +25,7 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
     submit.disabled = true;
     output.textContent = 'Consultando entregas pendentes…';
     try {
-      const { orders, summary, asOf, timeZone, nextCursor } = await api(`${path}?${params}`);
+      const { orders, summary, skuSummary, asOf, timeZone, nextCursor } = await api(`${path}?${params}`);
       const receiptDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short', timeZone });
       const rows = orders.map(order => {
         const items = element('details');
@@ -37,12 +38,14 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
           makeTable(['SKU', 'Pedido', 'Recebido', 'Pendente'],
             order.items.map(item => [item.sku, item.orderedQuantity, item.receivedQuantity, item.pendingQuantity])), review);
         return [order.id.slice(0, 8).toUpperCase(), order.supplierName, order.deliveryDueDate ?? '—', labels[order.deliveryStatus],
-          receiptProgressLabels[order.receiptProgress], items];
+          order.daysOverdue ?? '—', receiptProgressLabels[order.receiptProgress], items];
       });
       output.replaceChildren(element('p', `Data da filial ${asOf} · ${timeZone}`));
       if (summary.length) output.append(makeTable(['Situação', 'Pedidos no recorte', 'Linhas pendentes no recorte'],
         summary.map(row => [labels[row.deliveryStatus], row.orderCount, row.pendingLineCount])));
-      output.append(rows.length ? makeTable(['Pedido', 'Fornecedor', 'Entrega prevista', 'Situação do prazo', 'Recebimento', 'Detalhes'], rows)
+      if (skuSummary) output.append(makeTable(['SKU', 'Quantidade pendente', 'Quantidade em atraso'],
+        [[skuSummary.sku, skuSummary.pendingQuantity, skuSummary.overdueQuantity]]));
+      output.append(rows.length ? makeTable(['Pedido', 'Fornecedor', 'Entrega prevista', 'Situação do prazo', 'Dias em atraso', 'Recebimento', 'Detalhes'], rows)
         : element('p', 'Nenhum pedido pendente nesta página.'));
       const navigation = element('div', undefined, 'filter');
       if (params.has('cursor')) {

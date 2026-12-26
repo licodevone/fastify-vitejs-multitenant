@@ -8,7 +8,7 @@ import { compareAccessReview, createAccessReview, decideAccessReview, exportAcce
   readAccessReviewCoverage, readAccessReviewFollowUp } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
-  listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
+  listQuotations, listQuotationsForSale, readQuotationSaleReadiness } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets, readServiceSlaCycles } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
@@ -763,6 +763,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/crm/quotations/eligible-for-sale', async request => listQuotationsForSale(pool, requireActor(request)));
+  app.get('/api/crm/quotations/sale-readiness', async (request, reply) => {
+    const report = await readQuotationSaleReadiness(pool, requireActor(request), { status: request.query.status });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-conversao-cotacoes.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/crm/quotations/:id/sales-orders', async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

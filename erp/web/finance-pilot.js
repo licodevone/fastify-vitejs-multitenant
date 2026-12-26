@@ -1199,7 +1199,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     form.append(field("openingMinor", "Saldo inicial alternativo em unidades mínimas", { value: plan.openingMinor, maxLength: 31 }),
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
       field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
-      field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }), submit);
+      field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
+      field("adjustmentDate", "Data do movimento extraordinário", { optional: true, type: "date", min: plan.asOf, max: plan.through }),
+      field("adjustmentDirection", "Direção do movimento extraordinário", { optional: true,
+        choices: [["", "Sem movimento extraordinário"], ["INFLOW", "Entrada"], ["OUTFLOW", "Saída"]] }),
+      field("adjustmentMinor", "Valor extraordinário em unidades mínimas", { optional: true, inputMode: "numeric", maxLength: 30 }), submit);
     async function loadScenario(params) {
       if (submit.disabled) return;
       submit.disabled = true;
@@ -1237,6 +1241,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
           result.prepend(makeTable(["Antecipação em dias", "Saídas antecipadas", "Valor antecipado"],
             [[days, affectedDocumentCount, amount(affectedMinor)]]));
         }
+        if (scenario.adjustment) {
+          const { date, direction, amountMinor } = scenario.adjustment;
+          result.prepend(makeTable(["Data do movimento extraordinário", "Direção", "Valor"],
+            [[date, direction === "INFLOW" ? "Entrada" : "Saída", amount(amountMinor)]]));
+        }
         if (scenario.shiftedDocuments) {
           const { documents, pagination } = scenario.shiftedDocuments;
           const changeTypes = { collectibleMinor: "Recebimento", payableMinor: "Pagamento", refundableMinor: "Reembolso" };
@@ -1258,7 +1267,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     form.addEventListener("submit", event => {
       event.preventDefault();
       const params = new URLSearchParams(new FormData(form));
-      for (const key of ["receiptDelayDays", "outflowAdvanceDays"]) {
+      for (const key of ["receiptDelayDays", "outflowAdvanceDays", "adjustmentDate", "adjustmentDirection", "adjustmentMinor"]) {
         if (!params.get(key)?.trim()) params.delete(key);
       }
       if (params.has("receiptDelayDays") || params.has("outflowAdvanceDays")) params.set("shiftedLimit", "25");
@@ -1266,7 +1275,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
     });
     const section = element("section");
     section.append(element("h5", "Cenário de liquidez"),
-      element("p", "As duas premissas deslocam em dias corridos os movimentos já previstos. A antecipação pode trazer as saídas até o primeiro dia do plano."), form, result);
+      element("p", "A antecipação pode trazer as saídas previstas até o primeiro dia do plano. Para simular uma entrada ou saída fora da carteira, preencha a data, a direção e o valor do movimento extraordinário."), form, result);
     return section;
   }
 

@@ -18,7 +18,15 @@ function authorize(actor) {
   }
 }
 
-export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity, timeline } = {}) {
+function summarizePurchaseCoverage(demand, receipts) {
+  const uncovered = BigInt(demand) - receipts;
+  return {
+    uncoveredQuantity: String(uncovered > 0n ? uncovered : 0n),
+    status: uncovered <= 0n ? 'COVERED' : receipts > 0n ? 'PARTIAL' : 'NO_PURCHASE_RECEIPTS',
+  };
+}
+
+export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity, timeline, requiredBy } = {}) {
   authorize(actor);
   const itemSku = typeof sku === 'string' ? sku.trim() : '';
   if (!itemSku || itemSku.length > 120 || itemSku.includes('\0') || !isBusinessDate(asOf)
@@ -32,6 +40,9 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
   }
   if (timeline !== undefined && (timeline !== '1' || demand === undefined)) {
     fail(400, 'Use timeline=1 com uma quantidade de demanda para consultar a cobertura por data.', 'INVALID_MATERIAL_RECEIPT_TIMELINE');
+  }
+  if (requiredBy !== undefined && (demand === undefined || !isBusinessDate(requiredBy) || requiredBy < asOf || requiredBy > through)) {
+    fail(400, 'Informe a quantidade de demanda e uma data de necessidade dentro do horizonte.', 'INVALID_MATERIAL_RECEIPT_REQUIRED_BY');
   }
   const { rows: [report] } = await db.query(`
     WITH pending AS (
@@ -81,22 +92,29 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
       (SELECT to_jsonb(coverage_date) FROM coverage_date) AS "coverageDate",
+      CASE WHEN $9::text IS NOT NULL THEN (SELECT coalesce(sum(quantity), 0)::text
+        FROM daily_receipts WHERE "dueDate" <= $9) END AS "requiredDateQuantity",
       CASE WHEN $8::boolean THEN (SELECT jsonb_build_object(
         'dateCount', count(*), 'truncated', count(*) > 100,
         'dates', coalesce((SELECT jsonb_agg(to_jsonb(timeline_page) ORDER BY date) FROM timeline_page), '[]')
       ) FROM cumulative_receipts) END AS "coverageTimeline",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
-  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1']);
+  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null, timeline === '1', requiredBy ?? null]);
   let coverage;
+  let coverageByRequiredDate;
   if (demand !== undefined) {
     const inHorizon = BigInt(report.summary.find(row => row.status === 'IN_HORIZON')?.remainingQuantity ?? '0');
-    const uncovered = BigInt(demand) - inHorizon;
-    coverage = { demandQuantity: demand, inHorizonQuantity: String(inHorizon), uncoveredQuantity: String(uncovered > 0n ? uncovered : 0n),
-      status: uncovered <= 0n ? 'COVERED' : inHorizon > 0n ? 'PARTIAL' : 'NO_PURCHASE_RECEIPTS' };
+    coverage = { demandQuantity: demand, inHorizonQuantity: String(inHorizon), ...summarizePurchaseCoverage(demand, inHorizon) };
+    if (requiredBy !== undefined) {
+      const byRequiredDate = BigInt(report.requiredDateQuantity);
+      coverageByRequiredDate = { requiredBy, quantityThroughDate: String(byRequiredDate),
+        quantityAfterDate: String(inHorizon - byRequiredDate), ...summarizePurchaseCoverage(demand, byRequiredDate) };
+    }
   }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
     summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100,
     ...(coverage && { coverage, coverageDate: report.coverageDate }),
+    ...(coverageByRequiredDate && { coverageByRequiredDate }),
     ...(timeline === '1' ? { coverageTimeline: report.coverageTimeline } : {}) };
 }
 

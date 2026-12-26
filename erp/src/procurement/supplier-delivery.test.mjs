@@ -112,6 +112,21 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.equal(worklist.timeZone, 'America/Sao_Paulo');
   assert.deepEqual(worklist.orders.map(order => [order.id, order.deliveryStatus]),
     [[incomplete, 'OVERDUE'], [today, 'DUE_TODAY'], [tomorrow, 'UPCOMING'], [undated, 'NO_TARGET']]);
+  const daysLate = (Date.parse(clock.today) - Date.parse('2026-01-01')) / 86400000;
+  assert.deepEqual(worklist.orders.map(order => order.daysOverdue), [daysLate, 0, 0, null]);
+  const agedFilter = { sku: 'A', minOverdueDays: String(daysLate), limit: 1 };
+  const aged = await listSupplierDeliveryWorklist(db, actor, agedFilter);
+  assert.deepEqual(aged.orders.map(order => order.id), [incomplete]);
+  assert.deepEqual(aged.skuSummary, { sku: 'A', pendingQuantity: '1', overdueQuantity: '1' });
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { ...agedFilter, minOverdueDays: daysLate + 1 })).orders, []);
+  assert.deepEqual((await exportSupplierDeliveryWorklist(db, actor, agedFilter)).filters,
+    { sku: 'A', supplierId: null, status: null, minOverdueDays: daysLate, limit: 1 });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { minOverdueDays: '0' }),
+    { code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS' });
+  const skuPage = await listSupplierDeliveryWorklist(db, actor, { sku: 'A', limit: 1 });
+  assert.deepEqual(skuPage.skuSummary, { sku: 'A', pendingQuantity: '8', overdueQuantity: '1' });
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { sku: 'A', cursor: skuPage.nextCursor, limit: 1 })).skuSummary,
+    skuPage.skuSummary);
   assert.deepEqual(worklist.summary, [
     { deliveryStatus: 'OVERDUE', orderCount: '1', pendingLineCount: '2' },
     { deliveryStatus: 'DUE_TODAY', orderCount: '1', pendingLineCount: '2' },
@@ -177,7 +192,8 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   });
   assert.deepEqual((await exportSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { status: 'DUE_TODAY' })).orders, []);
   const selected = await listSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 });
-  assert.deepEqual(selected, { ...worklist, orders: [worklist.orders[0]], summary: [worklist.summary[0]], truncated: false });
+  assert.deepEqual(selected, { ...worklist, orders: [worklist.orders[0]], summary: [worklist.summary[0]], truncated: false,
+    skuSummary: { sku: 'B', pendingQuantity: '1', overdueQuantity: '1' } });
   assert.equal(selected.orders[0].items.length, 2);
   assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 }), {
     schemaVersion: 1, ...selected, filters: { supplierId: null, status: 'OVERDUE', limit: 1, orderId: incomplete, sku: 'B' },

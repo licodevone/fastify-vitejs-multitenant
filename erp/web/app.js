@@ -428,7 +428,7 @@ async function loadView() {
     state.inventoryCounts = inventory.counts;
   } else if (view === "vendas") {
     const [{ orders }, quotationOrders] = await Promise.all([api("/api/sales"),
-      state.actor.role === "sales" ? api("/api/crm/quotations/eligible-for-sale") : null]);
+      state.actor.role === "sales" ? api("/api/crm/quotations/sale-readiness") : null]);
     if (version !== state.selectionVersion) return;
     state.sales = orders;
     state.quotationOrders = quotationOrders;
@@ -580,7 +580,7 @@ function renderAlternate() {
     order.customer, statusText(order.status), money(order.totalMinor),
   ])));
   if (state.quotationOrders) container.append(renderQuotationsForSale(state.quotationOrders, {
-    element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber,
+    api, element, field, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber,
   }));
   if (["controller", "treasury", "sales_manager"].includes(state.actor.role)) {
     container.append(renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }));
@@ -744,22 +744,26 @@ function renderMaterialsPlanning() {
   return section;
 }
 
-function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
+function renderMaterialPurchaseReceipts(sku, asOf, dueDate, demandQuantity) {
   const path = "/api/planning/materials/purchase-receipts";
   const details = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const statusNames = { IN_HORIZON: "No horizonte", OVERDUE: "Anterior à data-base", UNDATED: "Sem previsão" };
   const coverageNames = { COVERED: "Coberta pelas compras previstas", PARTIAL: "Coberta parcialmente", NO_PURCHASE_RECEIPTS: "Sem compras previstas no horizonte" };
+  const dueCoverageNames = { COVERED: "Coberta até a data", PARTIAL: "Parcialmente coberta até a data", NO_PURCHASE_RECEIPTS: "Sem compras previstas até a data" };
   const submit = element("button", "Consultar recebimentos pendentes", "secondary");
   submit.type = "submit";
   const outcome = element("div");
   outcome.setAttribute("aria-live", "polite");
-  form.append(field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }), submit);
+  form.append(field("through", "Fim do horizonte", { type: "date", min: asOf, value: dueDate }),
+    field("requiredBy", "Data de necessidade", { type: "date", min: asOf, value: dueDate, optional: true }),
+    field("window", "Previsão de entrega", { optional: true, choices: [["", "Todas"], ...Object.entries(statusNames)] }), submit);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
+    const { through, requiredBy, window } = Object.fromEntries(new FormData(form));
     const selection = new URLSearchParams({ sku, asOf, through, demandQuantity, timeline: "1" });
-    const window = new FormData(form).get("window");
+    if (requiredBy) selection.set("requiredBy", requiredBy);
     if (window) selection.set("window", window);
     outcome.textContent = "Consultando recebimentos…";
     submit.disabled = true;
@@ -767,8 +771,15 @@ function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
       const report = await api(`${path}?${selection}`);
       const download = element("a", "Baixar recebimentos em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
-      const { coverage, coverageDate } = report;
-      outcome.replaceChildren(makeTable(["Demanda informada", "Compras no horizonte", "Demanda sem cobertura por compras", "Cobertura"],
+      const { coverage, coverageDate, coverageByRequiredDate } = report;
+      outcome.replaceChildren();
+      if (coverageByRequiredDate) {
+        const { requiredBy, quantityThroughDate, quantityAfterDate, uncoveredQuantity, status } = coverageByRequiredDate;
+        outcome.append(makeTable(["Data de necessidade", "Previsto até a data", "Previsto depois no horizonte",
+          "Demanda sem cobertura na data", "Cobertura até a data"],
+        [[requiredBy, quantityThroughDate, quantityAfterDate, uncoveredQuantity, dueCoverageNames[status]]]));
+      }
+      outcome.append(makeTable(["Demanda informada", "Compras no horizonte", "Demanda sem cobertura por compras", "Cobertura"],
         [[coverage.demandQuantity, coverage.inHorizonQuantity, coverage.uncoveredQuantity, coverageNames[coverage.status]]]),
       coverageDate ? makeTable(["Primeira data de cobertura", "Previsto antes da data", "Previsto até a data"],
         [[coverageDate.date, coverageDate.quantityBeforeDate, coverageDate.quantityThroughDate]])

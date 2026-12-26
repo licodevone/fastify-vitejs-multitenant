@@ -5,6 +5,7 @@ const readers = ['controller', 'accounting_manager', 'approver'];
 const pageSize = 100;
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const dayMillis = 86400000;
+const maxOverdueDays = (Date.parse('9999-12-31') - Date.parse('0001-01-01')) / dayMillis;
 const pendingStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET']);
 const receiptProgressStates = new Set(['AWAITING_FIRST_RECEIPT', 'PARTIALLY_RECEIVED']);
 
@@ -51,6 +52,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
 ), candidates AS (
   SELECT purchase.id, purchase.snapshot, purchase.snapshot->'supplierPartner'->>'id' AS "supplierId",
     purchase.snapshot->>'supplier' AS "supplierName", due.day AS "deliveryDueDate",
+    CASE WHEN due.day < local_clock.day THEN local_clock.day::date - due.day::date
+         WHEN due.day IS NOT NULL THEN 0 END AS "daysOverdue",
     CASE WHEN due.day IS NULL THEN 'NO_TARGET' WHEN due.day < local_clock.day THEN 'OVERDUE'
          WHEN due.day = local_clock.day THEN 'DUE_TODAY' ELSE 'UPCOMING' END AS "deliveryStatus"
   FROM local_clock JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
@@ -60,8 +63,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
     AND ($6::uuid IS NULL OR purchase.id = $6)
 ), filtered AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
-    order_row."deliveryStatus", progress."receiptProgress", details."activeReceiptCount",
-    details."reversedReceiptCount", details."lastReceiptAt", details.items
+    order_row."deliveryStatus", order_row."daysOverdue", progress."receiptProgress", details."activeReceiptCount",
+    details."reversedReceiptCount", details."lastReceiptAt", details.items, details.selected_sku_pending
   FROM candidates order_row
   CROSS JOIN LATERAL (
     WITH receipts AS (
@@ -85,7 +88,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
     ), pending_lines AS (
       SELECT jsonb_agg(jsonb_build_object('sku', sku, 'orderedQuantity', ordered::text,
         'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items,
-        bool_or(sku = $7::text) AS matches_sku
+        sum(ordered - received) FILTER (WHERE sku = $7::text) AS selected_sku_pending
       FROM quantities WHERE ordered > received
     )
     SELECT receipt_stats.*, pending_lines.* FROM receipt_stats CROSS JOIN pending_lines
@@ -93,7 +96,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   CROSS JOIN LATERAL (SELECT CASE WHEN details."activeReceiptCount" = '0' THEN 'AWAITING_FIRST_RECEIPT'
     ELSE 'PARTIALLY_RECEIVED' END AS "receiptProgress") progress
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
-    AND ($7::text IS NULL OR details.matches_sku) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
+    AND ($7::text IS NULL OR details.selected_sku_pending IS NOT NULL) AND ($10::text IS NULL OR progress."receiptProgress" = $10)
+    AND ($11::int IS NULL OR order_row."daysOverdue" >= $11)
 ), summary AS (
   SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
   FROM filtered GROUP BY "deliveryStatus"
@@ -104,9 +108,13 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   ORDER BY "deliveryDueDate" NULLS LAST, id LIMIT $5
 )
 SELECT zone AS "timeZone", day AS "asOf",
-  coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders,
+  coalesce((SELECT jsonb_agg(to_jsonb(page) - 'selected_sku_pending' ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY array_position(
-    ARRAY['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET'], "deliveryStatus")) FROM summary), '[]') AS summary
+    ARRAY['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET'], "deliveryStatus")) FROM summary), '[]') AS summary,
+  CASE WHEN $7::text IS NOT NULL THEN (SELECT jsonb_build_object('sku', $7,
+    'pendingQuantity', coalesce(sum(selected_sku_pending), 0)::text,
+    'overdueQuantity', coalesce(sum(selected_sku_pending) FILTER (WHERE "deliveryStatus" = 'OVERDUE'), 0)::text)
+    FROM filtered) END AS "skuSummary"
 FROM local_clock`;
 
 function deliveryView({ snapshot, approvedAt, approvedOn }, today, formatter) {
@@ -188,7 +196,7 @@ export async function exportSupplierDeliveryPerformance(db, actor, selection) {
   return { schemaVersion: 1, ...report, filters };
 }
 
-async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, receiptProgress, limit = pageSize, cursor } = {}) {
+async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, receiptProgress, minOverdueDays, limit = pageSize, cursor } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
@@ -199,6 +207,10 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   if (receiptProgress !== undefined && !receiptProgressStates.has(receiptProgress)) {
     fail(400, 'Informe uma etapa de recebimento válida.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_RECEIPT_PROGRESS');
+  }
+  const minimumDays = typeof minOverdueDays === 'string' && /^[1-9]\d{0,6}$/.test(minOverdueDays) ? Number(minOverdueDays) : minOverdueDays;
+  if (minimumDays !== undefined && (!Number.isInteger(minimumDays) || minimumDays < 1 || minimumDays > maxOverdueDays)) {
+    fail(400, 'Informe um número inteiro positivo de dias de atraso.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_OVERDUE_DAYS');
   }
   const position = typeof cursor === 'string' ? cursor.split('/') : [];
   const [afterDue, afterId] = position;
@@ -213,17 +225,18 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   }
   const { rows: [report] } = await db.query(worklistQuery,
     [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
-      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null]);
+      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null, receiptProgress ?? null, minimumDays ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
-  const { orders, ...scope } = report;
+  const { orders, skuSummary, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
     ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
     ...(receiptProgress === undefined ? {} : { receiptProgress }),
+    ...(minimumDays === undefined ? {} : { minOverdueDays: minimumDays }),
     ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
   const page = orders.slice(0, size);
   const truncated = orders.length > size;
   const last = page.at(-1);
-  return { filters, report: { ...scope, orders: page, truncated,
+  return { filters, report: { ...scope, orders: page, truncated, ...(skuSummary === null ? {} : { skuSummary }),
     ...(truncated ? { nextCursor: `${last.deliveryDueDate ?? 'none'}/${last.id}` } : {}) } };
 }
 

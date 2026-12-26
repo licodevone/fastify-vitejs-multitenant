@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createOpportunity } from './index.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
-  listQuotations, listQuotationsForSale } from './quotations.mjs';
+  listQuotations, listQuotationsForSale, readQuotationSaleReadiness } from './quotations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -19,6 +19,8 @@ test('valida cotação e perfil antes da persistência', async () => {
   const offline = { query: async () => assert.fail('Cotação inválida não deveria acessar o banco') };
   await assert.rejects(listQuotations(offline, { ...agent, role: 'sales' }), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(listQuotations(offline, agent, { status: '' }), { code: 'CRM_QUOTATION_INVALID_STATUS' });
+  await assert.rejects(readQuotationSaleReadiness(offline, manager), { code: 'QUOTATION_SALES_ACCESS_DENIED' });
+  await assert.rejects(readQuotationSaleReadiness(offline, seller, { status: '' }), { code: 'QUOTATION_INVALID_SALE_READINESS_STATUS' });
   await assert.rejects(exportQuotationRevisionDossier(offline, seller, randomUUID(), 1), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(exportQuotationRevisionDossier(offline, agent, randomUUID(), '01'), { code: 'QUOTATION_INVALID_REVISION' });
   await assert.rejects(createQuotation(offline, manager, {}), { code: 'QUOTATION_ACCESS_DENIED' });
@@ -72,6 +74,10 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
   const convert = (actor, id, version) => transaction(db, client =>
     convertQuotationToSale(client, actor, id, { ...reference, version }, createDraft));
   await assert.rejects(convert(seller, quote.id, 3), { code: 'QUOTATION_SALE_AMOUNT_UNSUPPORTED' });
+  const unsupportedReport = await readQuotationSaleReadiness(db, seller, { status: 'BLOCKED' });
+  assert.deepEqual(unsupportedReport.summary, { ready: '0', blocked: '1', converted: '0' });
+  assert.deepEqual(unsupportedReport.quotations.map(row => [row.id, row.totalMinor, row.blockers]),
+    [[quote.id, '27021597764222973', ['AMOUNT_UNSUPPORTED']]]);
   const revised = await act(agent, 'revise', 3, { lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 40 }] });
   assert.equal(revised.status, 'DRAFT');
   assert.equal(revised.revision, 2);
@@ -111,10 +117,20 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
     await assert.rejects(convert(seller, approved.id, sent.version), { code: 'QUOTATION_STATE_CONFLICT' });
     await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [partnerId]);
     await assert.rejects(convert(seller, approved.id, approved.version), { code: 'INVALID_CUSTOMER' });
-    await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [partnerId]);
     await db.query('UPDATE erp_product SET active = false WHERE sku = $1 AND company_id = $2', ['ITEM', seller.companyId]);
+    const blocked = await readQuotationSaleReadiness(db, seller, { status: 'BLOCKED' });
+    assert.deepEqual(blocked.quotations.map(row => [row.id, row.readinessStatus, row.blockers, row.unavailableSkus]),
+      [[approved.id, 'BLOCKED', ['CUSTOMER_UNAVAILABLE', 'PRODUCT_UNAVAILABLE'], ['ITEM']]]);
+    assert.deepEqual(await listQuotationsForSale(db, seller), { quotations: [], truncated: false });
+    const otherBranch = await readQuotationSaleReadiness(db, { ...seller, branchId: 'other' });
+    assert.deepEqual(otherBranch.summary, { ready: '0', blocked: '0', converted: '0' });
+    assert.deepEqual(otherBranch.quotations, []);
+    await db.query('UPDATE erp_partner SET active = true WHERE id = $1', [partnerId]);
     await assert.rejects(convert(seller, approved.id, approved.version), { code: 'QUOTATION_PRODUCT_UNAVAILABLE' });
     await db.query('UPDATE erp_product SET active = true WHERE sku = $1 AND company_id = $2', ['ITEM', seller.companyId]);
+    const ready = await readQuotationSaleReadiness(db, seller, { status: 'READY' });
+    assert.deepEqual(ready.quotations.map(row => [row.id, row.readinessStatus, row.blockers]), [[approved.id, 'READY', []]]);
+    assert.deepEqual((await readQuotationSaleReadiness(db, seller, { status: 'BLOCKED' })).summary, ready.summary);
     assert.equal((await listQuotationsForSale(db, seller)).quotations[0].conversion, null);
     const decisions = await Promise.allSettled([convert(seller, approved.id, approved.version), convert(seller, approved.id, approved.version)]);
     const { order, conversion } = decisions.find(result => result.status === 'fulfilled').value;
@@ -139,6 +155,10 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
     assert.equal(sellerQuote.revision, approved.revision);
     assert.equal(sellerQuote.totalMinor, '1497');
     assert.equal(sellerQuote.conversion.quotationVersion, approved.version);
+    const linked = await readQuotationSaleReadiness(db, seller, { status: 'CONVERTED' });
+    assert.deepEqual(linked.summary, { ready: '0', blocked: '0', converted: '1' });
+    assert.deepEqual(linked.quotations.map(row => [row.revision, row.version, row.conversion.salesOrderId, row.blockers]),
+      [[approved.revision, approved.version, order.id, []]]);
     await assert.rejects(db.query('DELETE FROM erp_crm_quotation_conversion WHERE quotation_id = $1', [approved.id]));
     const { rows } = await db.query(`SELECT (SELECT count(*)::int FROM erp_sales_order) AS orders,
       (SELECT count(*)::int FROM erp_stock_movement) AS movements, (SELECT count(*)::int FROM erp_ledger_entry) AS entries`);

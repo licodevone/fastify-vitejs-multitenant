@@ -6,6 +6,7 @@ const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const productCode = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const maxMinor = BigInt(Number.MAX_SAFE_INTEGER);
 const quotationStatuses = new Set(['DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED']);
+const saleReadinessStatuses = new Set(['READY', 'BLOCKED', 'CONVERTED']);
 const transitions = new Map([
   ['revise', { role: 'crm_agent', from: ['DRAFT', 'APPROVED', 'REJECTED'], to: 'DRAFT' }],
   ['submit', { role: 'crm_agent', from: ['DRAFT'], to: 'SUBMITTED' }],
@@ -135,31 +136,65 @@ export async function exportQuotationRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...registry };
 }
 
-export async function listQuotationsForSale(db, actor) {
-  authorizeSeller(actor);
-  const { rows } = await db.query(`SELECT q.id, q.opportunity_id AS "opportunityId",
+const saleReadinessRows = `WITH candidates AS (
+  SELECT q.id, q.opportunity_id AS "opportunityId", q.updated_at,
     COALESCE(conversion.quotation_version, q.version) AS version, r.revision,
     CASE WHEN conversion.quotation_id IS NULL THEN q.status ELSE 'APPROVED' END AS status,
     q.currency, opportunity.title AS "opportunityTitle", r.partner_name AS "partnerName",
     r.lines, r.total_minor::text AS "totalMinor",
-    CASE WHEN conversion.sales_order_id IS NOT NULL THEN jsonb_build_object(
-      'salesOrderId', conversion.sales_order_id, 'quotationRevision', conversion.quotation_revision,
-      'quotationVersion', conversion.quotation_version, 'createdBy', conversion.created_by,
-      'createdAt', conversion.created_at, 'reason', conversion.reason) END AS conversion
+    CASE WHEN conversion.quotation_id IS NOT NULL THEN ${conversionJson} END AS conversion,
+    products.unavailable AS "unavailableSkus",
+    CASE WHEN conversion.quotation_id IS NOT NULL THEN ARRAY[]::text[] ELSE array_remove(ARRAY[
+      CASE WHEN opportunity.status = 'LOST' THEN 'OPPORTUNITY_LOST' END,
+      CASE WHEN opportunity.sales_order_id IS NOT NULL THEN 'OPPORTUNITY_ALREADY_LINKED' END,
+      CASE WHEN (partner.active AND partner.kind IN ('customer', 'both')) IS NOT TRUE THEN 'CUSTOMER_UNAVAILABLE' END,
+      CASE WHEN r.total_minor NOT BETWEEN 1 AND $3::numeric OR products.has_nonpositive_price THEN 'AMOUNT_UNSUPPORTED' END,
+      CASE WHEN cardinality(products.unavailable) > 0 THEN 'PRODUCT_UNAVAILABLE' END
+    ], NULL) END AS blockers
     FROM erp_crm_quotation q
     JOIN erp_crm_opportunity opportunity ON opportunity.id = q.opportunity_id
-    JOIN erp_partner partner ON partner.id = q.partner_id AND partner.company_id = q.company_id
+    LEFT JOIN erp_partner partner ON partner.id = q.partner_id AND partner.company_id = q.company_id
     LEFT JOIN erp_crm_quotation_conversion conversion ON conversion.quotation_id = q.id
     JOIN erp_crm_quotation_revision r ON r.quotation_id = q.id
       AND r.revision = COALESCE(conversion.quotation_revision, q.revision)
-    WHERE q.company_id = $1 AND q.branch_id = $2 AND (
-      conversion.quotation_id IS NOT NULL OR (q.status = 'APPROVED' AND opportunity.status <> 'LOST'
-        AND opportunity.sales_order_id IS NULL AND partner.active AND partner.kind IN ('customer', 'both')
-        AND r.total_minor BETWEEN 1 AND 9007199254740991
-        AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(r.lines) item
-          WHERE (item->>'unitPriceMinor')::numeric = 0)))
-    ORDER BY (conversion.quotation_id IS NOT NULL), q.updated_at DESC, q.id LIMIT 101`, scope(actor));
+    CROSS JOIN LATERAL (
+      SELECT COALESCE(array_agg(item->>'sku' ORDER BY item->>'sku') FILTER (WHERE product.sku IS NULL), '{}') AS unavailable,
+        COALESCE(bool_or((item->>'unitPriceMinor')::numeric <= 0), false) AS has_nonpositive_price
+      FROM jsonb_array_elements(CASE WHEN conversion.quotation_id IS NULL THEN r.lines ELSE '[]'::jsonb END) item
+      LEFT JOIN erp_product product ON product.company_id = q.company_id AND product.sku = item->>'sku' AND product.active
+    ) products
+    WHERE q.company_id = $1 AND q.branch_id = $2 AND (q.status = 'APPROVED' OR conversion.quotation_id IS NOT NULL)
+  ), readiness AS (
+    SELECT candidates.*, CASE WHEN conversion IS NOT NULL THEN 'CONVERTED'
+      WHEN cardinality(blockers) = 0 THEN 'READY' ELSE 'BLOCKED' END AS "readinessStatus"
+    FROM candidates
+  )`;
+
+export async function listQuotationsForSale(db, actor) {
+  authorizeSeller(actor);
+  const { rows } = await db.query(`${saleReadinessRows} SELECT id, "opportunityId", version, revision, status,
+    currency, "opportunityTitle", "partnerName", lines, "totalMinor", conversion
+    FROM readiness WHERE "readinessStatus" <> 'BLOCKED'
+    ORDER BY (conversion IS NOT NULL), updated_at DESC, id LIMIT 101`, [...scope(actor), maxMinor.toString()]);
   return { quotations: rows.slice(0, 100), truncated: rows.length > 100 };
+}
+
+export async function readQuotationSaleReadiness(db, actor, { status } = {}) {
+  authorizeSeller(actor);
+  if (status !== undefined && !saleReadinessStatuses.has(status)) {
+    fail(400, 'Informe uma situação de prontidão válida para a cotação.', 'QUOTATION_INVALID_SALE_READINESS_STATUS');
+  }
+  const { rows: [report] } = await db.query(`${saleReadinessRows}, page AS (
+    SELECT * FROM readiness WHERE $4::text IS NULL OR "readinessStatus" = $4
+    ORDER BY (conversion IS NOT NULL), updated_at DESC, id LIMIT 101
+  ) SELECT ARRAY(SELECT to_jsonb(page) - 'updated_at' FROM page
+    ORDER BY (conversion IS NOT NULL), updated_at DESC, id) AS quotations,
+    jsonb_build_object('ready', count(*) FILTER (WHERE "readinessStatus" = 'READY')::text,
+      'blocked', count(*) FILTER (WHERE "readinessStatus" = 'BLOCKED')::text,
+      'converted', count(*) FILTER (WHERE "readinessStatus" = 'CONVERTED')::text) AS summary
+  FROM readiness`, [...scope(actor), maxMinor.toString(), status ?? null]);
+  return { schemaVersion: 1, filters: { status: status ?? null }, summary: report.summary,
+    quotations: report.quotations.slice(0, 100), truncated: report.quotations.length > 100 };
 }
 
 export async function convertQuotationToSale(client, actor, id, payload, createDraft) {

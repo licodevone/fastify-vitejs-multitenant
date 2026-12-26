@@ -393,19 +393,54 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
   return section;
 }
 
-export function renderQuotationsForSale({ quotations, truncated }, { element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber }) {
+export function renderQuotationsForSale(registry, { api, element, field, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber }) {
+  const path = "/api/crm/quotations/sale-readiness";
   const details = element("details", undefined, "accounting-section");
-  details.append(element("summary", "Cotações aprovadas para venda"));
-  const rows = quotations.map(quote => {
-    const action = quote.conversion ? `Venda ${purchaseNumber({ id: quote.conversion.salesOrderId })}`
-      : button("Criar rascunho", () => openOperationalForm("Criar venda a partir da cotação",
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Consultar cotações", "secondary");
+  submit.type = "submit";
+  const labels = { READY: "Pronta", BLOCKED: "Com pendências", CONVERTED: "Convertida" };
+  const blockers = { OPPORTUNITY_LOST: "Oportunidade perdida", OPPORTUNITY_ALREADY_LINKED: "Oportunidade vinculada a pedido",
+    CUSTOMER_UNAVAILABLE: "Cliente indisponível", AMOUNT_UNSUPPORTED: "Preço não positivo ou total acima do limite",
+    PRODUCT_UNAVAILABLE: "Produtos indisponíveis" };
+  form.append(field("status", "Prontidão para venda", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  function show(report) {
+    const rows = report.quotations.map(quote => {
+      let action = quote.blockers.map(code => code === "PRODUCT_UNAVAILABLE"
+        ? `${blockers[code]} (${quote.unavailableSkus.join(", ")})` : blockers[code]).join(" · ");
+      if (quote.conversion) action = `Venda ${purchaseNumber({ id: quote.conversion.salesOrderId })}`;
+      if (quote.readinessStatus === "READY") action = button("Criar rascunho", () => openOperationalForm("Criar venda a partir da cotação",
         `/api/crm/quotations/${encodeURIComponent(quote.id)}/sales-orders`, [{ name: "reason", label: "Justificativa" }],
         "O rascunho usa os itens e preços da versão aprovada e segue o fluxo normal da venda.", { version: quote.version }));
-    return [quote.opportunityTitle ?? quote.opportunityId, quote.partnerName, quote.revision, accountingMoney(quote.totalMinor, quote.currency), action];
+      return [quote.opportunityTitle ?? quote.opportunityId, quote.partnerName, quote.revision,
+        accountingMoney(quote.totalMinor, quote.currency), labels[quote.readinessStatus], action];
+    });
+    const { ready, blocked, converted } = report.summary;
+    output.replaceChildren(element("p", `${ready} prontas, ${blocked} com pendências e ${converted} convertidas na filial.`),
+      rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Total", "Prontidão", "Pendências ou venda"], rows)
+        : element("p", "Nenhuma cotação neste recorte da filial."));
+    if (report.truncated) output.append(element("p", "Exibindo até 100 cotações do recorte."));
+    const download = element("a", "Baixar prontidão para venda em JSON", "secondary");
+    const query = new URLSearchParams({ download: "1" });
+    if (report.filters.status) query.set("status", report.filters.status);
+    download.href = `${path}?${query}`;
+    output.append(download);
+  }
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(form).get("status");
+    submit.disabled = true;
+    output.textContent = "Consultando cotações…";
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    try { show(await api(path + query)); }
+    catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
   });
-  details.append(rows.length ? makeTable(["Oportunidade", "Cliente", "Revisão", "Total", "Venda"], rows)
-    : element("p", "Nenhuma cotação disponível nesta filial."));
-  if (truncated) details.append(element("p", "Exibindo as cotações mais recentes."));
+  show(registry);
+  details.append(element("summary", "Prontidão de cotações para venda"), form, output);
   return details;
 }
 

@@ -254,15 +254,20 @@ async function projectionFlows(db, actor, plan, selection) {
   return buildProjectionFlows(forecast, plan, selection);
 }
 
-function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }) {
+function projectDays({ asOf, through, openingMinor, minimumMinor }, { byDay, ...totals }, adjustment) {
   const days = [];
   const shortfallPeriods = [];
   let closing = BigInt(openingMinor);
   const minimum = BigInt(minimumMinor);
+  const adjustmentMinor = adjustment ? BigInt(adjustment.amountMinor) : 0n;
   let period = null;
   for (let cursor = utcMillis(asOf); cursor <= utcMillis(through); cursor += dayLength) {
     const date = new Date(cursor).toISOString().slice(0, 10);
-    const { inflow, outflow } = byDay.get(date) ?? flow();
+    let { inflow, outflow } = byDay.get(date) ?? flow();
+    if (date === adjustment?.date) {
+      if (adjustment.direction === 'INFLOW') inflow += adjustmentMinor;
+      else outflow += adjustmentMinor;
+    }
     closing += inflow - outflow;
     const shortfall = closing < minimum ? minimum - closing : 0n;
     if (!shortfall && period) {
@@ -387,11 +392,24 @@ function scenarioDays(value, message, code) {
   return parsed;
 }
 
+function scenarioAdjustment(plan, date, direction, value) {
+  if (date === undefined && direction === undefined && value === undefined) return undefined;
+  const amountMinor = Number.isSafeInteger(value) ? String(value) : value;
+  if (!isBusinessDate(date) || date < plan.asOf || date > plan.through || !['INFLOW', 'OUTFLOW'].includes(direction)
+    || typeof amountMinor !== 'string' || amountMinor.trim() !== amountMinor || !/^[1-9][0-9]{0,29}$/.test(amountMinor)) {
+    fail(400, 'Informe a data do ajuste dentro do horizonte, a direção e um valor positivo em unidades monetárias mínimas.',
+      'INVALID_LIQUIDITY_SCENARIO_ADJUSTMENT');
+  }
+  return { date, direction, amountMinor };
+}
+
 export async function compareLiquidityPlanScenario(db, actor, id, {
   openingMinor, minimumMinor, receiptDelayDays, outflowAdvanceDays, shiftedLimit, shiftedOffset,
+  adjustmentDate, adjustmentDirection, adjustmentMinor,
 } = {}) {
   const plan = await approvedPlan(db, actor, id);
   const scenario = { openingMinor: amount(openingMinor, true), minimumMinor: amount(minimumMinor, false) };
+  const adjustment = scenarioAdjustment(plan, adjustmentDate, adjustmentDirection, adjustmentMinor);
   const delay = scenarioDays(receiptDelayDays, 'Informe um atraso entre 0 e 365 dias para os recebimentos.', 'INVALID_LIQUIDITY_RECEIPT_DELAY');
   const advance = scenarioDays(outflowAdvanceDays, 'Informe uma antecipação entre 0 e 365 dias para as saídas.', 'INVALID_LIQUIDITY_OUTFLOW_ADVANCE');
   const includeShifted = shiftedLimit !== undefined || shiftedOffset !== undefined;
@@ -404,12 +422,13 @@ export async function compareLiquidityPlanScenario(db, actor, id, {
   const receiptDelay = { days: delay, count: 0, amount: 0n, beyond: 0n };
   const outflowAdvance = { days: advance, count: 0, amount: 0n };
   const alternative = projectDays({ ...plan, ...scenario },
-    delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance, shiftedDocuments }) : flows);
+    delay || advance ? buildProjectionFlows(forecast, plan, { receiptDelay, outflowAdvance, shiftedDocuments }) : flows, adjustment);
   return { plan, projection, scenario: { ...scenario, projection: alternative,
     ...(delay === undefined ? {} : { receiptDelay: { days: delay, affectedDocumentCount: receiptDelay.count,
       affectedMinor: String(receiptDelay.amount), deferredBeyondHorizonMinor: String(receiptDelay.beyond) } }),
     ...(advance === undefined ? {} : { outflowAdvance: { days: advance, affectedDocumentCount: outflowAdvance.count,
       affectedMinor: String(outflowAdvance.amount) } }),
+    ...(adjustment ? { adjustment } : {}),
     ...(includeShifted ? { shiftedDocuments: documentPage(shiftedDocuments, size, start) } : {}) },
     shortfall: { baseline: summarizeShortfall(projection, plan), alternative: summarizeShortfall(alternative, scenario) } };
 }
