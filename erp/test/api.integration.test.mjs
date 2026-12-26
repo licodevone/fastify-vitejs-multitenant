@@ -916,6 +916,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const selectionBatch = await post(productionManager, batchSelectionPath, selectionBatchInput);
   assert.equal(selectionBatch.statusCode, 200, selectionBatch.payload);
   assert.deepEqual(selectionBatch.json().summary, { total: 2, match: 1, changed: 0, unavailable: 1 });
+  assert.deepEqual(selectionBatch.json().filters.proposalIds, selectionBatchInput.proposalIds);
+  assert.equal(new Date(selectionBatch.json().checkedAt).toISOString(), selectionBatch.json().checkedAt);
+  assert.equal(selectionBatch.json().proposals[1].criteria.asOf, materialScenario.asOf);
   assert.deepEqual(selectionBatch.json().proposals.map(row => [row.id, row.selectionStatus, row.reason]),
     [[originalSelectionId, 'UNAVAILABLE', 'PROPOSAL_REPLACED'], [replacement.id, 'MATCH', null]]);
   assert.equal((await post(planner, batchSelectionPath, { proposalIds: [replacement.id, randomUUID()] })).statusCode, 404);
@@ -2610,9 +2613,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { reference: 'RETORNO-RC-1', currency: 'BRL', amountMinor: refunded.receipts[0].amountMinor, direction: 'CREDIT', postedOn: '2026-12-20' },
     { reference: 'RETORNO-REEMB-1', currency: 'BRL', amountMinor: refunded.refunds[0].amountMinor, direction: 'DEBIT', postedOn: '2026-12-20' },
   ] };
+  const bankPreviewPath = `${bankUrl}/import-preview`;
+  assert.equal((await post(controller, bankPreviewPath, submittedStatement)).statusCode, 403);
+  const preview = await post(treasury, bankPreviewPath, submittedStatement);
+  assert.equal(preview.statusCode, 200, preview.payload);
+  assert.equal(preview.json().ready, true);
+  assert.deepEqual(preview.json().counts, { new: submittedStatement.entries.length, repeated: 0, conflict: 0 });
+  assert.deepEqual((await get(`${bankUrl}?accountCode=TES-01`, controller)).entries, []);
   const bankImport = await post(treasury, bankUrl, submittedStatement);
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
   const bankEntries = bankImport.json().imported.entries;
+  const repeatedPreview = await post(treasury, bankPreviewPath, submittedStatement);
+  assert.equal(repeatedPreview.statusCode, 200, repeatedPreview.payload);
+  assert.deepEqual(repeatedPreview.json().counts, { new: 0, repeated: submittedStatement.entries.length, conflict: 0 });
   const wrongEntry = bankEntries.find(row => row.amountMinor === 2001);
   const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
   const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
@@ -2719,6 +2732,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reviewedReturn.refundReconciliationStatus, 'RECONCILED');
   assert.equal(reviewedReturn.residualCreditMinor, '0');
   assert.equal(reviewedReturn.eligibleRefundMinor, '0');
+  const invoiceReturnsPath = `/api/sales/${refunded.id}/returns-review/invoices/${encodeURIComponent(reviewedReturn.invoiceId)}`;
+  await get(invoiceReturnsPath, warehouse, 403);
+  const invoiceReturns = await get(invoiceReturnsPath, treasury);
+  assert.equal(invoiceReturns.summary.eligibleRefundMinor, '0');
+  assert.equal(invoiceReturns.summary.reconciledRefundMinor, String(relinkedRefund.refunds[0].amountMinor));
+  assert.ok(invoiceReturns.returns[0].refunds[0].reconciliationHistory.length > 0);
+  const invoiceDossierFile = await app.inject({ url: `${invoiceReturnsPath}/export`, headers: { cookie: treasury } });
+  assert.equal(invoiceDossierFile.statusCode, 200, invoiceDossierFile.payload);
+  assert.equal(invoiceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-devolucoes-fatura.json"');
+  assert.deepEqual(invoiceDossierFile.json(), invoiceReturns);
   assert.equal(returnsReview.summary.find(row => row.currency === 'BRL').reconciledRefundMinor,
     String(relinkedRefund.refunds[0].amountMinor));
   const refundOrderSummary = returnsReview.orderSummary.find(row => row.orderId === refunded.id);

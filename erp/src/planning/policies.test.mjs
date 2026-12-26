@@ -398,8 +398,12 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(unchanged.suggestionsChanged, false);
     assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
     const unchangedBatch = await recheckBatch(manager, [generatedProposal.id.toUpperCase(), proposal.id]);
+    assert.equal(new Date(unchangedBatch.checkedAt).toISOString(), unchangedBatch.checkedAt);
+    assert.deepEqual(unchangedBatch.filters, { proposalIds: [generatedProposal.id, proposal.id] });
     assert.deepEqual(unchangedBatch.summary, { total: 2, match: 2, changed: 0, unavailable: 0 });
     assert.deepEqual(unchangedBatch.proposals.map(row => row.id), [generatedProposal.id, proposal.id]);
+    assert.deepEqual(unchangedBatch.proposals[1].criteria, { asOf, objective: selectionScenario.objective,
+      secondaryObjective: null, maxLateSuggestions: 0, maxPurchaseSuggestions: null });
     assert.ok(unchangedBatch.proposals.every(row => row.selectionStatus === 'MATCH' && !Object.hasOwn(row, 'plan')));
     await assert.rejects(getReplenishmentSelectionReviewBatch(null, { ...planner, role: 'requester' }, { proposalIds: [proposal.id] }),
       { code: 'REPLENISHMENT_ACCESS_DENIED' });

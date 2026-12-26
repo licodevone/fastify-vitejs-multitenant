@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { exportSalesReturnsReview, listSalesReturnsReview } from './returns-review.mjs';
+import { exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesReturnsReview } from './returns-review.mjs';
 
 const actor = { companyId: 'a', branchId: 'sp', id: 'controller', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -19,6 +19,10 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: 'invalido' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   const invalidInstant = Buffer.from(JSON.stringify(['2026-02-30T00:00:00.000000Z', randomUUID(), 'DEV-1'])).toString('base64url');
   await assert.rejects(listSalesReturnsReview(null, actor, { cursor: invalidInstant }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, { ...actor, role: 'sales' }, randomUUID(), 'FAT-1'),
+    { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(null, actor, randomUUID(), 'FAT-1', { limit: 101 }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -158,4 +162,39 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   }
   assert.deepEqual(pages.map(key), preciseFull.returns.map(key));
   assert.equal(cursor, null);
+
+  const legacyA = { ...document, id: 'DEV-A', occurredAt: '2025-01-02T01:30:00Z' };
+  const legacyB = { ...legacyA, id: 'DEV-B', occurredAt: '2025-01-03T01:30:00Z' };
+  const invoiceA = { id: 'FAT-1', totalMinor: Number.MAX_SAFE_INTEGER, outstandingMinor: 0, refundableMinor: 99 };
+  const invoiceB = { ...invoiceA, id: 'FAT-2', refundableMinor: 12 };
+  const invoiceC = { ...invoiceA, id: 'FAT-3', refundableMinor: 0 };
+  const reconciliationHistory = [{ statementEntryId: bankId, matchedBy: actor.id, unmatchedBy: actor.id,
+    unmatchReason: 'Banco informou vínculo incorreto' }];
+  const dossierOrder = await addSale(actor, 'BRL', [legacyA, legacyB, { ...legacyB, id: 'DEV-C', invoiceId: 'FAT-2', amountMinor: 30 }], [
+    { ...refund, returnId: legacyB.id, amountMinor: 5, reconciliationHistory },
+  ], [invoiceA, invoiceB, invoiceC]);
+  const dossier = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder.toUpperCase(), invoiceA.id, { limit: 1 });
+  assert.equal(dossier.schemaVersion, 1);
+  assert.equal(dossier.orderId, dossierOrder);
+  assert.equal(dossier.invoiceId, invoiceA.id);
+  assert.equal(dossier.currency, 'BRL');
+  assert.deepEqual(dossier.invoice, { totalMinor: '9007199254740991', outstandingMinor: '0', refundableMinor: '99' });
+  assert.deepEqual(dossier.summary, { returnCount: '2', creditMinor: '18014398509481982', residualCreditMinor: '18014398509481977',
+    eligibleRefundMinor: '99', pendingRefundMinor: '5', reconciledRefundMinor: '0' });
+  assert.deepEqual(dossier.returns.map(row => row.returnId), [legacyB.id]);
+  assert.deepEqual(dossier.returns[0].refunds[0].reconciliationHistory, reconciliationHistory);
+  assert.equal(dossier.returns[0].refunds[0].status, 'PENDING');
+  const dossierNext = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceA.id, { cursor: dossier.nextCursor, limit: 1 });
+  assert.deepEqual(dossierNext.returns.map(row => row.returnId), [legacyA.id]);
+  assert.deepEqual(dossierNext.summary, dossier.summary);
+  assert.equal(dossierNext.nextCursor, null);
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceB.id, { cursor: dossier.nextCursor }),
+    { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, { ...actor, branchId: 'mg' }, dossierOrder, invoiceA.id),
+    { code: 'SALES_RETURN_INVOICE_NOT_FOUND' });
+  await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, dossierOrder, 'FAT-99'), { code: 'SALES_RETURN_INVOICE_NOT_FOUND' });
+  const emptyInvoice = await getSalesInvoiceReturnsDossier(db, actor, dossierOrder, invoiceC.id);
+  assert.equal(emptyInvoice.summary.returnCount, '0');
+  assert.equal(emptyInvoice.summary.eligibleRefundMinor, '0');
+  assert.deepEqual(emptyInvoice.returns, []);
 });

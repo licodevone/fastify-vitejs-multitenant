@@ -26,6 +26,10 @@ A consulta e a exportação aceitam `cursor`. Envie o `nextCursor` devolvido qua
 
 `GET /api/sales/returns-review/export` baixa a conferência em JSON versionado, com o mesmo escopo e permissões e os mesmos filtros `from`, `to`, `currency`, `exception`, `orderId` e `limit`. O arquivo consulta os dados no momento do download e preserva os valores exatos, os resumos do recorte e o indicador de truncamento.
 
+`GET /api/sales/:id/returns-review/invoices/:invoiceId` consulta o dossiê de devoluções e reembolsos da fatura de um pedido da filial. A consulta e o download em `/export` retornam JSON versionado com o saldo da fatura, a conciliação atual de cada reembolso e o histórico de seus vínculos. O valor total elegível no dossiê aplica o limite atual da fatura uma única vez ao crédito residual consolidado. Os totais monetários são strings decimais em unidades mínimas da moeda.
+
+O dossiê considera todo o histórico da fatura. Use `limit` de 1 a 100 e o `nextCursor` da resposta para consultar outras páginas. O cursor é específico do pedido e da fatura. O resumo abrange todas as devoluções da fatura, inclusive as que estiverem em outras páginas.
+
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 
 `GET /api/sales/:saleId/shipments/:shipmentId/packages/export` baixa o registro em JSON versionado. O arquivo inclui os identificadores da venda e da expedição, os volumes mais recentes, o indicador de truncamento e o saldo por SKU e lote considerando todos os volumes. O download usa as mesmas permissões e o mesmo escopo por empresa, filial e expedição da consulta.

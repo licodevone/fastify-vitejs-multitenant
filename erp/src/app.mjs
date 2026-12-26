@@ -58,7 +58,7 @@ import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchM
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
-import { exportSalesReturnsReview, listSalesReturnsReview } from './sales/returns-review.mjs';
+import { exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesReturnsReview } from './sales/returns-review.mjs';
 import { exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
@@ -860,6 +860,22 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get('/api/sales/returns-review/export', async (request, reply) => {
     const report = await exportSalesReturnsReview(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="conferencia-devolucoes-reembolsos.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const returnsInvoicePath = '/api/sales/:id/returns-review/invoices/:invoiceId';
+  const invoiceReturnsDossier = async request => {
+    const actor = requireActor(request);
+    const { id, invoiceId } = request.params;
+    const { cursor, limit } = request.query;
+    return transaction(pool, client => getSalesInvoiceReturnsDossier(client, actor, id, invoiceId, { cursor, limit }), { consistentSnapshot: true });
+  };
+  app.get(returnsInvoicePath, async (request, reply) => {
+    const report = await invoiceReturnsDossier(request);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${returnsInvoicePath}/export`, async (request, reply) => {
+    const report = await invoiceReturnsDossier(request);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-devolucoes-fatura.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/sales/:id', async request => ({ order: await sales.get(requireActor(request), purchaseId(request)) }));

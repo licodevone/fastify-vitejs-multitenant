@@ -132,9 +132,9 @@ export async function listBankStatementEntries(db, actor, filters) {
   return entries;
 }
 
-export async function importBankStatement(client, actor, payload) {
-  authorize(actor, ['treasury']);
-  if (Object.keys(payload).some(key => !['accountCode', 'accountLabel', 'entries'].includes(key))) {
+function readBankStatementImport(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)
+    || Object.keys(payload).some(key => !['accountCode', 'accountLabel', 'entries'].includes(key))) {
     fail(400, 'Use apenas código, rótulo e linhas do extrato.', 'INVALID_BANK_STATEMENT_IMPORT');
   }
   const { accountCode, accountLabel, entries } = payload;
@@ -142,8 +142,64 @@ export async function importBankStatement(client, actor, payload) {
     fail(400, 'Informe de 1 a 100 linhas do extrato.', 'INVALID_BANK_STATEMENT_IMPORT');
   }
   const input = entries.map(validateEntry);
-  const scope = [actor.companyId, actor.branchId, code(accountCode)];
-  const name = label(accountLabel, 'o rótulo da conta', 120);
+  return { accountCode: code(accountCode), name: label(accountLabel, 'o rótulo da conta', 120), input };
+}
+
+function sameStatementEntry(left, right) {
+  return left.postedOn === right.postedOn && left.currency === right.currency
+    && left.direction === right.direction && left.amountMinor === right.amountMinor;
+}
+
+export async function previewBankStatementImport(db, actor, payload) {
+  authorize(actor, ['treasury']);
+  const { accountCode, name, input } = readBankStatementImport(payload);
+  const scope = { companyId: actor.companyId, branchId: actor.branchId, accountCode };
+  const { rows } = await db.query(
+    `SELECT account.label AS "accountLabel", entry.reference, to_char(entry.posted_on, 'YYYY-MM-DD') AS "postedOn",
+       entry.currency, entry.direction, entry.amount_minor AS "amountMinor"
+     FROM erp_bank_statement_account account
+     LEFT JOIN erp_bank_statement_entry entry ON entry.company_id = account.company_id AND entry.branch_id = account.branch_id
+       AND entry.account_id = account.id AND entry.reference = ANY($4::text[])
+     WHERE account.company_id = $1 AND account.branch_id = $2 AND account.code = $3`,
+    [scope.companyId, scope.branchId, accountCode, input.map(row => row.reference)],
+  );
+  const blockers = [];
+  if (rows.length && rows[0].accountLabel !== name) blockers.push('BANK_STATEMENT_ACCOUNT_CONFLICT');
+  const stored = new Map(rows.filter(row => row.reference !== null).map(row => [
+    row.reference, { ...row, amountMinor: Number(row.amountMinor) },
+  ]));
+  const inFile = new Map();
+  const totals = new Map();
+  const counts = { new: 0, repeated: 0, conflict: 0 };
+  const lines = input.map((row, index) => {
+    const earlier = inFile.get(row.reference);
+    const registered = stored.get(row.reference);
+    const sources = [];
+    if (earlier) sources.push('FILE');
+    else inFile.set(row.reference, row);
+    if (registered) sources.push('REGISTRY');
+    const conflict = (earlier && !sameStatementEntry(earlier, row)) || (registered && !sameStatementEntry(registered, row));
+    const status = conflict ? 'CONFLICT' : sources.length ? 'REPEATED' : 'NEW';
+    counts[status.toLowerCase()] += 1;
+    const group = `${row.currency}:${row.direction}:${status}`;
+    const total = totals.get(group) ?? { currency: row.currency, direction: row.direction, status, count: 0, amountMinor: 0n };
+    total.count += 1;
+    total.amountMinor += BigInt(row.amountMinor);
+    totals.set(group, total);
+    return { lineNumber: index + 1, reference: row.reference, status, sources };
+  });
+  if (counts.conflict) blockers.push('BANK_STATEMENT_ENTRY_CONFLICT');
+  const summary = [...totals.keys()].sort().map(key => {
+    const total = totals.get(key);
+    return { ...total, count: String(total.count), amountMinor: total.amountMinor.toString() };
+  });
+  return { schemaVersion: 1, scope, ready: blockers.length === 0, blockers, counts, lines, summary };
+}
+
+export async function importBankStatement(client, actor, payload) {
+  authorize(actor, ['treasury']);
+  const { accountCode, name, input } = readBankStatementImport(payload);
+  const scope = [actor.companyId, actor.branchId, accountCode];
   await client.query(
     `INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
      VALUES ($4, $1, $2, $3, $5, $6) ON CONFLICT (company_id, branch_id, code) DO NOTHING`,
@@ -173,8 +229,7 @@ export async function importBankStatement(client, actor, payload) {
       `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.account_id = $3 AND entry.reference = $4`, entryScope,
     );
     const previous = expose(existing);
-    if (previous.postedOn !== row.postedOn || previous.currency !== row.currency || previous.direction !== row.direction
-        || previous.amountMinor !== row.amountMinor) {
+    if (!sameStatementEntry(previous, row)) {
       fail(409, 'Uma referência do extrato já existe com dados divergentes. O lote completo foi recusado.', 'BANK_STATEMENT_ENTRY_CONFLICT');
     }
     result.repeated += 1;

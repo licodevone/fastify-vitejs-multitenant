@@ -3,9 +3,6 @@ export function renderBank(container, context) {
   const base = "/api/bank/statements";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Extratos da filial"));
-  if (actor.role === "treasury") header.append(button("Importar arquivo JSON", () => openOperationalForm("Importar extrato normalizado", base, [
-    { name: "statement", label: "Arquivo JSON do extrato", jsonFile: true, options: { type: "file" } },
-  ], "Inclua accountCode, accountLabel e entries. Cada linha usa reference, postedOn (AAAA-MM-DD), currency, direction (DEBIT ou CREDIT) e amountMinor.")));
   const entryRow = entry => {
     const matched = entry.matchedPurchaseId || entry.matchedSaleId;
     let control = matched ? "Conciliado" : "—";
@@ -110,6 +107,57 @@ export function renderBank(container, context) {
   });
   show(data.statementRegistry);
   container.replaceChildren(header, form, notice, output, next, renderBankWorklist(context));
+  if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
+}
+
+function renderBankImportPreview(base, { api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
+  const details = element("details", undefined, "accounting-section");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Conferir arquivo antes de importar", "secondary");
+  submit.type = "submit";
+  const fileField = field("statement", "Arquivo JSON do extrato", { type: "file" });
+  const fileInput = fileField.querySelector("input");
+  fileInput.accept = ".json,application/json";
+  form.append(fileField, submit);
+  const result = element("div");
+  result.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Importar extrato normalizado"), form, result);
+  let revision = 0;
+  fileInput.addEventListener("change", () => {
+    revision++;
+    result.replaceChildren();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const currentRevision = revision;
+    result.textContent = "Conferindo extrato…";
+    try {
+      const file = new FormData(form).get("statement");
+      if (!file?.size || file.size > 48 * 1024) throw new Error("Selecione um arquivo JSON de até 48 KiB.");
+      let payload;
+      try { payload = JSON.parse(await file.text()); } catch { throw new Error("O arquivo não contém JSON válido."); }
+      if (!payload || Array.isArray(payload) || typeof payload !== "object") throw new Error("O arquivo deve conter um objeto JSON.");
+      const report = await api(`${base}/import-preview`, payload);
+      if (revision !== currentRevision) return;
+      const states = { NEW: "Nova", REPEATED: "Repetida", CONFLICT: "Com conflito" };
+      const origins = { FILE: "Arquivo", REGISTRY: "Cadastro" };
+      const blockers = { BANK_STATEMENT_ACCOUNT_CONFLICT: "A identificação da conta diverge do cadastro.",
+        BANK_STATEMENT_ENTRY_CONFLICT: "Há linhas conflitantes no arquivo ou no cadastro." };
+      result.replaceChildren(element("p", `Conta ${report.scope.accountCode} · ${report.counts.new} nova(s), ${report.counts.repeated} repetida(s), ${report.counts.conflict} com conflito.`),
+        makeTable(["Moeda", "Direção", "Situação", "Linhas", "Valor"], report.summary.map(row => [row.currency,
+          row.direction === "DEBIT" ? "Saída" : "Entrada", states[row.status], row.count, accountingMoney(row.amountMinor, row.currency)])),
+        makeTable(["Linha", "Referência", "Situação", "Origem da conferência"], report.lines.map(row => [
+          row.lineNumber, row.reference, states[row.status], row.sources.map(source => origins[source] ?? source).join(" · ") || "—",
+        ])));
+      for (const code of report.blockers) result.append(element("p", blockers[code] ?? code));
+      if (report.ready) result.append(button("Confirmar importação do arquivo", () => openOperationalForm("Importar extrato conferido", base,
+        [], `Conta ${report.scope.accountCode}. O sistema reconfere o conteúdo antes de registrar.`, payload)));
+    } catch (error) { if (revision === currentRevision) result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return details;
 }
 
 function renderBankWorklist({ api, element, field, makeTable, accountingMoney }) {

@@ -1,4 +1,4 @@
-import { exportBankStatementRegistry, importBankStatement, readBankStatementRegistry } from '../bank/index.mjs';
+import { exportBankStatementRegistry, importBankStatement, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
@@ -41,6 +41,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="extratos-bancarios.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/bank/statements/import-preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const report = await transaction(pool, client => previewBankStatementImport(client, actor, payload), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/bank/reconciliation-worklist', async request => {
     const { asOf, currency, direction, source, accountCode, reference, ageBucket, limit } = request.query;

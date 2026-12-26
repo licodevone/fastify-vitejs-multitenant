@@ -6,18 +6,20 @@ const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 
-function readCursor(value) {
+function readCursor(value, invoiceId) {
   if (value === undefined) return [null, null, null];
-  if (typeof value === 'string' && /^[A-Za-z0-9_-]{1,1200}$/.test(value)) {
+  const maxLength = invoiceId === undefined ? 1200 : 2400;
+  if (typeof value === 'string' && value.length <= maxLength && /^[A-Za-z0-9_-]+$/.test(value)) {
     try {
       const bytes = Buffer.from(value, 'base64url');
       const position = JSON.parse(bytes.toString('utf8'));
-      if (Array.isArray(position) && position.length === 3 && bytes.toString('base64url') === value) {
+      const length = invoiceId === undefined ? 3 : 4;
+      if (Array.isArray(position) && position.length === length && position[3] === invoiceId && bytes.toString('base64url') === value) {
         const [instant, orderId, returnId] = position;
         const date = typeof instant === 'string' && cursorInstant.exec(instant)?.[1];
         if (date && isBusinessDate(date) && typeof orderId === 'string' && uuid.test(orderId)
           && typeof returnId === 'string' && returnId.trim().length > 0 && returnId.length <= 120 && !returnId.includes('\0')) {
-          return position;
+          return [instant, orderId, returnId];
         }
       }
     } catch {
@@ -37,6 +39,14 @@ const query = `WITH scope AS (
   SELECT zone, coalesce($4::date, (statement_timestamp() AT TIME ZONE zone)::date) AS through FROM scope
 ), bounds AS (
   SELECT zone, coalesce($3::date, greatest(date '0001-01-01', through - 29)) AS since, through FROM last_day
+), invoice_dossier AS (
+  SELECT jsonb_build_object('currency', sale.snapshot->>'currency',
+    'totalMinor', invoice->>'totalMinor', 'outstandingMinor', invoice->>'outstandingMinor',
+    'refundableMinor', invoice->>'refundableMinor') AS info
+  FROM erp_sales_order sale CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'invoices') invoice
+  WHERE $12::text IS NOT NULL AND sale.company_id = $1 AND sale.branch_id = $2 AND sale.id = $8
+    AND invoice->>'id' = $12
+  LIMIT 1
 ), selected AS MATERIALIZED (
   SELECT sale.id AS order_id, sale.snapshot->>'currency' AS currency, sale.snapshot->'refunds' AS refunds,
          sale.snapshot->'invoices' AS invoices,
@@ -45,8 +55,10 @@ const query = `WITH scope AS (
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
     AND ($8::uuid IS NULL OR sale.id = $8)
-    AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
-    AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone)
+    AND (($12::text IS NULL
+      AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
+      AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone))
+      OR (EXISTS (SELECT 1 FROM invoice_dossier) AND document->>'invoiceId' = $12))
 ), reviewed AS MATERIALIZED (
   SELECT selected.*, totals.rows, totals.pending, totals.reconciled
   FROM selected CROSS JOIN LATERAL (
@@ -54,7 +66,11 @@ const query = `WITH scope AS (
         'occurredAt', refund->>'occurredAt', 'statementEntryId', bank.id,
         'status', CASE WHEN bank.id IS NOT NULL THEN 'RECONCILED'
                        WHEN refund->'reconciliation'->>'statementEntryId' IS NOT NULL THEN 'LINK_UNCONFIRMED'
-                       ELSE 'PENDING' END) ORDER BY (refund->>'occurredAt')::timestamptz, refund->>'id'), '[]') AS rows,
+                       ELSE 'PENDING' END)
+        || CASE WHEN $12::text IS NULL THEN '{}'::jsonb
+                ELSE jsonb_build_object('reconciliation', refund->'reconciliation',
+                  'reconciliationHistory', coalesce(nullif(refund->'reconciliationHistory', 'null'::jsonb), '[]'::jsonb)) END
+        ORDER BY (refund->>'occurredAt')::timestamptz, refund->>'id'), '[]') AS rows,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (WHERE bank.id IS NULL), 0) AS pending,
       coalesce(sum((refund->>'amountMinor')::numeric) FILTER (WHERE bank.id IS NOT NULL), 0) AS reconciled
     FROM jsonb_array_elements(selected.refunds) refund
@@ -110,17 +126,36 @@ const query = `WITH scope AS (
   ORDER BY occurred_at DESC, order_id, document->>'id' LIMIT $6
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
+  (SELECT info FROM invoice_dossier) AS "invoiceInfo",
   coalesce((SELECT jsonb_agg(to_jsonb(summary) - 'orderId' ORDER BY currency) FROM summary WHERE "orderId" IS NULL), '[]') AS summary,
   coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY "orderId") FROM summary
     WHERE "orderId" IN (SELECT "orderId" FROM page ORDER BY "occurredAt" DESC, "orderId", "returnId" LIMIT ($6 - 1))), '[]') AS "orderSummary",
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, cursor, limit = 50 } = {}) {
+function authorize(actor) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à conferência de devoluções.', 'SALES_RETURN_REVIEW_ACCESS_DENIED');
   }
-  const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
+}
+
+function pageLimit(limit) {
+  return typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
+}
+
+function pageOf(returns, size, invoiceId) {
+  const page = returns.slice(0, size);
+  const truncated = returns.length > size;
+  const last = page.at(-1);
+  const nextCursor = truncated
+    ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId, ...(invoiceId === undefined ? [] : [invoiceId])])).toString('base64url')
+    : null;
+  return { returns: page.map(({ cursorAt, ...row }) => row), truncated, nextCursor };
+}
+
+export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, cursor, limit = 50 } = {}) {
+  authorize(actor);
+  const size = pageLimit(limit);
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (exception !== undefined && !exceptions.has(exception))
@@ -132,22 +167,46 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
   const normalizedOrderId = orderId?.toLowerCase();
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null, normalizedOrderId ?? null, ...position]);
+    exception ?? null, normalizedOrderId ?? null, ...position, null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
-  const page = report.returns.slice(0, size);
-  const truncated = report.returns.length > size;
-  const last = page.at(-1);
-  const nextCursor = truncated
-    ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId])).toString('base64url')
-    : null;
-  return { ...report, ...(exception === undefined ? {} : { exception }),
+  const { invoiceInfo, returns, ...review } = report;
+  return { ...review, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     ...(cursor === undefined ? {} : { cursor }),
-    returns: page.map(({ cursorAt, ...row }) => row), truncated, nextCursor };
+    ...pageOf(returns, size) };
 }
 
 export async function exportSalesReturnsReview(db, actor, filters) {
   const report = await listSalesReturnsReview(db, actor, filters);
   return { schemaVersion: 1, ...report };
+}
+
+export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, limit = 50 } = {}) {
+  authorize(actor);
+  const size = pageLimit(limit);
+  if (typeof orderId !== 'string' || !uuid.test(orderId) || typeof invoiceId !== 'string' || !invoiceId.trim()
+    || invoiceId.length > 120 || invoiceId.includes('\0') || !Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe pedido, fatura e limite válidos.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  }
+  const normalizedOrderId = orderId.toLowerCase();
+  const position = readCursor(cursor, invoiceId);
+  if (position[1] !== null && position[1] !== normalizedOrderId) {
+    fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  }
+  const { rows: [report] } = await db.query(query,
+    [actor.companyId, actor.branchId, null, null, null, size + 1, null, normalizedOrderId, ...position, invoiceId]);
+  if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
+  const { currency, ...invoice } = report.invoiceInfo;
+  const { returnCount, creditMinor, residualCreditMinor, pendingRefundMinor, reconciledRefundMinor } = report.summary[0] ?? {};
+  const residual = residualCreditMinor ?? '0';
+  const ceiling = invoice.refundableMinor;
+  const eligible = ceiling === null ? null : BigInt(residual) < BigInt(ceiling) ? residual : ceiling;
+  return {
+    schemaVersion: 1, orderId: normalizedOrderId, invoiceId, currency, timeZone: report.timeZone, invoice,
+    summary: { returnCount: returnCount ?? '0', creditMinor: creditMinor ?? '0', residualCreditMinor: residual,
+      eligibleRefundMinor: eligible, pendingRefundMinor: pendingRefundMinor ?? '0', reconciledRefundMinor: reconciledRefundMinor ?? '0' },
+    ...(cursor === undefined ? {} : { cursor }),
+    ...pageOf(report.returns, size, invoiceId),
+  };
 }

@@ -1,3 +1,5 @@
+import { downloadJson } from './migration-pilot.js';
+
 export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/planning/proposals";
   const section = element("section", undefined, "accounting-section");
@@ -11,17 +13,18 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     submit.disabled = true;
     batchResult.textContent = "Recalculando a seleção das propostas…";
     try {
-      const { proposals, summary } = await api(`${base}/selection-review`, { proposalIds: [...selectedForReview] });
+      const report = await api(`${base}/selection-review`, { proposalIds: [...selectedForReview] });
+      const { proposals, summary, checkedAt } = report;
       const labels = { MATCH: "Sem alterações", CHANGED: "Seleção ou sugestões alteradas", UNAVAILABLE: "Recálculo indisponível" };
       const reasons = { PROPOSAL_REPLACED: "Proposta substituída", PROPOSAL_REJECTED: "Proposta rejeitada",
         NOT_SELECTED_PROPOSAL: "Proposta manual", ORIGINAL_INPUTS_UNAVAILABLE: "Premissas originais indisponíveis",
         RECALCULATION_REJECTED: "Cenário rejeitado no recálculo" };
-      batchResult.replaceChildren(element("p", `${summary.total} conferidas · ${summary.match} sem alterações · ${summary.changed} alteradas · ${summary.unavailable} indisponíveis`),
+      batchResult.replaceChildren(element("p", `${activityDate(checkedAt)} · ${summary.total} conferidas · ${summary.match} sem alterações · ${summary.changed} alteradas · ${summary.unavailable} indisponíveis`),
         makeTable(["Proposta", "Conferência", "Vencedor registrado", "Vencedor atual", "Motivo"], proposals.map(row => [
           row.reference, labels[row.selectionStatus], row.recordedSelectedId ?? "—",
           row.recalculatedSelectedId ?? (row.recalculatedStatus === "TIE" ? "Empate" : row.recalculatedStatus === "INFEASIBLE" ? "Sem vencedor viável" : "—"),
           reasons[row.reason] ?? "—",
-        ])));
+        ])), button("Baixar conferência em JSON", () => downloadJson(element, report, "conferencia-reposicao-lote.json")));
     } catch (error) { batchResult.textContent = error.message; }
     finally {
       checkBatch.disabled = !selectedForReview.size;

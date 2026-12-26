@@ -305,7 +305,7 @@ export async function getReplenishmentSelectionReviewBatch(client, actor, { prop
     fail(400, 'Informe propostas diferentes para a conferência em lote.', 'INVALID_REPLENISHMENT_SELECTION_REVIEW_BATCH');
   }
   const { rows } = await client.query(
-    `SELECT id, reference, status, scenario, plan, replacement_proposal_id
+    `SELECT id, reference, status, scenario, plan, replacement_proposal_id, statement_timestamp() AS "checkedAt"
      FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = ANY($3::uuid[])`,
     [actor.companyId, actor.branchId, ids],
   );
@@ -316,19 +316,27 @@ export async function getReplenishmentSelectionReviewBatch(client, actor, { prop
   const summary = { total: ids.length, match: 0, changed: 0, unavailable: 0 };
   for (const id of ids) {
     const proposal = byId.get(id);
+    const selection = proposal.plan.selection;
     const reason = proposal.replacement_proposal_id ? 'PROPOSAL_REPLACED'
       : proposal.status === 'REJECTED' ? 'PROPOSAL_REJECTED' : null;
     const report = reason ? { status: 'UNAVAILABLE', reason } : await evaluateProposalSelection(client, actor, proposal);
     summary[report.status.toLowerCase()]++;
     proposals.push({
       id, reference: proposal.reference, status: proposal.status, selectionStatus: report.status, reason: report.reason,
-      recordedSelectedId: proposal.plan.selection?.selectedId ?? null,
+      recordedSelectedId: selection?.selectedId ?? null,
       recalculatedSelectedId: report.recalculated?.selectedId ?? null,
       recalculatedStatus: report.recalculated?.status ?? null,
       winnerChanged: report.winnerChanged ?? null, suggestionsChanged: report.suggestionsChanged ?? null,
+      criteria: selection ? {
+        asOf: proposal.scenario.asOf ?? null,
+        objective: selection.objective ?? null,
+        secondaryObjective: selection.secondaryObjective ?? null,
+        maxLateSuggestions: selection.maxLateSuggestions ?? null,
+        maxPurchaseSuggestions: selection.maxPurchaseSuggestions ?? null,
+      } : null,
     });
   }
-  return { schemaVersion: 1, proposals, summary };
+  return { schemaVersion: 1, checkedAt: rows[0].checkedAt.toISOString(), filters: { proposalIds: ids }, proposals, summary };
 }
 
 async function evaluateProposalSelection(client, actor, proposal) {

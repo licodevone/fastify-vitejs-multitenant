@@ -6,7 +6,8 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
 import {
-  exportBankStatementRegistry, importBankStatement, listBankStatementEntries, matchBankStatementEntry, readBankStatementRegistry,
+  exportBankStatementRegistry, importBankStatement, listBankStatementEntries, matchBankStatementEntry,
+  previewBankStatementImport, readBankStatementRegistry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
@@ -394,6 +395,48 @@ test('as faixas da conciliação cobrem seus dias limite sem depender da página
   assert.deepEqual(empty.lines, []);
   assert.deepEqual(empty.summary, []);
   assert.deepEqual(empty.agingBuckets.map(({ bucket }) => bucket), ['DAYS_0_7']);
+});
+
+test('prévia do extrato confere referências, totaliza exatamente e preserva a filial sem gravar', { skip: !url }, async t => {
+  const { db, treasury, controller, remote, external } = await bankFixture(t);
+  const account = { accountCode: 'TES-01', accountLabel: 'Conta de teste' };
+  const existing = { reference: 'EXISTENTE', postedOn: '2026-12-21', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER, currency: 'BRL' };
+  const first = { ...existing, reference: 'NOVO-1' };
+  const second = { ...existing, reference: 'NOVO-2' };
+  const preview = (actor, entries, opts = account) => previewBankStatementImport(db, actor, { ...opts, entries });
+  await assert.rejects(preview(controller, [first]), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+  await assert.rejects(preview(treasury, [{ ...first, amountMinor: -1 }]), { code: 'INVALID_BANK_STATEMENT_ENTRY' });
+  assert.equal((await preview(treasury, [existing])).ready, true);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_bank_statement_account')).rows[0].count, 0);
+  await transaction(db, client => importBankStatement(client, treasury, { ...account, entries: [existing] }));
+  const snapshot = await listBankStatementEntries(db, controller);
+
+  const report = await preview(treasury, [first, second, existing, first, { ...existing, amountMinor: 1 }, { ...first, amountMinor: 2 }]);
+  assert.equal(report.ready, false);
+  assert.deepEqual(report.scope, { companyId: 'co', branchId: 'main', accountCode: 'TES-01' });
+  assert.deepEqual(report.blockers, ['BANK_STATEMENT_ENTRY_CONFLICT']);
+  assert.deepEqual(report.counts, { new: 2, repeated: 2, conflict: 2 });
+  assert.deepEqual(report.lines.map(({ status, sources }) => [status, sources]), [
+    ['NEW', []], ['NEW', []], ['REPEATED', ['REGISTRY']], ['REPEATED', ['FILE']],
+    ['CONFLICT', ['FILE', 'REGISTRY']], ['CONFLICT', ['FILE']],
+  ]);
+  assert.deepEqual(report.summary, [
+    { currency: 'BRL', direction: 'DEBIT', status: 'CONFLICT', count: '2', amountMinor: '3' },
+    { currency: 'BRL', direction: 'DEBIT', status: 'NEW', count: '2', amountMinor: '18014398509481982' },
+    { currency: 'BRL', direction: 'DEBIT', status: 'REPEATED', count: '2', amountMinor: '18014398509481982' },
+  ]);
+  assert.deepEqual((await preview(treasury, [existing], { ...account, accountLabel: 'Outro rótulo' })).blockers,
+    ['BANK_STATEMENT_ACCOUNT_CONFLICT']);
+  for (const actor of [remote, external]) {
+    const isolated = await preview({ ...actor, role: 'treasury' }, [existing], { ...account, accountLabel: 'Outro rótulo' });
+    assert.equal(isolated.ready, true);
+    assert.deepEqual(isolated.counts, { new: 1, repeated: 0, conflict: 0 });
+  }
+  const accepted = await preview(treasury, [first, existing, first, { ...second, currency: 'EUR', direction: 'CREDIT' }]);
+  assert.equal(accepted.ready, true);
+  assert.ok(accepted.summary.some(row => row.currency === 'EUR' && row.direction === 'CREDIT'));
+  assert.deepEqual(await listBankStatementEntries(db, controller), snapshot);
+  assert.equal((await db.query('SELECT count(*)::int AS count FROM erp_bank_statement_account')).rows[0].count, 1);
 });
 
 test('extrato preserva repetições exatas, reverte lote divergente e concilia débitos válidos uma vez', { skip: !url }, async t => {
