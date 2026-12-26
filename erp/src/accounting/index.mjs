@@ -439,6 +439,27 @@ export async function readPeriodFinancialPosition(db, actor, { period, currency 
   return { schemaVersion: 1, period, currency: currency ?? null, currencies };
 }
 
+export async function compareFinancialPositions(db, actor, { from, to, currency } = {}) {
+  requireRead(actor);
+  if (periodDate(from) > periodDate(to)) {
+    fail(400, 'Informe as competências em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  }
+  const baseline = await readPeriodFinancialPosition(db, actor, { period: from, currency });
+  const current = from === to ? baseline : await readPeriodFinancialPosition(db, actor, { period: to, currency });
+  const indexes = [baseline, current].map(report => new Map(report.currencies.map(group => [group.currency, group])));
+  const amounts = ['assetsMinor', 'liabilitiesMinor', 'equityMinor', 'unclosedResultMinor', 'equityWithResultMinor', 'differenceMinor'];
+  const position = group => ({
+    status: group?.status ?? 'NO_BALANCE', unclassifiedAccounts: group?.unclassifiedAccounts ?? [],
+    ...Object.fromEntries(amounts.map(key => [key, group?.[key] ?? '0'])),
+  });
+  const currencies = [...new Set(indexes.flatMap(index => [...index.keys()]))].sort().map(code => {
+    const [before, after] = indexes.map(index => position(index.get(code)));
+    const variation = Object.fromEntries(amounts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))]));
+    return { currency: code, from: before, to: after, variation };
+  });
+  return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
+}
+
 export async function readAssetAccountMovements(db, actor, { period, accounts, currency } = {}) {
   requireRead(actor);
   const date = periodDate(period);

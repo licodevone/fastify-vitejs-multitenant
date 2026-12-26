@@ -189,7 +189,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
   const reconciliationFilters = ({ params, query }) => ({ groupId: params.id, period: query.period, status: query.status,
-    evidenceReference: query.evidenceReference, recordId: query.recordId });
+    evidenceReference: query.evidenceReference, recordId: query.recordId, currency: query.currency, cursor: query.cursor, limit: query.limit });
   app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), reconciliationFilters(request)));
   app.get(`${reconciliationPath}/export`, async (request, reply) => {
     const report = await exportIntercompanyReconciliationRegistry(pool, requireActor(request, { group: true }), reconciliationFilters(request));

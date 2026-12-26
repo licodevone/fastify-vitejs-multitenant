@@ -62,4 +62,6 @@ A expedição com o mesmo identificador exige correspondência exata dos itens c
 
 `GET /api/sales/:saleId/dispatch-packing/export` baixa o registro de conferências em JSON versionado. O arquivo inclui o identificador da venda, as 100 conferências mais recentes com seus itens, situações e histórico de cancelamento, e a indicação de truncamento. O download usa as permissões e o escopo por empresa, filial e venda da consulta.
 
+`GET /api/sales/:saleId/shipments/:shipmentId/billing-coverage` compara as quantidades expedidas, faturadas e devolvidas por SKU e destaca o saldo a faturar. As devoluções aparecem em separado e seguem vinculadas às faturas originais. Como o faturamento usa SKU e expedição, a conferência agrega os lotes do mesmo SKU da expedição. O painel mostra os documentos vinculados e permite baixar o JSON com `download=1`. A consulta usa o escopo da venda e exige um perfil autorizado para consultar expedições ou faturamento.
+
 A consulta e o download aceitam filtros por situação (`status=VERIFIED|CANCELLED|SHIPPED`), identificador exato da expedição (`shipmentId`) e trecho literal da referência (`reference`), sem distinção de maiúsculas na referência. Os filtros são aplicados juntos antes do limite e ficam registrados no JSON exportado.

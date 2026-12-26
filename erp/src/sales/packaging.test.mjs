@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from './packaging.mjs';
+import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages, readShipmentBillingCoverage } from './packaging.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -32,7 +32,12 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
     { allocationId: 'R-2', sku: 'CAIXA', lotCode: 'L-1', quantity: 1 },
     { allocationId: 'R-3', sku: 'CAIXA', quantity: 1 },
   ] }, { id: 'ENVIO-2', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 1 }] },
-  { id: 'ENVIO-3', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 103 }] }] };
+  { id: 'ENVIO-3', items: [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 103 }] }],
+  invoices: [{ id: 'FAT-1', items: [
+    { shipmentId, sku: 'CAIXA', quantity: 2 },
+    { shipmentId: 'ENVIO-2', sku: 'CAIXA', quantity: 1 },
+  ] }, { id: 'FAT-2', items: [{ shipmentId, sku: 'CAIXA', quantity: 1 }] }],
+  returns: [{ id: 'DEV-1', invoiceId: 'FAT-1', items: [{ shipmentId, sku: 'CAIXA', quantity: 1 }] }] };
   await db.query('INSERT INTO erp_sales_order (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)', [saleId, 'co', 'main', snapshot]);
   const warehouse = { id: 'logistica', role: 'warehouse', companyId: 'co', branchId: 'main' };
   const seller = { ...warehouse, id: 'vendas', role: 'sales' };
@@ -63,6 +68,21 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
   await assert.rejects(exportShipmentDossier(db, { ...seller, branchId: 'other' }, saleId, shipmentId),
     { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
   await assert.rejects(exportShipmentDossier(db, seller, saleId, 'ENVIO-NOVO'), { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  const billing = await readShipmentBillingCoverage(db, { ...seller, role: 'billing' }, saleId.toUpperCase(), ` ${shipmentId} `);
+  assert.deepEqual(billing, { schemaVersion: 1, saleId, shipmentId, items: [
+    { sku: 'CAIXA', shippedQuantity: '4', billedQuantity: '3', returnedQuantity: '1', unbilledQuantity: '1', status: 'PARTIALLY_BILLED' },
+  ], invoices: [
+    { id: 'FAT-1', occurredAt: null, items: [{ sku: 'CAIXA', quantity: '2' }] },
+    { id: 'FAT-2', occurredAt: null, items: [{ sku: 'CAIXA', quantity: '1' }] },
+  ], returns: [{ id: 'DEV-1', occurredAt: null, invoiceId: 'FAT-1', items: [{ sku: 'CAIXA', quantity: '1' }] }] });
+  assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-2')).items[0].status, 'BILLED');
+  assert.equal((await readShipmentBillingCoverage(db, seller, saleId, 'ENVIO-3')).items[0].status, 'UNBILLED');
+  await assert.rejects(readShipmentBillingCoverage(db, { ...seller, companyId: 'external' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await assert.rejects(readShipmentBillingCoverage(db, { ...seller, branchId: 'other' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND' });
+  await assert.rejects(readShipmentBillingCoverage(db, { ...seller, role: 'requester' }, saleId, shipmentId),
+    { code: 'SHIPMENT_PACKAGE_ACCESS_DENIED' });
   await assert.rejects(exportShipmentPackages(db, { ...seller, role: 'requester' }, saleId, shipmentId),
     { code: 'SHIPMENT_PACKAGE_ACCESS_DENIED' });
   await assert.rejects(exportShipmentPackages(db, { ...seller, branchId: 'other' }, saleId, shipmentId),

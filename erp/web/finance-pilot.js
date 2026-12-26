@@ -860,10 +860,11 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
   const submit = element("button", "Consultar conciliações", "secondary");
   submit.type = "submit";
   form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("evidenceReference", "Trecho da referência de evidência", { optional: true, maxLength: 240 }),
     field("recordId", "UUID da conciliação", { optional: true, maxLength: 36 }), submit);
   details.append(element("summary", "Conciliações entre empresas"), form, output);
-  let query = new URLSearchParams({ period });
+  let query = new URLSearchParams({ period, limit: "50" });
   async function refresh() {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
@@ -871,7 +872,7 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
     submit.disabled = true;
     output.textContent = "Consultando conciliações…";
     try {
-      const { records, truncated } = await api(`${path}?${query}`);
+      const { records, summary, nextCursor } = await api(`${path}?${query}`);
       const rows = records.map(record => {
         const controls = element("div", undefined, "filter");
         const recordPath = `${path}/${encodeURIComponent(record.id)}`;
@@ -891,10 +892,21 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
         }
         return [record.id, activityDate(record.createdAt), labels[record.status], documents, record.reason, record.decision?.reason ?? "—", controls];
       });
-      output.replaceChildren(rows.length ? makeTable(["UUID da conciliação", "Registro", "Situação", "Documentos", "Justificativa", "Parecer", "Ações"], rows)
+      output.replaceChildren(
+        ...(summary.length ? [makeTable(["Situação", "Moeda", "Conciliações no recorte", "Valor registrado", "Sem valor disponível"],
+          summary.map(row => [labels[row.status], row.currency ?? "—", row.count,
+            row.totalAmountMinor === null ? "—" : accountingMoney(row.totalAmountMinor, row.currency), row.unavailableValueCount]))] : []),
+        rows.length ? makeTable(["UUID da conciliação", "Registro", "Situação", "Documentos", "Justificativa", "Parecer", "Ações"], rows)
         : element("p", "Nenhuma conciliação neste recorte."));
-      if (truncated) output.append(element("p", "Exibindo as conciliações mais recentes."));
-      const download = element("a", "Baixar recorte de conciliações em JSON", "secondary");
+      if (query.has("cursor")) output.append(button("Voltar à primeira página", () => {
+        query.delete("cursor");
+        void refresh();
+      }));
+      if (nextCursor) output.append(button("Próxima página de conciliações", () => {
+        query.set("cursor", nextCursor);
+        void refresh();
+      }));
+      const download = element("a", "Baixar página de conciliações em JSON", "secondary");
       download.href = `${path}/export?${query}`;
       output.append(download);
       details.dataset.loaded = "true";
@@ -907,8 +919,9 @@ function renderReconciliations(base, period, { actor, api, element, field, butto
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (submit.disabled) return;
-    query = new URLSearchParams({ period });
+    query = new URLSearchParams({ period, limit: "50" });
     for (const [key, value] of new FormData(form)) if (value.trim()) query.set(key, value.trim());
+    if (query.has("currency")) query.set("currency", query.get("currency").toUpperCase());
     void refresh();
   });
   details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void refresh(); });

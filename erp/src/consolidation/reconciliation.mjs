@@ -68,7 +68,7 @@ async function getRecord(client, groupId, id) {
   return record;
 }
 
-async function readIntercompanyReconciliations(db, actor, { groupId, period, status, evidenceReference, recordId } = {}) {
+async function readIntercompanyReconciliations(db, actor, { groupId, period, status, evidenceReference, recordId, currency, cursor, limit } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (status !== undefined && !reconciliationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
@@ -78,31 +78,68 @@ async function readIntercompanyReconciliations(db, actor, { groupId, period, sta
     fail(400, 'Informe até 240 caracteres da referência da evidência.', 'INVALID_RECONCILIATION_EVIDENCE_SEARCH');
   }
   if (recordId !== undefined) requireRecordId(recordId);
+  if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
+    fail(400, 'Informe uma moeda válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURRENCY');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !idFormat.test(cursor))) {
+    fail(400, 'Informe um cursor válido para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
+  }
+  const size = limit === undefined ? listLimit
+    : typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > listLimit) {
+    fail(400, 'Informe um limite entre 1 e 100 conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_LIMIT');
+  }
   const term = evidenceReference?.trim();
   const id = recordId?.toLowerCase();
+  const anchorId = cursor?.toLowerCase();
+  const paged = currency !== undefined || cursor !== undefined || limit !== undefined;
   const { rows } = await db.query(`
-    WITH allowed AS (${authorizedGroups} AND groups.id = $4)
-    SELECT records.*
-    FROM allowed
-    LEFT JOIN LATERAL (
+    WITH allowed AS (${authorizedGroups} AND groups.id = $4), anchor AS (
+      SELECT record.created_at, record.id
+      FROM erp_intercompany_reconciliation record JOIN allowed ON allowed.id = record.group_id
+      WHERE record.period = $5 AND record.id = $11::uuid
+    ), filtered AS (
       SELECT ${recordFields}
       ${fromRecords}
-      WHERE record.group_id = allowed.id AND record.period = $5
+      JOIN allowed ON allowed.id = record.group_id
+      WHERE record.period = $5
         AND ($6::text IS NULL OR ${effectiveStatus} = $6)
         AND ($8::text IS NULL OR EXISTS (
           SELECT 1 FROM jsonb_array_elements(record.evidence) AS proof
           WHERE strpos(lower(proof->>'reference'), lower($8)) > 0
         )) AND ($9::uuid IS NULL OR record.id = $9)
-      ORDER BY record.created_at DESC, record.id DESC
+        AND ($10::text IS NULL OR record.snapshot->>'currency' = $10)
+    ), page AS (
+      SELECT filtered.* FROM filtered
+      WHERE $11::uuid IS NULL OR ("createdAt", id) < (SELECT created_at, id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC
       LIMIT $7
-    ) records ON true
-    ORDER BY records."createdAt" DESC, records.id DESC
-  `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, listLimit + 1, term ?? null, id ?? null]);
+    ), values_for_summary AS (
+      SELECT status, CASE WHEN snapshot->>'currency' ~ '^[A-Z]{3}$' THEN snapshot->>'currency' END AS currency,
+        CASE WHEN snapshot->>'amountMinor' ~ '^[0-9]{1,19}$' THEN (snapshot->>'amountMinor')::numeric END AS amount
+      FROM filtered WHERE $12::boolean
+    ), groups AS (
+      SELECT status, currency, count(*)::text AS count,
+        CASE WHEN currency IS NOT NULL THEN sum(amount)::text END AS "totalAmountMinor",
+        (count(*) - count(amount) FILTER (WHERE currency IS NOT NULL))::text AS "unavailableValueCount"
+      FROM values_for_summary GROUP BY status, currency
+    )
+    SELECT page.*, ($11::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY status, currency NULLS LAST) AS summary
+    FROM allowed LEFT JOIN page ON true
+    ORDER BY page."createdAt" DESC, page.id DESC
+  `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, size + 1, term ?? null, id ?? null,
+    currency ?? null, anchorId ?? null, paged]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
-  const records = rows[0].id ? rows : [];
+  const { cursorFound, summary } = rows[0];
+  if (!cursorFound) fail(400, 'Informe um cursor do grupo e da competência consultados.', 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR');
+  const records = rows[0].id ? rows.slice(0, size).map(({ cursorFound, summary, ...record }) => record) : [];
+  const truncated = rows[0].id != null && rows.length > size;
   const filters = { period, status: status ?? null,
-    ...(term === undefined ? {} : { evidenceReference: term }), ...(id === undefined ? {} : { recordId: id }) };
-  return { filters, report: { records: records.slice(0, listLimit), truncated: records.length > listLimit } };
+    ...(term === undefined ? {} : { evidenceReference: term }), ...(id === undefined ? {} : { recordId: id }),
+    ...(currency === undefined ? {} : { currency }), ...(anchorId === undefined ? {} : { cursor: anchorId }),
+    ...(limit === undefined ? {} : { limit: size }) };
+  return { filters, report: { records, truncated, ...(paged ? { summary, nextCursor: truncated ? records.at(-1).id : null } : {}) } };
 }
 
 export async function listIntercompanyReconciliations(db, actor, selection) {

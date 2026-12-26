@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
+import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
   listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
@@ -411,6 +411,13 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.equal(realPosition.unclosedResultMinor, '9007199254741000');
     assert.equal(dollarPosition.status, 'BALANCED');
     assert.equal(dollarPosition.unclosedResultMinor, '-5');
+    const positionComparison = await compareFinancialPositions(pool, actor, { from: '2026-03', to: period });
+    assert.deepEqual(positionComparison.currencies.map(row => [row.currency, row.from.status, row.to.status, row.variation.unclosedResultMinor]),
+      [['BRL', 'NO_BALANCE', 'INCOMPLETE', '9007199254741000'], ['USD', 'NO_BALANCE', 'BALANCED', '-5']]);
+    assert.deepEqual(positionComparison.currencies[0].to.unclassifiedAccounts, realPosition.unclassifiedAccounts);
+    assert.ok(Object.values((await compareFinancialPositions(pool, actor, { from: period, to: period, currency: 'BRL' }))
+      .currencies[0].variation).every(value => value === '0'));
+    await assert.rejects(compareFinancialPositions(null, actor, { from: period, to: '2026-05' }), { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
     assert.deepEqual(await readPeriodFinancialPosition(pool, actor, { period, currency: 'USD' }),
       { schemaVersion: 1, period, currency: 'USD', currencies: [dollarPosition] });
     assert.deepEqual((await readPeriodFinancialPosition(pool, { ...actor, branchId: 'mg' }, { period, currency: 'BRL' })).currencies, []);

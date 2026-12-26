@@ -52,9 +52,48 @@ function readItems(items) {
 async function findShipment(db, params, lock = false) {
   const { rows: [sale] } = await db.query(`SELECT snapshot->'shipments' AS shipments FROM erp_sales_order
     WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, params.slice(0, 3));
-  const shipment = sale?.shipments?.find(item => item.id === params[3]);
+  return requireShipment(sale?.shipments, params[3]);
+}
+
+function requireShipment(shipments, shipmentId) {
+  const shipment = shipments?.find(item => item.id === shipmentId);
   if (!shipment) fail(404, 'Expedição não encontrada nesta filial.', 'SHIPMENT_PACKAGE_SOURCE_NOT_FOUND');
   return shipment;
+}
+
+export async function readShipmentBillingCoverage(db, actor, saleId, shipmentId) {
+  const params = scope(actor, saleId, shipmentId, [...readers, 'billing']);
+  const { rows: [sale] } = await db.query(`SELECT snapshot->'shipments' AS shipments, snapshot->'invoices' AS invoices,
+    snapshot->'returns' AS returns FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND id = $3`, params.slice(0, 3));
+  const shipment = requireShipment(sale?.shipments, params[3]);
+  const totals = new Map();
+  function addLines(items, kind) {
+    for (const { sku, quantity } of items) {
+      const row = totals.get(sku) ?? { shipped: 0n, billed: 0n, returned: 0n };
+      row[kind] += BigInt(quantity);
+      totals.set(sku, row);
+    }
+  }
+  function readDocuments(documents, kind) {
+    return (documents ?? []).flatMap(document => {
+      const items = document.items.filter(item => item.shipmentId === shipment.id);
+      if (!items.length) return [];
+      addLines(items, kind);
+      return [{ id: document.id, occurredAt: document.occurredAt ?? null,
+        ...(kind === 'returned' ? { invoiceId: document.invoiceId } : {}),
+        items: items.map(({ sku, quantity }) => ({ sku, quantity: String(quantity) })) }];
+    });
+  }
+  addLines(shipment.items, 'shipped');
+  const invoices = readDocuments(sale.invoices, 'billed');
+  const returns = readDocuments(sale.returns, 'returned');
+  const items = Array.from(totals, ([sku, { shipped, billed, returned }]) => {
+    const divergent = billed > shipped || returned > billed;
+    return { sku, shippedQuantity: String(shipped), billedQuantity: String(billed), returnedQuantity: String(returned),
+      unbilledQuantity: String(shipped > billed ? shipped - billed : 0n),
+      status: divergent ? 'DIVERGENT' : billed === shipped ? 'BILLED' : billed > 0n ? 'PARTIALLY_BILLED' : 'UNBILLED' };
+  }).sort((left, right) => left.sku.localeCompare(right.sku));
+  return { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipment.id, items, invoices, returns };
 }
 
 async function registry(db, params, size = pageSize, cursor = null) {

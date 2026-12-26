@@ -29,7 +29,7 @@ import { createCustodyIssueReversal, exportCustodyIssueReversalDossier, exportCu
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialDossier, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
-import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
+import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages, readShipmentBillingCoverage } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockCountLocationReview, listStockLocationCoverage,
   exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
 import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers,
@@ -215,6 +215,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { plan };
   });
   const shipmentPath = '/api/sales/:saleId/shipments/:shipmentId';
+  app.get(`${shipmentPath}/billing-coverage`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { saleId, shipmentId } = request.params;
+    const report = await readShipmentBillingCoverage(pool, actor, saleId, shipmentId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-faturamento-expedicao.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${shipmentPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;

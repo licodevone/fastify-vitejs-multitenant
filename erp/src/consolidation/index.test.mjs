@@ -309,6 +309,29 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         { code: 'P0001' });
       const history = await listIntercompanyReconciliations(db, controller, april);
       assert.deepEqual(history, { records: [approved, rejected], truncated: false });
+      const paginatedSelection = { ...april, limit: '1', currency: 'BRL' };
+      const firstPage = await listIntercompanyReconciliations(db, reviewer, paginatedSelection);
+      const summary = [
+        { status: 'APPROVED', currency: 'BRL', count: '1', totalAmountMinor: String(max), unavailableValueCount: '0' },
+        { status: 'REJECTED', currency: 'BRL', count: '1', totalAmountMinor: String(max), unavailableValueCount: '0' },
+      ];
+      assert.deepEqual(firstPage, { records: [approved], truncated: true, nextCursor: approved.id, summary });
+      const secondSelection = { ...paginatedSelection, cursor: firstPage.nextCursor.toUpperCase() };
+      const secondPage = await listIntercompanyReconciliations(db, reviewer, secondSelection);
+      assert.deepEqual(secondPage, { records: [rejected], truncated: false, nextCursor: null, summary });
+      assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, secondSelection), {
+        schemaVersion: 1, filters: { period: april.period, status: null, currency: 'BRL', limit: 1, cursor: approved.id }, ...secondPage,
+      });
+      const rejectedPage = await listIntercompanyReconciliations(db, reviewer, { ...secondSelection, status: 'REJECTED' });
+      assert.deepEqual(rejectedPage, { ...secondPage, summary: [summary[1]] });
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...secondSelection, period: '2026-05' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR' });
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...secondSelection, cursor: 'bad' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURSOR' });
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...paginatedSelection, limit: '101' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_LIMIT' });
+      await assert.rejects(listIntercompanyReconciliations(db, reviewer, { ...paginatedSelection, currency: 'brl' }),
+        { code: 'INVALID_INTERCOMPANY_RECONCILIATION_CURRENCY' });
       const evidenceFilters = { ...april, status: 'APPROVED', evidenceReference: ' horizonte ', recordId: approved.id.toUpperCase() };
       const evidenceScope = { records: [approved], truncated: false };
       assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, evidenceFilters), evidenceScope);
@@ -348,6 +371,16 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         { records: [], truncated: false });
       await assert.rejects(listIntercompanyReconciliations(db, { ...reviewer, branchId: 'horizonte-mg' }, { ...april, status: 'APPROVED' }),
         { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+      await db.query(`INSERT INTO erp_intercompany_reconciliation (id, group_id, period, snapshot, evidence, reason, created_by)
+        SELECT gen_random_uuid(), $1, $2, snapshot, $3, 'Registros de teste', $4
+        FROM (VALUES ($5::jsonb), ($5::jsonb), ('{"currency":"USD"}'::jsonb)) AS inputs(snapshot)`,
+      [april.groupId, `${april.period}-01`, JSON.stringify(input.evidence), controller.id,
+        JSON.stringify({ currency: 'USD', amountMinor: String(max) })]);
+      const usd = await listIntercompanyReconciliations(db, reviewer, { ...april, limit: 1, currency: 'USD' });
+      assert.equal(usd.records.length, 1);
+      assert.deepEqual(usd.summary, [
+        { status: 'DRAFT', currency: 'USD', count: '3', totalAmountMinor: String(BigInt(max) * 2n), unavailableValueCount: '1' },
+      ]);
       await db.query('UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = $1', [reviewer.id]);
       await assert.rejects(dossier(approved.id), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       assert.deepEqual(await dossier(approved.id, controller), exportedApproval);

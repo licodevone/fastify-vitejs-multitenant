@@ -42,4 +42,6 @@ Cada instância consolida as contagens em memória e grava os valores cumulativo
 
 O campo `failureStreaks` reúne intervalos completos consecutivos com pelo menos uma resposta 5xx. Uma janela sem amostra ou com zero erros 5xx interrompe a sequência. A janela parcial fica fora da apuração. O painel e o JSON mostram o total do recorte e até 20 sequências recentes, com início inclusivo, término exclusivo, quantidade de intervalos e contagens exatas de respostas e erros.
 
+O campo `coverageGaps` reúne períodos de intervalos completos consecutivos sem amostras persistidas. Inclui `count`, até os 20 períodos mais recentes em `recent`, `truncated` e o maior período em `longest` (nulo se a cobertura for completa), com preferência pelo mais recente em caso de empate. Cada período tem início inclusivo, término exclusivo e quantidade de intervalos. A janela parcial tem cobertura própria. A presença de amostra depende do tráfego observado e da persistência das contagens da filial.
+
 O painel baixa o recorte consultado em `GET /api/ops/metrics/history/export?hours=…`. O JSON usa `schemaVersion: 1` e reúne cobertura, totais e amostras com as mesmas permissões e limites da consulta. As contagens refletem os dados persistidos no momento do download.

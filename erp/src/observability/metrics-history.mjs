@@ -10,6 +10,7 @@ const maxBufferedBuckets = 2048;
 const defaultRetentionDays = 7;
 const maxRetentionDays = 30;
 const failureStreakLimit = 20;
+const coverageGapLimit = 20;
 
 export function createOperationalMetricsHistory(pool, { now = Date.now, retentionDays = defaultRetentionDays } = {}) {
   if (typeof retentionDays === 'string' && /^[1-9]\d?$/.test(retentionDays)) retentionDays = Number(retentionDays);
@@ -113,6 +114,30 @@ function summarizeFailureStreaks(buckets, partialStart) {
   return { count: streaks.length, truncated: streaks.length > failureStreakLimit, recent };
 }
 
+function summarizeCoverageGaps(buckets, partialStart, requestedIntervals) {
+  const end = partialStart.getTime();
+  let nextExpected = end - requestedIntervals * bucketMs;
+  const gaps = [];
+  let longest = null;
+
+  function recordGap(until) {
+    if (until <= nextExpected) return;
+    const gap = { startAt: new Date(nextExpected).toISOString(), endBefore: new Date(until).toISOString(),
+      intervalCount: (until - nextExpected) / bucketMs };
+    gaps.push(gap);
+    if (!longest || gap.intervalCount >= longest.intervalCount) longest = gap;
+  }
+
+  for (const bucket of buckets) {
+    const start = Date.parse(bucket.windowStart);
+    if (start >= end) break;
+    recordGap(start);
+    nextExpected = start + bucketMs;
+  }
+  recordGap(end);
+  return { count: gaps.length, truncated: gaps.length > coverageGapLimit, recent: gaps.slice(-coverageGapLimit).reverse(), longest };
+}
+
 export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = {}, maxHours = defaultRetentionDays * 24) {
   if (!actor?.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso ao histórico de métricas operacionais.', 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED');
@@ -146,7 +171,8 @@ export async function listOperationalMetricsHistory(db, actor, { hours = 24 } = 
   [actor.companyId, actor.branchId, hours]);
   const { asOf, buckets, completeTotals, partialStart, observedIntervals, partialObserved } = report;
   const requestedIntervals = hours * 60 / bucketMinutes;
-  return { hours, maxHours, asOf, completeTotals, buckets, failureStreaks: summarizeFailureStreaks(buckets, partialStart), coverage: {
+  return { hours, maxHours, asOf, completeTotals, buckets, failureStreaks: summarizeFailureStreaks(buckets, partialStart),
+    coverageGaps: summarizeCoverageGaps(buckets, partialStart, requestedIntervals), coverage: {
     intervalMinutes: bucketMinutes,
     requestedIntervals,
     observedIntervals,

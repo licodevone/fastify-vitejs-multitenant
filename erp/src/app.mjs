@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
-import { changePeriod, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
+import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
   readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
@@ -1188,6 +1188,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => readPeriodFinancialPosition(client, actor, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="posicao-patrimonial-interna.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${financialPositionPath}/comparison`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareFinancialPositions(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-posicao-patrimonial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/asset-account-movements', async (request, reply) => {
     const actor = requireActor(request);

@@ -113,6 +113,9 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
   assert.equal(outsideHistory.coverage.observedIntervals, 0);
   assert.equal(outsideHistory.coverage.missingIntervals, 288);
   assert.equal(outsideHistory.coverage.partialInterval.observed, false);
+  const noSampleEnd = outsideHistory.coverage.partialInterval.windowStart;
+  const noSampleGap = { startAt: new Date(Date.parse(noSampleEnd) - 86400000).toISOString(), endBefore: noSampleEnd, intervalCount: 288 };
+  assert.deepEqual(outsideHistory.coverageGaps, { count: 1, truncated: false, recent: [noSampleGap], longest: noSampleGap });
   assert.equal((await db.query('SELECT count(*)::int AS remaining FROM erp_operational_metric_sample WHERE window_start = $1', [old])).rows[0].remaining, 0);
   await assert.rejects(listOperationalMetricsHistory(db, actor), { code: 'OPERATIONAL_METRICS_HISTORY_ACCESS_DENIED' });
   await assert.rejects(listOperationalMetricsHistory(db, controller, { hours: '169' }), { code: 'INVALID_OPERATIONAL_METRICS_HISTORY_WINDOW' });
@@ -141,6 +144,21 @@ test('histórico de métricas soma instâncias sem duplicar tentativas e isola a
       ]);
       assert.equal(recent.at(-1).startAt, at(42));
       assert.equal((await listOperationalMetricsHistory(client, other)).failureStreaks.count, 1);
+      assert.equal(report.coverage.missingIntervals, 32);
+      assert.deepEqual(report.coverageGaps, {
+        count: 25, truncated: true,
+        recent: [3, 7, ...Array.from({ length: 18 }, (_, index) => 9 + index * 2)]
+          .map(offset => ({ startAt: at(offset), endBefore: at(offset - 1), intervalCount: 1 })),
+        longest: { startAt: at(60), endBefore: at(52), intervalCount: 8 },
+      });
+      await client.query(`INSERT INTO erp_operational_metric_sample
+        SELECT 'outside', 'main', $1::timestamptz - n * interval '5 minutes', $2::uuid, 1, 0, 0
+        FROM generate_series(1,12) n WHERE n <> 7`, [start, randomUUID()]);
+      const [remainingGap] = (await listOperationalMetricsHistory(client, outside, { hours: 1 })).coverageGaps.recent;
+      assert.deepEqual(remainingGap, { startAt: at(7), endBefore: at(6), intervalCount: 1 });
+      await client.query("INSERT INTO erp_operational_metric_sample VALUES ('outside','main',$1,$2,1,0,0)", [at(7), randomUUID()]);
+      assert.deepEqual((await listOperationalMetricsHistory(client, outside, { hours: 1 })).coverageGaps,
+        { count: 0, truncated: false, recent: [], longest: null });
     } finally {
       await client.query('ROLLBACK');
       client.release();

@@ -43,7 +43,7 @@ import { renderSalesReturnsReview } from './sales-returns-review.js';
 import { downloadJson, renderCrossBorderPreflight, renderOpeningStock, renderOpeningStockReconciliations, renderPayroll, renderTransportFiscal } from './migration-pilot.js';
 import { renderDemandForecast, renderDispatchPacking, renderMaintenanceAssetLinks, renderMaintenanceParts, renderMaintenancePlans, renderMaintenanceReversalQueue, renderManufacturingCapacity,
   renderManufacturingRoutings, renderProductionLots, renderProductionSchedule, renderProductionLotQuality, renderProductionLotStock,
-  renderPurchaseQuarantine, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentPackaging, renderStockMovements,
+  renderPurchaseQuarantine, renderQualitySpecifications, renderReplenishmentPurchaseProposals, renderReplenishmentProposals, renderRouteExecution, renderShipmentBillingCoverage, renderShipmentPackaging, renderStockMovements,
   renderStockLocations, renderStockSerials, renderStockTransfers } from './operations-worklists.js';
 import { renderAccessReviews, renderCommercialContacts, renderCommercialQuotations, renderCustomerPortal, renderCustomerPortalGrant, renderQuotationsForSale,
   renderServiceLevelPolicies, renderServiceTickets } from './access-and-contacts.js';
@@ -2830,7 +2830,7 @@ function renderOperationalMetricsHistory() {
     output.textContent = "Consultando métricas…";
     try {
       const query = new URLSearchParams(new FormData(form));
-      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks } = await api(`${path}?${query}`);
+      const { asOf, buckets, maxHours, completeTotals, coverage, failureStreaks, coverageGaps } = await api(`${path}?${query}`);
       const { intervalMinutes, observedIntervals, requestedIntervals, missingIntervals, partialInterval } = coverage;
       const download = element("a", "Baixar histórico HTTP em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -2850,6 +2850,17 @@ function renderOperationalMetricsHistory() {
           makeTable(["Início", "Término exclusivo", "Intervalos", "Respostas", "Erros 5xx"], failureStreaks.recent.map(row => [
             activityDate(row.startAt), activityDate(row.endBefore), row.intervalCount, row.requestCount, row.serverErrorCount,
           ])));
+      }
+      if (coverageGaps.count) {
+        const { longest, recent, count, truncated } = coverageGaps;
+        const gaps = element("details");
+        gaps.append(element("summary", `Períodos completos sem amostras (${count})`),
+          element("p", `Maior período sem amostras: ${longest.intervalCount * intervalMinutes} minutos, de ${activityDate(longest.startAt)} até ${activityDate(longest.endBefore)}.`));
+        if (truncated) gaps.append(element("p", `Exibindo os ${recent.length} períodos mais recentes.`));
+        gaps.append(makeTable(["Início", "Término exclusivo", "Intervalos sem amostras"], recent.map(gap => [
+          activityDate(gap.startAt), activityDate(gap.endBefore), gap.intervalCount,
+        ])));
+        output.append(gaps);
       }
       output.append(
         buckets.length ? makeTable(["Início do intervalo", "Respostas", "Erros 4xx", "Erros 5xx"], buckets.map(row => [
@@ -3246,8 +3257,56 @@ function renderFinancialPosition(month) {
     finally { loading = false; }
   });
   section.append(element("summary", "Posição patrimonial interna"),
-    element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output);
+    element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output,
+    renderFinancialPositionComparison(path, month, statuses));
   return section;
+}
+
+function renderFinancialPositionComparison(path, month, statuses) {
+  const endpoint = `${path}/comparison`;
+  const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Comparar", "secondary");
+  submit.type = "submit";
+  form.append(field("from", "Competência inicial", { type: "month", value: month }),
+    field("to", "Competência final", { type: "month", value: month }),
+    field("currency", "Moeda", { maxLength: 3, optional: true }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const fields = { assetsMinor: "Ativo", liabilitiesMinor: "Passivo", equityMinor: "Patrimônio líquido",
+    unclosedResultMinor: "Resultado acumulado a encerrar", equityWithResultMinor: "Patrimônio líquido com resultado", differenceMinor: "Diferença" };
+  const label = status => statuses[status] ?? "Sem saldo";
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Comparando posições patrimoniais…";
+    const params = new URLSearchParams(new FormData(form));
+    const currency = params.get("currency").trim().toUpperCase();
+    if (currency) params.set("currency", currency);
+    else params.delete("currency");
+    try {
+      const report = await api(`${endpoint}?${params}`);
+      output.replaceChildren();
+      for (const { currency: code, from, to, variation } of report.currencies) {
+        output.append(element("h4", code), makeTable(["Indicador", report.from, report.to, "Variação"], [
+          ["Conferência", label(from.status), label(to.status), "—"],
+          ...Object.entries(fields).map(([key, title]) =>
+            [title, ...[from[key], to[key], variation[key]].map(value => accountingMoney(value, code))]),
+        ]));
+        const missing = [[report.from, from], [report.to, to]].flatMap(([period, group]) =>
+          group.unclassifiedAccounts.map(row => [period, row.account, accountingMoney(row.closingMinor, code)]));
+        if (missing.length) output.append(makeTable(["Competência", "Conta sem classificação", "Saldo devedor líquido"], missing));
+      }
+      if (!report.currencies.length) output.append(element("p", "Nenhum saldo no recorte selecionado."));
+      const download = element("a", "Baixar comparação em JSON", "secondary");
+      download.href = `${endpoint}?${params}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  panel.append(element("summary", "Comparar competências da posição patrimonial"), form, output);
+  return panel;
 }
 
 function renderAssetAccountMovements(month) {
@@ -4354,6 +4413,9 @@ function renderSale(focus = false) {
   download.href = `/api/sales/${encodeURIComponent(order.id)}/timeline/export`;
   timeline.append(download);
   body.append(records, timeline);
+  if (order.shipments.length && ["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher", "billing"].includes(state.actor.role)) {
+    body.append(renderShipmentBillingCoverage(order, { api, element, makeTable }));
+  }
   if (["warehouse", "sales", "sales_manager", "controller", "transport_dispatcher"].includes(state.actor.role)) {
     const options = { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
     body.append(renderDispatchPacking(order, saleLines(order, "ship"), options));

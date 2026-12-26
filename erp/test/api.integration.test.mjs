@@ -3593,6 +3593,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: bilateralFilters, ...bilateralScope,
   });
   await get(`${bilateralPath}/export?${bilateralQuery}`, controller, 403);
+  const bilateralCurrencyQuery = `period=${date}&currency=BRL&limit=1`;
+  const bilateralCurrencyPage = await get(`${bilateralPath}?${bilateralCurrencyQuery}`, groupReviewer);
+  assert.equal(bilateralCurrencyPage.nextCursor, null);
+  assert.deepEqual(bilateralCurrencyPage.summary, [
+    { status: 'DRAFT', currency: 'BRL', count: '1', totalAmountMinor: '9007199254740993', unavailableValueCount: '0' },
+  ]);
+  const bilateralCurrencyExport = await get(`${bilateralPath}/export?${bilateralCurrencyQuery}`, groupReviewer);
+  assert.equal(bilateralCurrencyExport.filters.currency, 'BRL');
+  assert.deepEqual(bilateralCurrencyExport.summary, bilateralCurrencyPage.summary);
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';
@@ -5214,6 +5223,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(financialPosition.currency, 'BRL');
   assert.ok(financialPosition.currencies[0].accounts.some(row => row.account === 'INVENTORY' && row.type === 'ASSET'));
   assert.deepEqual(await get(`${financialPositionPath}/export?${incomeStatementQuery}`, controller), financialPosition);
+  const positionComparisonPath = `${financialPositionPath}/comparison?from=2026-12&to=2027-01&currency=BRL`;
+  await get(positionComparisonPath, warehouse, 403);
+  const positionComparison = await get(positionComparisonPath, controller);
+  const [comparedPosition] = positionComparison.currencies;
+  assert.equal(comparedPosition.to.assetsMinor, financialPosition.currencies[0].assetsMinor);
+  assert.equal(comparedPosition.variation.assetsMinor, String(BigInt(comparedPosition.to.assetsMinor) - BigInt(comparedPosition.from.assetsMinor)));
+  const positionComparisonFile = await app.inject({ url: `${positionComparisonPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(positionComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-posicao-patrimonial.json"');
+  assert.deepEqual(positionComparisonFile.json(), positionComparison);
   const assetMovementsPath = '/api/accounting/asset-account-movements?period=2027-01&accounts=INVENTORY&currency=BRL';
   await get(assetMovementsPath, warehouse, 403);
   const assetMovements = await get(assetMovementsPath, controller);
@@ -6552,6 +6570,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     invoiceId: 'KIT-FAT-1', items: [{ shipmentId: 'KIT-EXP-1', sku: 'KIT', quantity: 1 }],
   });
   assert.equal(invoicedLot.statusCode, 200, invoicedLot.payload);
+  const billingCoveragePath = shipmentDossierPath.replace(/\/export$/, '/billing-coverage');
+  await get(billingCoveragePath, requester, 403);
+  const billingCoverage = await get(billingCoveragePath, billing);
+  assert.deepEqual(billingCoverage.items, [{ sku: 'KIT', shippedQuantity: '1', billedQuantity: '1', returnedQuantity: '0',
+    unbilledQuantity: '0', status: 'BILLED' }]);
+  assert.deepEqual(billingCoverage.invoices.map(row => row.id), ['KIT-FAT-1']);
+  const billingCoverageFile = await app.inject({ url: `${billingCoveragePath}?download=1`, headers: { cookie: warehouse } });
+  assert.equal(billingCoverageFile.headers['content-disposition'], 'attachment; filename="cobertura-faturamento-expedicao.json"');
+  assert.deepEqual(billingCoverageFile.json(), billingCoverage);
   const returnPayload = { returnId: 'KIT-DEV-1', invoiceId: 'KIT-FAT-1', reason: 'Devolução de unidade conferida',
     items: [{ ...allocationLine, shipmentId: 'KIT-EXP-1', lotCode: lotSelection.lotCode }] };
   assert.equal((await post(warehouse, `${lotSalePath}/return`, returnPayload)).statusCode, 400);
@@ -6998,6 +7025,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const failureIntervals = recentFailureStreaks.reduce((sum, row) => sum + row.intervalCount, 0);
   assert.ok(failureIntervals <= exportedHistory.completeTotals.intervalsWithServerErrors);
   if (!failureStreaksTruncated) assert.equal(failureIntervals, exportedHistory.completeTotals.intervalsWithServerErrors);
+  const { count: gapCount, recent: recentGaps, truncated: gapsTruncated, longest: longestGap } = exportedHistory.coverageGaps;
+  assert.equal(recentGaps.length, Math.min(gapCount, 20));
+  assert.equal(gapsTruncated, gapCount > 20);
+  const missingIntervals = recentGaps.reduce((sum, row) => sum + row.intervalCount, 0);
+  if (!gapsTruncated) assert.equal(missingIntervals, exportedHistory.coverage.missingIntervals);
+  assert.ok(recentGaps.every(row => longestGap.intervalCount >= row.intervalCount));
   await get(metricsHistoryExportPath, requester, 403);
   await get('/api/ops/metrics/history/export?hours=337', technicalActor, 400);
   assert.equal((await get('/api/ops/metrics/history?hours=336', technicalActor)).hours, 336);
