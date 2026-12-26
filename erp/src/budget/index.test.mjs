@@ -159,6 +159,20 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   const inconsistentLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
   assert.deepEqual(inconsistentLedger.summary, [{ status: 'MISMATCH', count: '1', invoiceMinor: '40' }]);
   assert.deepEqual(inconsistentLedger.balances, []);
+  const absentNote = { id: 'later/test', totalMinor: 8, status: 'OPEN', journalId: 'absent-journal' };
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, { ...billedSnapshot, invoices: [...billedSnapshot.invoices, absentNote] }]);
+  const evidencePage = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { limit: '1' });
+  assert.equal(evidencePage.filteredCount, '2');
+  assert.deepEqual(evidencePage.exceptions.map(row => row.invoiceId), ['approved']);
+  const subsequentEvidence = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id,
+    { limit: '1', cursor: evidencePage.nextCursor, exceptionStatus: 'MISSING' });
+  assert.deepEqual(subsequentEvidence.exceptions.map(row => row.invoiceId), ['later/test']);
+  assert.equal(subsequentEvidence.filteredCount, '1');
+  assert.deepEqual(subsequentEvidence.summary, evidencePage.summary);
+  assert.equal(subsequentEvidence.nextCursor, null);
+  await assert.rejects(getBudgetInvoiceLedgerEvidence(db, manager, draft.id, { cursor: `${randomUUID()}/approved` }),
+    { code: 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR' });
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, billedSnapshot]);
   const december = await getBudgetPeriodUsage(db, manager, { period: budgetRef.period });
   assert.deepEqual(december.currencies, [{ currency: 'BRL', budgetCount: '1', approvedMinor: '100',
     reservedMinor: '0', committedMinor: String(winner.totalMinor), releasedMinor: '0',

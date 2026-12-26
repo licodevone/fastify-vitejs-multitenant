@@ -74,6 +74,9 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
   assert.equal(returned.returnedCycle.simulation.evidenceReference, 'SIM-01');
   assert.equal(returned.returnedCycle.decision.actorId, reviewer.id);
   assert.deepEqual(returned.changes, []);
+  const pendingTiming = await compareRegulatoryReviewCycles(db, reviewer, draft.id, { includeTiming: '1' });
+  assert.ok(Object.values(pendingTiming.timing.current).every(value => value === null));
+  assert.equal(pendingTiming.timing.returned.approvalToActivationMinutes, null);
   const revision = await act(analyst, 'revise', { impact: 'Incluir o tratamento de documentos rejeitados' });
   assert.equal(revision.history.at(-1).details.before.impact, entry.impact);
   assert.equal(revision.history.at(-1).details.after.impact, revision.impact);
@@ -287,5 +290,25 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.equal(report.currentCycle.number, 3);
     assert.equal(report.currentCycle.preparation, null);
     assert.deepEqual(report.changes, [{ field: 'effectiveDate', before: entry.effectiveDate, after: '2027-03-15' }]);
+  });
+
+  await t.test('mede os intervalos fechados do ciclo atual e do ciclo devolvido', async () => {
+    await db.query("UPDATE erp_regulatory_change SET created_at = '2026-01-01T00:00:00Z' WHERE id = $1", [registered.id]);
+    await db.query(`WITH ordered AS (
+      SELECT id, row_number() OVER (ORDER BY id)::int AS position
+      FROM erp_regulatory_change_event WHERE change_id = $1
+    ) UPDATE erp_regulatory_change_event event SET occurred_at = '2026-01-01T00:00:00Z'::timestamptz
+      + ($2::int[])[ordered.position] * interval '1 minute'
+    FROM ordered WHERE event.id = ordered.id`, [registered.id, [0, 5, 17, 22, 42, 43, 50, 55, 65, 80, 91]]);
+    const report = await compareRegulatoryReviewCycles(db, reviewer, registered.id, { includeTiming: '1' });
+    assert.deepEqual(report.timing, {
+      current: { openingToPreparationMinutes: 8, preparationToSimulationMinutes: 5, simulationToSubmissionMinutes: 10,
+        submissionToDecisionMinutes: 15, approvalToActivationMinutes: 11 },
+      returned: { openingToPreparationMinutes: 5, preparationToSimulationMinutes: 12, simulationToSubmissionMinutes: 5,
+        submissionToDecisionMinutes: 20, approvalToActivationMinutes: null },
+    });
+    assert.equal((await compareRegulatoryReviewCycles(db, reviewer, registered.id)).timing, undefined);
+    await assert.rejects(compareRegulatoryReviewCycles(db, other, registered.id, { includeTiming: '1' }), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
+    await assert.rejects(compareRegulatoryReviewCycles(db, reviewer, registered.id, { includeTiming: '0' }), { code: 'INVALID_REGULATORY_REVIEW_TIMING' });
   });
 });

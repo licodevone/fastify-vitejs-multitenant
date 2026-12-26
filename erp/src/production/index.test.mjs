@@ -1476,6 +1476,15 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const { lotCode } = results.find(item => item.status === 'fulfilled').value.reports[0];
     const destination = await findProductionLot(db, planner, { sku: 'LEG', lotCode });
     assert.deepEqual(destination.inputLots, [{ ...source, quantity: 2, reportId: counted.reportId }]);
+    const lotTraceOptions = { currency: 'BRL', includeLotTrace: true };
+    const identified = await previewProductionInputCost(db, planner, destination.orderId, lotTraceOptions);
+    assert.deepEqual(identified.lotTrace, [{ sku: 'AA', physicalIssued: '2', physicalReturned: '0',
+      lotIssued: '2', lotReturned: '0', untrackedIssued: '0', untrackedReturned: '0', status: 'MATCHED' }]);
+    const generic = await previewProductionInputCost(db, planner, sourceOrderId, lotTraceOptions);
+    assert.ok(generic.lotTrace.length > 0);
+    assert.ok(generic.lotTrace.every(row => row.lotIssued === '0' && row.untrackedIssued === row.physicalIssued));
+    await assert.rejects(previewProductionInputCost(db, { ...planner, branchId: 'horizonte-mg' }, destination.orderId, lotTraceOptions),
+      { code: 'PRODUCTION_ORDER_NOT_FOUND' });
     assert.deepEqual((await exportProductionReportDossier(db, planner, destination.orderId, destination.reportId)).inputLots, destination.inputLots);
     assert.deepEqual((await exportProductionLotDossier(db, planner, { sku: 'LEG', lotCode })).lot.inputLots, destination.inputLots);
     assert.deepEqual(destination.components, [{ sku: 'AA', quantity: 2 }]);
@@ -1533,6 +1542,23 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     assert.equal(returned[0].productionOutputReportId, destination.reportId);
     assert.equal(returned[0].quantity, '2');
     assert.equal(returned[0].actorId, manager.id);
+    const reversedPreview = await previewProductionInputCost(db, planner, destination.orderId, lotTraceOptions);
+    assert.deepEqual(reversedPreview.lotTrace, [{ ...identified.lotTrace[0], physicalReturned: '2', lotReturned: '2' }]);
+    assert.deepEqual(reversedPreview.inputs, []);
+    assert.deepEqual(await exportProductionInputCostPreview(db, planner, destination.orderId, lotTraceOptions), {
+      schemaVersion: 1, assumptions: { ...lotTraceOptions, unitCosts: [] }, preview: reversedPreview,
+    });
+    const rollbackTrace = new Error('Desfazer divergência sintética dos movimentos');
+    await assert.rejects(transaction(db, async client => {
+      const { rowCount } = await client.query(`UPDATE erp_stock_movement SET on_hand_delta = sign(on_hand_delta)
+        WHERE company_id = $1 AND branch_id = $2 AND sku = 'AA' AND source_id IN ($3, $4)`,
+      [planner.companyId, planner.branchId, destination.reportId, reversed.reports[0].reversal.id]);
+      assert.equal(rowCount, 2);
+      const mismatch = await previewProductionInputCost(client, planner, destination.orderId, lotTraceOptions);
+      assert.deepEqual(mismatch.lotTrace, [{ ...reversedPreview.lotTrace[0], physicalIssued: '1', physicalReturned: '1',
+        untrackedIssued: '-1', untrackedReturned: '-1', status: 'DIVERGENT' }]);
+      throw rollbackTrace;
+    }), rollbackTrace);
     const returnEvidence = await getProductionLotReversalEvidence(db, controller, source);
     assert.ok(returnEvidence.movements.some(row => row.action === 'production_input_return' && row.quantity === '2' && row.count === '1'));
     assert.deepEqual((await exportProductionReportDossier(db, planner, destination.orderId, destination.reportId)).inputLots, destination.inputLots);

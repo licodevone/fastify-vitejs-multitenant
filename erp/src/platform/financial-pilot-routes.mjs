@@ -255,7 +255,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
   });
   app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/budget/allocations/:id/invoice-ledger', async (request, reply) => {
-    const report = await getBudgetInvoiceLedgerEvidence(pool, requireActor(request), request.params.id);
+    const report = await getBudgetInvoiceLedgerEvidence(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

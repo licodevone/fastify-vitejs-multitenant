@@ -1792,6 +1792,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(inputCostDownload.headers['content-disposition'], 'attachment; filename="previa-custo-insumos.json"');
   assert.equal(inputCostDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(inputCostDownload.json(), { schemaVersion: 1, assumptions: inputCostScenario, preview: inputCost.json() });
+  const tracedInputScenario = { ...inputCostScenario, includeLotTrace: true };
+  const tracedInputPreview = await post(productionManager, inputCostPath, tracedInputScenario);
+  assert.equal(tracedInputPreview.statusCode, 200, tracedInputPreview.payload);
+  assert.deepEqual(tracedInputPreview.json().lotTrace.map(row => row.sku), ['CAIXA']);
+  assert.deepEqual((await post(productionManager, inputCostExportPath, tracedInputScenario)).json(), {
+    schemaVersion: 1, assumptions: tracedInputScenario, preview: tracedInputPreview.json(),
+  });
   const positions = (await app.inject({ url: '/api/stock', headers: { cookie: warehouse } })).json().positions;
   assert.deepEqual(positions, [{ sku: 'CAIXA', onHand: 100, reserved: 0 }, { sku: 'KIT', onHand: 3, reserved: 0 }]);
 
@@ -3380,6 +3387,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetInvoiceLedgerDownload.statusCode, 200, budgetInvoiceLedgerDownload.payload);
   assert.equal(budgetInvoiceLedgerDownload.headers['content-disposition'], 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
   assert.deepEqual(budgetInvoiceLedgerDownload.json(), budgetInvoiceLedger);
+  const filteredInvoiceLedger = await get(`${budgetInvoiceLedgerPath}?exceptionStatus=MISSING&limit=1`, budgetApprover);
+  assert.deepEqual(filteredInvoiceLedger.filters, { exceptionStatus: 'MISSING', cursor: null, limit: 1 });
+  assert.equal(filteredInvoiceLedger.filteredCount, '0');
+  assert.deepEqual(await get(`${budgetInvoiceLedgerPath}?exceptionStatus=MISSING&limit=1&download=1`, budgetApprover), filteredInvoiceLedger);
   const budgetPeriodUsagePath = '/api/budget/period-usage';
   const budgetPeriodUsageQuery = new URLSearchParams({ period: date, currency: 'BRL' });
   await get(`${budgetPeriodUsagePath}?${budgetPeriodUsageQuery}`, requester, 403);
@@ -4449,6 +4460,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(regulatoryComparisonDownload.headers['content-disposition'], 'attachment; filename="ciclos-revisao-regulatoria.json"');
   assert.equal(regulatoryComparisonDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(regulatoryComparisonDownload.json(), regulatoryComparison);
+  const timedRegulatory = await get(`${regulatoryComparisonPath}?includeTiming=1`, regulatoryReviewer);
+  assert.equal(timedRegulatory.timing.returned, null);
+  assert.ok(Number.isInteger(timedRegulatory.timing.current.approvalToActivationMinutes));
+  assert.deepEqual(await get(`${regulatoryComparisonPath}?includeTiming=1&download=1`, regulatoryAnalyst), timedRegulatory);
   assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 
@@ -5346,6 +5361,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(payrollReadinessExport.statusCode, 200, payrollReadinessExport.payload);
   assert.equal(payrollReadinessExport.headers['content-disposition'], 'attachment; filename="pendencias-competencia-folha.json"');
   assert.deepEqual(payrollReadinessExport.json(), payrollReadiness);
+  const payrollEvidenceFilter = '&categoryCode=H01&eventFrom=2026-12-20&eventTo=2026-12-20';
+  const scopedPayrollReadiness = await get(`${payrollReadinessPath}${payrollEvidenceFilter}`, payrollOfficer);
+  assert.equal(scopedPayrollReadiness.total, payrollReadiness.total);
+  assert.deepEqual(scopedPayrollReadiness.filters, { blocker: 'DRAFT_INPUTS', categoryCode: 'H01', eventFrom: '2026-12-20', eventTo: '2026-12-20' });
+  assert.deepEqual(await get(`${payrollReadinessPath}${payrollEvidenceFilter}&download=1`, payrollOfficer), scopedPayrollReadiness);
   const payrollInputsPath = `${payrollUrl}/inputs?period=2026-12`;
   const approvedPayrollInputs = await get(`${payrollInputsPath}&status=APPROVED`, payrollOfficer);
   assert.deepEqual(approvedPayrollInputs.inputs.map(row => row.id), [movement.json().input.id]);

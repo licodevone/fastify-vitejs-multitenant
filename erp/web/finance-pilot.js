@@ -163,7 +163,7 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, 
     makeTable(["Limite", "Disponível", "Liberado", ...columns.map(([label]) => label)], [[display(budget.amountMinor), display(totals.availableMinor),
       display(totals.releasedMinor), ...columns.map(([, key]) => display(totals[key]))]]));
   if (totals.mismatchCount) output.append(element("p", `${totals.mismatchCount} vínculo(s) exigem conferência de origem.`));
-  output.append(renderBudgetInvoiceLedger(budget, { api, element, makeTable, accountingMoney }));
+  output.append(renderBudgetInvoiceLedger(budget, { api, element, field, button, makeTable, accountingMoney }));
   const form = element("form", undefined, "filter");
   const search = element("button", "Consultar alocações", "secondary");
   search.type = "submit";
@@ -201,22 +201,32 @@ function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, 
   output.append(navigation);
 }
 
-function renderBudgetInvoiceLedger(budget, { api, element, makeTable, accountingMoney }) {
+function renderBudgetInvoiceLedger(budget, { api, element, field, button, makeTable, accountingMoney }) {
   const path = `/api/budget/allocations/${encodeURIComponent(budget.id)}/invoice-ledger`;
   const section = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar pendências", "secondary");
+  submit.type = "submit";
   const labels = { MATCHED: "Totais conferidos", MISSING: "Lançamento vigente ausente", MISMATCH: "Lançamento divergente" };
   const lineLabels = { MATCHED: "Partidas conferem com a origem", MISMATCH: "Partidas divergem da origem",
     UNAVAILABLE: "Partidas de origem indisponíveis", NOT_POSTED: "Lançamento vigente ausente" };
-  let loading = false;
+  form.append(field("exceptionStatus", "Situação da pendência", { optional: true,
+    choices: [["", "Todas"], ["MISSING", labels.MISSING], ["MISMATCH", labels.MISMATCH]] }), submit);
   const money = value => accountingMoney(value, budget.currency);
-  section.addEventListener("toggle", async () => {
-    if (!section.open || loading) return;
-    loading = true;
+  function selection() {
+    const query = new URLSearchParams({ limit: "50" });
+    const status = new FormData(form).get("exceptionStatus");
+    if (status) query.set("exceptionStatus", status);
+    return query;
+  }
+  async function load(query = selection()) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Conferindo as notas da dotação com o razão…";
     try {
-      const report = await api(path);
+      const report = await api(`${path}?${query}`);
       output.replaceChildren(report.summary.length ? makeTable(["Conferência", "Notas", "Valor das notas"],
         report.summary.map(row => [labels[row.status], row.count, money(row.invoiceMinor)]))
         : element("p", "Nenhuma nota vigente em compras com vínculo conferido."));
@@ -229,14 +239,29 @@ function renderBudgetInvoiceLedger(budget, { api, element, makeTable, accounting
       if (report.exceptions.length) output.append(makeTable(["Compra", "Revisão", "Nota", "Valor", "Lançamento", "Conferência", "Partidas"],
         report.exceptions.map(row => [row.purchaseId, row.revision, row.invoiceId, money(row.invoiceMinor), row.ledgerEntryId ?? "—",
           labels[row.status], lineLabels[row.lineStatus]])));
-      if (report.truncated) output.append(element("p", "Exibindo até 100 notas com pendência."));
+      output.append(element("p", `${report.filteredCount} nota(s) com pendência neste recorte.`));
       const download = element("a", "Baixar conferência das notas em JSON", "secondary");
-      download.href = `${path}?download=1`;
+      download.href = `${path}?${query}&download=1`;
       output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (report.nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(query);
+        next.set("cursor", report.nextCursor);
+        void load(next);
+      }));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
-  section.append(element("summary", "Conferir partidas das notas vinculadas"), output);
+  section.addEventListener("toggle", () => { if (section.open) void load(); });
+  section.append(element("summary", "Conferir partidas das notas vinculadas"), form, output);
   return section;
 }
 

@@ -1156,7 +1156,7 @@ function renderProductionInputCost(order, path) {
       const unitCostMinor = values.get(`cost-${sku}`).trim();
       return unitCostMinor ? [{ sku, unitCostMinor }] : [];
     });
-    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true };
+    const scenario = { currency: values.get("currency"), unitCosts, includeMovementTrace: true, includeLotTrace: true };
     submit.disabled = true;
     const inputs = form.querySelectorAll("input");
     for (const input of inputs) input.disabled = true;
@@ -1195,6 +1195,16 @@ function renderProductionInputCost(order, path) {
           makeTable(["Insumo", "Origem do movimento", "Baixado", "Devolvido"], preview.movementTrace.flatMap(row => row.origins.map(origin => [
             row.sku, origins[origin.sourceType] ?? origin.sourceType, format(origin.issuedQuantity), format(origin.returnedQuantity),
           ]))));
+        result.append(trace);
+      }
+      if (preview.lotTrace?.length) {
+        const trace = element("details");
+        trace.append(element("summary", "Conferir insumos por identificação de lote"), makeTable(
+          ["Insumo", "Baixas físicas", "Baixas com lote", "Baixas sem lote", "Devoluções físicas", "Devoluções com lote", "Devoluções sem lote", "Conferência"],
+          preview.lotTrace.map(row => [row.sku, format(row.physicalIssued), format(row.lotIssued), format(row.untrackedIssued),
+            format(row.physicalReturned), format(row.lotReturned), format(row.untrackedReturned),
+            row.status === "DIVERGENT" ? "Vínculos excedem movimentos físicos" : "Vínculos dentro das quantidades físicas"]),
+        ));
         result.append(trace);
       }
       const exportStatus = element("p", "O download usa os preços desta consulta e recalcula com o consumo vigente.");

@@ -18,6 +18,8 @@ O filtro `evidenceReference` localiza trechos literais de referências registrad
 
 Em **Conferir ciclos de revisão**, o painel consulta `GET /api/regulatory/changes/:id/review-comparison` e separa as evidências do ciclo vigente das evidências do último ciclo devolvido. O quadro mostra a devolução, os campos cujo valor atual difere do registro devolvido e as etapas registradas, com autoria, data e evidência. Cada solicitação de ajustes inicia um novo ciclo, inclusive quando os campos do registro permanecem iguais. Use `?download=1` para baixar o mesmo relatório em JSON versionado no escopo da filial.
 
+Com `includeTiming=1`, a comparação e o JSON incluem os minutos completos entre abertura e preparação, preparação e simulação, simulação e envio, envio e decisão e aprovação e ativação registrada. A decisão corresponde à devolução ou à aprovação do ciclo. O tempo fica nulo enquanto um dos eventos do intervalo estiver ausente, ou se as datas estiverem fora de ordem. O painel consulta e exporta o relatório com essa opção.
+
 ## Acompanhamento de vigências
 
 `listRegulatoryDeadlines` lista mudanças abertas na filial até um horizonte inclusivo de 1 a 180 dias. A data de referência usa o fuso da filial ou da política da empresa. A lista inclui as vigências vencidas e ordena pela data mais antiga, com desempate pelo UUID. As referências de preparação e simulação são do ciclo atual. Solicitação de ajuste ou revisão do rascunho reinicia esse recorte. A classificação usa a data de vigência já registrada e o estado interno do fluxo.

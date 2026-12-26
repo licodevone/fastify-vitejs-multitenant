@@ -75,6 +75,13 @@ function code(value) {
   return value;
 }
 
+function validateEventWindow(eventFrom, eventTo) {
+  if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
+    || (eventFrom && eventTo && eventFrom > eventTo)) {
+    fail(400, 'Informe um intervalo válido de datas dos movimentos.', 'INVALID_PAYROLL_EVENT_WINDOW');
+  }
+}
+
 function validatedEvent(input, period, unit) {
   const { eventDate, quantity } = input;
   if (typeof eventDate !== 'string' || !dateFormat.test(eventDate) || !eventDate.startsWith(period + '-')
@@ -159,10 +166,7 @@ export async function listPayrollInputs(db, actor, {
   if (assignmentValidity !== undefined && !['VALID', 'INVALID'].includes(assignmentValidity)) {
     fail(400, 'Selecione uma situação válida para o vínculo.', 'PAYROLL_INVALID_ASSIGNMENT_VALIDITY');
   }
-  if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
-    || (eventFrom && eventTo && eventFrom > eventTo)) {
-    fail(400, 'Informe um intervalo válido de datas dos movimentos.', 'INVALID_PAYROLL_EVENT_WINDOW');
-  }
+  validateEventWindow(eventFrom, eventTo);
   const category = categoryCode === undefined ? null : code(categoryCode);
   const inputReference = reference === undefined ? null : text(reference, 'a referência completa', 80);
   const workerCode = collaboratorCode === undefined ? null : text(collaboratorCode, 'o código completo do colaborador', 32).toUpperCase();
@@ -332,17 +336,19 @@ export async function exportPayrollMonthSummary(db, actor, selection) {
   return { schemaVersion: 1, kind, period, readyForSubmission, counts, total, invalidAssignments, categoryTotals, readiness };
 }
 
-export async function listPayrollReadiness(db, actor, { period, blocker, cursor = null } = {}) {
+export async function listPayrollReadiness(db, actor, { period, blocker, cursor = null, categoryCode, eventFrom, eventTo } = {}) {
   requireRead(actor);
   const periodDate = month(period);
   if (blocker !== undefined && !blockerCodes.includes(blocker)) {
     fail(400, 'Selecione uma pendência válida da competência.', 'INVALID_PAYROLL_READINESS_BLOCKER');
   }
+  validateEventWindow(eventFrom, eventTo);
+  const category = categoryCode === undefined ? null : code(categoryCode);
   const start = cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR');
   const { rows: [result] } = await db.query(
     `WITH pending AS MATERIALIZED (
        SELECT entry.id, entry.reference, entry.category_code AS "categoryCode", category.name AS "categoryName",
-         to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
+         revision.event_date, to_char(revision.event_date, 'YYYY-MM-DD') AS "eventDate", revision.status, revision.version,
          array_remove(ARRAY[CASE revision.status
            WHEN 'DRAFT' THEN '${statusBlockers.DRAFT}' WHEN 'SUBMITTED' THEN '${statusBlockers.SUBMITTED}'
            WHEN 'REJECTED' THEN '${statusBlockers.REJECTED}' END,
@@ -351,7 +357,10 @@ export async function listPayrollReadiness(db, actor, { period, blocker, cursor 
        WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
          AND (revision.status <> 'APPROVED' OR NOT ${validAssignment})
      ), selected AS MATERIALIZED (
-       SELECT * FROM pending WHERE $4::text IS NULL OR $4 = ANY(blockers)
+       SELECT * FROM pending WHERE ($4::text IS NULL OR $4 = ANY(blockers))
+         AND ($7::text IS NULL OR "categoryCode" = $7)
+         AND ($8::date IS NULL OR event_date >= $8)
+         AND ($9::date IS NULL OR event_date <= $9)
      ), page AS (
        SELECT * FROM selected WHERE $5::uuid IS NULL OR id > $5 ORDER BY id LIMIT $6
      ), blocker_counts AS (
@@ -360,11 +369,13 @@ export async function listPayrollReadiness(db, actor, { period, blocker, cursor 
      SELECT (SELECT count(*)::int FROM pending) AS total,
        (SELECT count(*)::int FROM selected) AS "filteredTotal",
        coalesce((SELECT jsonb_object_agg(code, total) FROM blocker_counts), '{}') AS "blockerCounts",
-       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY id) FROM page), '[]') AS rows`,
-    [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1],
+       coalesce((SELECT jsonb_agg(to_jsonb(page) - 'event_date' ORDER BY id) FROM page), '[]') AS rows`,
+    [actor.companyId, actor.branchId, periodDate, blocker ?? null, start, pageSize + 1, category, eventFrom ?? null, eventTo ?? null],
   );
   return { schemaVersion: 1, kind: 'PAYROLL_INTERNAL_READINESS', period, readyForSubmission: false,
-    filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }) },
+    filters: { ...(blocker === undefined ? {} : { blocker }), ...(cursor === null ? {} : { cursor }),
+      ...(categoryCode === undefined ? {} : { categoryCode: category }),
+      ...(eventFrom === undefined ? {} : { eventFrom }), ...(eventTo === undefined ? {} : { eventTo }) },
     total: result.total, filteredTotal: result.filteredTotal, blockers: summarizeBlockers(result.blockerCounts),
     ...paginated(result.rows, 'inputs') };
 }

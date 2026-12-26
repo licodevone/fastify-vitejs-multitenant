@@ -795,7 +795,7 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       loading = true;
       result.textContent = "Consultando ciclos de revisão…";
       try {
-        const { currentCycle, returnedCycle, changes } = await api(path);
+        const { currentCycle, returnedCycle, changes, timing } = await api(`${path}?includeTiming=1`);
         const columns = returnedCycle ? ["Etapa", `Ciclo devolvido ${returnedCycle.number}`, `Ciclo atual ${currentCycle.number}`]
           : ["Etapa", `Ciclo atual ${currentCycle.number}`];
         const rows = Object.entries(stages).map(([key, label]) =>
@@ -807,8 +807,17 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
               changes.map(({ field, before, after }) => [fields[field] ?? field, before, after]))
               : element("p", "Os campos do registro coincidem com os do ciclo devolvido."));
         }
+        const intervals = {
+          openingToPreparationMinutes: "Da abertura à preparação", preparationToSimulationMinutes: "Da preparação à simulação",
+          simulationToSubmissionMinutes: "Da simulação ao envio", submissionToDecisionMinutes: "Do envio à decisão",
+          approvalToActivationMinutes: "Da aprovação à ativação registrada",
+        };
+        result.append(element("h4", "Tempos registrados em minutos completos"), makeTable(columns,
+          Object.entries(intervals).map(([key, label]) => timing.returned
+            ? [label, timing.returned[key] ?? "—", timing.current[key] ?? "—"]
+            : [label, timing.current[key] ?? "—"])));
         const download = element("a", "Baixar ciclos de revisão em JSON", "secondary");
-        download.href = `${path}?download=1`;
+        download.href = `${path}?includeTiming=1&download=1`;
         result.append(download);
       } catch (error) { result.textContent = error.message; }
       finally { loading = false; }

@@ -284,7 +284,26 @@ function reviewCycle(events, number, openedAt) {
     submission: fact('submit'), approval: fact('approve'), activation: fact('record_activation') };
 }
 
-export async function compareRegulatoryReviewCycles(db, actor, id) {
+function cycleTiming(cycle) {
+  const minutesBetween = (from, to) => {
+    const elapsed = Date.parse(to) - Date.parse(from);
+    return Number.isFinite(elapsed) && elapsed >= 0 ? Math.floor(elapsed / 60_000) : null;
+  };
+  const decision = cycle.approval ?? cycle.decision;
+  return {
+    openingToPreparationMinutes: minutesBetween(cycle.openedAt, cycle.preparation?.occurredAt),
+    preparationToSimulationMinutes: minutesBetween(cycle.preparation?.occurredAt, cycle.simulation?.occurredAt),
+    simulationToSubmissionMinutes: minutesBetween(cycle.simulation?.occurredAt, cycle.submission?.occurredAt),
+    submissionToDecisionMinutes: minutesBetween(cycle.submission?.occurredAt, decision?.occurredAt),
+    approvalToActivationMinutes: minutesBetween(cycle.approval?.occurredAt, cycle.activation?.occurredAt),
+  };
+}
+
+export async function compareRegulatoryReviewCycles(db, actor, id, { includeTiming } = {}) {
+  authorize(actor);
+  if (includeTiming !== undefined && includeTiming !== '1') {
+    fail(400, 'Use includeTiming=1 para consultar os tempos dos ciclos.', 'INVALID_REGULATORY_REVIEW_TIMING');
+  }
   const change = await getRegulatoryChange(db, actor, id);
   const { history } = change;
   const returns = history.flatMap((entry, index) => entry.action === 'request_changes' ? [index] : []);
@@ -293,7 +312,8 @@ export async function compareRegulatoryReviewCycles(db, actor, id) {
   const events = history.slice((lastReturn ?? -1) + 1);
   const currentCycle = reviewCycle(events, returns.length + 1, history[lastReturn]?.occurredAt ?? change.createdAt);
   if (lastReturn === undefined) {
-    return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle: null, changes: [] };
+    return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle: null, changes: [],
+      ...(includeTiming === '1' ? { timing: { current: cycleTiming(currentCycle), returned: null } } : {}) };
   }
   const decision = history[lastReturn];
   const returnedCycle = {
@@ -305,7 +325,8 @@ export async function compareRegulatoryReviewCycles(db, actor, id) {
   const changes = baseline ? Object.entries(baseline)
     .filter(([field, before]) => change[field] !== before)
     .map(([field, before]) => ({ field, before, after: change[field] })) : [];
-  return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle, changes };
+  return { schemaVersion: 1, changeId: change.id, status: change.status, currentCycle, returnedCycle, changes,
+    ...(includeTiming === '1' ? { timing: { current: cycleTiming(currentCycle), returned: cycleTiming(returnedCycle) } } : {}) };
 }
 
 export async function createRegulatoryChange(client, actor, payload) {

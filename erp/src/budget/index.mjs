@@ -202,9 +202,22 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
-export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
+export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId, { exceptionStatus, cursor, limit } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  if (exceptionStatus !== undefined && !['MISSING', 'MISMATCH'].includes(exceptionStatus)) {
+    fail(400, 'Informe uma situação válida de pendência contábil.', 'INVALID_BUDGET_INVOICE_EXCEPTION_STATUS');
+  }
+  const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
+    fail(400, 'Informe um limite de 1 a 100 pendências.', 'INVALID_BUDGET_INVOICE_EXCEPTION_LIMIT');
+  }
+  const afterPurchase = typeof cursor === 'string' ? cursor.slice(0, 36) : '';
+  const afterInvoice = typeof cursor === 'string' ? cursor.slice(37) : '';
+  if (cursor !== undefined && (!uuid.test(afterPurchase) || cursor[36] !== '/' || !afterInvoice || afterInvoice.length > 120 || afterInvoice.includes('\0'))) {
+    fail(400, 'Informe um cursor válido para as pendências de notas.', 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined || exceptionStatus !== undefined;
   const { rows: [report] } = await db.query(`${budgetUsageCtes()}, invoices AS (
     SELECT link.purchase_id, link.revision, invoice->>'id' AS invoice_id, invoice->>'journalId' AS journal_id,
       (invoice->>'totalMinor')::numeric AS expected_minor, source.lines AS expected_lines
@@ -253,6 +266,12 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
       sum(line.credit_minor)::text AS "creditMinor", sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
     FROM evidence JOIN erp_ledger_line line ON line.entry_id = evidence.ledger_id
     WHERE evidence.status = 'MATCHED' GROUP BY evidence.period, line.account
+  ), filtered_exceptions AS (
+    SELECT * FROM evidence WHERE status <> 'MATCHED' AND ($4::text IS NULL OR status = $4)
+  ), exception_page AS (
+    SELECT * FROM filtered_exceptions
+    WHERE ($5::uuid IS NULL OR (purchase_id, invoice_id COLLATE "C") > ($5, $6::text COLLATE "C"))
+    ORDER BY purchase_id, invoice_id COLLATE "C" LIMIT $7
   )
   SELECT budget.status, ${usageBudget} AS budget,
     (SELECT count(*)::text FROM links WHERE status = 'COMMITTED' AND NOT source_matches) AS "unverifiedPurchaseCount",
@@ -261,12 +280,19 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
     ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY period, account) AS balances,
     ARRAY(SELECT jsonb_build_object('purchaseId', purchase_id, 'revision', revision, 'invoiceId', invoice_id,
       'invoiceMinor', expected_minor::text, 'ledgerEntryId', ledger_id::text, 'status', status, 'lineStatus', line_status)
-      FROM evidence WHERE status <> 'MATCHED' ORDER BY purchase_id, invoice_id LIMIT 100) AS exceptions,
-    (SELECT count(*) > 100 FROM evidence WHERE status <> 'MATCHED') AS truncated
-  FROM budget`, [actor.companyId, actor.branchId, id]);
+      FROM exception_page ORDER BY purchase_id, invoice_id COLLATE "C") AS exceptions,
+    CASE WHEN $8::boolean THEN (SELECT count(*)::text FROM filtered_exceptions) END AS "filteredCount",
+    ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM invoices WHERE purchase_id = $5 AND invoice_id = $6)) AS "cursorFound"
+  FROM budget`, [actor.companyId, actor.branchId, id, exceptionStatus ?? null, afterPurchase || null, afterInvoice || null, size + 1, paged]);
   assertApprovedBudget(report);
-  const { status, ...evidence } = report;
-  return { schemaVersion: 1, ...evidence };
+  if (!report.cursorFound) fail(400, 'Use um cursor desta dotação.', 'INVALID_BUDGET_INVOICE_EXCEPTION_CURSOR');
+  const { status, cursorFound, filteredCount, exceptions: candidates, ...evidence } = report;
+  const exceptions = candidates.slice(0, size);
+  const truncated = candidates.length > size;
+  const last = exceptions.at(-1);
+  return { schemaVersion: 1, ...evidence, exceptions, truncated,
+    ...(paged ? { filteredCount, nextCursor: truncated ? `${last.purchaseId}/${last.invoiceId}` : null,
+      filters: { exceptionStatus: exceptionStatus ?? null, cursor: cursor === undefined ? null : `${afterPurchase.toLowerCase()}/${afterInvoice}`, limit: size } } : {}) };
 }
 
 async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = {}) {

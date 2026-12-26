@@ -464,7 +464,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       result.replaceChildren(controls, element('h4', 'Conferência da competência'),
         element('p', readinessLabels[preview.readiness.status]), summary,
         element('h4', 'Conferência por categoria'), categorySummary, monthDownload,
-        renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses }),
+        renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }),
         element('h4', 'Apontamentos no recorte selecionado'), records, more, notice);
     } catch (error) { result.textContent = error.message; }
     finally { submit.disabled = false; }
@@ -473,7 +473,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   void load();
 }
 
-function renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses }) {
+function renderPayrollReadiness(base, period, { api, button, element, field, makeTable, statuses, categories }) {
   const labels = { DRAFT_INPUTS: 'Rascunho', SUBMITTED_INPUTS: 'Aguardando revisão',
     REJECTED_INPUTS: 'Rejeitado', INVALID_ASSIGNMENTS: 'Vínculo fora da vigência' };
   const endpoint = `${base}/readiness`;
@@ -482,15 +482,18 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
   const submit = element('button', 'Consultar pendências', 'secondary');
   submit.type = 'submit';
   filter.append(field('blocker', 'Tipo de pendência', { optional: true,
-    choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
+    choices: [['', 'Todos'], ...Object.entries(labels)] }),
+    field('categoryCode', 'Categoria', { optional: true, choices: [['', 'Todas'], ...categories.map(item => [item.code, item.name])] }),
+    field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
+    field('eventTo', 'Movimento até', { type: 'date', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', 'Pendências da competência'), filter, output);
   let loaded = false;
   async function load(selection, cursors = []) {
     if (submit.disabled) return;
-    const query = new URLSearchParams({ period });
-    if (selection) query.set('blocker', selection);
+    const query = new URLSearchParams(selection);
+    query.set('period', period);
     if (cursors.length) query.set('cursor', cursors.at(-1));
     submit.disabled = true;
     output.textContent = 'Consultando pendências…';
@@ -517,12 +520,13 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
+  const selection = () => new URLSearchParams([...new FormData(filter)].filter(([, value]) => value));
   filter.addEventListener('submit', event => {
     event.preventDefault();
-    void load(new FormData(filter).get('blocker'));
+    void load(selection());
   });
   panel.addEventListener('toggle', () => {
-    if (panel.open && !loaded) void load(new FormData(filter).get('blocker'));
+    if (panel.open && !loaded) void load(selection());
   });
   return panel;
 }

@@ -250,4 +250,23 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   await assert.rejects(listPayrollInputs(null, officer, { period, eventFrom: '2026-04-30', eventTo: '2026-04-01' }), {
     code: 'INVALID_PAYROLL_EVENT_WINDOW',
   });
+  const dayDraft = await create({ ...draft, eventDate: '2026-04-14', categoryCode: dayCategory.code, reference: 'D-02', quantity: '1.2' });
+  const readinessFilters = { categoryCode: dayCategory.code, blocker: 'DRAFT_INPUTS', eventFrom: '2026-04-14', eventTo: '2026-04-14' };
+  const selectedReadiness = await listPayrollReadiness(db, officer, { period, ...readinessFilters });
+  const completeReadiness = await listPayrollReadiness(db, officer, { period });
+  assert.equal(selectedReadiness.filteredTotal, 1);
+  assert.equal(selectedReadiness.total, completeReadiness.total);
+  assert.deepEqual(selectedReadiness.blockers, completeReadiness.blockers);
+  assert.deepEqual(selectedReadiness.filters, readinessFilters);
+  assert.deepEqual(selectedReadiness.inputs.map(row => row.id), [dayDraft.id]);
+  assert.equal(Object.hasOwn(selectedReadiness.inputs[0], 'event_date'), false);
+  assert.equal(Object.hasOwn(selectedReadiness.inputs[0], 'quantity'), false);
+  const afterDraft = await listPayrollReadiness(db, officer, { period, ...readinessFilters, cursor: dayDraft.id });
+  assert.deepEqual(afterDraft.inputs, []);
+  assert.equal(afterDraft.filteredTotal, 1);
+  assert.equal((await listPayrollReadiness(db, officer, { period, ...readinessFilters, eventFrom: undefined, eventTo: '2026-04-13' })).filteredTotal, 0);
+  assert.equal((await listPayrollReadiness(db, { ...officer, branchId: 'mg' }, { period, ...readinessFilters })).filteredTotal, 0);
+  await assert.rejects(listPayrollReadiness(null, officer, { period, eventFrom: '2026-04-30', eventTo: '2026-04-01' }), {
+    code: 'INVALID_PAYROLL_EVENT_WINDOW',
+  });
 });

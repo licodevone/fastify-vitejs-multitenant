@@ -9,11 +9,15 @@ function normalizeAssumptions(input) {
   const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
   const unitCosts = input?.unitCosts === undefined ? [] : input.unitCosts;
   const includeMovementTrace = input?.includeMovementTrace === undefined ? false : input.includeMovementTrace;
+  const includeLotTrace = input?.includeLotTrace === undefined ? false : input.includeLotTrace;
   if (!/^[A-Z]{3}$/.test(currency) || !Array.isArray(unitCosts) || unitCosts.length > 100) {
     fail(400, 'Informe uma moeda e até 100 premissas de custo unitário.', 'INVALID_PRODUCTION_INPUT_COST');
   }
   if (typeof includeMovementTrace !== 'boolean') {
     fail(400, 'Informe um valor booleano para incluir a trilha de movimentos.', 'INVALID_PRODUCTION_INPUT_COST_TRACE');
+  }
+  if (typeof includeLotTrace !== 'boolean') {
+    fail(400, 'Informe um valor booleano para incluir a conferência de lotes.', 'INVALID_PRODUCTION_INPUT_LOT_TRACE');
   }
 
   const prices = new Map();
@@ -26,7 +30,7 @@ function normalizeAssumptions(input) {
     }
     prices.set(sku, BigInt(amountText));
   }
-  return { currency, prices, includeMovementTrace };
+  return { currency, prices, includeMovementTrace, includeLotTrace };
 }
 
 export async function previewProductionInputCost(db, actor, orderId, input) {
@@ -36,7 +40,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   if (typeof orderId !== 'string' || !validId.test(orderId)) {
     fail(400, 'Informe uma ordem de produção válida.', 'INVALID_PRODUCTION_ORDER');
   }
-  const { currency, prices, includeMovementTrace } = normalizeAssumptions(input);
+  const { currency, prices, includeMovementTrace, includeLotTrace } = normalizeAssumptions(input);
 
   const { rows } = await db.query(`
     WITH scoped_order AS (
@@ -71,6 +75,26 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
     ), movement_trace AS (
       SELECT sku, jsonb_agg(to_jsonb(movement_totals) - 'sku' ORDER BY "sourceType" COLLATE "C") AS origins
       FROM movement_totals GROUP BY sku
+    ), physical AS (
+      SELECT sku, COALESCE(-SUM(on_hand_delta) FILTER (WHERE on_hand_delta < 0), 0) AS issued,
+        COALESCE(SUM(on_hand_delta) FILTER (WHERE on_hand_delta > 0), 0) AS returned
+      FROM input_movements WHERE $5::boolean AND on_hand_delta <> 0 GROUP BY sku
+    ), identifiable AS (
+      SELECT input.input_sku AS sku, sum(input.quantity) AS issued,
+        COALESCE(sum(input.quantity) FILTER (WHERE reversal.id IS NOT NULL), 0) AS returned
+      FROM reports JOIN erp_production_input_lot input ON input.output_report_id = reports.id
+      JOIN scoped_order ord ON input.company_id = ord.company_id AND input.branch_id = ord.branch_id
+      LEFT JOIN erp_production_output_reversal reversal ON reversal.report_id = reports.id
+      WHERE $5::boolean GROUP BY input.input_sku
+    ), lot_coverage AS (
+      SELECT sku, jsonb_build_object(
+        'physicalIssued', COALESCE(physical.issued, 0)::text, 'physicalReturned', COALESCE(physical.returned, 0)::text,
+        'lotIssued', COALESCE(identifiable.issued, 0)::text, 'lotReturned', COALESCE(identifiable.returned, 0)::text,
+        'untrackedIssued', (COALESCE(physical.issued, 0) - COALESCE(identifiable.issued, 0))::text,
+        'untrackedReturned', (COALESCE(physical.returned, 0) - COALESCE(identifiable.returned, 0))::text,
+        'status', CASE WHEN COALESCE(identifiable.issued, 0) > COALESCE(physical.issued, 0)
+          OR COALESCE(identifiable.returned, 0) > COALESCE(physical.returned, 0) THEN 'DIVERGENT' ELSE 'MATCHED' END
+      ) AS quantities FROM physical FULL JOIN identifiable USING (sku)
     ), reference AS (
       SELECT part.sku, div(part.quantity::numeric * ord.processed_quantity, ord.quantity)::text AS quantity
       FROM scoped_order ord JOIN erp_production_order_component part
@@ -84,9 +108,12 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
         compared."expectedQuantity", compared."consumedQuantity", movement_trace.origins
       FROM compared FULL JOIN movement_trace USING (sku)
     )
-    SELECT ord.id AS "orderId", ord.processed_quantity::text AS "processedQuantity", detail.*
-    FROM scoped_order ord LEFT JOIN detail ON true ORDER BY detail.sku COLLATE "C"`,
-  [actor.companyId, actor.branchId, orderId, includeMovementTrace]);
+    SELECT ord.id AS "orderId", ord.processed_quantity::text AS "processedQuantity", combined.*
+    FROM scoped_order ord LEFT JOIN (
+      SELECT sku, detail."hasComparison", detail."expectedQuantity", detail."consumedQuantity", detail.origins, lot_coverage.quantities
+      FROM detail FULL JOIN lot_coverage USING (sku)
+    ) combined ON true ORDER BY combined.sku COLLATE "C"`,
+  [actor.companyId, actor.branchId, orderId, includeMovementTrace, includeLotTrace]);
   if (!rows.length) fail(404, 'Ordem de produção não encontrada.', 'PRODUCTION_ORDER_NOT_FOUND');
 
   let pricedSubtotal = 0n;
@@ -94,8 +121,10 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   const inputs = [];
   const comparison = { processedQuantity: rows[0].processedQuantity, inputs: [] };
   const movementTrace = [];
-  for (const { sku, hasComparison, consumedQuantity, expectedQuantity, origins } of rows) {
+  const lotTrace = [];
+  for (const { sku, hasComparison, consumedQuantity, expectedQuantity, origins, quantities } of rows) {
     if (origins) movementTrace.push({ sku, origins });
+    if (quantities) lotTrace.push({ sku, ...quantities });
     if (!hasComparison) continue;
     const quantity = BigInt(consumedQuantity);
     if (quantity < 0n) {
@@ -115,7 +144,7 @@ export async function previewProductionInputCost(db, actor, orderId, input) {
   }
   const pricedSubtotalMinor = pricedSubtotal.toString();
   return { orderId: rows[0].orderId, currency, inputs, pricedSubtotalMinor, totalMinor: complete ? pricedSubtotalMinor : null,
-    complete, comparison, ...(includeMovementTrace ? { movementTrace } : {}) };
+    complete, comparison, ...(includeMovementTrace ? { movementTrace } : {}), ...(includeLotTrace ? { lotTrace } : {}) };
 }
 
 export async function exportProductionInputCostPreview(db, actor, orderId, input) {
@@ -123,5 +152,5 @@ export async function exportProductionInputCostPreview(db, actor, orderId, input
   const unitCosts = preview.inputs.filter(row => row.unitCostMinor !== null)
     .map(({ sku, unitCostMinor }) => ({ sku, unitCostMinor }));
   return { schemaVersion: 1, assumptions: { currency: preview.currency, unitCosts,
-    ...(preview.movementTrace ? { includeMovementTrace: true } : {}) }, preview };
+    ...(preview.movementTrace ? { includeMovementTrace: true } : {}), ...(preview.lotTrace ? { includeLotTrace: true } : {}) }, preview };
 }

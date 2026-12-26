@@ -171,7 +171,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/regulatory/changes/:id/review-comparison', async (request, reply) => {
-    const report = await compareRegulatoryReviewCycles(pool, requireActor(request), request.params.id);
+    const report = await compareRegulatoryReviewCycles(pool, requireActor(request), request.params.id, request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="ciclos-revisao-regulatoria.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
