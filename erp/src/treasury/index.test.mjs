@@ -101,11 +101,24 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(filteredPage.documents, []);
     assert.deepEqual(filteredPage.currencies, filtered.currencies);
     assert.deepEqual(filteredPage.pagination, { offset: 1, limit: 1, total: 1, nextOffset: null });
+    const invoiceSelection = { ...filters, documentId: saleId.toUpperCase(), invoiceId: ' S ', limit: 1 };
+    const invoicePage = await getCashForecast(pool, treasury, invoiceSelection);
+    assert.deepEqual(invoicePage.filters, { currency: 'USD', bucket: 'unknownDueDate', field: 'collectibleMinor',
+      documentId: saleId, invoiceId: 'S' });
+    assert.deepEqual(invoicePage.documents, [forecast.documents[1]]);
+    assert.deepEqual(invoicePage.currencies, filtered.currencies);
+    assert.deepEqual(invoicePage.pagination, { offset: 0, limit: 1, total: 1, nextOffset: null });
+    assert.deepEqual(await exportCashForecast(pool, treasury, invoiceSelection), { schemaVersion: 1, ...invoicePage });
+    assert.deepEqual((await getCashForecast(pool, treasury, { asOf, invoiceId: 'P' })).documents, [forecast.documents[0]]);
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...invoiceSelection, invoiceId: 's' })).currencies, []);
+    assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, { asOf, documentId: saleId })).documents, []);
+    assert.deepEqual((await getCashForecast(pool, { ...treasury, companyId: 'comp2' }, { asOf, documentId: saleId })).documents, []);
     for (const invalid of [{ limit: '0' }, { limit: '101' }, { offset: '-1' }, { offset: ['1'] }]) {
       await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_PAGE' });
     }
     assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, filters)).documents, []);
-    for (const invalid of [{ currency: '' }, { bucket: 'all' }, { field: 'netProjectedMinor' }]) {
+    for (const invalid of [{ currency: '' }, { bucket: 'all' }, { field: 'netProjectedMinor' }, { documentId: 'invalido' },
+      { invoiceId: '' }, { invoiceId: 'A\0' }, { invoiceId: ['P'] }]) {
       await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_FILTER' });
     }
     await assert.rejects(exportCashForecast(pool, { ...treasury, role: 'warehouse' }, { asOf }), { code: 'FORECAST_ACCESS_DENIED' });

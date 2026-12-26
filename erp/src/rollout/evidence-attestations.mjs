@@ -13,9 +13,11 @@ const summaryFields = ['openIssues', 'openSevereIssues', 'confirmedRehearsal'];
 const evidenceCollections = {
   CHECKLIST: { key: 'criterion', reference: 'evidenceReference' },
   PARALLEL_RUN: { list: 'observations', key: 'id', reference: 'businessDate' },
-  REHEARSALS: { list: 'rehearsals', key: 'id', reference: 'reference' },
-  CUTOVER_WINDOWS: { list: 'windows', key: 'id', reference: 'communicationReference' },
-  SUPPORT: { list: 'issues', key: 'id', reference: 'reference' },
+  REHEARSALS: { list: 'rehearsals', key: 'id', reference: 'reference',
+    facts: ['baselineCount', 'restoredCount', 'targetMinutes', 'elapsedMinutes', 'restoredWithinTarget'] },
+  CUTOVER_WINDOWS: { list: 'windows', key: 'id', reference: 'communicationReference',
+    facts: ['startsAt', 'endsAt', 'communicatedAt'] },
+  SUPPORT: { list: 'issues', key: 'id', reference: 'reference', facts: ['category', 'severity'] },
   EXCEPTIONS: { list: 'exceptions', key: 'id', reference: 'issueReference' },
 };
 const scoped = 'company_id = $1 AND branch_id = $2 AND wave_id = $3';
@@ -72,14 +74,18 @@ function evidenceSections(bundle) {
   };
 }
 
-function compareCollection(section, before, after, { list, key, reference }) {
+function compareCollection(section, before, after, { list, key, reference, facts = [] }) {
   const rows = value => list ? value?.[list] : value;
   const index = items => new Map((Array.isArray(items) ? items : []).map(row => [row[key], row]));
   const previous = index(rows(before));
   const latest = index(rows(after));
   const beforePartial = before?.truncated || !Array.isArray(rows(before));
   const afterPartial = after?.truncated || !Array.isArray(rows(after));
-  const describe = row => row ? { reference: row[reference] ?? null, status: row.status ?? null } : null;
+  function describe(row) {
+    if (!row) return null;
+    const details = Object.fromEntries(facts.filter(field => row[field] != null).map(field => [field, row[field]]));
+    return { reference: row[reference] ?? null, status: row.status ?? null, ...(Object.keys(details).length ? { details } : {}) };
+  }
   const changes = [];
   let changeCount = 0;
   for (const id of new Set([...latest.keys(), ...previous.keys()])) {

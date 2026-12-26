@@ -73,7 +73,12 @@ function renderSectionChanges(section, element) {
   const kinds = { ADDED: 'Incluído', REMOVED: 'Removido', CHANGED: 'Alterado',
     ENTERED_PAGE: 'Entrou na página', LEFT_PAGE: 'Saiu da página' };
   const criteria = { TRAINING: 'Treinamento', MIGRATION: 'Migração', RECONCILIATION: 'Reconciliação', ROLLBACK: 'Plano de retorno' };
-  const snapshot = row => row ? [row.reference, row.status].filter(Boolean).join(' · ') || 'Sem referência' : 'Ausente da página';
+  const facts = { baselineCount: 'Registros de origem', restoredCount: 'Registros restaurados',
+    targetMinutes: 'Prazo em minutos', elapsedMinutes: 'Tempo em minutos', restoredWithinTarget: 'Restauração no prazo',
+    startsAt: 'Início', endsAt: 'Término', communicatedAt: 'Comunicado em', category: 'Categoria', severity: 'Gravidade' };
+  const format = value => typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : value;
+  const snapshot = row => row ? [row.reference, row.status, ...Object.entries(row.details ?? {}).map(([field, value]) =>
+    `${facts[field] ?? field}: ${format(value)}`)].filter(Boolean).join(' · ') || 'Sem referência' : 'Ausente da página';
   const notes = element('details');
   const list = element('ul');
   list.append(...section.changes.map(change => element('li',

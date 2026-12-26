@@ -1275,6 +1275,34 @@ function renderQuality(container) {
     ["quality_manager", "quality_operator"].includes(person.role));
   const ownerNames = new Map(eligible.map(person => [person.id, person.name]));
   const labels = { OPEN: "Aguardando responsável", ASSIGNED: "Em tratamento", RESOLVED: "Resolvido" };
+  const treatmentEventLabels = { OPEN: "Abertura", ASSIGN: "Atribuição", RESOLVE: "Resolução" };
+  const showPerson = id => ownerNames.get(id) ?? id ?? "—";
+  function treatmentHistory(inspectionPath) {
+    const details = element("details");
+    const output = element("div");
+    output.setAttribute("aria-live", "polite");
+    details.append(element("summary", "Ver histórico do tratamento"), output);
+    let loading = false;
+    details.addEventListener("toggle", async () => {
+      if (!details.open || loading) return;
+      loading = true;
+      output.textContent = "Consultando histórico do tratamento…";
+      try {
+        const { inspection: { treatmentHistory: events } } = await api(inspectionPath);
+        output.replaceChildren(events.length
+          ? makeTable(["Evento", "Registrado em", "Autor", "Responsável", "Registro"], events.map(event => [
+            treatmentEventLabels[event.action] ?? event.action, activityDate(event.occurredAt), showPerson(event.actorId),
+            showPerson(event.ownerId), event.note ?? "—",
+          ]))
+          : element("p", "Nenhum evento de tratamento registrado."));
+      } catch (error) {
+        output.textContent = error.message;
+      } finally {
+        loading = false;
+      }
+    });
+    return details;
+  }
   const inspectionRow = inspection => {
     const treatment = inspection.treatment;
     const actions = element("div", undefined, "filter");
@@ -1283,6 +1311,7 @@ function renderQuality(container) {
     const dossier = element("a", "Baixar dossiê da inspeção em JSON", "secondary");
     dossier.href = `${inspectionPath}/export`;
     actions.append(dossier);
+    if (treatment) actions.append(treatmentHistory(inspectionPath));
     if (state.actor.role === "quality_manager" && treatment && treatment.status !== "RESOLVED") {
       actions.append(button("Atribuir ação", () => openOperationalForm("Atribuir ação corretiva", `${path}/assign`, [
         { name: "ownerId", label: "Responsável da filial", options: { choices: eligible.map(person => [person.id, person.name]) } },
@@ -1296,7 +1325,7 @@ function renderQuality(container) {
     }
     return [inspection.sku, inspection.specification?.revision ?? "—", inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
-      labels[treatment?.status] ?? "—", ownerNames.get(treatment?.ownerId) ?? treatment?.ownerId ?? "—",
+      labels[treatment?.status] ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
   };
   const results = element("div");
@@ -3223,7 +3252,9 @@ function renderTreasury(container) {
   filter.append(input, field("currency", "Moeda (código ou UNKNOWN)", { optional: true, maxLength: 7, value: filters.currency ?? "" }),
     field("bucket", "Faixa de vencimento", { optional: true, value: filters.bucket ?? "",
       choices: [["", "Todas"], ...Object.entries(forecastBuckets)] }),
-    field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }), search);
+    field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
+    field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
+    field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }), search);
   async function loadPage(selected, trigger) {
     const version = ++state.selectionVersion;
     trigger.disabled = true;
@@ -3260,8 +3291,14 @@ function renderTreasury(container) {
     container.append(section);
   }
   const details = element("section", undefined, "accounting-section");
+  const invoiceReference = ({ documentId, invoiceId }) => {
+    if (!invoiceId || (documentId === filters.documentId && invoiceId === filters.invoiceId)) return invoiceId ?? "—";
+    const view = button(invoiceId, () => loadPage({ asOf, ...filters, documentId, invoiceId }, view));
+    view.setAttribute("aria-label", `Filtrar pela nota ou fatura ${invoiceId} do pedido ${documentId}`);
+    return view;
+  };
   details.append(element("h3", "Documentos em aberto"), documents.length ? makeTable(["Pedido", "Documento", "Tipo", "Vencimento", "Faixa", "Valor"],
-    documents.map((record) => [record.documentId, record.invoiceId, forecastAmounts[record.field],
+    documents.map((record) => [record.documentId, invoiceReference(record), forecastAmounts[record.field],
       record.dueDate?.split("-").reverse().join("/") ?? "—", forecastBuckets[record.bucket], forecastMoney(record.amountMinor, record.currency)])) :
     element("p", "Nenhum documento em aberto no recorte consultado.", "empty"));
   if (pagination && (pagination.offset > 0 || pagination.total > pagination.limit)) {

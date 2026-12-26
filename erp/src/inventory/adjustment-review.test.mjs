@@ -226,6 +226,27 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   }
   await assert.rejects(listInventoryAdjustmentReview(null, actor, { periodStatus: 'BLOCKED' }),
     { code: 'INVALID_INVENTORY_ADJUSTMENT_PERIOD_STATUS' });
+  const calendarMonth = { period: '2026-11', periodStatus: 'CLOSED', status: 'TRACE_CONFIRMED', limit: 1 };
+  const closedMonth = await listInventoryAdjustmentReview(db, lisbon, calendarMonth);
+  assert.equal(closedMonth.period, '2026-11');
+  assert.equal(closedMonth.to, '2026-12-01');
+  assert.deepEqual(closedMonth.adjustments.map(row => row.countId), [closed.countId]);
+  assert.equal(closedMonth.summary.total, '1');
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, lisbon, calendarMonth), { schemaVersion: 1, ...closedMonth });
+  assert.deepEqual((await listInventoryAdjustmentReview(db, lisbon, { period: '2026-12' })).adjustments, []);
+  assert.deepEqual((await listInventoryAdjustmentReview(db, lisbon,
+    { ...calendarMonth, from: '2026-11-15', to: '2026-11-30' })).adjustments, []);
+  assert.deepEqual((await listInventoryAdjustmentReview(db, external, { period: '2026-12' })).adjustments, []);
+  const openMonthFilters = { period: '2026-12', periodStatus: 'OPEN', status: 'TRACE_CONFIRMED', limit: 1 };
+  const openMonth = await listInventoryAdjustmentReview(db, actor, openMonthFilters);
+  const nextMonthFilters = { ...openMonthFilters, from: openMonth.from, to: openMonth.to, cursor: openMonth.nextCursor };
+  const openMonthNext = await listInventoryAdjustmentReview(db, actor, nextMonthFilters);
+  assert.deepEqual(openMonthNext.adjustments.map(row => row.countId), [surplusTrace]);
+  assert.deepEqual(openMonthNext.summary, openMonth.summary);
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, nextMonthFilters), { schemaVersion: 1, ...openMonthNext });
+  for (const period of ['0000-01', '2026-13', '2026-1', ['2026-12']]) {
+    await assert.rejects(listInventoryAdjustmentReview(null, actor, { period }), { code: 'INVALID_INVENTORY_ADJUSTMENT_PERIOD' });
+  }
 
   await t.test('regras independentes por direção só habilitam contas vigentes da filial', async () => {
     await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES

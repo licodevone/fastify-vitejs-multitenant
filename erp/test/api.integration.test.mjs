@@ -629,6 +629,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(selectedCashPage.currencies, selectedCash.currencies);
   assert.equal(selectedCashPage.pagination.total, selectedCash.documents.length);
   assert.deepEqual(await get(`${cashForecastExportPath}${cashPageQuery}`, treasury), { schemaVersion: 1, ...selectedCashPage });
+  const cashInvoiceSelection = `${cashPageQuery}&documentId=${openBill.id}&invoiceId=${encodeURIComponent(bill.invoiceId)}`;
+  const requestedInvoiceForecast = (await get(`${forecastUrl}${cashInvoiceSelection}`, treasury)).forecast;
+  assert.deepEqual(requestedInvoiceForecast.documents, selectedCash.documents.filter(row =>
+    row.documentId === openBill.id && row.invoiceId === bill.invoiceId));
+  assert.equal(requestedInvoiceForecast.documents.length, 1);
+  assert.equal(requestedInvoiceForecast.currencies[0].payableMinor, '6000');
+  assert.deepEqual(await get(`${cashForecastExportPath}${cashInvoiceSelection}`, treasury),
+    { schemaVersion: 1, ...requestedInvoiceForecast });
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',

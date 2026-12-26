@@ -344,6 +344,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(failed.cutoverId, cutover.id);
     assert.equal(failed.restoredWithinTarget, false);
     assert.equal(failed.status, 'PENDING');
+    const rehearsalSnapshot = await transaction(db, client => createEvidenceAttestation(client, planner, id,
+      { reason: 'Guardar os resultados do ensaio antes da revisão' }), { consistentSnapshot: true });
+    await transaction(db, client => reviewEvidenceAttestation(client, approver, id, rehearsalSnapshot.id,
+      { decision: 'return', reason: 'Aguardar a revisão dos resultados do ensaio' }));
     await assert.rejects(recordRehearsal({ reference: 'ENSAIO-2' }), { code: 'ROLLOUT_REHEARSAL_REVIEW_PENDING' });
     await assert.rejects(reviewRehearsal(failed.id, 'return', { ...approver, id: planner.id }),
       { code: 'ROLLOUT_REHEARSAL_SEGREGATION_REQUIRED' });
@@ -351,6 +355,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(reviewRehearsal(failed.id), { code: 'ROLLOUT_REHEARSAL_TARGET_NOT_MET' });
     assert.equal((await reviewRehearsal(failed.id, 'return')).status, 'RETURNED');
+    const rehearsalDiff = (await compare(id, rehearsalSnapshot.id)).sectionChanges.find(section => section.section === 'REHEARSALS');
+    assert.deepEqual(rehearsalDiff.changes[0].before.details, {
+      baselineCount: failed.baselineCount, restoredCount: '9007199254740992', targetMinutes: failed.targetMinutes,
+      elapsedMinutes: failed.elapsedMinutes, restoredWithinTarget: false,
+    });
+    assert.equal(rehearsalDiff.changes[0].after.status, 'RETURNED');
+    assert.deepEqual(rehearsalDiff.changes[0].after.details, rehearsalDiff.changes[0].before.details);
     await assert.rejects(recordRehearsal({ reference: 'ensaio-1' }), { code: 'ROLLOUT_REHEARSAL_DUPLICATE_REFERENCE' });
 
     await waveAction(approver, 'pause');
@@ -403,6 +414,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(windowReviews.find(result => result.status === 'rejected').reason.code, 'CUTOVER_WINDOW_ALREADY_REVIEWED');
       const second = await recordWindow({ communicationReference: 'AVISO-2' });
       assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
+      const windowDiff = (await compare(id, rehearsalSnapshot.id)).sectionChanges.find(section => section.section === 'CUTOVER_WINDOWS');
+      assert.deepEqual(windowDiff.changes[0].after.details, {
+        startsAt: first.startsAt.toISOString(), endsAt: first.endsAt.toISOString(), communicatedAt: first.communicatedAt.toISOString(),
+      });
       assert.equal((await reviewWindow(second.id, 'return')).status, 'RETURNED');
       assert.equal((await listCutoverWindows(db, planner, id)).effectiveWindowId, first.id);
       const third = await recordWindow({ communicationReference: 'AVISO-3' });
@@ -573,6 +588,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.equal(shift.changeCount, 2);
       assert.deepEqual(shift.changes.map(item => [item.kind, item.before?.reference ?? null, item.after?.reference ?? null]),
         [['ENTERED_PAGE', null, 'TESTE-102'], ['LEFT_PAGE', 'TESTE-2', null]]);
+      assert.deepEqual(shift.changes[0].after.details, { category: 'OPERATIONAL', severity: 'LOW' });
       await addIssues(103, 122);
       const [bounded] = (await compare(id, attestation.id)).sectionChanges;
       assert.equal(bounded.changeCount, 42);

@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
 const periodStatuses = new Set(['OPEN', 'CLOSED', 'PERIOD_MISSING', 'POLICY_MISSING']);
+const validPeriod = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].[0-9]{6}Z$/;
 const validMinorAmount = /^(0|[1-9]\d{0,25})$/;
@@ -52,7 +53,7 @@ function requireAdjustmentAccess(actor) {
   }
 }
 
-export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, periodStatus, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, period, periodStatus, cursor, limit = 50 } = {}) {
   requireAdjustmentAccess(actor);
   const code = typeof sku === 'string' ? sku.trim() : '';
   const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -64,28 +65,37 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   if (periodStatus !== undefined && !periodStatuses.has(periodStatus)) {
     fail(400, 'Informe uma situação válida da competência.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD_STATUS');
   }
+  if (period !== undefined && (typeof period !== 'string' || !validPeriod.test(period))) {
+    fail(400, 'Informe a competência contábil no formato AAAA-MM.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD');
+  }
   const position = typeof cursor === 'string' ? cursor.split('|') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(cursorInstant.exec(position[0])?.[1])
     || !validCountId.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a conferência de ajustes.', 'INVALID_INVENTORY_ADJUSTMENT_CURSOR');
   }
-  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, periodStatus, position });
+  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, position });
 }
 
 export const inventoryBranchZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
   ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
     THEN 'America/Sao_Paulo' ELSE 'UTC' END) END`;
 
-async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, periodStatus, countId, position = [] }) {
+async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, countId, position = [] }) {
   const { rows: [report] } = await db.query(`WITH scope AS (
       SELECT ${inventoryBranchZone} AS zone,
              policy.time_zone AS accounting_zone
       FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
       WHERE branch.company_id = $1 AND branch.id = $2
+    ), month_bounds AS (
+      SELECT zone, accounting_zone,
+        (($12::date::timestamp AT TIME ZONE coalesce(accounting_zone, zone)) AT TIME ZONE zone)::date AS month_first_day,
+        (((($12::date + interval '1 month') AT TIME ZONE coalesce(accounting_zone, zone)) - interval '1 microsecond')
+          AT TIME ZONE zone)::date AS month_last_day
+      FROM scope
     ), latest AS (
-      SELECT zone, accounting_zone, coalesce($4::date, (statement_timestamp() AT TIME ZONE zone)::date) AS last_day FROM scope
+      SELECT *, coalesce($4::date, month_last_day, (statement_timestamp() AT TIME ZONE zone)::date) AS last_day FROM month_bounds
     ), bounds AS (
-      SELECT zone, accounting_zone, coalesce($3::date, greatest(date '0001-01-01', last_day - 29)) AS first_day, last_day FROM latest
+      SELECT zone, accounting_zone, coalesce($3::date, month_first_day, greatest(date '0001-01-01', last_day - 29)) AS first_day, last_day FROM latest
     ), candidates AS (
       SELECT count_row.id AS "countId", count_row.sku, count_row.decided_at AS "approvedAt",
              to_char(count_row.decided_at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "approvedOn",
@@ -106,6 +116,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
         ))
         AND ($8::uuid IS NULL OR count_row.id = $8)
         AND ($5::text IS NULL OR count_row.sku = $5)
+        AND ($12::date IS NULL OR calendar.period = $12)
     ), classified AS (
       SELECT candidate."countId", candidate.sku, candidate."approvedAt", candidate."approvedOn", candidate."approvedBy", candidate.reason,
              candidate."expectedQuantity", candidate."countedQuantity", candidate.delta::text AS "expectedDelta",
@@ -181,14 +192,14 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
              'divergent', count(*) FILTER (WHERE status = 'DIVERGENT')::text) FROM filtered) AS summary,
            coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
-    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null]);
+    status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
-  const { adjustments, ...period } = report;
+  const { adjustments, ...reportScope } = report;
   const page = adjustments.slice(0, pageSize);
   const truncated = adjustments.length > pageSize;
   const last = page.at(-1);
-  return { ...period, ...(periodStatus === undefined ? {} : { periodStatus }),
+  return { ...reportScope, ...(period === undefined ? {} : { period }), ...(periodStatus === undefined ? {} : { periodStatus }),
     adjustments: page.map(({ cursorAt, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
     nextCursor: truncated ? `${last.cursorAt}|${last.countId}` : null };
 }

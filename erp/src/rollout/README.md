@@ -87,6 +87,8 @@ O painel e o JSON mostram a origem da comparação em `provenance`. O bloco incl
 
 A comparação individual inclui `sectionChanges` para checklist, observações, ensaios, janelas, ocorrências e exceções. Cada seção mostra seu total de diferenças nas páginas comparadas e até 20 itens, com identificador, referência e situação em cada retrato. `ENTERED_PAGE` e `LEFT_PAGE` indicam mudanças nas páginas quando o histórico do outro retrato está truncado. O indicador `truncated` em cada seção sinaliza quando o total comparado supera os detalhes exibidos.
 
+Nos itens que divergem, `details` preserva as contagens exatas e os tempos do ensaio, os horários da janela ou a categoria e a gravidade da ocorrência, conforme a seção. O painel e o JSON mostram esses campos lado a lado nos retratos anterior e atual.
+
 `summaryChanges` compara as contagens de ocorrências abertas e graves e o indicador de ensaio confirmado. O painel e o JSON mostram os valores anteriores e atuais somente para os indicadores alterados. As contagens exatas consideram o corte inteiro, inclusive quando o histórico de ocorrências é paginado. Campos ausentes no retrato aparecem como `null`.
 
 `milestoneChanges` mostra mudanças na situação da onda, data planejada, autorização de virada, janela vigente e decisão efetiva de interrupção ou retomada. Os identificadores anteriores e atuais são mantidos no painel e no JSON, inclusive quando a decisão não está na primeira página do histórico.

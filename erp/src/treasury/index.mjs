@@ -6,6 +6,7 @@ const roles = new Set(['treasury', 'controller', 'accounting_manager']);
 const buckets = ['overdue', 'dueToday', 'next7Days', 'next30Days', 'later', 'unknownDueDate'];
 const amountFields = ['payableMinor', 'blockedPayableMinor', 'collectibleMinor', 'refundableMinor'];
 const defaultDocumentLimit = 50;
+const documentIdFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function dateMillis(value) {
   return isBusinessDate(value) ? Date.parse(`${value}T00:00:00Z`) : null;
@@ -73,14 +74,16 @@ function amountStrings(values) {
   return { ...Object.fromEntries(amountFields.map(field => [field, String(values[field])])), netProjectedMinor: String(net) };
 }
 
-export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field }) {
+export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId }) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
     ...sales.flatMap(sale => salesPositions(sale, reference))].filter(position =>
     (currency === undefined || position.currency === (currency === 'UNKNOWN' ? null : currency))
     && (bucket === undefined || position.bucket === bucket)
-    && (field === undefined || position.field === field));
+    && (field === undefined || position.field === field)
+    && (documentId === undefined || position.documentId === documentId)
+    && (invoiceId === undefined || position.invoiceId === invoiceId));
   const grouped = new Map();
   for (const { currency, field, amount, bucket } of positions) {
     if (!grouped.has(currency)) grouped.set(currency, {
@@ -93,10 +96,12 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
 
   return {
     asOf, basis: 'OPEN_DOCUMENTS_CURRENT_BALANCES',
-    ...(currency === undefined && bucket === undefined && field === undefined ? {} : { filters: {
+    ...(currency === undefined && bucket === undefined && field === undefined && documentId === undefined && invoiceId === undefined ? {} : { filters: {
       ...(currency === undefined ? {} : { currency }),
       ...(bucket === undefined ? {} : { bucket }),
       ...(field === undefined ? {} : { field }),
+      ...(documentId === undefined ? {} : { documentId }),
+      ...(invoiceId === undefined ? {} : { invoiceId }),
     } }),
     currencies: [...grouped].sort(([left], [right]) => (left ?? '').localeCompare(right ?? '')).map(([currency, values]) => ({
       currency, ...amountStrings(values.totals),
@@ -115,29 +120,32 @@ function pageInteger(value, fallback, min, max) {
   return parsed;
 }
 
-export async function getCashForecast(pool, actor, { asOf, currency, bucket, field, limit, offset } = {}) {
+export async function getCashForecast(pool, actor, { asOf, currency, bucket, field, documentId, invoiceId, limit, offset } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
   }
   const reference = asOf === undefined ? today(actor.timeZone) : asOf;
   if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
   if ((currency !== undefined && (typeof currency !== 'string' || (currency !== 'UNKNOWN' && !/^[A-Z]{3}$/.test(currency))))
-    || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))) {
-    fail(400, 'Informe filtros válidos de moeda, faixa de vencimento e tipo de documento.', 'INVALID_FORECAST_FILTER');
+    || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))
+    || (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId)))
+    || (invoiceId !== undefined && (typeof invoiceId !== 'string' || !invoiceId.trim() || invoiceId.trim().length > 120 || invoiceId.includes('\0')))) {
+    fail(400, 'Informe filtros válidos de moeda, vencimento, tipo, pedido ou nota/fatura.', 'INVALID_FORECAST_FILTER');
   }
+  const normalizedDocumentId = documentId?.toLowerCase();
   const paginated = limit !== undefined || offset !== undefined;
   const size = pageInteger(limit, defaultDocumentLimit, 1, 100);
   const start = pageInteger(offset, 0, 0, Number.MAX_SAFE_INTEGER);
   const result = await pool.query(
     `SELECT id, 'purchase' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
-       FROM erp_purchase WHERE company_id = $1 AND branch_id = $2
+       FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id = $3)
      UNION ALL
      SELECT id, 'sales' AS source, snapshot->>'currency' AS currency, snapshot->'invoices' AS invoices
-       FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2
-     ORDER BY source, id`, [actor.companyId, actor.branchId],
+       FROM erp_sales_order WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id = $3)
+     ORDER BY source, id`, [actor.companyId, actor.branchId, normalizedDocumentId ?? null],
   );
   const forecast = buildCashForecast({
-    asOf: reference, currency, bucket, field,
+    asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(),
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });
