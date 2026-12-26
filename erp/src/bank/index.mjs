@@ -327,7 +327,8 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
      ), page AS (
        SELECT receipt.id, receipt.sequence, receipt.account_code AS "accountCode",
          receipt.imported_by AS "importedBy", receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
-         reconciliation.status AS "reconciliationStatus", reconciliation.unmatched AS "unmatchedLineCount"
+         reconciliation.status AS "reconciliationStatus", reconciliation.unmatched AS "unmatchedLineCount",
+         reconciliation.reference_matches AS "referenceMatchLineCount"
        FROM scoped receipt
        CROSS JOIN LATERAL (
          SELECT CASE
@@ -335,7 +336,9 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
            WHEN count(*) = 0 OR bool_or(classified.status = 'UNAVAILABLE') THEN 'UNAVAILABLE'
            ELSE 'MATCHED' END AS status,
            CASE WHEN receipt.line_evidence IS NOT NULL
-             THEN (count(*) FILTER (WHERE classified.status = 'UNMATCHED'))::text END AS unmatched
+             THEN (count(*) FILTER (WHERE classified.status = 'UNMATCHED'))::text END AS unmatched,
+           CASE WHEN $9::text IS NOT NULL
+             THEN (count(*) FILTER (WHERE strpos(lower(classified.reference), lower($9)) > 0))::text END AS reference_matches
          FROM (${receiptLineClassification}) classified
        ) reconciliation
        WHERE ($4::uuid IS NULL OR receipt.sequence < (SELECT sequence FROM cursor_position))
@@ -350,7 +353,10 @@ async function statementImportReceiptRegistry(db, actor, { accountCode, cursor, 
     fail(400, 'Informe um cursor válido para o recorte dos recibos de importação.', 'INVALID_BANK_STATEMENT_IMPORT_RECEIPT_CURSOR');
   }
   const truncated = registry.receipts.length > size;
-  const receipts = registry.receipts.slice(0, size).map(row => ({ ...row, importedAt: new Date(row.importedAt) }));
+  const receipts = registry.receipts.slice(0, size).map(({ referenceMatchLineCount, ...row }) => ({
+    ...row, importedAt: new Date(row.importedAt),
+    ...(term ? { referenceMatchLineCount } : {}),
+  }));
   return {
     filters: { accountCode: accountFilter, cursor: normalizedCursor, limit: size,
       ...(reconciliationStatus === undefined ? {} : { reconciliationStatus }),

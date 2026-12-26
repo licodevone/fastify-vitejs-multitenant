@@ -329,6 +329,25 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(priorReturns.selectedAllocatedMinor, '60');
   assert.equal(priorReturns.summary.returnCount, '1');
   assert.equal(priorReturns.invoiceSummary.returnCount, '3');
+  const sameDay = { from: boundaryWork.from, to: boundaryWork.to };
+  const periodDossier = await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceA.id, sameDay);
+  assert.deepEqual(periodDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[firstInDay.id, '39']]);
+  assert.equal(periodDossier.selectedAllocatedMinor, '39');
+  assert.deepEqual(periodDossier.invoiceSummary, priorReturns.invoiceSummary);
+  assert.deepEqual(periodDossier.refundAllocation, priorReturns.refundAllocation);
+  const pagedPeriod = { ...sameDay, to: '2025-01-05', limit: 1 };
+  const periodFirst = await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceA.id, pagedPeriod);
+  assert.deepEqual(periodFirst.returns.map(row => row.returnId), [nextDay.id]);
+  assert.equal(periodFirst.selectedAllocatedMinor, '39');
+  const periodNext = await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceA.id,
+    { ...pagedPeriod, cursor: periodFirst.nextCursor });
+  assert.deepEqual(periodNext.returns.map(row => row.returnId), [firstInDay.id]);
+  assert.equal(periodNext.selectedAllocatedMinor, periodFirst.selectedAllocatedMinor);
+  for (const invalid of [{ from: sameDay.from }, { ...sameDay, before: sameDay.from },
+    { ...sameDay, cursor: periodFirst.nextCursor }]) {
+    await assert.rejects(getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceA.id, invalid),
+      { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  }
   assert.equal((await getSalesInvoiceReturnsDossier(db, actor, boundaryOrder, invoiceD.id,
     { before: boundaryWork.from })).selectedAllocatedMinor, null);
   const partialFilters = { from: '2025-01-04', to: '2025-01-04', orderId: boundaryOrder, allocation: 'PARTIAL', limit: 1 };

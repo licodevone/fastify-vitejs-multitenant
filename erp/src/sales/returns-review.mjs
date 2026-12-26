@@ -7,17 +7,17 @@ const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
 
-function readCursor(value, scopeKey, exception, before) {
+function readCursor(value, scopeKey, exception, windowKey) {
   if (value === undefined) return [null, null, null];
   const maxLength = scopeKey === undefined ? 1200 : 2400;
   if (typeof value === 'string' && value.length <= maxLength && /^[A-Za-z0-9_-]+$/.test(value)) {
     try {
       const bytes = Buffer.from(value, 'base64url');
       const position = JSON.parse(bytes.toString('utf8'));
-      const length = before !== undefined ? 6 : scopeKey === undefined ? 3 : exception === undefined ? 4 : 5;
-      const exceptionKey = before === undefined ? exception : exception ?? null;
+      const length = windowKey !== undefined ? 6 : scopeKey === undefined ? 3 : exception === undefined ? 4 : 5;
+      const exceptionKey = windowKey === undefined ? exception : exception ?? null;
       if (Array.isArray(position) && position.length === length && position[3] === scopeKey && position[4] === exceptionKey
-        && position[5] === before
+        && position[5] === windowKey
         && bytes.toString('base64url') === value) {
         const [instant, orderId, documentId] = position;
         const date = typeof instant === 'string' && cursorInstant.exec(instant)?.[1];
@@ -117,7 +117,9 @@ const query = `${reviewedQuery('$12::text')}, invoice_allocations AS (
   SELECT *, ($7::text IS NULL
     OR ($7 = 'REFUND_DUE' AND eligible > 0)
     OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0))
-    AND ($13::date IS NULL OR occurred_at < ($13::date::timestamp AT TIME ZONE zone)) AS included
+    AND ($13::date IS NULL OR occurred_at < ($13::date::timestamp AT TIME ZONE zone))
+    AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE zone))
+    AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone)) AS included
   FROM classified
 ), filtered AS (
   SELECT * FROM scoped WHERE included
@@ -173,7 +175,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   (SELECT to_jsonb(invoice_summary) FROM invoice_summary) AS "invoiceSummary",
   (SELECT all_rows FROM invoice_refund_summary) AS "invoiceRefundSummaryByStatus",
   (SELECT filtered_rows FROM invoice_refund_summary) AS "refundSummaryByStatus",
-  CASE WHEN $13::date IS NOT NULL THEN (
+  CASE WHEN $13::date IS NOT NULL OR $14::date IS NOT NULL THEN (
     SELECT coalesce(sum(allocation.allocated), 0)::text FROM filtered
     JOIN invoice_allocations allocation ON allocation.order_id = filtered.order_id
       AND allocation.occurred_at = filtered.occurred_at AND allocation.return_id = document->>'id'
@@ -262,13 +264,13 @@ function pageLimit(limit) {
   return typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
 }
 
-function pageOf(returns, size, invoiceId, exception, before) {
+function pageOf(returns, size, invoiceId, exception, windowKey) {
   const page = returns.slice(0, size);
   const truncated = returns.length > size;
   const last = page.at(-1);
   const nextCursor = truncated
     ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId, ...(invoiceId === undefined ? [] : [invoiceId]),
-      ...(before !== undefined ? [exception ?? null, before] : exception === undefined ? [] : [exception])])).toString('base64url')
+      ...(windowKey !== undefined ? [exception ?? null, windowKey] : exception === undefined ? [] : [exception])])).toString('base64url')
     : null;
   return { returns: page.map(({ cursorAt, allocatedRefundMinor, ...row }) =>
     invoiceId === undefined ? row : { ...row, allocatedRefundMinor }), truncated, nextCursor };
@@ -288,7 +290,7 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
   const normalizedOrderId = orderId?.toLowerCase();
   const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null, normalizedOrderId ?? null, ...position, null, null]);
+    exception ?? null, normalizedOrderId ?? null, ...position, null, null, null, null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   const { from: reportFrom, to: reportTo, timeZone, summary, orderSummary, returns } = report;
@@ -344,22 +346,26 @@ export async function exportSalesInvoiceRefundWorklist(db, actor, filters) {
   return { schemaVersion: 1, ...await listSalesInvoiceRefundWorklist(db, actor, filters) };
 }
 
-export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, exception, before, limit = 50 } = {}) {
+export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceId, { cursor, exception, before, from, to, limit = 50 } = {}) {
   authorize(actor);
   const size = pageLimit(limit);
+  const hasPeriod = from !== undefined || to !== undefined;
   if (typeof orderId !== 'string' || !uuid.test(orderId) || typeof invoiceId !== 'string' || !invoiceId.trim()
     || invoiceId.length > 120 || invoiceId.includes('\0') || (exception !== undefined && !exceptions.has(exception))
     || (before !== undefined && !isBusinessDate(before))
+    || (hasPeriod && (before !== undefined || !isBusinessDate(from) || !isBusinessDate(to) || from > to))
     || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe filtros válidos para o dossiê da fatura.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId.toLowerCase();
-  const position = readCursor(cursor, invoiceId, exception, before);
+  const windowKey = hasPeriod ? `${from}/${to}` : before;
+  const position = readCursor(cursor, invoiceId, exception, windowKey);
   if (position[1] !== null && position[1] !== normalizedOrderId) {
     fail(400, 'Informe um cursor válido para o pedido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const { rows: [report] } = await db.query(query,
-    [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId, ...position, invoiceId, before ?? null]);
+    [actor.companyId, actor.branchId, null, null, null, size + 1, exception ?? null, normalizedOrderId,
+      ...position, invoiceId, before ?? null, from ?? null, to ?? null]);
   if (!report?.invoiceInfo) fail(404, 'Fatura não encontrada neste pedido e filial.', 'SALES_RETURN_INVOICE_NOT_FOUND');
   const { currency, ...invoice } = report.invoiceInfo;
   const invoiceSummary = invoiceTotals(report.invoiceSummary, invoice.refundableMinor);
@@ -376,9 +382,11 @@ export async function getSalesInvoiceReturnsDossier(db, actor, orderId, invoiceI
     },
     refundSummaryByStatus: report.refundSummaryByStatus, invoiceRefundSummaryByStatus: report.invoiceRefundSummaryByStatus,
     ...(exception === undefined ? {} : { exception }),
-    ...(before === undefined ? {} : { before, selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),
+    ...(before === undefined ? {} : { before }),
+    ...(hasPeriod ? { from, to } : {}),
+    ...(windowKey === undefined ? {} : { selectedAllocatedMinor: totalAllocatedMinor === null ? null : report.selectedAllocatedMinor }),
     ...(cursor === undefined ? {} : { cursor }),
-    ...pageOf(report.returns, size, invoiceId, exception, before),
+    ...pageOf(report.returns, size, invoiceId, exception, windowKey),
   };
 }
 

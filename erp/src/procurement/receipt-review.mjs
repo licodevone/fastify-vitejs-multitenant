@@ -1,6 +1,17 @@
 import { fail } from '../platform/errors.mjs';
 import { isPostedInvoice } from './index.mjs';
 
+function reviewLine({ sku, unitPriceMinor, totalMinor }, amount) {
+  return { sku, quantity: amount.toString(),
+    ...(unitPriceMinor == null ? {} : { unitPriceMinor: String(unitPriceMinor) }),
+    ...(totalMinor == null ? {} : { totalMinor: String(totalMinor) }) };
+}
+
+function reviewIssues(issues, skus) {
+  return (issues ?? []).filter(issue => skus.has(issue.sku)).map(({ sku, code, expected, actual }) =>
+    ({ sku, code, expected: String(expected), actual: String(actual) }));
+}
+
 function summarizePurchaseInvoices(documents, items, selectedStatus) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
@@ -9,18 +20,26 @@ function summarizePurchaseInvoices(documents, items, selectedStatus) {
     const group = isPostedInvoice(invoice) ? 'active'
       : invoice.status === 'BLOCKED' ? 'blocked' : invoice.status === 'REVERSED' ? 'reversed' : null;
     if (group) summary[group] += 1n;
-    const lines = invoice.items.map(({ sku, quantity }) => {
-      const amount = BigInt(quantity);
+    const lines = invoice.items.map(line => {
+      const { sku } = line;
+      const amount = BigInt(line.quantity);
       if (group) {
         const total = quantities.get(sku) ?? { active: 0n, blocked: 0n, reversed: 0n };
         total[group] += amount;
         quantities.set(sku, total);
       }
-      return { sku, quantity: amount.toString() };
+      return reviewLine(line, amount);
     });
     if (selectedStatus === undefined || group === selectedStatus) {
+      const skus = new Set(lines.map(line => line.sku));
+      const issues = reviewIssues(invoice.issues, skus);
+      const resolution = invoice.resolution;
       invoices.push({ id: invoice.id, status: invoice.status, occurredAt: invoice.occurredAt ?? null,
-        reversedAt: invoice.reversal?.occurredAt ?? null, items: lines });
+        reversedAt: invoice.reversal?.occurredAt ?? null, items: lines,
+        ...(issues.length ? { issues } : {}),
+        ...(resolution ? { resolution: { reason: resolution.reason, actorId: resolution.actorId, occurredAt: resolution.occurredAt,
+          acceptedIssues: reviewIssues(resolution.acceptedIssues, skus) } } : {}),
+        ...(invoice.reversal?.reason ? { reversalReason: invoice.reversal.reason } : {}) });
     }
   }
   return {
@@ -55,16 +74,18 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {})
   const selectedSku = sku?.trim();
   const totals = new Map();
   const receipts = selectDocuments(purchase.receipts, selectedSku).map(receipt => {
-    const items = receipt.items.map(({ sku, quantity }) => {
-      const amount = BigInt(quantity);
+    const items = receipt.items.map(line => {
+      const { sku } = line;
+      const amount = BigInt(line.quantity);
       const total = totals.get(sku) ?? { received: 0n, reversed: 0n };
       if (receipt.status === 'RECORDED') total.received += amount;
       if (receipt.status === 'REVERSED') total.reversed += amount;
       totals.set(sku, total);
-      return { sku, quantity: amount.toString() };
+      return reviewLine(line, amount);
     });
     return { id: receipt.id, status: receipt.status, occurredAt: receipt.occurredAt ?? null,
-      reversedAt: receipt.reversal?.occurredAt ?? null, items };
+      reversedAt: receipt.reversal?.occurredAt ?? null, items,
+      ...(receipt.reversal?.reason ? { reversalReason: receipt.reversal.reason } : {}) };
   });
   const items = purchase.items.filter(item => selectedSku === undefined || item.sku === selectedSku).map(({ sku, quantity }) => {
     const ordered = BigInt(quantity);
@@ -77,6 +98,7 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {})
   const filters = { ...(selectedSku === undefined ? {} : { sku: selectedSku }),
     ...(invoiceStatus === undefined ? {} : { invoiceStatus }) };
   return { ...(Object.keys(filters).length ? { filters } : {}),
+    ...(purchase.currency ? { currency: purchase.currency } : {}),
     items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase()) };
 }
 

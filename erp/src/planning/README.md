@@ -77,6 +77,8 @@ Depois da aprovação, o planejador pode converter uma sugestão de fabricação
 
 O botão **Baixar prévia em JSON** exporta a resposta versionada que está no painel, incluindo a estrutura, os saldos da filial e a falta estimada ou o motivo do bloqueio. O download usa a mesma fotografia da consulta exibida, sem recalcular os saldos.
 
+A prévia registra a filial e o início da transação de consulta em UTC, inclusive quando há um bloqueio. Em uma prévia apta, o painel e o JSON também mostram a referência da proposta e as datas de necessidade e liberação planejadas na sugestão aprovada.
+
 Na fotografia agregada, `positionRecorded` distingue uma posição com saldo zero da ausência de cadastro para o insumo na filial. O quadro `summary` divide os componentes entre saldo suficiente (`covered`), saldo insuficiente em posição cadastrada (`shortWithPosition`) e posição ausente (`withoutPosition`). As três contagens correspondem à estrutura da ordem na prévia.
 
 Quando a estrutura tem insumos cobertos e itens com falta ou sem posição, o painel permite concentrar a tabela nestes últimos. O quadro e o JSON da prévia preservam todos os insumos da consulta.

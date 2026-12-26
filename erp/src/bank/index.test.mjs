@@ -113,10 +113,12 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     schemaVersion: 1, filters: { accountCode: 'B01', cursor: page.nextCursor, limit: 1 }, ...next,
   });
   const foundReceipts = { limit: 1, reference: '  l1  ', reconciliationStatus: 'UNMATCHED' };
-  assert.deepEqual(await listBankStatementImportReceipts(db, controller, foundReceipts), page);
+  assert.deepEqual(await listBankStatementImportReceipts(db, controller, foundReceipts), {
+    ...page, receipts: [{ ...page.receipts[0], referenceMatchLineCount: '2' }],
+  });
   assert.deepEqual(await exportBankStatementImportReceipts(db, controller, { ...foundReceipts, cursor: page.nextCursor }), {
     schemaVersion: 1, filters: { accountCode: null, cursor: page.nextCursor, limit: 1, reference: 'l1', reconciliationStatus: 'UNMATCHED' },
-    ...next,
+    ...next, receipts: [{ ...next.receipts[0], referenceMatchLineCount: '2' }],
   });
   assert.deepEqual((await listBankStatementImportReceipts(db, controller, { reference: '%_' })).receipts, []);
   await assert.rejects(listBankStatementImportReceipts(db, controller, { reference: 'B2', cursor: page.nextCursor }),

@@ -8,6 +8,32 @@ import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './receip
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 
+test('conferência recorta valores e divergências registradas no SKU selecionado', () => {
+  const occurredAt = '2026-12-01T10:00:00.000Z';
+  const a = { sku: 'A', quantity: 1, unitPriceMinor: '9007199254740992', totalMinor: '9007199254740992' };
+  const b = { sku: 'B', quantity: 2, unitPriceMinor: 50, totalMinor: 100 };
+  const priceIssue = { sku: 'A', code: 'PRICE', expected: '9007199254740991', actual: '9007199254740992' };
+  const quantityIssue = { sku: 'B', code: 'QUANTITY', expected: 1, actual: 2 };
+  const purchase = { id: randomUUID(), currency: 'BRL', items: [a, b],
+    receipts: [{ id: 'R-EST', status: 'REVERSED', occurredAt, items: [a, b], reversal: { occurredAt, reason: 'Recebimento devolvido' } }],
+    invoices: [{ id: 'N-EST', status: 'REVERSED', occurredAt, items: [a, b], issues: [priceIssue, quantityIssue],
+      resolution: { reason: 'Preço conferido', actorId: 'controladoria', occurredAt, acceptedIssues: [priceIssue] },
+      reversal: { occurredAt, reason: 'Nota cancelada' } }] };
+
+  const filters = { sku: 'A', invoiceStatus: 'REVERSED' };
+  const report = summarizePurchaseReceipts(purchase, filters);
+  const item = { ...a, quantity: '1' };
+  assert.equal(report.currency, 'BRL');
+  assert.deepEqual(report.receipts[0].items, [item]);
+  assert.equal(report.receipts[0].reversalReason, 'Recebimento devolvido');
+  assert.deepEqual(report.invoiceReview.invoices[0], {
+    id: 'N-EST', status: 'REVERSED', occurredAt, reversedAt: occurredAt, items: [item], issues: [priceIssue],
+    resolution: purchase.invoices[0].resolution, reversalReason: 'Nota cancelada',
+  });
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, filters), { schemaVersion: 1, purchaseId: purchase.id, ...report });
+  assert.equal(purchase.invoices[0].issues.length, 2);
+});
+
 test('conferência de recebimentos e notas preserva quantidades exatas e evidência no escopo da filial', { skip: !testUrl }, async t => {
   const schema = `erp_receipt_review_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });

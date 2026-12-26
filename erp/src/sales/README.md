@@ -8,7 +8,7 @@ O filtro `allocation` refina a parcela do teto da fatura destinada ao período: 
 
 `deferredEligibleRefundMinor` é a diferença exata entre o valor elegível no recorte e a parcela que resta após priorizar as devoluções anteriores. Quando falta evidência do teto, a parcela adiada na linha é `null`. O resumo por moeda soma somente parcelas conhecidas e apresenta `unknownCeilingInvoiceCount`, a quantidade de faturas sem essa evidência.
 
-Para investigar a redução de uma fatura, use **Ver devoluções anteriores** no dossiê aberto pela fila. A consulta e a exportação aceitam `before` como limite exclusivo de data no fuso da filial e retornam `selectedAllocatedMinor` com a parcela simulada para as devoluções desse recorte. A priorização e os totais da fatura inteira usam todas as devoluções da fatura. Repita `before` e `exception` ao avançar com `nextCursor`.
+O seletor **Recorte de devoluções** do dossiê aberto pela fila permite consultar a fatura inteira, o período consultado na fila ou as devoluções anteriores. A consulta e a exportação aceitam `from` e `to` juntos como limites inclusivos, ou `before` como limite exclusivo de data no fuso da filial. Ambos os recortes retornam `selectedAllocatedMinor` com a parcela simulada de suas devoluções. A priorização e os totais da fatura inteira usam todas as devoluções da fatura. Repita o mesmo intervalo e `exception` ao avançar com `nextCursor`.
 
 A venda registra pedido, aprovação, reserva por posição, expedição, faturamento comercial interno, recebimento manual, devolução e reembolso. As quantidades são inteiras. O valor é inteiro em unidades mínimas da moeda do pedido. A fatura tem referência à expedição e a devolução referencia a fatura.
 

@@ -1,7 +1,7 @@
 const receiptStatus = { RECORDED: 'Registrado', REVERSED: 'Estornado' };
 const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', PAID: 'Paga', BLOCKED: 'Bloqueada', REVERSED: 'Estornada' };
 
-export function renderPurchaseReceiptReview(purchase, { api, element, field, makeTable, activityDate }) {
+export function renderPurchaseReceiptReview(purchase, { api, element, field, makeTable, activityDate, accountingMoney }) {
   const section = element('details', undefined, 'accounting-section');
   const path = `/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`;
   const output = element('div');
@@ -24,17 +24,19 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
-      const { items, receipts, invoiceReview } = await api(path + query);
+      const { items, receipts, invoiceReview, currency } = await api(path + query);
+      const amount = value => value == null ? '—' : currency ? accountingMoney(value, currency) : value;
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
       ])));
       if (receipts.length) {
-        const evidence = receipts.flatMap(receipt => receipt.items.map(({ sku, quantity }) => [
-          receipt.id, sku, quantity, receiptStatus[receipt.status] ?? receipt.status,
+        const evidence = receipts.flatMap(receipt => receipt.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) => [
+          receipt.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor), receiptStatus[receipt.status] ?? receipt.status,
           receipt.occurredAt ? activityDate(receipt.occurredAt) : '—',
-          receipt.reversedAt ? activityDate(receipt.reversedAt) : '—',
+          receipt.reversedAt ? activityDate(receipt.reversedAt) : '—', receipt.reversalReason ?? '—',
         ]));
-        output.append(makeTable(['Recebimento', 'SKU', 'Quantidade', 'Situação', 'Registrado em', 'Estornado em'], evidence));
+        output.append(makeTable(['Recebimento', 'SKU', 'Quantidade', 'Valor unitário', 'Valor da linha', 'Situação',
+          'Registrado em', 'Estornado em', 'Justificativa do estorno'], evidence));
       } else output.append(element('p', 'Nenhum recebimento no recorte.'));
       const { summary, invoices } = invoiceReview;
       output.append(element('h4', 'Conferência das notas por SKU'),
@@ -45,10 +47,31 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
           row.orderedMinusInvoicedQuantity, row.receivedMinusInvoicedQuantity])));
       output.append(element('h4', 'Histórico das notas'));
       if (invoiceStatusFilter) output.append(element('p', 'Os totais por SKU incluem todas as situações.'));
-      if (invoices.length) output.append(makeTable(['Nota', 'SKU', 'Quantidade', 'Situação', 'Registrada em', 'Estornada em'],
-        invoices.flatMap(invoice => invoice.items.map(({ sku, quantity }) => [invoice.id, sku, quantity,
+      const describeIssue = ({ code, expected, actual }) => code === 'PRICE'
+        ? `Preço unitário esperado ${amount(expected)} · informado ${amount(actual)}`
+        : `Quantidade disponível ${expected} · informada ${actual}`;
+      const notes = (invoice, sku) => {
+        const list = element('ul');
+        for (const issue of (invoice.issues ?? []).filter(item => item.sku === sku)) {
+          list.append(element('li', `No registro: ${describeIssue(issue)}`));
+        }
+        if (invoice.resolution) {
+          const { reason, actorId, occurredAt, acceptedIssues } = invoice.resolution;
+          list.append(element('li', `Liberação: ${reason} · ${actorId} · ${activityDate(occurredAt)}`));
+          for (const issue of acceptedIssues.filter(item => item.sku === sku)) {
+            list.append(element('li', `Aceita na liberação: ${describeIssue(issue)}`));
+          }
+        }
+        if (invoice.reversalReason) list.append(element('li', `Estorno: ${invoice.reversalReason}`));
+        return list.children.length ? list : '—';
+      };
+      if (invoices.length) output.append(makeTable(['Nota', 'SKU', 'Quantidade', 'Valor unitário', 'Valor da linha', 'Situação',
+        'Registrada em', 'Estornada em', 'Evidências'],
+        invoices.flatMap(invoice => invoice.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) => [
+          invoice.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor),
           invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
-          invoice.reversedAt ? activityDate(invoice.reversedAt) : '—']))));
+          invoice.reversedAt ? activityDate(invoice.reversedAt) : '—', notes(invoice, sku),
+        ]))));
       else output.append(element('p', 'Nenhuma nota no recorte do histórico.'));
       const download = element('a', 'Baixar conferência em JSON', 'secondary');
       download.href = `${path}/export${query}`;

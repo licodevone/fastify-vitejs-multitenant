@@ -157,6 +157,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(blockedInvoiceItem.receivedQuantity, '80');
   assert.equal(blockedInvoiceItem.invoicedQuantity, '0');
   assert.equal(blockedInvoiceItem.blockedInvoiceQuantity, '100');
+  assert.equal(blockedReceiptReview.currency, blocked.currency);
+  assert.deepEqual(blockedInvoiceReview.invoices[0].items, [
+    { sku: 'CAIXA', quantity: '100', unitPriceMinor: '1200', totalMinor: '120000' },
+  ]);
+  assert.ok(blockedInvoiceReview.invoices[0].issues.some(issue => issue.code === 'QUANTITY'
+    && issue.sku === 'CAIXA' && issue.expected === '80' && issue.actual === '100'));
   const premature = await command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' });
   assert.equal(premature.statusCode, 409, premature.payload);
   const receiptAttempts = await Promise.all(['R-20', 'R-DUP'].map(receiptId =>
@@ -196,6 +202,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '20', pendingQuantity: '20',
   });
   assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).status, 'REVERSED');
+  assert.equal(reversedReceiptReview.receipts.find(row => row.id === receiptId).reversalReason, 'Devolução integral do recebimento');
+  assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).resolution.reason, 'Último lote conferido');
+  assert.equal(reversedReceiptReview.invoiceReview.invoices.find(row => row.id === invoice.invoiceId).reversalReason, 'Nota cancelada em simulação');
   assert.equal(reversedReceiptReview.invoiceReview.summary.reversed, '1');
   assert.equal(reversedReceiptReview.invoiceReview.items.find(row => row.sku === 'CAIXA').reversedInvoiceQuantity, '100');
   const [receivingInspector, receivingQualityManager] = await Promise.all(['horizonte-sp-quality_inspector', 'horizonte-sp-quality_manager'].map(login));
@@ -2726,10 +2735,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ...statementReceipts,
   });
   const receiptsWithReference = `${receiptsInUtcDay}&reference=limite-incorreto`;
-  assert.deepEqual(await get(`${receiptHistoryPath}${receiptsWithReference}`, controller), statementReceipts);
+  const matchingReceiptHistory = { ...statementReceipts, receipts: [{ ...statementReceipts.receipts[0], referenceMatchLineCount: '1' }] };
+  assert.deepEqual(await get(`${receiptHistoryPath}${receiptsWithReference}`, controller), matchingReceiptHistory);
   assert.deepEqual(await get(`${receiptHistoryPath}/export${receiptsWithReference}`, controller), {
     schemaVersion: 1, filters: { accountCode: 'TES-01', cursor: null, limit: 1, reference: 'limite-incorreto',
-      from: receiptDateUtc, to: receiptDateUtc }, ...statementReceipts,
+      from: receiptDateUtc, to: receiptDateUtc }, ...matchingReceiptHistory,
   });
   assert.deepEqual(statementReceipts.receipts, [{ ...originalImportReceipt, reconciliationStatus: 'UNMATCHED',
     unmatchedLineCount: String(submittedStatement.entries.length) }]);
@@ -2973,6 +2983,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(olderInvoiceDossier.returns.every(row => row.returnedOn < reviewedReturn.returnedOn));
   assert.deepEqual(olderInvoiceDossier.invoiceSummary, invoiceReturns.invoiceSummary);
   assert.deepEqual(await get(`${invoiceReturnsPath}/export${olderDossierQuery}`, treasury), olderInvoiceDossier);
+  const invoicePeriodQuery = `?from=${reviewedReturn.returnedOn}&to=${reviewedReturn.returnedOn}`;
+  const periodInvoiceDossier = await get(`${invoiceReturnsPath}${invoicePeriodQuery}`, treasury);
+  assert.ok(periodInvoiceDossier.returns.some(row => row.returnId === reviewedReturn.returnId));
+  assert.ok(periodInvoiceDossier.returns.every(row => row.returnedOn === reviewedReturn.returnedOn));
+  assert.deepEqual(periodInvoiceDossier.invoiceSummary, invoiceReturns.invoiceSummary);
+  assert.deepEqual(await get(`${invoiceReturnsPath}/export${invoicePeriodQuery}`, treasury), periodInvoiceDossier);
   assert.equal(returnsReview.summary.find(row => row.currency === 'BRL').reconciledRefundMinor,
     String(relinkedRefund.refunds[0].amountMinor));
   const refundOrderSummary = returnsReview.orderSummary.find(row => row.orderId === refunded.id);
@@ -3984,6 +4000,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(conversionPreview.headers['cache-control'], 'private, no-store');
   assert.equal(conversionPreview.json().ready, true);
   const previewStock = conversionPreview.json().stock;
+  assert.equal(conversionPreview.json().branchId, 'horizonte-sp');
+  assert.match(conversionPreview.json().checkedAt, /Z$/);
   assert.equal(previewStock.branchId, 'horizonte-sp');
   assert.equal(previewStock.scope, 'BRANCH_AGGREGATE');
   const expectedPreviewComponents = conversionPreview.json().draft.components.map(({ sku, quantity }) => {

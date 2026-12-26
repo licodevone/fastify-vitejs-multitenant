@@ -494,7 +494,7 @@ function parseProductionSuggestion(actor, id, payload) {
 
 async function readProductionSuggestion(client, actor, scope, { lock = false } = {}) {
   const { rows: [proposal] } = await client.query(
-    `SELECT id, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+    `SELECT id, reference, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
      WHERE company_id = $1 AND branch_id = $2 AND id = $3${lock ? ' FOR UPDATE' : ''}`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
@@ -515,9 +515,11 @@ async function readProductionSuggestion(client, actor, scope, { lock = false } =
 
 export async function previewReplenishmentSuggestion(client, actor, id, payload) {
   const { scope, lineNumber } = parseProductionSuggestion(actor, id, payload);
-  const report = { schemaVersion: 1, proposalId: id.toLowerCase(), lineNumber };
+  const { rows: [{ checkedAt }] } = await client.query('SELECT transaction_timestamp() AS "checkedAt"');
+  const report = { schemaVersion: 1, proposalId: id.toLowerCase(), lineNumber, branchId: actor.branchId,
+    checkedAt: checkedAt.toISOString() };
   try {
-    const { input } = await readProductionSuggestion(client, actor, scope);
+    const { proposal, input } = await readProductionSuggestion(client, actor, scope);
     const { billId, billRevision, components, routing } = await prepareProductionOrder(client, actor, input);
     const { rows: stockComponents } = await client.query(`
       SELECT component.sku, stock.sku IS NOT NULL AS "positionRecorded", COALESCE(stock.on_hand, 0)::text AS "onHand",
@@ -527,7 +529,9 @@ export async function previewReplenishmentSuggestion(client, actor, id, payload)
       FROM unnest($3::text[], $4::bigint[]) WITH ORDINALITY AS component(sku, required, position)
       LEFT JOIN erp_stock_position stock ON stock.company_id = $1 AND stock.branch_id = $2 AND stock.sku = component.sku
       ORDER BY component.position`, [actor.companyId, actor.branchId, components.map(row => row.sku), components.map(row => row.quantity)]);
-    return { ...report, ready: true, blocker: null, stock: {
+    return { ...report, proposalReference: proposal.reference,
+      schedule: { dueDate: proposal.suggestion.dueDate ?? null, releaseDate: proposal.suggestion.releaseDate ?? null },
+      ready: true, blocker: null, stock: {
       branchId: actor.branchId, scope: 'BRANCH_AGGREGATE', components: stockComponents,
       summary: {
         covered: stockComponents.filter(component => component.shortfall === '0').length,

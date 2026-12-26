@@ -8,7 +8,7 @@ Tesouraria e controle consultam os recibos da filial em `GET /api/bank/statement
 
 `from` e `to` filtram a data de importação do recibo em UTC, com os dois limites inclusivos e formato AAAA-MM-DD. Use o mesmo intervalo ao paginar ou exportar. O recorte é combinável com conta e situação atual de conciliação.
 
-`reference` localiza recibos que contêm uma linha vinculada com aquele trecho literal na referência do extrato. Cada recibo aparece uma vez, mesmo com referências repetidas. O filtro preserva os totais e a situação do lote inteiro e abre o dossiê com a mesma referência. Recibos sem trilha de linhas ficam fora dessa busca.
+`reference` localiza recibos que contêm uma linha vinculada com aquele trecho literal na referência do extrato. Cada recibo aparece uma vez. Quando há busca por referência, o painel e o JSON mostram `referenceMatchLineCount` como texto decimal, com uma contagem por posição correspondente do arquivo, inclusive as repetidas. Os totais, as pendências e a situação continuam descrevendo o lote inteiro. O dossiê abre com a mesma referência, e recibos sem trilha de linhas ficam fora dessa busca.
 
 Use `reconciliationStatus` para filtrar a situação atual antes da paginação. `UNMATCHED` indica que ao menos uma posição do arquivo ainda está a conciliar. `MATCHED` indica que todas as posições estão conciliadas. `UNAVAILABLE` identifica recibos sem trilha ou com linha indisponível e nenhuma pendência identificada. A contagem `unmatchedLineCount` é retornada em texto decimal, conta posições repetidas separadamente e é nula para recibos sem trilha.
 

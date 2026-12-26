@@ -210,6 +210,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
     notice.textContent = "Consultando recibos…";
     try {
       const report = await api(`${path}?${params}`);
+      const searchedReference = params.get("reference");
       const rows = report.receipts.map(receipt => {
         const totals = element("details");
         totals.append(element("summary", "Totais por moeda e direção"),
@@ -218,19 +219,19 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
             row.count, accountingMoney(row.amountMinor, row.currency)])));
         totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, {
           api, element, field, button, makeTable, accountingMoney,
-          initialReference: params.get("reference") ?? "",
+          initialReference: searchedReference ?? "",
           openPending: reference => openReceiptWorklist(receipt.id, reference),
         }));
         const pending = receipt.unmatchedLineCount > 0
           ? button(`${receipt.unmatchedLineCount} pendência(s) do lote`, () => openReceiptWorklist(receipt.id))
           : receipt.unmatchedLineCount ?? "—";
         return [receipt.id, receipt.accountCode, importDate.format(new Date(receipt.importedAt)), receipt.importedBy, receipt.inserted, receipt.repeated,
-          states[receipt.reconciliationStatus], pending, totals];
+          states[receipt.reconciliationStatus], pending, ...(searchedReference ? [receipt.referenceMatchLineCount] : []), totals];
       });
       const download = element("a", "Baixar recibos desta página em JSON", "secondary");
       download.href = `${path}/export?${params}`;
       output.replaceChildren(rows.length ? makeTable(["Recibo", "Conta", "Importado em (UTC)", "Responsável", "Inseridas", "Repetidas",
-        "Conciliação atual", "Linhas a conciliar", "Totais"], rows)
+        "Conciliação atual", "Linhas a conciliar no lote", ...(searchedReference ? ["Linhas com a referência"] : []), "Totais do lote"], rows)
         : element("p", "Nenhum recibo registrado no recorte."), download);
       notice.textContent = `${rows.length} recibo(s) nesta página.`;
       current = params;

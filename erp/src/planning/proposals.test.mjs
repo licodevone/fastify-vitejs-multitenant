@@ -104,7 +104,10 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
       convertReplenishmentSuggestion(client, actor, proposal.id, { lineNumber, reason: 'Fabricar o lote aprovado' }));
     const preview = (actor = planner, lineNumber = makeIndex) => transaction(pool, async client => {
       await client.query('SET TRANSACTION READ ONLY');
-      return previewReplenishmentSuggestion(client, actor, proposal.id, { lineNumber, reason: 'Fabricar o lote aprovado' });
+      const { rows: [{ startedAt }] } = await client.query('SELECT transaction_timestamp() AS "startedAt"');
+      const report = await previewReplenishmentSuggestion(client, actor, proposal.id, { lineNumber, reason: 'Fabricar o lote aprovado' });
+      assert.equal(report.checkedAt, startedAt.toISOString());
+      return report;
     }, { consistentSnapshot: true });
     await assert.rejects(convert(planner), { code: 'REPLENISHMENT_NOT_APPROVED' });
     assert.equal((await preview()).blocker.code, 'REPLENISHMENT_NOT_APPROVED');
@@ -141,7 +144,11 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
       VALUES ('horizonte', 'horizonte-sp', 'CAIXA', 7, 2), ('horizonte', 'horizonte-mg', 'CAIXA', 900, 0)`);
     const expectedDraft = { sku: 'KIT', quantity: 4, billId: bill.id, billRevision: bill.revision,
       components: [{ sku: 'CAIXA', quantity: 8 }], routing: { id: routing.id, revision: routing.revision, stepCount: 1 } };
-    assert.deepEqual(await preview(), { schemaVersion: 1, proposalId: proposal.id, lineNumber: makeIndex,
+    const { checkedAt, ...previewReport } = await preview();
+    assert.match(checkedAt, /Z$/);
+    const { dueDate, releaseDate } = proposal.plan.suggestions[makeIndex - 1];
+    assert.deepEqual(previewReport, { schemaVersion: 1, proposalId: proposal.id, lineNumber: makeIndex,
+      branchId: planner.branchId, proposalReference: proposal.reference, schedule: { dueDate, releaseDate },
       ready: true, blocker: null, draft: expectedDraft, stock: {
         branchId: planner.branchId, scope: 'BRANCH_AGGREGATE',
         components: [{ sku: 'CAIXA', positionRecorded: true, onHand: '7', reserved: '2', unreserved: '5', shortfall: '3' }],

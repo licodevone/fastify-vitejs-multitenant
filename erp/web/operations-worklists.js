@@ -38,8 +38,9 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
     try {
       const report = await api(`${path}/preview`, { lineNumber, reason });
       const download = button("Baixar prévia em JSON", () => downloadJson(element, report, "previa-ordem-producao.json"));
+      const checked = report.checkedAt && element("p", `Filial ${report.branchId} · Conferida em ${report.checkedAt.slice(0, 19).replace("T", " ")} UTC`);
       if (!report.ready) {
-        output.replaceChildren(element("p", report.blocker.message), download);
+        output.replaceChildren(...(checked ? [checked] : []), element("p", report.blocker.message), download);
         return;
       }
       const { draft, stock } = report;
@@ -60,6 +61,11 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
       })));
       output.replaceChildren(element("p", `${draft.quantity} × ${draft.sku} · Revisão da estrutura ${draft.billRevision}`),
         element("p", draft.routing ? `Roteiro revisão ${draft.routing.revision} · ${draft.routing.stepCount} etapa(s)` : "Sem roteiro ativo"));
+      if (checked) output.append(checked);
+      if (report.schedule?.dueDate) {
+        const { dueDate, releaseDate } = report.schedule;
+        output.append(element("p", `Proposta ${report.proposalReference} · Necessidade em ${dueDate} · Liberação planejada em ${releaseDate ?? "—"}`));
+      }
       if (stock?.summary) {
         const { covered, shortWithPosition, withoutPosition } = stock.summary;
         output.append(element("p", `Insumos na filial · ${covered} com quantidade suficiente · ${shortWithPosition} com saldo insuficiente · ${withoutPosition} sem posição cadastrada`));
