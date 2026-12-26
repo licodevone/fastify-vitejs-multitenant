@@ -76,21 +76,40 @@ async function verifyEligibility(client, cutoverId, issueId, decision) {
   if (rowCount) fail(409, 'Encerre as ocorrências graves desta onda antes de confirmar a retomada.', 'ROLLOUT_EXCEPTION_UNRESOLVED_ISSUES');
 }
 
-async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId } = {}) {
+async function readRolloutExceptions(db, actor, waveId, { decision, status, issueId, limit, cursor } = {}) {
   const keys = scope(actor, waveId);
   if ((decision !== undefined && !['INTERRUPT', 'CONTINUE'].includes(decision))
       || (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status))) {
     fail(400, 'Informe um tipo de decisão e uma situação de revisão válidos.', 'INVALID_ROLLOUT_EXCEPTION_FILTERS');
   }
   const issue = issueId === undefined ? undefined : identifier(issueId).toLowerCase();
-  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue }).filter(([, value]) => value !== undefined));
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 decisões.', 'INVALID_ROLLOUT_EXCEPTION_LIMIT');
+  }
+  const before = typeof cursor === 'string' && /^[1-9]\d{0,9}$/.test(cursor) ? Number(cursor) : cursor;
+  if (before !== undefined && (!Number.isInteger(before) || before < 1 || before > 2147483647)) {
+    fail(400, 'Informe uma revisão válida para avançar.', 'INVALID_ROLLOUT_EXCEPTION_CURSOR');
+  }
+  const paged = limit !== undefined || before !== undefined;
+  const filters = Object.fromEntries(Object.entries({ decision, status, issueId: issue, cursor: before,
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
   const cutoverId = await findCutover(db, keys);
-  if (!cutoverId) return { filters, report: { exceptions: [], effectiveDecision: null, truncated: false } };
-  const { rows } = await db.query(`${records}
+  if (!cutoverId) return { filters, report: { exceptions: [], effectiveDecision: null, truncated: false,
+    ...(paged ? { filteredCount: '0', nextCursor: null } : {}) } };
+  const { rows } = await db.query(`WITH filtered AS (${records}
     AND ($3::text IS NULL OR proposal.decision = $3) AND ($4::text IS NULL OR COALESCE(review.status, 'PENDING') = $4)
-    AND ($5::uuid IS NULL OR proposal.issue_id = $5) ORDER BY proposal.revision DESC LIMIT $2`,
-  [cutoverId, pageSize + 1, decision ?? null, status ?? null, issue ?? null]);
-  return { filters, report: { exceptions: rows.slice(0, pageSize), effectiveDecision: await latestConfirmed(db, cutoverId), truncated: rows.length > pageSize } };
+    AND ($5::uuid IS NULL OR proposal.issue_id = $5)
+  ), page AS (
+    SELECT * FROM filtered WHERE $6::int IS NULL OR revision < $6 ORDER BY revision DESC LIMIT $2
+  ) SELECT page.*, meta."filteredCount"
+  FROM (SELECT CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount") meta
+  LEFT JOIN page ON TRUE ORDER BY page.revision DESC`,
+  [cutoverId, size + 1, decision ?? null, status ?? null, issue ?? null, before ?? null, paged]);
+  const exceptions = rows[0].id === null ? [] : rows.slice(0, size).map(({ filteredCount, ...record }) => record);
+  const truncated = rows.length > size;
+  return { filters, report: { exceptions, effectiveDecision: await latestConfirmed(db, cutoverId), truncated,
+    ...(paged ? { filteredCount: rows[0].filteredCount, nextCursor: truncated ? exceptions.at(-1).revision : null } : {}) } };
 }
 
 export async function listRolloutExceptions(db, actor, waveId, selection) {

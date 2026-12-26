@@ -693,7 +693,8 @@ export function renderConsolidation(container, options) {
   const search = element("button", "Consultar", "secondary");
   search.type = "submit";
   form.append(field("groupId", "Grupo", { choices: data.groups.map(group => [group.id, group.name]) }),
-    field("period", "Período", { type: "month", value: initialMonth }), search);
+    field("period", "Período", { type: "month", value: initialMonth }),
+    field("balances", "Detalhamento", { optional: true, choices: [["", "Movimentos do mês"], ["1", "Movimentos e saldos acumulados"]] }), search);
   const result = element("section", undefined, "accounting-section");
   result.setAttribute("aria-live", "polite");
   container.replaceChildren(heading, form, result);
@@ -707,6 +708,7 @@ export function renderConsolidation(container, options) {
       const period = selection.get("period");
       const path = `${base}/trial-balance`;
       const query = new URLSearchParams({ period });
+      if (selection.get("balances") === "1") query.set("balances", "1");
       const { report } = await api(`${path}?${query}`);
       const download = element("a", "Baixar balancete consolidado em JSON", "secondary");
       download.href = `${path}/export?${query}`;
@@ -719,8 +721,9 @@ export function renderConsolidation(container, options) {
         report.totals.length ? makeTable(columns, report.totals.map(row => [row.account, ...amounts(row)]))
           : element("p", "Nenhum movimento mapeado neste período."));
       result.append(renderConsolidationBranchReview(base, period, options));
+      const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
+      if (report.position) result.append(renderConsolidatedPosition(report.position, companyNames, options));
       if (report.mappingCoverage.length) {
-        const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
         result.append(element("h4", "Cobertura das equivalências contábeis"),
           makeTable(["Empresa", "Moeda", "Contas mapeadas", "Contas sem equivalência", "Débitos fora do total",
             "Créditos fora do total", "Movimento líquido fora do total", "Detalhes"], report.mappingCoverage.map(row => [
@@ -743,6 +746,25 @@ export function renderConsolidation(container, options) {
     } catch (error) { result.textContent = error.message; }
     finally { search.disabled = false; }
   });
+}
+
+function renderConsolidatedPosition(position, companyNames, { element, makeTable, accountingMoney }) {
+  const section = element("details");
+  section.open = true;
+  const headings = ["Moeda", "Saldo anterior", "Ajuste de abertura", "Saldo de abertura", "Movimento do mês", "Saldo final"];
+  const amounts = row => [row.currency,
+    ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.movementMinor, row.closingMinor]
+      .map(value => accountingMoney(value, row.currency))];
+  section.append(element("summary", "Saldos acumulados do grupo"), position.totals.length
+    ? makeTable(["Conta do grupo", ...headings], position.totals.map(row => [row.account, ...amounts(row)]))
+    : element("p", "Nenhum saldo em conta mapeada até esta competência."));
+  if (position.unmapped.length) section.append(element("h4", "Saldos fora do total por falta de equivalência"),
+    makeTable(["Empresa", ...headings], position.unmapped.map(row => [companyNames.get(row.companyId), ...amounts(row)])));
+  if (position.accounts.length) section.append(element("h4", "Saldos por empresa e conta"),
+    makeTable(["Empresa", "Conta local", "Conta do grupo", ...headings], position.accounts.map(row => [
+      companyNames.get(row.companyId), row.account, row.groupAccount ?? "Sem equivalência", ...amounts(row),
+    ])));
+  return section;
 }
 
 function renderConsolidationBranchReview(base, period, options) {

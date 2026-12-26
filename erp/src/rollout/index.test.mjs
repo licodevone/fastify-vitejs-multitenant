@@ -801,6 +801,20 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await exportRolloutExceptions(db, approver, id, filters), {
         schemaVersion: 1, waveId: id, filters: { ...filters, issueId: severe.id }, ...filteredRecords,
       });
+      const firstPage = await listRolloutExceptions(db, approver, id, { status: 'CONFIRMED', limit: '1' });
+      assert.deepEqual(firstPage, { exceptions: [records.exceptions[0]], effectiveDecision: records.effectiveDecision,
+        truncated: true, filteredCount: '2', nextCursor: 3 });
+      const secondFilters = { status: 'CONFIRMED', limit: 1, cursor: firstPage.nextCursor };
+      const secondPage = await listRolloutExceptions(db, approver, id, secondFilters);
+      assert.deepEqual(secondPage, { exceptions: [records.exceptions[2]], effectiveDecision: records.effectiveDecision,
+        truncated: false, filteredCount: '2', nextCursor: null });
+      assert.deepEqual(await exportRolloutExceptions(db, approver, id, secondFilters),
+        { schemaVersion: 1, waveId: id, filters: secondFilters, ...secondPage });
+      const emptyPage = await listRolloutExceptions(db, approver, id, { status: 'CONFIRMED', cursor: '1' });
+      assert.deepEqual(emptyPage.exceptions, []);
+      assert.equal(emptyPage.filteredCount, '2');
+      await assert.rejects(listRolloutExceptions(db, approver, id, { cursor: '2147483648' }),
+        { code: 'INVALID_ROLLOUT_EXCEPTION_CURSOR' });
       const dossier = await exportRolloutExceptionDossier(db, planner, id, pending.id);
       assert.deepEqual(dossier, { schemaVersion: 1, waveId: id, exception: records.exceptions[2],
         linkedIssue: { id: severe.id, reference: severe.reference, category: severe.category, severity: severe.severity, status: 'CLOSED' },

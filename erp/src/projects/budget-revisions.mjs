@@ -36,28 +36,44 @@ async function lockProject(client, keys) {
   return project;
 }
 
-export async function listProjectBudgetRevisions(db, actor, projectId, { status } = {}) {
+export async function listProjectBudgetRevisions(db, actor, projectId, { status, limit, cursor } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as revisões orçamentárias.', 'PROJECT_BUDGET_REVISION_INVALID_STATUS');
   }
-  const { rows: [result] } = await db.query(`WITH page AS (
-      SELECT ${columns}, sequence FROM erp_project_budget_revision WHERE ${revisionScope}
-        AND ($4::text IS NULL OR status = $4)
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) fail(400, 'Informe um limite entre 1 e 100 revisões.', 'PROJECT_BUDGET_REVISION_INVALID_LIMIT');
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as revisões.', 'PROJECT_BUDGET_REVISION_INVALID_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
+  const { rows: [result] } = await db.query(`WITH anchor AS (
+      SELECT sequence FROM erp_project_budget_revision WHERE ${revisionScope} AND id = $6::uuid
+    ), filtered AS NOT MATERIALIZED (
+      SELECT * FROM erp_project_budget_revision WHERE ${revisionScope} AND ($4::text IS NULL OR status = $4)
+    ), page AS (
+      SELECT ${columns}, sequence FROM filtered WHERE $6::uuid IS NULL OR sequence < (SELECT sequence FROM anchor)
       ORDER BY sequence DESC LIMIT $5
     )
     SELECT jsonb_build_object('currency', currency, 'amountMinor', budget_minor::text,
       'originalAmountMinor', coalesce((SELECT previous_amount_minor::text FROM erp_project_budget_revision WHERE ${revisionScope}
         ORDER BY sequence LIMIT 1), budget_minor::text)) AS budget,
-      coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS revisions
-    FROM erp_project WHERE ${projectScope}`, [...keys, status ?? null, pageSize + 1]);
+      coalesce((SELECT jsonb_agg(to_jsonb(page) - 'sequence' ORDER BY sequence DESC) FROM page), '[]') AS revisions,
+      ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      CASE WHEN $7::boolean THEN (SELECT count(*)::text FROM filtered) END AS total
+    FROM erp_project WHERE ${projectScope}`, [...keys, status ?? null, size + 1, cursor ?? null, paged]);
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
-  return { budget: result.budget, revisions: result.revisions.slice(0, pageSize), truncated: result.revisions.length > pageSize };
+  if (!result.cursorFound) fail(400, 'Informe um cursor deste projeto.', 'PROJECT_BUDGET_REVISION_INVALID_CURSOR');
+  const revisions = result.revisions.slice(0, size);
+  const truncated = result.revisions.length > size;
+  return { budget: result.budget, revisions, truncated, ...(paged ? { total: result.total, nextCursor: truncated ? revisions.at(-1).id : null } : {}) };
 }
 
-export async function exportProjectBudgetRevisions(db, actor, projectId, { status } = {}) {
-  const registry = await listProjectBudgetRevisions(db, actor, projectId, { status });
-  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...registry };
+export async function exportProjectBudgetRevisions(db, actor, projectId, { status, limit, cursor } = {}) {
+  const registry = await listProjectBudgetRevisions(db, actor, projectId, { status, limit, cursor });
+  const filters = { ...(status === undefined ? {} : { status }), ...(limit === undefined ? {} : { limit: Number(limit) }),
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
 export async function createProjectBudgetRevision(client, actor, projectId, { amountMinor, evidenceReference, reason } = {}) {

@@ -146,7 +146,7 @@ export async function exportHrPositions(db, actor, { teamId } = {}) {
   return { schemaVersion: 1, filters: { teamId: teamId?.toLowerCase() ?? null }, ...registry };
 }
 
-export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, asOf: selectedDate, includePlanned } = {}) {
+export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, asOf: selectedDate, includePlanned, plannedThrough } = {}) {
   authorize(actor);
   if (selectedTeamId !== undefined && (typeof selectedTeamId !== 'string' || !uuid.test(selectedTeamId))) {
     fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
@@ -155,14 +155,20 @@ export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, 
     fail(400, 'Use includePlanned=1 para consultar posições com atribuições futuras.', 'INVALID_HR_STAFFING_PLANNED_FILTER');
   }
   const asOf = selectedDate === undefined ? today() : requiredDate(selectedDate);
+  if (plannedThrough !== undefined && (!isBusinessDate(plannedThrough) || plannedThrough <= asOf)) {
+    fail(400, 'Informe uma data final de planejamento posterior à data de referência.', 'INVALID_HR_STAFFING_PLANNED_THROUGH');
+  }
+  const showPlanned = includePlanned === '1' || plannedThrough !== undefined;
   const { rows } = await db.query(`WITH future_positions AS (
-    SELECT DISTINCT position_id FROM erp_hr_assignment
+    SELECT position_id, min(starts_on) AS next_start FROM erp_hr_assignment
     WHERE $5::boolean AND company_id = $1 AND branch_id = $2 AND starts_on > $3::date
+    GROUP BY position_id
   ) SELECT team.id AS "teamId", team.name,
     count(DISTINCT position.id)::integer AS "positionCount",
     count(DISTINCT position.id) FILTER (WHERE assignment.id IS NOT NULL)::integer AS "positionsWithAssignment",
     (count(DISTINCT position.id) - count(DISTINCT position.id) FILTER (WHERE assignment.id IS NOT NULL))::integer AS "positionsWithoutAssignment",
     count(DISTINCT future.position_id) FILTER (WHERE assignment.id IS NULL)::integer AS "positionsWithoutAssignmentWithFuture",
+    count(DISTINCT future.position_id) FILTER (WHERE assignment.id IS NULL AND future.next_start <= $6::date)::integer AS "positionsStartingThrough",
     count(DISTINCT assignment.collaborator_id)::integer AS "assignedCollaborators"
     FROM erp_hr_team team
     LEFT JOIN erp_hr_position position ON (position.company_id, position.branch_id, position.team_id) = (team.company_id, team.branch_id, team.id)
@@ -172,19 +178,22 @@ export async function getHrStaffingSummary(db, actor, { teamId: selectedTeamId, 
     LEFT JOIN future_positions future ON future.position_id = position.id
     WHERE team.company_id = $1 AND team.branch_id = $2 AND ($4::uuid IS NULL OR team.id = $4)
     GROUP BY GROUPING SETS ((team.id, team.name), ())
-    ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, asOf, selectedTeamId ?? null, includePlanned === '1']);
-  const teams = rows.map(({ positionsWithoutAssignmentWithFuture, ...row }) => includePlanned === '1'
-    ? { ...row, positionsWithoutAssignmentWithFuture,
-      positionsWithoutAssignmentWithoutFuture: row.positionsWithoutAssignment - positionsWithoutAssignmentWithFuture }
-    : row);
+    ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, asOf, selectedTeamId ?? null, showPlanned, plannedThrough ?? null]);
+  const teams = rows.map(({ positionsWithoutAssignmentWithFuture, positionsStartingThrough, ...row }) => ({
+    ...row,
+    ...(showPlanned ? { positionsWithoutAssignmentWithFuture,
+      positionsWithoutAssignmentWithoutFuture: row.positionsWithoutAssignment - positionsWithoutAssignmentWithFuture } : {}),
+    ...(plannedThrough === undefined ? {} : { positionsStartingThrough,
+      positionsStartingAfter: positionsWithoutAssignmentWithFuture - positionsStartingThrough }),
+  }));
   const { teamId, name, ...totals } = teams.pop();
-  return { asOf, teams, totals };
+  return { asOf, teams, totals, ...(plannedThrough === undefined ? {} : { plannedThrough }) };
 }
 
-export async function exportHrStaffingSummary(db, actor, { teamId, asOf, includePlanned } = {}) {
-  const report = await getHrStaffingSummary(db, actor, { teamId, asOf, includePlanned });
+export async function exportHrStaffingSummary(db, actor, { teamId, asOf, includePlanned, plannedThrough } = {}) {
+  const report = await getHrStaffingSummary(db, actor, { teamId, asOf, includePlanned, plannedThrough });
   return { schemaVersion: 1, ...report, filters: { teamId: teamId?.toLowerCase() ?? null,
-    ...(includePlanned === undefined ? {} : { includePlanned }) } };
+    ...(includePlanned === undefined ? {} : { includePlanned }), ...(plannedThrough === undefined ? {} : { plannedThrough }) } };
 }
 
 export async function listHrStaffingHistory(db, actor, { from, to, teamId } = {}) {

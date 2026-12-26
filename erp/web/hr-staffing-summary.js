@@ -18,21 +18,24 @@ export function renderHrStaffingSummary({ api, element, field, makeTable }) {
       const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
       const teamId = params.get('teamId');
       params.set('includePlanned', '1');
-      const { asOf, teams, totals } = await api(`${path}?${params}`);
+      const { asOf, teams, totals, plannedThrough } = await api(`${path}?${params}`);
       if (!teamId) {
         filters.replaceChildren(field('teamId', 'Equipe', { optional: true,
           choices: [['', 'Todas as equipes'], ...teams.map(team => [team.teamId, team.name])] }),
-        field('asOf', 'Data de referência (em branco, hoje)', { type: 'date', optional: true, value: params.get('asOf') ?? '' }), submit);
+        field('asOf', 'Data de referência (em branco, hoje)', { type: 'date', optional: true, value: params.get('asOf') ?? '' }),
+        field('plannedThrough', 'Data final do planejamento', { type: 'date', optional: true, value: params.get('plannedThrough') ?? '' }), submit);
         filters.hidden = false;
       }
       const metrics = row => [row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment,
-        row.positionsWithoutAssignmentWithFuture, row.positionsWithoutAssignmentWithoutFuture, row.assignedCollaborators];
+        ...(plannedThrough ? [row.positionsStartingThrough, row.positionsStartingAfter] : [row.positionsWithoutAssignmentWithFuture]),
+        row.positionsWithoutAssignmentWithoutFuture, row.assignedCollaborators];
       const rows = teams.map(team => [team.name, ...metrics(team)]);
       if (!teamId && teams.length) rows.unshift(['Total da filial', ...metrics(totals)]);
       status.textContent = `Atribuições vigentes em ${asOf}, na estrutura atual de equipes e posições.`;
       content.replaceChildren(teams.length ? makeTable([
         'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente',
-        'Sem vigência e com atribuição futura', 'Sem vigência e sem atribuição futura', 'Colaboradores atribuídos',
+        ...(plannedThrough ? [`Primeira atribuição até ${plannedThrough}`, 'Primeira atribuição após o horizonte'] : ['Sem vigência e com atribuição futura']),
+        'Sem vigência e sem atribuição futura', 'Colaboradores atribuídos',
       ], rows)
         : element('p', teamId ? 'Nenhuma equipe encontrada neste recorte.' : 'Nenhuma equipe cadastrada nesta filial.'));
       const download = element('a', 'Baixar atribuições em JSON', 'secondary');

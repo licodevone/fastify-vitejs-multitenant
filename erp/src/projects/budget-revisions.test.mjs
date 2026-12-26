@@ -81,6 +81,18 @@ test('revisão orçamentária preserva o orçamento original, segrega decisões 
     }
   });
   assert.ok(!(await list()).revisions.some(row => row.id === second.id));
+  const firstPage = await listProjectBudgetRevisions(db, controller, project.id, { limit: '100' });
+  assert.equal(firstPage.total, '103');
+  const nextSelection = { limit: '100', cursor: firstPage.nextCursor };
+  const nextPage = await listProjectBudgetRevisions(db, controller, project.id, nextSelection);
+  assert.deepEqual(nextPage.revisions.map(row => row.id), [third.id, second.id, first.id]);
+  assert.equal(nextPage.total, firstPage.total);
+  assert.equal(nextPage.nextCursor, null);
+  assert.deepEqual(await exportProjectBudgetRevisions(db, controller, project.id, nextSelection), {
+    schemaVersion: 1, projectId: project.id, filters: { ...nextSelection, limit: 100 }, ...nextPage,
+  });
+  await assert.rejects(listProjectBudgetRevisions(db, controller, project.id, { cursor: randomUUID() }),
+    { code: 'PROJECT_BUDGET_REVISION_INVALID_CURSOR' });
   const approved = await list(controller, 'APPROVED');
   assert.deepEqual(approved.budget, { currency: 'EUR', originalAmountMinor: '125', amountMinor: '100' });
   assert.deepEqual(approved.revisions, [exported.revisions[0]]);

@@ -87,20 +87,57 @@ WITH allowed AS (
              'unmappedDebitMinor', excluded_debit::text, 'unmappedCreditMinor', excluded_credit::text,
              'unmappedNetMinor', (excluded_debit - excluded_credit)::text)
              ORDER BY company_id, currency) AS value FROM coverage_rows
+), account_position AS MATERIALIZED (
+  SELECT members.company_id, ledger.currency, line.account, mapping.group_account,
+    coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE ledger.period < $5), 0) AS previous,
+    coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE ledger.period = $5 AND ledger.module = 'opening_balance'), 0) AS adjustment,
+    coalesce(sum(line.debit_minor - line.credit_minor) FILTER (WHERE ledger.period = $5 AND ledger.module <> 'opening_balance'), 0) AS movement
+  FROM members JOIN erp_ledger_entry ledger ON ledger.company_id = members.company_id AND ledger.period <= $5
+  JOIN erp_ledger_line line ON line.entry_id = ledger.id
+  LEFT JOIN erp_consolidation_account_map mapping
+    ON mapping.group_id = $4 AND mapping.company_id = members.company_id AND mapping.local_account = line.account
+  WHERE $6::boolean
+  GROUP BY members.company_id, ledger.currency, line.account, mapping.group_account
+), position_rows AS (
+  SELECT 'entity' AS kind, company_id, currency, account, group_account, previous, adjustment, movement FROM account_position
+  UNION ALL
+  SELECT 'group', NULL, currency, group_account, NULL, sum(previous), sum(adjustment), sum(movement)
+  FROM account_position WHERE group_account IS NOT NULL GROUP BY currency, group_account
+  UNION ALL
+  SELECT 'unmapped', company_id, currency, NULL, NULL, sum(previous), sum(adjustment), sum(movement)
+  FROM account_position WHERE group_account IS NULL GROUP BY company_id, currency
+), position_json AS (
+  SELECT kind, company_id, currency, account, jsonb_build_object(
+    'currency', currency, 'previousMinor', previous::text, 'openingAdjustmentMinor', adjustment::text,
+    'openingMinor', (previous + adjustment)::text, 'movementMinor', movement::text,
+    'closingMinor', (previous + adjustment + movement)::text) || CASE kind
+      WHEN 'entity' THEN jsonb_build_object('companyId', company_id, 'account', account, 'groupAccount', group_account)
+      WHEN 'group' THEN jsonb_build_object('account', account)
+      ELSE jsonb_build_object('companyId', company_id) END AS row
+  FROM position_rows
 )
 SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
        statement_timestamp() AS "updatedAt",
        coalesce(entities.value, '[]') AS entities, coalesce(totals.value, '[]') AS totals,
        (SELECT count(*) FROM balances WHERE group_account IS NULL)::integer AS "unmappedBalanceRows",
-       coalesce(coverage.value, '[]') AS "mappingCoverage"
+       coalesce(coverage.value, '[]') AS "mappingCoverage",
+       CASE WHEN $6 THEN (SELECT jsonb_build_object(
+         'accounts', coalesce(jsonb_agg(row ORDER BY company_id, currency, account) FILTER (WHERE kind = 'entity'), '[]'),
+         'totals', coalesce(jsonb_agg(row ORDER BY currency, account) FILTER (WHERE kind = 'group'), '[]'),
+         'unmapped', coalesce(jsonb_agg(row ORDER BY company_id, currency) FILTER (WHERE kind = 'unmapped'), '[]'))
+       FROM position_json) END AS position
 FROM allowed CROSS JOIN entities CROSS JOIN totals CROSS JOIN coverage
 `;
 
-export async function getConsolidatedTrialBalance(db, actor, { groupId, period } = {}) {
+export async function getConsolidatedTrialBalance(db, actor, { groupId, period, balances } = {}) {
   validateGroupPeriod(actor, groupId, period);
-  const { rows: [snapshot] } = await db.query(report, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`]);
+  if (balances !== undefined && balances !== '1') {
+    fail(400, 'Use balances=1 para incluir saldos acumulados.', 'INVALID_CONSOLIDATION_BALANCE_FILTER');
+  }
+  const { rows: [snapshot] } = await db.query(report, [actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`, balances === '1']);
   if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
-  return { ...snapshot, period, definitions };
+  const { position, ...movement } = snapshot;
+  return { ...movement, period, definitions, ...(position ? { position } : {}) };
 }
 
 export async function exportConsolidatedTrialBalance(db, actor, selection) {

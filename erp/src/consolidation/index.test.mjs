@@ -23,6 +23,7 @@ const april = { groupId: 'grupo-piloto', period: '2026-04' };
 test('exige papel de grupo e parâmetros válidos antes de consultar o razão', async () => {
   await assert.rejects(listConsolidationGroups(null, { ...controller, role: 'controller' }), { code: 'CONSOLIDATION_ACCESS_DENIED' });
   await assert.rejects(getConsolidatedTrialBalance(null, controller, { ...april, period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  await assert.rejects(getConsolidatedTrialBalance(null, controller, { ...april, balances: '0' }), { code: 'INVALID_CONSOLIDATION_BALANCE_FILTER' });
   for (const filters of [{ currency: 'BRL\n' }, { currency: 'brl' }, { amountMinor: '1.5' },
     { amountMinor: '0' }, { amountMinor: '9223372036854775808' }]) {
     await assert.rejects(listEliminationLines(null, controller, { ...april, ...filters }), { code: 'INVALID_ELIMINATION_FILTERS' });
@@ -58,7 +59,7 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
       ('horizonte','horizonte-mg','Minas Gerais','BR-MG'), ('vertice','vertice-pr','Paraná','BR-PR'), ('outside','outside-sp','São Paulo','BR-SP')`);
     for (const path of [
       '../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql', './019-consolidation-groups.sql',
-      './066-intercompany-reconciliation.sql',
+      '../accounting-opening/033-accounting-opening.sql', './066-intercompany-reconciliation.sql',
     ]) {
       await client.query(await readFile(new URL(path, import.meta.url), 'utf8'));
     }
@@ -120,6 +121,40 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     { companyId: 'vertice', currency: 'USD', mappedRows: 2, unmappedRows: 0,
       unmappedDebitMinor: '0', unmappedCreditMinor: '0', unmappedNetMinor: '0' },
   ]);
+  assert.equal(view.position, undefined);
+  const discardBalanceEntries = new Error('Descartar lançamentos sintéticos de saldo');
+  await assert.rejects(transaction(db, async client => {
+    for (const [module, currency, account, amount, occurredAt] of [
+      ['purchase', 'BRL', 'INVENTORY', max, '2026-03-02T12:00:00Z'],
+      ['purchase', 'USD', localAccount.code, 7, '2026-03-03T12:00:00Z'],
+      ['opening_balance', 'BRL', 'INVENTORY', 45, '2026-04-02T12:00:00Z'],
+    ]) {
+      await postJournalDelta(client, controller, { module, documentId: randomUUID(), entries: [{
+        id: 'J-1', sourceType: module === 'purchase' ? 'receipt' : 'opening_balance', sourceId: 'TESTE', currency, occurredAt,
+        lines: [{ account, debitMinor: amount, creditMinor: 0 }, { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: amount }],
+      }] });
+    }
+    const selection = { ...april, balances: '1' };
+    const positioned = await getConsolidatedTrialBalance(client, reviewer, selection);
+    assert.deepEqual(getBalance(positioned.position.totals, 'INVENTORY', 'BRL'), {
+      account: 'INVENTORY', currency: 'BRL', previousMinor: '9007199254740991', openingAdjustmentMinor: '45',
+      openingMinor: '9007199254741036', movementMinor: '27021597764222973', closingMinor: '36028797018964009',
+    });
+    assert.equal(getBalance(positioned.position.totals, 'INVENTORY', 'USD').closingMinor, '11');
+    assert.deepEqual(getBalance(positioned.position.accounts, localAccount.code, 'USD'), {
+      account: localAccount.code, companyId: 'horizonte', groupAccount: null, currency: 'USD', previousMinor: '7',
+      openingAdjustmentMinor: '0', openingMinor: '7', movementMinor: '0', closingMinor: '7',
+    });
+    assert.deepEqual(positioned.position.unmapped.find(row => row.currency === 'USD'), {
+      companyId: 'horizonte', currency: 'USD', previousMinor: '7', openingAdjustmentMinor: '0', openingMinor: '7', movementMinor: '0', closingMinor: '7',
+    });
+    const exportedPosition = await exportConsolidatedTrialBalance(client, reviewer, selection);
+    assert.equal(exportedPosition.schemaVersion, 1);
+    assert.deepEqual(exportedPosition.position, positioned.position);
+    await assert.rejects(getConsolidatedTrialBalance(client, { ...reviewer, branchId: 'horizonte-mg' }, selection),
+      { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
+    throw discardBalanceEntries;
+  }), error => error === discardBalanceEntries);
   const branchReview = await readConsolidationBranchReview(db, reviewer, april);
   assert.deepEqual(branchReview.companies, [
     { companyId: 'horizonte', name: 'Horizonte', periodStatus: 'OPEN', branches: [

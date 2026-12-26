@@ -150,11 +150,13 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/consolidation/groups', async request => listConsolidationGroups(pool, requireActor(request, { group: true })));
   app.get('/api/consolidation/groups/:id/trial-balance', async request => ({
-    report: await getConsolidatedTrialBalance(pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period }),
+    report: await getConsolidatedTrialBalance(pool, requireActor(request, { group: true }), {
+      groupId: request.params.id, period: request.query.period, balances: request.query.balances,
+    }),
   }));
   app.get('/api/consolidation/groups/:id/trial-balance/export', async (request, reply) => {
     const report = await exportConsolidatedTrialBalance(pool, requireActor(request, { group: true }), {
-      groupId: request.params.id, period: request.query.period,
+      groupId: request.params.id, period: request.query.period, balances: request.query.balances,
     });
     return reply.header('Content-Disposition', 'attachment; filename="balancete-consolidado.json"')
       .header('Cache-Control', 'private, no-store').send(report);

@@ -211,6 +211,27 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     assert.doesNotMatch(JSON.stringify(plannedSummary), new RegExp(`${planned.id}|${lead.id}|OP-6|Colaboradora Teste`));
     assert.deepEqual(await exportHrStaffingSummary(db, reader, plannedSelection),
       { schemaVersion: 1, ...plannedSummary, filters: { ...scope, includePlanned: '1' } });
+    const horizonSelection = { ...scope, asOf: registry.asOf, plannedThrough: '3000-01-01' };
+    const horizon = await getHrStaffingSummary(db, reader, horizonSelection);
+    const horizonTotals = { ...plannedTotals, positionsStartingThrough: 1, positionsStartingAfter: 0 };
+    assert.equal(horizon.plannedThrough, '3000-01-01');
+    assert.deepEqual(horizon.totals, horizonTotals);
+    assert.deepEqual(horizon.teams, [{ teamId: operations.id, name: operations.name, ...horizonTotals }]);
+    assert.deepEqual(await exportHrStaffingSummary(db, reader, horizonSelection),
+      { schemaVersion: 1, ...horizon, filters: { ...scope, plannedThrough: '3000-01-01' } });
+    assert.doesNotMatch(JSON.stringify(horizon), new RegExp(`${planned.id}|${lead.id}|OP-6|Colaboradora Teste`));
+    const shorter = await getHrStaffingSummary(db, reader, { ...horizonSelection, plannedThrough: '2999-12-31' });
+    assert.deepEqual(shorter.totals, { ...plannedTotals, positionsStartingThrough: 0, positionsStartingAfter: 1 });
+    const active = await getHrStaffingSummary(db, reader, { ...horizonSelection, asOf: '3000-01-01', plannedThrough: '3000-02-01' });
+    assert.equal(active.totals.positionsStartingThrough, 0);
+    assert.equal(active.totals.positionsStartingAfter, 0);
+    assert.deepEqual((await getHrStaffingSummary(db, remote, horizonSelection)).totals,
+      { ...counts(0, 0, 0, 0), positionsWithoutAssignmentWithFuture: 0, positionsWithoutAssignmentWithoutFuture: 0,
+        positionsStartingThrough: 0, positionsStartingAfter: 0 });
+    for (const plannedThrough of [registry.asOf, '1999-01-01', '3000-02-29']) {
+      await assert.rejects(getHrStaffingSummary(null, reader, { ...horizonSelection, plannedThrough }),
+        { code: 'INVALID_HR_STAFFING_PLANNED_THROUGH' });
+    }
     assert.deepEqual((await getHrStaffingSummary(db, reader, { ...plannedSelection, asOf: '3000-01-01' })).totals,
       { ...counts(3, 2, 1, 4), positionsWithoutAssignmentWithFuture: 0, positionsWithoutAssignmentWithoutFuture: 1 });
     assert.deepEqual((await getHrStaffingSummary(db, remote, plannedSelection)).totals,

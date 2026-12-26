@@ -2847,6 +2847,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(pendingRevisions.budget, projectBudgetRegistry.budget);
   assert.deepEqual(await get(`${budgetRevisionExportPath}?status=APPROVED`, controller),
     { schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED' }, ...approvedRevisions });
+  const budgetAfterRevision = `?status=APPROVED&limit=1&cursor=${budgetRevision.id}`;
+  const nextBudgetRevisionPage = await get(`${projectBudgetRevisionsPath}${budgetAfterRevision}`, controller);
+  assert.deepEqual(nextBudgetRevisionPage, { budget: projectBudgetRegistry.budget, revisions: [], truncated: false, total: '1', nextCursor: null });
+  assert.deepEqual(await get(`${budgetRevisionExportPath}${budgetAfterRevision}`, controller), {
+    schemaVersion: 1, projectId: projectRes.json().project.id, filters: { status: 'APPROVED', limit: 1, cursor: budgetRevision.id }, ...nextBudgetRevisionPage,
+  });
   assert.equal((await get(`${projectBudgetRevisionsPath}?status=INVALID`, controller, 400)).code, 'PROJECT_BUDGET_REVISION_INVALID_STATUS');
 
   const found = await app.inject({ url: '/api/catalog/customers?search=CRM', headers: { cookie: crmAgent } });
@@ -3063,6 +3069,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     pastTeamStaffing.totals.positionsWithoutAssignment);
   assert.deepEqual(await get(`${hrStaffingPath}/export?${plannedStaffingPath}`, hrReader), {
     schemaVersion: 1, ...plannedStaffing, filters: { teamId, includePlanned: '1' },
+  });
+  const staffingHorizonQuery = `${pastStaffingQuery}&plannedThrough=2026-12-01`;
+  const staffingHorizon = await get(`${hrStaffingPath}?${staffingHorizonQuery}`, hrReader);
+  assert.equal(staffingHorizon.totals.positionsStartingThrough, 1);
+  assert.equal(staffingHorizon.totals.positionsStartingAfter, 1);
+  assert.deepEqual(await get(`${hrStaffingPath}/export?${staffingHorizonQuery}`, hrReader), {
+    schemaVersion: 1, ...staffingHorizon, filters: { teamId, plannedThrough: '2026-12-01' },
   });
   assert.equal((await get(`${hrStaffingPath}?asOf=2026-02-30`, hrReader, 400)).code, 'INVALID_HR_DATE');
   const missingTeamStaffing = await get(`${hrStaffingPath}?teamId=${randomUUID()}`, hrReader);
@@ -3773,6 +3786,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const { updatedAt: reportUpdatedAt, ...expectedTrialBalance } = reportGroup.json().report;
   assert.ok(Date.parse(updatedAt) >= Date.parse(reportUpdatedAt));
   assert.deepEqual(trialBalance, { schemaVersion: 1, ...expectedTrialBalance });
+  const groupPosition = (await get(`${groupUrl}/${groupId}/trial-balance?period=${date}&balances=1`, groupController)).report.position;
+  assert.ok(groupPosition.accounts.length > 0);
+  assert.ok(groupPosition.accounts.every(row => BigInt(row.openingMinor) + BigInt(row.movementMinor) === BigInt(row.closingMinor)));
+  assert.deepEqual((await get(`${trialBalanceExport}&balances=1`, groupController)).position, groupPosition);
   const eliminationUrl = `${groupUrl}/${groupId}/elimination-preview`;
   const groupLines = await app.inject({ url: `${eliminationUrl}?period=${date}`, headers: { cookie: groupController } });
   assert.equal(groupLines.statusCode, 200, groupLines.payload);
@@ -5199,6 +5216,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const rolloutExceptionRegistry = await get(exceptionPath, rolloutPlanner);
   assert.equal(rolloutExceptionRegistry.effectiveDecision.decision, 'CONTINUE');
   const rolloutExceptionExportPath = `${exceptionPath}/export`;
+  const firstExceptionPage = await get(`${exceptionPath}?limit=1`, rolloutPlanner);
+  const nextExceptionQuery = `?limit=1&cursor=${firstExceptionPage.nextCursor}`;
+  const nextExceptionPage = await get(`${exceptionPath}${nextExceptionQuery}`, rolloutPlanner);
+  assert.notEqual(nextExceptionPage.exceptions[0].id, firstExceptionPage.exceptions[0].id);
+  assert.equal(nextExceptionPage.filteredCount, firstExceptionPage.filteredCount);
+  assert.deepEqual(nextExceptionPage.effectiveDecision, firstExceptionPage.effectiveDecision);
+  assert.deepEqual((await get(`${rolloutExceptionExportPath}${nextExceptionQuery}`, rolloutPlanner)).exceptions, nextExceptionPage.exceptions);
   await get(rolloutExceptionExportPath, requester, 403);
   const rolloutExceptionDownload = await app.inject({ url: rolloutExceptionExportPath, headers: { cookie: rolloutPlanner } });
   assert.equal(rolloutExceptionDownload.statusCode, 200, rolloutExceptionDownload.payload);

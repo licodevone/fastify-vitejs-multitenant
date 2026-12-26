@@ -541,7 +541,7 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
   try {
     const exceptionPath = `${wavePath}/exceptions`;
     const initialFilters = new URLSearchParams({ minimumReopens: '0' });
-    const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(exceptionPath)]);
+    const [initial, decisionData] = await Promise.all([api(`${path}?${initialFilters}`), api(`${exceptionPath}?limit=100`)]);
     const renderIssue = issue => {
       const controls = element('div', undefined, 'filter');
       const actions = planner ? ({ OPEN: ['start'], IN_PROGRESS: ['resolve'] })[issue.status] ?? []
@@ -659,26 +659,39 @@ function renderRolloutExceptions(path, issues, initial, { actor, api, element, f
   notice.setAttribute('role', 'status');
   const output = element('div');
   const download = element('a', 'Baixar decisões de exceção em JSON', 'secondary');
-  function show({ exceptions: selected, truncated }, query = '') {
+  function show({ exceptions: selected, filteredCount, nextCursor }, params) {
     output.replaceChildren(selected.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], selected.map(decisionRow))
       : element('p', 'Nenhuma decisão neste recorte.'));
-    if (truncated) output.append(element('p', 'Exibindo as decisões mais recentes do recorte.'));
-    download.href = `${path}/export${query}`;
+    output.append(element('p', `${selected.length} de ${filteredCount} decisões no recorte.`));
+    if (params.has('cursor')) {
+      const first = new URLSearchParams(params);
+      first.delete('cursor');
+      output.append(button('Primeira página', () => load(first)));
+    }
+    if (nextCursor) {
+      const next = new URLSearchParams(params);
+      next.set('cursor', nextCursor);
+      output.append(button('Próximas decisões', () => load(next)));
+    }
+    download.href = `${path}/export?${params}`;
   }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     notice.textContent = 'Consultando decisões…';
     try {
-      show(await api(`${path}${query}`), query);
+      show(await api(`${path}?${params}`), params);
       notice.textContent = '';
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set('limit', '100');
+    void load(params);
   });
-  show(initial);
+  show(initial, new URLSearchParams({ limit: '100' }));
   section.append(form, notice, output, download);
   return section;
 }

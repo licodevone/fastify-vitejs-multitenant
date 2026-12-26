@@ -114,6 +114,8 @@ Combine `period` e `toPeriod` para consultar um intervalo inclusivo. Com apenas 
 
 `GET /api/projects/:id/budget-revisions/export` baixa o JSON versionado que também está disponível no painel de revisões. O arquivo inclui o identificador do projeto, os valores original e vigente, as revisões com evidência, autoria, parecer e decisão e o indicador de truncamento. Os valores permanecem em texto, em unidades monetárias mínimas na moeda do projeto. O download usa as mesmas permissões e os mesmos limites da consulta.
 
+`limit` aceita de 1 a 100 revisões e ativa o total do recorte e `nextCursor`. Envie esse UUID em `cursor` para avançar pela sequência das revisões do mesmo projeto. O painel e o download preservam o filtro de situação e os valores original e vigente do orçamento.
+
 As duas rotas aceitam `status=PENDING|APPROVED|REJECTED`. O filtro seleciona as revisões antes do limite de 100, e o orçamento original e vigente corresponde ao projeto inteiro. A exportação registra a situação aplicada em `filters.status`.
 
 ### Conferência de contabilização dos custos indiretos
