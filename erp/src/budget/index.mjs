@@ -207,15 +207,28 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
   const { rows: [report] } = await db.query(`${budgetUsageCtes()}, invoices AS (
     SELECT link.purchase_id, link.revision, invoice->>'id' AS invoice_id, invoice->>'journalId' AS journal_id,
-      (invoice->>'totalMinor')::numeric AS expected_minor
+      (invoice->>'totalMinor')::numeric AS expected_minor, source.lines AS expected_lines
     FROM links link CROSS JOIN LATERAL jsonb_array_elements(link.snapshot->'invoices') invoice
+    LEFT JOIN LATERAL (
+      SELECT ARRAY(SELECT jsonb_build_array(item.number, item.value->>'account',
+        item.value->>'debitMinor', item.value->>'creditMinor')
+        FROM jsonb_array_elements(journal.value->'lines') WITH ORDINALITY item(value, number) ORDER BY item.number) AS lines
+      FROM jsonb_array_elements(CASE WHEN jsonb_typeof(link.snapshot->'journal') = 'array'
+        THEN link.snapshot->'journal' ELSE '[]'::jsonb END) WITH ORDINALITY journal(value, position)
+      WHERE journal.value->>'id' = invoice->>'journalId' AND jsonb_typeof(journal.value->'lines') = 'array'
+      ORDER BY journal.position LIMIT 1
+    ) source ON true
     WHERE link.status = 'COMMITTED' AND link.source_matches
       AND invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID')
   ), evidence AS (
     SELECT invoices.*, entry.id AS ledger_id, entry.period,
+      CASE WHEN entry.id IS NULL THEN 'NOT_POSTED'
+        WHEN expected_lines IS NULL THEN 'UNAVAILABLE'
+        WHEN expected_lines IS DISTINCT FROM lines.posted THEN 'MISMATCH' ELSE 'MATCHED' END AS line_status,
       CASE WHEN entry.id IS NULL THEN 'MISSING'
         WHEN entry.currency <> budget.currency OR entry.source_type <> 'invoice' OR entry.source_reference IS DISTINCT FROM invoice_id
           OR lines.payable IS DISTINCT FROM expected_minor OR lines.debit IS DISTINCT FROM lines.credit OR lines.line_count < 2
+          OR (expected_lines IS NOT NULL AND expected_lines IS DISTINCT FROM lines.posted)
         THEN 'MISMATCH' ELSE 'MATCHED' END AS status
     FROM invoices CROSS JOIN budget LEFT JOIN erp_ledger_entry entry
       ON (entry.company_id, entry.branch_id, entry.document_id, entry.source_entry_id) =
@@ -226,11 +239,15 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
           (entry.company_id, entry.branch_id, entry.document_id, entry.module, entry.source_entry_id))
     LEFT JOIN LATERAL (
       SELECT sum(line.credit_minor - line.debit_minor) FILTER (WHERE line.account = 'ACCOUNTS_PAYABLE') AS payable,
-        sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit, count(*) AS line_count
+        sum(line.debit_minor) AS debit, sum(line.credit_minor) AS credit, count(*) AS line_count,
+        array_agg(jsonb_build_array(line.line_number, line.account, line.debit_minor::text, line.credit_minor::text)
+          ORDER BY line.line_number) AS posted
       FROM erp_ledger_line line WHERE line.entry_id = entry.id
     ) lines ON true
   ), groups AS (
     SELECT status, count(*)::text AS count, sum(expected_minor)::text AS "invoiceMinor" FROM evidence GROUP BY status
+  ), line_groups AS (
+    SELECT line_status AS status, count(*)::text AS count FROM evidence GROUP BY line_status
   ), balances AS (
     SELECT to_char(evidence.period, 'YYYY-MM') AS period, line.account, sum(line.debit_minor)::text AS "debitMinor",
       sum(line.credit_minor)::text AS "creditMinor", sum(line.debit_minor - line.credit_minor)::text AS "netMinor"
@@ -240,9 +257,10 @@ export async function getBudgetInvoiceLedgerEvidence(db, actor, budgetId) {
   SELECT budget.status, ${usageBudget} AS budget,
     (SELECT count(*)::text FROM links WHERE status = 'COMMITTED' AND NOT source_matches) AS "unverifiedPurchaseCount",
     ARRAY(SELECT to_jsonb(groups) FROM groups ORDER BY status) AS summary,
+    ARRAY(SELECT to_jsonb(line_groups) FROM line_groups ORDER BY status) AS "lineVerification",
     ARRAY(SELECT to_jsonb(balances) FROM balances ORDER BY period, account) AS balances,
     ARRAY(SELECT jsonb_build_object('purchaseId', purchase_id, 'revision', revision, 'invoiceId', invoice_id,
-      'invoiceMinor', expected_minor::text, 'ledgerEntryId', ledger_id::text, 'status', status)
+      'invoiceMinor', expected_minor::text, 'ledgerEntryId', ledger_id::text, 'status', status, 'lineStatus', line_status)
       FROM evidence WHERE status <> 'MATCHED' ORDER BY purchase_id, invoice_id LIMIT 100) AS exceptions,
     (SELECT count(*) > 100 FROM evidence WHERE status <> 'MATCHED') AS truncated
   FROM budget`, [actor.companyId, actor.branchId, id]);

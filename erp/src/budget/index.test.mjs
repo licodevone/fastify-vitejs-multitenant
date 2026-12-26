@@ -104,7 +104,11 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(committed.committedMinor, winner.totalMinor);
   assert.equal(committed.availableMinor, 100 - winner.totalMinor);
 
-  const billedSnapshot = { ...winner, invoices: [
+  const billedSnapshot = { ...winner, journal: [{ id: 'posted-journal', lines: [
+    { account: 'RECEIPT_CLEARING', debitMinor: 45, creditMinor: 0 },
+    { account: 'PURCHASE_PRICE_VARIANCE', debitMinor: 0, creditMinor: 5 },
+    { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 40 },
+  ] }], invoices: [
     { id: 'approved', totalMinor: 40, paidMinor: 15, status: 'PARTIALLY_PAID', journalId: 'posted-journal' },
     { id: 'blocked', totalMinor: 30, paidMinor: 0, status: 'BLOCKED' },
     { id: 'voided', totalMinor: 100, paidMinor: 0, status: 'REVERSED', journalId: 'old-journal' },
@@ -125,6 +129,7 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   const missingLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
   assert.deepEqual(missingLedger.summary, [{ status: 'MISSING', count: '1', invoiceMinor: '40' }]);
   assert.deepEqual(missingLedger.balances, []);
+  assert.deepEqual(missingLedger.lineVerification, [{ status: 'NOT_POSTED', count: '1' }]);
   await db.query("INSERT INTO erp_accounting_period (company_id, period) VALUES ('co','2027-01-01')");
   const { rows: [header] } = await db.query(`INSERT INTO erp_ledger_entry (company_id, branch_id, period, module, document_id,
     source_entry_id, source_type, source_reference, currency, occurred_at)
@@ -137,6 +142,17 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.deepEqual(tracedLedger.balances.map(row => [row.period, row.account, row.debitMinor, row.creditMinor]),
     [['2027-01', 'ACCOUNTS_PAYABLE', '0', '40'], ['2027-01', 'PURCHASE_PRICE_VARIANCE', '0', '5'], ['2027-01', 'RECEIPT_CLEARING', '45', '0']]);
   assert.deepEqual(tracedLedger.exceptions, []);
+  assert.deepEqual(tracedLedger.lineVerification, [{ status: 'MATCHED', count: '1' }]);
+  await db.query("UPDATE erp_purchase SET snapshot = jsonb_set(snapshot, '{journal,0,lines,0,account}', '\"WRONG_ACCOUNT\"') WHERE id = $1", [winner.id]);
+  const swappedAccount = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
+  assert.equal(swappedAccount.exceptions[0].lineStatus, 'MISMATCH');
+  assert.equal(swappedAccount.exceptions[0].status, 'MISMATCH');
+  assert.deepEqual(swappedAccount.balances, []);
+  await db.query("UPDATE erp_purchase SET snapshot = snapshot - 'journal' WHERE id = $1", [winner.id]);
+  const historicalLedger = await getBudgetInvoiceLedgerEvidence(db, manager, draft.id);
+  assert.deepEqual(historicalLedger.lineVerification, [{ status: 'UNAVAILABLE', count: '1' }]);
+  assert.deepEqual(historicalLedger.balances, tracedLedger.balances);
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, billedSnapshot]);
   await assert.rejects(getBudgetInvoiceLedgerEvidence(db, requester, draft.id), { code: 'BUDGET_ACCESS_DENIED' });
   await assert.rejects(getBudgetInvoiceLedgerEvidence(db, remote, draft.id), { code: 'BUDGET_NOT_FOUND' });
   await db.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,4,'RECEIPT_CLEARING',1,0)", [header.id]);

@@ -767,9 +767,12 @@ function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
       const report = await api(`${path}?${selection}`);
       const download = element("a", "Baixar recebimentos em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
-      const { coverage } = report;
+      const { coverage, coverageDate } = report;
       outcome.replaceChildren(makeTable(["Demanda informada", "Compras no horizonte", "Demanda sem cobertura por compras", "Cobertura"],
         [[coverage.demandQuantity, coverage.inHorizonQuantity, coverage.uncoveredQuantity, coverageNames[coverage.status]]]),
+      coverageDate ? makeTable(["Primeira data de cobertura", "Previsto antes da data", "Previsto até a data"],
+        [[coverageDate.date, coverageDate.quantityBeforeDate, coverageDate.quantityThroughDate]])
+        : element("p", "As compras previstas não alcançam a demanda dentro do horizonte."),
       makeTable(["Previsão", "Pedidos", "Quantidade pendente"],
         report.summary.map(row => [statusNames[row.status], row.orderCount, row.remainingQuantity])),
         report.orders.length ? makeTable(["Pedido", "Revisão", "Entrega prevista", "Qtd. pedida", "Recebida", "Pendente"],

@@ -1194,6 +1194,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const demandReceipts = await get(demandReceiptsPath, planner);
   assert.deepEqual(demandReceipts.coverage,
     { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
+  assert.equal(demandReceipts.coverageDate, null);
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&demandQuantity=4`, planner),
     { schemaVersion: 1, ...demandReceipts });
   const comparisonPath = '/api/planning/materials/compare';
@@ -3327,6 +3328,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const budgetInvoiceLedger = await get(budgetInvoiceLedgerPath, budgetApprover);
   assert.equal(budgetInvoiceLedger.budget.id, limit.json().budget.id);
   assert.deepEqual(budgetInvoiceLedger.summary, []);
+  assert.deepEqual(budgetInvoiceLedger.lineVerification, []);
   const budgetInvoiceLedgerDownload = await app.inject({ url: `${budgetInvoiceLedgerPath}?download=1`, headers: { cookie: budgetApprover } });
   assert.equal(budgetInvoiceLedgerDownload.statusCode, 200, budgetInvoiceLedgerDownload.payload);
   assert.equal(budgetInvoiceLedgerDownload.headers['content-disposition'], 'attachment; filename="conferencia-contabil-notas-orcamento.json"');
@@ -4899,6 +4901,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${windowExportPath}?${cutoverWindowQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: cutoverWindowFilters, ...windowRegistry,
   });
+  const afterCutoverWindow = `${cutoverWindowQuery}&limit=1&beforeRevision=${windowRegistry.windows[0].revision}`;
+  const cutoverNextPage = await get(`${windowPath}?${afterCutoverWindow}`, rolloutPlanner);
+  assert.equal(cutoverNextPage.effectiveWindowId, windowId);
+  assert.deepEqual(cutoverNextPage.windows, []);
+  assert.equal(cutoverNextPage.nextBeforeRevision, null);
   for (const action of ['pause', 'resume', 'conclude']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
@@ -6473,6 +6480,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const queuedTicket = slaQueue.tickets.find(item => item.id === ticket.id);
   assert.equal(queuedTicket.slaBucket, 'DUE_SOON');
   assert.equal(queuedTicket.serviceLevel.dueAt, frozenDueAt);
+  assert.equal((await get(`${slaQueuePath}&cursor=invalido`, crmAgent, 400)).code, 'CRM_SERVICE_INVALID_SLA_CURSOR');
   assert.equal((await app.inject({ url: slaQueuePath, headers: { cookie: requester } })).statusCode, 403);
   const slaExportPath = `${ticketsUrl}/sla-queue/export?bucket=DUE_SOON&soonMinutes=1440`;
   await get(slaExportPath, requester, 403);

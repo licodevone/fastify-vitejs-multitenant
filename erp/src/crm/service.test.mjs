@@ -29,6 +29,7 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(exportServiceSlaQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { bucket: 'CLOSED' }), { code: 'CRM_SERVICE_INVALID_SLA_BUCKET' });
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
+  await assert.rejects(listServiceSlaQueue(noDatabase, manager, { cursor: 'invalido' }), { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
   await assert.rejects(exportServiceTicketHistory(noDatabase, { ...agent, role: 'customer_portal' }, randomUUID()), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(exportServiceTicketHistory(noDatabase, manager, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(exportServiceTicketDossier(noDatabase, { ...agent, role: 'customer_portal' }, randomUUID()), { code: 'CRM_SERVICE_ACCESS_DENIED' });
@@ -332,6 +333,26 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     assert.equal(cappedSlaExport.tickets.length, 100);
     assert.equal(cappedSlaExport.truncated, true);
     assert.ok(cappedSlaExport.tickets.every(row => row.slaBucket === 'NO_SLA'));
+    const continuation = { bucket: 'NO_SLA', cursor: cappedSlaExport.nextCursor };
+    assert.ok(continuation.cursor);
+    await db.query(`INSERT INTO erp_crm_service_ticket
+      (id, company_id, branch_id, partner_id, partner_name, subject, description, created_by)
+      VALUES (gen_random_uuid(), 'co', 'main', $1, 'Cliente A', 'Chamado depois da consulta', 'Revisar entrega', $2)`,
+    [partnerId, agent.id]);
+    const nextPage = await listServiceSlaQueue(db, agent, continuation);
+    assert.equal(nextPage.nextCursor, null);
+    assert.equal(nextPage.truncated, false);
+    assert.equal(nextPage.asOf.getTime(), cappedSlaExport.asOf.getTime());
+    assert.equal(nextPage.dueSoonThrough.getTime(), cappedSlaExport.dueSoonThrough.getTime());
+    assert.deepEqual(nextPage.counts, cappedSlaExport.counts);
+    assert.equal(new Set([...cappedSlaExport.tickets, ...nextPage.tickets].map(row => row.id)).size, 103);
+    assert.equal(nextPage.tickets.length, 3);
+    assert.deepEqual(await exportServiceSlaQueue(db, agent, continuation),
+      { schemaVersion: 1, ...continuation, ...nextPage });
+    await assert.rejects(listServiceSlaQueue(db, { ...agent, branchId: 'other' }, continuation),
+      { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
+    await assert.rejects(listServiceSlaQueue(db, agent, { ...continuation, bucket: 'OVERDUE' }),
+      { code: 'CRM_SERVICE_INVALID_SLA_CURSOR' });
     const openSelection = { status: 'OPEN', partnerId };
     const cappedRegistry = await exportServiceTicketRegistry(db, manager, openSelection);
     assert.equal(cappedRegistry.tickets.length, 100);

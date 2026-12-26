@@ -53,6 +53,8 @@ Um aprovador independente do autor da janela e da onda pode confirmar ou devolve
 
 A consulta e o JSON aceitam filtros por situação (`status=PENDING|CONFIRMED|RETURNED`), trecho literal da referência do comunicado (`reference`) e datas da janela em UTC (`from` e `to`, em `AAAA-MM-DD`). A data inicial e a final são inclusivas no calendário. Uma janela entra no recorte quando ocupa parte do intervalo. `effectiveWindowId` sempre aponta para a janela vigente da onda, inclusive quando ela está fora do recorte.
 
+Envie `limit` de 1 a 100 para consultar uma página e receber `filteredCount`, o total do recorte antes do cursor. Quando `nextBeforeRevision` tiver valor, envie esse valor em `beforeRevision` com os mesmos filtros para avançar para as revisões anteriores. O painel permite voltar à primeira página e baixar em JSON a página consultada com seus filtros e o total do recorte.
+
 ## Suporte após o corte
 
 Após a autorização de corte, o planejamento pode abrir ocorrências na mesma empresa e filial da onda, inclusive depois de concluída. Cada referência é única na onda e identifica uma rejeição documental, uma divergência de conciliação, um problema de desempenho ou outra pendência operacional. O planejamento registra o início da tratativa e a resolução com justificativa e referência da evidência.

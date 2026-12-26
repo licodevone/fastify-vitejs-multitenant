@@ -55,6 +55,17 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
     ), totals AS (
       SELECT status, count(*)::text AS "orderCount", sum(remaining)::text AS "remainingQuantity"
       FROM classified GROUP BY status
+    ), daily_receipts AS (
+      SELECT "dueDate", sum(remaining) AS quantity
+      FROM classified WHERE status = 'IN_HORIZON' AND $7::numeric IS NOT NULL
+      GROUP BY "dueDate"
+    ), cumulative_receipts AS (
+      SELECT "dueDate", quantity, sum(quantity) OVER (ORDER BY "dueDate" ROWS UNBOUNDED PRECEDING) AS cumulative
+      FROM daily_receipts
+    ), coverage_date AS (
+      SELECT "dueDate" AS date, (cumulative - quantity)::text AS "quantityBeforeDate", cumulative::text AS "quantityThroughDate"
+      FROM cumulative_receipts WHERE cumulative >= $7::numeric
+      ORDER BY "dueDate" LIMIT 1
     ), page AS (
       SELECT "purchaseId", "purchaseRevision", "dueDate", status, ordered::text AS "orderedQuantity",
         received::text AS "receivedQuantity", remaining::text AS "remainingQuantity"
@@ -62,8 +73,9 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
       ORDER BY "dueDate" NULLS LAST, "purchaseId" LIMIT 101
     )
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
+      (SELECT to_jsonb(coverage_date) FROM coverage_date) AS "coverageDate",
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
-  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null]);
+  [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null, demand ?? null]);
   let coverage;
   if (demand !== undefined) {
     const inHorizon = BigInt(report.summary.find(row => row.status === 'IN_HORIZON')?.remainingQuantity ?? '0');
@@ -73,7 +85,7 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
   }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
     summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100,
-    ...(coverage && { coverage }) };
+    ...(coverage && { coverage, coverageDate: report.coverageDate }) };
 }
 
 async function loadMaterialInputs(client, actor, scenario) {

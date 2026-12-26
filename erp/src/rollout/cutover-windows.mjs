@@ -62,7 +62,15 @@ async function getWindow(client, cutoverId, id) {
   return window;
 }
 
-async function readCutoverWindows(db, actor, waveId, { status, reference, from, to } = {}) {
+function pageNumber(value, maximum) {
+  const number = typeof value === 'string' && /^[1-9]\d{0,9}$/.test(value) ? Number(value) : value;
+  if (!Number.isInteger(number) || number < 1 || number > maximum) {
+    fail(400, 'Informe uma revisão positiva para o cursor e um limite entre 1 e 100.', 'INVALID_CUTOVER_WINDOW_PAGE');
+  }
+  return number;
+}
+
+async function readCutoverWindows(db, actor, waveId, { status, reference, from, to, limit, beforeRevision } = {}) {
   const keys = scope(actor, waveId);
   if (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida para filtrar as janelas de corte.', 'INVALID_CUTOVER_WINDOW_FILTER_STATUS');
@@ -71,32 +79,41 @@ async function readCutoverWindows(db, actor, waveId, { status, reference, from, 
     fail(400, 'Informe um intervalo válido de datas da janela de corte em UTC.', 'INVALID_CUTOVER_WINDOW_FILTER_DATES');
   }
   const search = reference === undefined ? undefined : requiredText(reference, 'a referência do comunicado', 160);
-  const { rows } = await db.query(`SELECT ${fields}, effective.id AS "effectiveWindowId"
-    FROM erp_rollout_wave wave
-    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+  const size = limit === undefined ? pageSize : pageNumber(limit, pageSize);
+  const before = beforeRevision === undefined ? undefined : pageNumber(beforeRevision, 2147483647);
+  const includePage = limit !== undefined || before !== undefined;
+  const { rows } = await db.query(`WITH scoped AS (
+      SELECT cutover.id FROM erp_rollout_wave wave
+      LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+      WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ), filtered AS (
+      SELECT ${fields} FROM scoped
+      JOIN erp_rollout_cutover_window evidence ON evidence.cutover_id = scoped.id
+      LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
+      WHERE ($5::text IS NULL OR COALESCE(review.status, 'PENDING') = $5)
+        AND ($6::text IS NULL OR strpos(lower(evidence.communication_reference), lower($6)) > 0)
+        AND ($7::date IS NULL OR evidence.ends_at > ($7::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($8::date IS NULL OR evidence.starts_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ), page AS (
+      SELECT * FROM filtered WHERE ($9::integer IS NULL OR revision < $9) ORDER BY revision DESC LIMIT $4
+    )
+    SELECT page.*, effective.id AS "effectiveWindowId",
+      CASE WHEN $10::boolean THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount"
+    FROM scoped LEFT JOIN page ON true
     LEFT JOIN LATERAL (
       SELECT candidate.id FROM erp_rollout_cutover_window candidate
       JOIN erp_rollout_cutover_window_review decision ON decision.window_id = candidate.id
-      WHERE candidate.cutover_id = cutover.id AND decision.status = 'CONFIRMED'
+      WHERE candidate.cutover_id = scoped.id AND decision.status = 'CONFIRMED'
       ORDER BY candidate.revision DESC LIMIT 1
     ) effective ON true
-    LEFT JOIN LATERAL (
-      SELECT candidate.* FROM erp_rollout_cutover_window candidate
-      LEFT JOIN erp_rollout_cutover_window_review decision ON decision.window_id = candidate.id
-      WHERE candidate.cutover_id = cutover.id
-        AND ($5::text IS NULL OR COALESCE(decision.status, 'PENDING') = $5)
-        AND ($6::text IS NULL OR strpos(lower(candidate.communication_reference), lower($6)) > 0)
-        AND ($7::date IS NULL OR candidate.ends_at > ($7::date::timestamp AT TIME ZONE 'UTC'))
-        AND ($8::date IS NULL OR candidate.starts_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
-      ORDER BY candidate.revision DESC LIMIT $4
-    ) evidence ON true
-    LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
-    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
-    ORDER BY evidence.revision DESC`, [...keys, pageSize + 1, status ?? null, search ?? null, from ?? null, to ?? null]);
+    ORDER BY page.revision DESC`, [...keys, size + 1, status ?? null, search ?? null, from ?? null, to ?? null, before ?? null, includePage]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
-  const windows = rows[0].id ? rows.slice(0, pageSize).map(({ effectiveWindowId, ...window }) => window) : [];
-  const filters = Object.fromEntries(Object.entries({ status, reference: search, from, to }).filter(([, value]) => value !== undefined));
-  return { filters, report: { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated: rows.length > pageSize } };
+  const windows = rows[0].id ? rows.slice(0, size).map(({ effectiveWindowId, filteredCount, ...window }) => window) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, reference: search, from, to, beforeRevision: before,
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  return { filters, report: { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated,
+    ...(includePage ? { filteredCount: rows[0].filteredCount, nextBeforeRevision: truncated ? windows.at(-1).revision : null } : {}) } };
 }
 
 export async function listCutoverWindows(db, actor, waveId, selection) {

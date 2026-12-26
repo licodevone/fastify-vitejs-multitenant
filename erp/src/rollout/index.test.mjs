@@ -582,6 +582,24 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await listCutoverWindows(db, planner, id, { to: '2025-11-20' }), {
         windows: [], effectiveWindowId: third.id, truncated: false,
       });
+      const pageSelection = { status: 'CONFIRMED', from: '2025-11-21', to: '2025-11-21', limit: '1' };
+      const firstPage = await listCutoverWindows(db, planner, id, pageSelection);
+      assert.deepEqual(firstPage, { windows: [result.windows[0]], effectiveWindowId: third.id, truncated: true,
+        filteredCount: 2, nextBeforeRevision: third.revision });
+      const secondSelection = { ...pageSelection, beforeRevision: String(firstPage.nextBeforeRevision) };
+      const secondPage = await listCutoverWindows(db, planner, id, secondSelection);
+      assert.deepEqual(secondPage, { windows: [result.windows[2]], effectiveWindowId: third.id, truncated: false,
+        filteredCount: 2, nextBeforeRevision: null });
+      assert.deepEqual(await exportCutoverWindows(db, approver, id, secondSelection), {
+        schemaVersion: 1, waveId: id, filters: { ...pageSelection, limit: 1, beforeRevision: 3 }, ...secondPage,
+      });
+      assert.deepEqual(await listCutoverWindows(db, planner, id, { ...pageSelection, beforeRevision: '1' }), {
+        windows: [], effectiveWindowId: third.id, truncated: false, filteredCount: 2, nextBeforeRevision: null,
+      });
+      await assert.rejects(listCutoverWindows(db, external, id, secondSelection), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(listCutoverWindows(null, planner, id, { limit: '101' }), { code: 'INVALID_CUTOVER_WINDOW_PAGE' });
+      await assert.rejects(listCutoverWindows(null, planner, id, { beforeRevision: '2147483648' }),
+        { code: 'INVALID_CUTOVER_WINDOW_PAGE' });
       await assert.rejects(listCutoverWindows(db, planner, id, { from: '2025-11-22', to: '2025-11-21' }),
         { code: 'INVALID_CUTOVER_WINDOW_FILTER_DATES' });
       await assert.rejects(listCutoverWindows(db, external, id, windowSelection), { code: 'ROLLOUT_WAVE_NOT_FOUND' });

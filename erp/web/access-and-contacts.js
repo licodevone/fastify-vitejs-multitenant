@@ -570,22 +570,32 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
     filters.append(field("bucket", "Faixa de prazo", { choices: [["ALL", "Todas"], ...Object.entries(buckets)] }),
       field("soonMinutes", "Antecedência em minutos", { type: "number", min: 1, max: 10080, value: 1440 }), submit);
     queue.append(element("summary", "Fila por prazo de atendimento"), filters, result);
-    async function load() {
+    async function load(query = new URLSearchParams(new FormData(filters))) {
       if (submit.disabled) return;
       submit.disabled = true;
       result.textContent = "Consultando prazos de atendimento…";
       try {
-        const query = new URLSearchParams(new FormData(filters));
-        const { asOf, dueSoonThrough, counts, tickets, truncated } = await api(`${base}/sla-queue?${query}`);
+        const { asOf, dueSoonThrough, counts, tickets, nextCursor } = await api(`${base}/sla-queue?${query}`);
         result.replaceChildren(element("p", `Consulta em ${activityDate(asOf)} · próximos vencimentos até ${activityDate(dueSoonThrough)}`),
           makeTable(Object.values(buckets), [Object.keys(buckets).map(key => counts[key])]),
           tickets.length ? makeTable(["Faixa", ...columns], tickets.map(ticket => [buckets[ticket.slaBucket], ...ticketRow(ticket)]))
             : element("p", "Nenhum chamado no recorte selecionado."));
-        if (truncated) result.append(element("p", "Exibindo os primeiros chamados do recorte ordenado por prazo."));
         const download = element("a", "Baixar fila de prazos em JSON", "secondary");
         download.href = `${base}/sla-queue/export?${query}`;
         download.download = "fila-prazos-atendimento.json";
-        result.append(download);
+        const navigation = element("div", undefined, "filter");
+        navigation.append(download);
+        if (query.has("cursor")) {
+          const first = new URLSearchParams(query);
+          first.delete("cursor");
+          navigation.append(button("Primeira página da fila", () => load(first)));
+        }
+        if (nextCursor) {
+          const next = new URLSearchParams(query);
+          next.set("cursor", nextCursor);
+          navigation.append(button("Próxima página da fila", () => load(next)));
+        }
+        result.append(navigation);
         queue.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
       finally { submit.disabled = false; }

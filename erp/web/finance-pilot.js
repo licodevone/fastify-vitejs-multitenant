@@ -207,6 +207,8 @@ function renderBudgetInvoiceLedger(budget, { api, element, makeTable, accounting
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const labels = { MATCHED: "Totais conferidos", MISSING: "Lançamento vigente ausente", MISMATCH: "Lançamento divergente" };
+  const lineLabels = { MATCHED: "Partidas conferem com a origem", MISMATCH: "Partidas divergem da origem",
+    UNAVAILABLE: "Partidas de origem indisponíveis", NOT_POSTED: "Lançamento vigente ausente" };
   let loading = false;
   const money = value => accountingMoney(value, budget.currency);
   section.addEventListener("toggle", async () => {
@@ -220,10 +222,13 @@ function renderBudgetInvoiceLedger(budget, { api, element, makeTable, accounting
         : element("p", "Nenhuma nota vigente em compras com vínculo conferido."));
       if (report.unverifiedPurchaseCount !== "0") output.append(element("p",
         `${report.unverifiedPurchaseCount} compra(s) comprometida(s) aguardam a conferência do vínculo.`));
+      if (report.lineVerification.length) output.append(makeTable(["Conferência das partidas", "Notas"],
+        report.lineVerification.map(row => [lineLabels[row.status], row.count])));
       if (report.balances.length) output.append(makeTable(["Competência do razão", "Conta", "Débito", "Crédito", "Movimento líquido"],
         report.balances.map(row => [row.period, row.account, ...[row.debitMinor, row.creditMinor, row.netMinor].map(money)])));
-      if (report.exceptions.length) output.append(makeTable(["Compra", "Revisão", "Nota", "Valor", "Lançamento", "Conferência"],
-        report.exceptions.map(row => [row.purchaseId, row.revision, row.invoiceId, money(row.invoiceMinor), row.ledgerEntryId ?? "—", labels[row.status]])));
+      if (report.exceptions.length) output.append(makeTable(["Compra", "Revisão", "Nota", "Valor", "Lançamento", "Conferência", "Partidas"],
+        report.exceptions.map(row => [row.purchaseId, row.revision, row.invoiceId, money(row.invoiceMinor), row.ledgerEntryId ?? "—",
+          labels[row.status], lineLabels[row.lineStatus]])));
       if (report.truncated) output.append(element("p", "Exibindo até 100 notas com pendência."));
       const download = element("a", "Baixar conferência das notas em JSON", "secondary");
       download.href = `${path}?download=1`;

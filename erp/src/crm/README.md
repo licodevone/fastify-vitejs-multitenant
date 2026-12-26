@@ -66,7 +66,9 @@ A fila interna para agente e gerência usa o instante da consulta no banco para 
 
 A consulta prioriza os chamados vencidos pelo prazo mais antigo, seguidos pelos próximos do prazo, dentro da meta, sem meta e resolvidos fora do prazo. Os totais representam toda a filial, inclusive quando a tabela foi filtrada e limitada às primeiras 100 linhas.
 
-`GET /api/crm/service-tickets/sla-queue/export` baixa um JSON versionado para agentes e gerentes da filial. O painel aplica a faixa (`bucket`) e o horizonte (`soonMinutes`) da última consulta exibida. O arquivo inclui os filtros efetivos, o instante da nova consulta, o horizonte, os totais, os chamados ordenados e a indicação de truncamento. Os totais e a lista são calculados juntos no momento do download.
+`GET /api/crm/service-tickets/sla-queue` exibe até 100 chamados por página para agentes e gerentes da filial. Quando houver mais chamados, envie `nextCursor` como `cursor` com a mesma faixa (`bucket`) e o mesmo horizonte (`soonMinutes`). O cursor preserva o instante de classificação e a ordem por faixa, prazo ou resolução, abertura e UUID. Chamados abertos após aquele instante entram na próxima consulta iniciada da primeira página. A fila usa a situação atual do chamado, portanto resoluções e reaberturas durante a navegação podem mudar sua posição.
+
+`GET /api/crm/service-tickets/sla-queue/export` baixa o JSON versionado da página com os mesmos filtros e cursor, quando presente. Totais das faixas e linhas da página são calculados juntos no momento do download.
 
 ### Ciclos de resolução
 

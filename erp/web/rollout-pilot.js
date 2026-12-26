@@ -652,7 +652,8 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
   const active = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   try {
-    const initial = await api(path);
+    const firstPage = new URLSearchParams({ limit: '100' });
+    const initial = await api(`${path}?${firstPage}`);
     if (active && actor.role === 'rollout_planner' && !initial.windows.some(row => row.status === 'PENDING')) {
       const timestamp = (name, label) => ({ name, label, options: { placeholder: '2026-12-20T20:00:00-03:00', maxLength: 35 } });
       section.append(button('Registrar janela comunicada', () => openOperationalForm('Registrar janela comunicada', path, [
@@ -674,7 +675,7 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const download = element('a', 'Baixar janelas de corte em JSON', 'secondary');
-    function show({ windows, effectiveWindowId, truncated }, query = '') {
+    function show({ windows, effectiveWindowId, filteredCount, nextBeforeRevision }, params) {
       const rows = windows.map(row => {
         const controls = element('div', undefined, 'filter');
         if (active && row.status === 'PENDING' && actor.role === 'rollout_approver' && row.createdBy !== actor.id) {
@@ -684,26 +685,42 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, field
         return [row.revision, ...[row.startsAt, row.endsAt, row.communicatedAt].map(value => dateTime.format(new Date(value))), row.audience,
           row.communicationReference, row.id === effectiveWindowId ? 'Confirmada e vigente' : labels[row.status], row.reviewReason ?? row.reason, controls];
       });
-      results.replaceChildren(rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
+      results.replaceChildren(element('p', `${rows.length} de ${filteredCount} janelas no recorte.`),
+        rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma janela neste recorte.'));
-      if (truncated) results.append(element('p', 'Exibindo as revisões mais recentes do recorte.'));
-      if (effectiveWindowId && !windows.some(row => row.id === effectiveWindowId)) results.append(element('p', 'A janela vigente está fora deste recorte.'));
-      download.href = `${path}/export${query}`;
+      if (effectiveWindowId && !windows.some(row => row.id === effectiveWindowId)) results.append(element('p', 'A janela vigente está fora desta página.'));
+      const paging = element('div', undefined, 'filter');
+      if (params.has('beforeRevision')) paging.append(button('Primeira página', () => {
+        const first = new URLSearchParams(params);
+        first.delete('beforeRevision');
+        return load(first);
+      }));
+      if (nextBeforeRevision != null) paging.append(button('Próxima página', () => {
+        const next = new URLSearchParams(params);
+        next.set('beforeRevision', nextBeforeRevision);
+        return load(next);
+      }));
+      if (paging.childElementCount) results.append(paging);
+      download.href = `${path}/export?${params}`;
     }
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
+    async function load(params) {
       if (submit.disabled) return;
-      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-      const query = params.size ? `?${params}` : '';
       submit.disabled = true;
       notice.textContent = 'Consultando janelas…';
       try {
-        show(await api(`${path}${query}`), query);
-        notice.textContent = '';
+        const report = await api(`${path}?${params}`);
+        show(report, params);
+        notice.textContent = `${report.windows.length} janelas carregadas.`;
       } catch (error) { notice.textContent = error.message; }
       finally { submit.disabled = false; }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      params.set('limit', firstPage.get('limit'));
+      void load(params);
     });
-    show(initial);
+    show(initial, firstPage);
     section.append(form, notice, results, download);
   } catch (error) { section.append(element('p', error.message)); }
   return section;
