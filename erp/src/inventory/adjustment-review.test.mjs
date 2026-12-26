@@ -31,7 +31,7 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
   await assert.rejects(exportInventoryAdjustmentValuationReconciliationQueue(db, denied), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
   for (const [filters, suffix] of [
     [{ status: 'INVALID' }, 'STATUS'], [{ sku: '\0SKU' }, 'SKU'], [{ limit: '101' }, 'LIMIT'],
-    [{ cursor: '9223372036854775808' }, 'CURSOR'], [{ cursor: ['1'] }, 'CURSOR'],
+    [{ cursor: '9223372036854775808' }, 'CURSOR'], [{ cursor: ['1'] }, 'CURSOR'], [{ comparison: ['MATCHED'] }, 'COMPARISON'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -295,21 +295,39 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
           id: matching.id, countId: trace, sku: 'ABC-01', valuationReference: matching.valuationReference, status: 'APPROVED',
           mismatches: [], createdBy: manager.id, createdAt: matching.createdAt, reviewedAt: reviewed.reviewedAt,
         }],
+        summary: { total: '2', matched: '1', mismatched: '1' },
         filters: { status: null, sku: 'ABC-01', cursor: null, limit: 1 }, truncated: true, nextCursor: '9007199254740996',
       });
       const next = { limit: 1, sku: 'ABC-01', cursor: queue.nextCursor };
       const last = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, next);
       assert.deepEqual(last.reconciliations.map(entry => [entry.id, entry.mismatches]), [[divergent.id, divergent.mismatches]]);
+      assert.deepEqual(last.summary, queue.summary);
       assert.equal(last.truncated, false);
       assert.equal(last.nextCursor, null);
       assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, next), { schemaVersion: 1, ...last });
       const filtered = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { sku: 'ABC-01', status: 'REJECTED', limit: 1 });
       assert.deepEqual(filtered.reconciliations, last.reconciliations);
+      assert.deepEqual(filtered.summary, { total: '1', matched: '0', mismatched: '1' });
+      const matched = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { comparison: 'MATCHED', limit: 1 });
+      assert.deepEqual(matched.reconciliations, queue.reconciliations);
+      assert.deepEqual(matched.summary, { total: '1', matched: '1', mismatched: '0' });
+      assert.equal(matched.truncated, false);
+      const mismatched = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { comparison: 'MISMATCHED', limit: 1 });
+      assert.deepEqual(mismatched.reconciliations, last.reconciliations);
+      assert.deepEqual(mismatched.summary, { total: '1', matched: '0', mismatched: '1' });
+      assert.equal(mismatched.filters.comparison, 'MISMATCHED');
+      assert.equal(mismatched.truncated, false);
+      const afterMatch = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { comparison: 'MATCHED', cursor: queue.nextCursor });
+      assert.deepEqual(afterMatch.reconciliations, []);
+      assert.deepEqual(afterMatch.summary, matched.summary);
       for (const [scope, filters] of [
         [reviewer, { sku: 'XYZ-02' }], [reviewer, { status: 'PENDING' }],
+        [reviewer, { status: 'REJECTED', comparison: 'MATCHED' }],
         [{ ...reviewer, branchId: 'other' }, {}], [{ ...reviewer, companyId: 'foreign' }, {}],
       ]) {
-        assert.deepEqual((await listInventoryAdjustmentValuationReconciliationQueue(db, scope, filters)).reconciliations, []);
+        const empty = await listInventoryAdjustmentValuationReconciliationQueue(db, scope, filters);
+        assert.deepEqual(empty.reconciliations, []);
+        assert.deepEqual(empty.summary, { total: '0', matched: '0', mismatched: '0' });
       }
       const current = await diagnostic();
       assert.equal(current.postingReadiness.valuationReconciliation.id, matching.id);

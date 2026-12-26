@@ -202,11 +202,24 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.equal(firstPage.nextCursor, firstPage.rows[0].id);
     const secondPage = await fiscalQueue({ period, fiscalReferenceStatus: 'MISSING', limit: 1, cursor: firstPage.nextCursor });
     assert.deepEqual([...firstPage.rows, ...secondPage.rows], [missing, inactive].sort((left, right) => left.id.localeCompare(right.id)));
+    assert.deepEqual(firstPage.summary, {
+      total: '2',
+      groups: [
+        { customerStatus: 'INACTIVE', fiscalReferenceStatus: 'MISSING', count: '1' },
+        { customerStatus: 'MISSING', fiscalReferenceStatus: 'MISSING', count: '1' },
+      ],
+    });
+    assert.deepEqual(secondPage.summary, firstPage.summary);
+    const pastEnd = await fiscalQueue({ period, cursor: 'ffffffff-ffff-ffff-ffff-ffffffffffff' });
+    assert.deepEqual(pastEnd.rows, []);
+    assert.deepEqual(pastEnd.summary, firstPage.summary);
     assert.equal(secondPage.truncated, false);
     assert.equal(secondPage.nextCursor, null);
     assert.deepEqual((await fiscalQueue({ period, customerStatus: 'MISSING', limit: 1 })).rows, [missing]);
     assert.deepEqual((await fiscalQueue({ period, customerStatus: 'INACTIVE' })).rows, [inactive]);
-    assert.deepEqual((await fiscalQueue({ period, customerStatus: 'ACTIVE' })).rows, []);
+    const empty = await fiscalQueue({ period, customerStatus: 'ACTIVE' });
+    assert.deepEqual(empty.rows, []);
+    assert.deepEqual(empty.summary, { total: '0', groups: [] });
     assert.deepEqual((await fiscalQueue({ period: '2027-11' })).rows, []);
     assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' })).rows, []);
     assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, companyId: 'other' })).rows, []);
@@ -300,6 +313,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.deepEqual(queue, { schemaVersion: 1, ...await fiscalQueue('APPROVED') });
     assert.equal(queue.filters.fiscalReferenceStatus, 'APPROVED');
     assert.deepEqual(queue.rows.map(row => [row.id, row.fiscalReferenceStatus]), [[replacement.id, 'APPROVED']]);
+    assert.deepEqual(queue.summary, { total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'APPROVED', count: '1' }] });
     const [row] = queue.rows;
     assert.deepEqual(row.fiscalBlockerCodes, ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
     assert.equal(Object.hasOwn(row, 'fiscalReference'), false);

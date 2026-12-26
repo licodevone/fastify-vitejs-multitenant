@@ -758,7 +758,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { basis };
   });
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
-  const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku, cursor: query.cursor, limit: query.limit });
+  const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
+    comparison: query.comparison, cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
   app.get(`${reconciliationQueuePath}/export`, async (request, reply) => {

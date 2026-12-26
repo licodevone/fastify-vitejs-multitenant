@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { createProductionOrder } from '../production/index.mjs';
@@ -117,16 +118,70 @@ export async function createSelectedReplenishmentProposal(client, actor, payload
 
   const { asOf, selectedId, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, grid,
     scenario: { demands, scheduledReceipts, stock, boms }, candidates } = report;
-  const { policies, policyVersions } = candidates.find(candidate => candidate.id === selectedId);
+  const { policies, policyVersions, suggestions } = selectedPlan(report);
+  const copyPolicy = ({ sku, safetyStock, leadTimeDays }) => ({
+    sku: sku.trim(), safetyStock: safetyStock ?? 0, leadTimeDays: leadTimeDays ?? 0,
+  });
+  const replay = {
+    policies: (selection.policies ?? []).map(copyPolicy),
+    ...(grid === undefined
+      ? { candidates: selection.candidates.map(({ id, policies }) => ({ id, policies: policies.map(copyPolicy) })) }
+      : { grid }),
+  };
   const evidence = {
     schemaVersion: 1, selectedId, objective, maxLateSuggestions,
     ...(secondaryObjective === undefined ? {} : { secondaryObjective }),
     ...(maxPurchaseSuggestions === undefined ? {} : { maxPurchaseSuggestions }),
     ...(grid === undefined ? {} : { grid }),
-    stock, boms, candidates,
+    stock, boms, candidates, replay,
   };
   return createReplenishmentProposal(client, actor, { reference, reason, asOf, demands, policies, scheduledReceipts },
-    () => ({ ...planMaterialRequirements({ asOf, demands, scheduledReceipts, stock, boms, policies }), policyVersions, selection: evidence }));
+    () => ({ suggestions, policyVersions, selection: evidence }));
+}
+
+function selectedPlan(report) {
+  const { policies, policyVersions } = report.candidates.find(candidate => candidate.id === report.selectedId);
+  const { suggestions } = planMaterialRequirements({ asOf: report.asOf, ...report.scenario, policies });
+  return { policies, policyVersions, suggestions };
+}
+
+export async function recheckSelectedReplenishmentProposal(client, actor, id) {
+  authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  const { rows: [proposal] } = await client.query(
+    'SELECT id, scenario, plan FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+    [actor.companyId, actor.branchId, id],
+  );
+  if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+
+  const selection = proposal.plan.selection;
+  const result = {
+    schemaVersion: 1, proposalId: proposal.id, status: 'UNAVAILABLE', reason: null,
+    recorded: selection ? { selectedId: selection.selectedId, suggestions: proposal.plan.suggestions } : null,
+    recalculated: null, winnerChanged: null, suggestionsChanged: null,
+  };
+  if (!selection) return { ...result, reason: 'NOT_SELECTED_PROPOSAL' };
+  if (!selection.replay) return { ...result, reason: 'ORIGINAL_INPUTS_UNAVAILABLE' };
+
+  const { asOf, demands, scheduledReceipts } = proposal.scenario;
+  const { objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, replay } = selection;
+  const evaluate = Object.hasOwn(replay, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;
+  try {
+    const report = await evaluate(client, actor, {
+      ...replay, asOf, demands, scheduledReceipts, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions,
+    });
+    const suggestions = report.status === 'SELECTED' ? selectedPlan(report).suggestions : null;
+    const winnerChanged = report.selectedId !== selection.selectedId;
+    const suggestionsChanged = suggestions === null ? null : !isDeepStrictEqual(proposal.plan.suggestions, suggestions);
+    return {
+      ...result, status: winnerChanged || suggestionsChanged ? 'CHANGED' : 'MATCH',
+      recalculated: { status: report.status, selectedId: report.selectedId, bestIds: report.bestIds, suggestions },
+      winnerChanged, suggestionsChanged,
+    };
+  } catch (error) {
+    if (error.statusCode !== 400 && error.statusCode !== 422) throw error;
+    return { ...result, reason: 'RECALCULATION_REJECTED', recalculationError: { code: error.code, message: error.message } };
+  }
 }
 
 export async function reviewReplenishmentProposal(client, actor, id, payload) {

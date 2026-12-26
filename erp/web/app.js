@@ -1698,7 +1698,12 @@ function renderProjectBillingFiscalQueue() {
       });
       const exportPage = element("a", "Baixar página em JSON", "secondary");
       exportPage.href = `${path}/export?${params}`;
-      output.replaceChildren(rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal", "Pendências fiscais", "Dossiê"], rows)
+      const summary = element("section");
+      const { total, groups } = report.summary;
+      summary.append(element("p", `Cobranças aprovadas no recorte: ${total}.`));
+      if (groups.length) summary.append(makeTable(["Tomador", "Referência fiscal", "Cobranças no recorte"],
+        groups.map(row => [customers[row.customerStatus], references[row.fiscalReferenceStatus], row.count])));
+      output.replaceChildren(summary, rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal", "Pendências fiscais", "Dossiê"], rows)
         : element("p", "Nenhuma cobrança aprovada no recorte."), exportPage);
       status.textContent = `${rows.length} preparação(ões) de cobrança nesta página.`;
       current = params;

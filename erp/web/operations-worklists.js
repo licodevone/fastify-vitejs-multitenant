@@ -19,6 +19,35 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
         }
         return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
       })));
+    if (proposal.plan.selection) {
+      const diagnostic = element("div");
+      diagnostic.setAttribute("aria-live", "polite");
+      const check = button("Conferir seleção com dados atuais", async () => {
+        check.disabled = true;
+        diagnostic.textContent = "Recalculando seleção…";
+        try {
+          const report = await api(`${base}/${encodeURIComponent(proposal.id)}/selection-review`);
+          const labels = { MATCH: "O vencedor e as sugestões continuam iguais.", CHANGED: "A seleção ou as sugestões mudaram.",
+            UNAVAILABLE: "Não foi possível recalcular a seleção." };
+          const reasons = { NOT_SELECTED_PROPOSAL: "A proposta não veio de uma seleção.",
+            ORIGINAL_INPUTS_UNAVAILABLE: "As premissas originais não estão disponíveis.",
+            RECALCULATION_REJECTED: "O cenário foi rejeitado no recálculo." };
+          diagnostic.replaceChildren(element("p", labels[report.status]));
+          if (report.reason) diagnostic.append(element("p", report.recalculationError?.message ?? reasons[report.reason]));
+          if (report.recalculated) {
+            const outcome = report.recalculated.selectedId ?? (report.recalculated.bestIds.length
+              ? `Empate entre ${report.recalculated.bestIds.join(", ")}` : "Nenhum cenário viável");
+            diagnostic.append(element("p", `Vencedor registrado: ${report.recorded.selectedId}. Resultado atual: ${outcome}.`));
+            const suggestions = report.recalculated.suggestions;
+            if (suggestions?.length) diagnostic.append(makeTable(["SKU", "Sugestão atual", "Quantidade", "Necessário em", "Liberar em"],
+              suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate])));
+            else if (suggestions) diagnostic.append(element("p", "O cenário atual não gera sugestões de reposição."));
+          }
+        } catch (error) { diagnostic.textContent = error.message; }
+        finally { check.disabled = false; }
+      });
+      evidence.append(check, diagnostic);
+    }
     const controls = element("div", undefined, "filter");
     if (actor.role === "manufacturing_manager" && proposal.status === "PENDING") {
       for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,

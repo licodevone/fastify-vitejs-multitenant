@@ -811,6 +811,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(selectionProposal.json().proposal.status, 'PENDING');
   assert.equal(selectionProposal.json().proposal.plan.selection.selectedId, 'BASE');
   assert.deepEqual((await post(planner, selectedProposalPath, selectedProposalInput, selectedProposalKey)).json(), selectionProposal.json());
+  const selectionReviewPath = `/api/planning/proposals/${selectionProposal.json().proposal.id}/selection-review`;
+  await get(selectionReviewPath, warehouse, 403);
+  const selectionReview = await get(selectionReviewPath, productionManager);
+  assert.equal(selectionReview.status, 'MATCH');
+  assert.equal(selectionReview.recalculated.selectedId, 'BASE');
+  assert.equal(selectionReview.suggestionsChanged, false);
   const generatedMaterialsPath = '/api/planning/materials/generate';
   const materialGrid = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0,
     grid: { sku: 'KIT', safetyStocks: [0], leadTimeDays: [10, 0] } };
@@ -1391,11 +1397,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const valuationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
-  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&limit=1';
+  const valuationQueueQuery = '?sku=CAIXA&status=APPROVED&comparison=MATCHED&limit=1';
   await get(valuationQueuePath, warehouse, 403);
   const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
     [[valuationReconciliationId, 'CAIXA', 'APPROVED', []]]);
+  assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0' });
+  assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&comparison=MISMATCHED`, controller)).summary,
+    { total: '0', matched: '0', mismatched: '0' });
   const valuationQueueDownload = await app.inject({ url: `${valuationQueuePath}/export${valuationQueueQuery}`, headers: { cookie: controller } });
   assert.equal(valuationQueueDownload.statusCode, 200, valuationQueueDownload.payload);
   assert.equal(valuationQueueDownload.headers['content-disposition'], 'attachment; filename="fila-conferencias-valoracao.json"');
@@ -1727,6 +1736,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     id: preparedBilling.json().draft.id, projectId: projectRes.json().project.id, reference: 'COBRANCA-PILOTO-01',
     period: '2026-12', customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
   }]);
+  assert.deepEqual(fiscalQueue.summary, {
+    total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', count: '1' }],
+  });
   assert.deepEqual((await get(`${fiscalQueuePath}?period=2026-12&customerStatus=MISSING`, controller)).rows, []);
   const fiscalQueueDownload = await app.inject({ url: `${fiscalQueuePath}/export${fiscalQueueQuery}`, headers: { cookie: controller } });
   assert.equal(fiscalQueueDownload.statusCode, 200, fiscalQueueDownload.payload);
@@ -1748,6 +1760,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
   const approvedReferenceQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=APPROVED`, controller);
   assert.equal(approvedReferenceQueue.rows[0].fiscalReferenceStatus, 'APPROVED');
+  assert.deepEqual(approvedReferenceQueue.summary, {
+    total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'APPROVED', count: '1' }],
+  });
   assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=MISSING`, controller)).rows, []);
   const billingPostingPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/posting-preview`;
   const postingInput = { period: date, debitAccount: 'ACCOUNTS_RECEIVABLE', creditAccount: 'SALES' };

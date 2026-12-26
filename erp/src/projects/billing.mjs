@@ -126,7 +126,8 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   }
   const periodStart = period === undefined ? null : `${period}-01`;
   const normalizedCursor = cursor?.toLowerCase() ?? null;
-  const { rows } = await db.query(`SELECT draft.id, draft.project_id AS "projectId", draft.reference,
+  const { rows: [result] } = await db.query(`WITH filtered AS (
+    SELECT draft.id, draft.project_id AS "projectId", draft.reference,
       to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus",
       coalesce(fiscal.status, 'MISSING') AS "fiscalReferenceStatus"
     FROM erp_project_billing draft
@@ -144,10 +145,21 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
     WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.status = 'APPROVED'
       AND ($3::date IS NULL OR (measurement.measured_on >= $3::date AND measurement.measured_on < $3::date + interval '1 month'))
       AND ($4::text IS NULL OR (${customerStatusField}) = $4)
-      AND ($5::uuid IS NULL OR draft.id > $5)
-      AND ($6::text IS NULL OR coalesce(fiscal.status, 'MISSING') = $6)
-    ORDER BY draft.id LIMIT $7`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null,
-    normalizedCursor, fiscalReferenceStatus ?? null, size + 1]);
+      AND ($5::text IS NULL OR coalesce(fiscal.status, 'MISSING') = $5)
+    ), page AS (
+      SELECT * FROM filtered WHERE ($6::uuid IS NULL OR id > $6)
+      ORDER BY id LIMIT $7
+    ), groups AS (
+      SELECT "customerStatus", "fiscalReferenceStatus", count(*) AS count
+      FROM filtered GROUP BY "customerStatus", "fiscalReferenceStatus"
+    )
+    SELECT (SELECT coalesce(jsonb_agg(to_jsonb(page) ORDER BY id), '[]'::jsonb) FROM page) AS rows,
+      jsonb_build_object('total', coalesce(sum(count), 0)::text, 'groups', coalesce(jsonb_agg(
+        jsonb_build_object('customerStatus', "customerStatus", 'fiscalReferenceStatus', "fiscalReferenceStatus", 'count', count::text)
+        ORDER BY "customerStatus", "fiscalReferenceStatus"), '[]'::jsonb)) AS summary
+    FROM groups`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null,
+    fiscalReferenceStatus ?? null, normalizedCursor, size + 1]);
+  const { rows, summary } = result;
   const truncated = rows.length > size;
   const page = rows.slice(0, size).map(row => ({
     ...row, fiscalBlockerCodes: fiscalBillingBlockers(row.customerStatus, row.fiscalReferenceStatus === 'APPROVED').map(blocker => blocker.code),
@@ -155,7 +167,7 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   return {
     filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size,
       ...(fiscalReferenceStatus === undefined ? {} : { fiscalReferenceStatus }) },
-    rows: page, truncated, nextCursor: truncated ? page.at(-1).id : null,
+    rows: page, summary, truncated, nextCursor: truncated ? page.at(-1).id : null,
   };
 }
 

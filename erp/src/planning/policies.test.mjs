@@ -11,7 +11,7 @@ import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
-import { createSelectedReplenishmentProposal, listReplenishmentProposals } from './proposals.mjs';
+import { createSelectedReplenishmentProposal, listReplenishmentProposals, recheckSelectedReplenishmentProposal } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'manufacturing_manager' };
@@ -336,6 +336,9 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   assert.deepEqual(proposal.plan.selection, {
     schemaVersion: 1, selectedId: 'FAST', objective: selectionScenario.objective, maxLateSuggestions: 0,
     stock: selected.scenario.stock, boms: selected.scenario.boms, candidates: JSON.parse(JSON.stringify(selected.candidates)),
+    replay: { policies: [], candidates: [
+      { id: 'SLOW', policies: [{ sku: 'CX-01', safetyStock: 0, leadTimeDays: 8 }] }, fast,
+    ] },
   });
   await assert.rejects(createSelected({ ...proposalInput, reference: 'rp-selecao-01' }), { code: 'REPLENISHMENT_REFERENCE_CONFLICT' });
   assert.equal((await listReplenishmentProposals(pool, planner)).proposals[0].id, proposal.id);
@@ -364,4 +367,52 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
   await assert.rejects(exportMaterialPlan(pool, { ...planner, companyId: 'vertice', branchId: 'vertice-pr' }, scenario),
     { code: 'PLANNING_PRODUCT_UNAVAILABLE' });
   await assert.rejects(exportMaterialPlan(pool, planner, { ...scenario, demands: [{}] }), { code: 'INVALID_MATERIAL_PLAN' });
+
+  await t.test('conferência recalcula vencedor e sugestões sem alterar a proposta registrada', async () => {
+    const recheck = (actor, id) => transaction(pool, async client => {
+      await client.query('SET TRANSACTION READ ONLY');
+      return recheckSelectedReplenishmentProposal(client, actor, id);
+    }, { consistentSnapshot: true });
+    const unchanged = await recheck(manager, proposal.id);
+    assert.equal(unchanged.status, 'MATCH');
+    assert.deepEqual(unchanged.recalculated.suggestions, proposal.plan.suggestions);
+    assert.equal(unchanged.winnerChanged, false);
+    assert.equal(unchanged.suggestionsChanged, false);
+    assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
+    await assert.rejects(recheck(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
+    await assert.rejects(recheck({ ...planner, role: 'warehouse' }, proposal.id), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+
+    const legacyId = randomUUID();
+    const manualId = randomUUID();
+    await pool.query(`INSERT INTO erp_replenishment_proposal (id, company_id, branch_id, reference, reason, scenario, plan, created_by)
+      SELECT $2::uuid, company_id, branch_id, 'RP-LEGADO', reason, scenario, plan #- '{selection,replay}', created_by
+      FROM erp_replenishment_proposal WHERE id = $1
+      UNION ALL
+      SELECT $3::uuid, company_id, branch_id, 'RP-MANUAL', reason, scenario, plan - 'selection', created_by
+      FROM erp_replenishment_proposal WHERE id = $1`, [proposal.id, legacyId, manualId]);
+    assert.equal((await recheck(planner, legacyId)).reason, 'ORIGINAL_INPUTS_UNAVAILABLE');
+    assert.equal((await recheck(planner, manualId)).reason, 'NOT_SELECTED_PROPOSAL');
+
+    await pool.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('horizonte', 'horizonte-sp', 'CX-01', 1)");
+    const changed = await recheck(planner, proposal.id);
+    assert.equal(changed.status, 'CHANGED');
+    assert.equal(changed.winnerChanged, false);
+    assert.equal(changed.suggestionsChanged, true);
+    assert.equal(changed.recalculated.suggestions[0].quantity, 1);
+
+    await pool.query("UPDATE erp_stock_position SET on_hand = 2 WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp' AND sku = 'CX-01'");
+    const tiedNow = await recheck(planner, proposal.id);
+    assert.equal(tiedNow.status, 'CHANGED');
+    assert.equal(tiedNow.recalculated.status, 'TIE');
+    assert.deepEqual(tiedNow.recalculated.bestIds, ['SLOW', 'FAST']);
+    assert.equal(tiedNow.winnerChanged, true);
+    assert.equal(tiedNow.suggestionsChanged, null);
+
+    await pool.query("UPDATE erp_product SET active = false WHERE company_id = 'horizonte' AND sku = 'CX-01'");
+    const rejected = await recheck(planner, proposal.id);
+    assert.equal(rejected.reason, 'RECALCULATION_REJECTED');
+    assert.equal(rejected.recalculationError.code, 'PLANNING_PRODUCT_UNAVAILABLE');
+    const stored = (await listReplenishmentProposals(pool, planner)).proposals.find(row => row.id === proposal.id);
+    assert.deepEqual(stored, proposal);
+  });
 });

@@ -12,6 +12,7 @@ const comparisonFields = `basis.movement_id::text AS "basisMovementId", basis.cu
   basis.quantity_delta::text AS "basisQuantityDelta", basis.value_delta_minor::text AS "basisValueDeltaMinor"`;
 const pageSize = 100;
 const statuses = ['PENDING', 'APPROVED', 'REJECTED'];
+const comparisons = ['MATCHED', 'MISMATCHED'];
 
 function branchScope(actor, roles) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !roles.includes(actor.role)) {
@@ -74,7 +75,7 @@ export async function listInventoryAdjustmentValuationReconciliations(db, actor,
     truncated: report.reconciliations.length > pageSize };
 }
 
-export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, { status, sku, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, { status, sku, comparison, cursor, limit = 50 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida da conferência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_STATUS');
@@ -83,6 +84,9 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   if (sku !== undefined && (!product || product.length > 120 || product.includes('\0'))) {
     fail(400, 'Informe um SKU válido.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_SKU');
   }
+  if (comparison !== undefined && !comparisons.includes(comparison)) {
+    fail(400, 'Informe uma classificação válida da conferência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_COMPARISON');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Informe um cursor válido da fila.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CURSOR');
   }
@@ -90,12 +94,12 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe um limite inteiro entre 1 e 100.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_LIMIT');
   }
-  const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size };
-  const { rows } = await db.query(`SELECT record.id, record.sequence::text, record.count_id AS "countId", count_row.sku,
-      record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
-      record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt",
-      record.movement_id::text AS "movementId", record.currency, record.quantity_delta::text AS "quantityDelta",
-      record.value_delta_minor::text AS "valueDeltaMinor", ${comparisonFields}
+  const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size,
+    ...(comparison === undefined ? {} : { comparison }) };
+  const { rows: result } = await db.query(`WITH compared AS (
+    SELECT record.id, record.sequence, count_row.sku,
+      (record.movement_id, record.currency, record.quantity_delta, record.value_delta_minor)
+        = (basis.movement_id, basis.currency, basis.quantity_delta, basis.value_delta_minor) AS matched
     FROM erp_inventory_adjustment_valuation_reconciliation record
     JOIN erp_inventory_count count_row ON count_row.company_id = record.company_id
       AND count_row.branch_id = record.branch_id AND count_row.id = record.count_id
@@ -103,15 +107,36 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     WHERE record.company_id = $1 AND record.branch_id = $2
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
-      AND ($5::bigint IS NULL OR record.sequence < $5)
-    ORDER BY record.sequence DESC LIMIT $6`, [...scope, filters.status, filters.sku, filters.cursor, size + 1]);
+  ), filtered AS (
+    SELECT * FROM compared WHERE $5::boolean IS NULL OR matched = $5
+  ), counts AS (
+    SELECT json_build_object('total', count(*)::text, 'matched', (count(*) FILTER (WHERE matched))::text,
+      'mismatched', (count(*) FILTER (WHERE NOT matched))::text) AS summary FROM filtered
+  ), page AS (
+    SELECT id, sequence, sku FROM filtered
+    WHERE $6::bigint IS NULL OR sequence < $6
+    ORDER BY sequence DESC LIMIT $7
+  )
+  SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
+    record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
+    record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt",
+    record.movement_id::text AS "movementId", record.currency, record.quantity_delta::text AS "quantityDelta",
+    record.value_delta_minor::text AS "valueDeltaMinor", ${comparisonFields}, counts.summary
+  FROM counts
+  LEFT JOIN page ON true
+  LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
+  LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
+  ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
+    comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1]);
+  const { summary } = result[0];
+  const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
     reconciliations: page.map(entry => {
       const { id, countId, sku, valuationReference, status, mismatches, createdBy, createdAt, reviewedAt } = exposeComparison(entry);
       return { id, countId, sku, valuationReference, status, mismatches, createdBy, createdAt, reviewedAt };
     }),
-    filters,
+    filters, summary,
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,
   };
