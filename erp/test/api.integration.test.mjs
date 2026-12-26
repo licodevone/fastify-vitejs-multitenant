@@ -2712,6 +2712,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(financialExport.headers['content-disposition'], 'attachment; filename="execucao-financeira-projeto.json"');
   assert.equal(financialExport.headers['cache-control'], 'private, no-store');
   assert.deepEqual(financialExport.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...financialOverview });
+  const projectFinancialRange = '?period=2026-12&toPeriod=2027-01';
+  const rangeFinancialOverview = await get(`${financialOverviewPath}${projectFinancialRange}`, controller);
+  assert.equal(rangeFinancialOverview.toPeriod, '2027-01');
+  assert.deepEqual(rangeFinancialOverview.budget, financialOverview.budget);
+  assert.deepEqual(await get(`${financialOverviewPath}/export${projectFinancialRange}`, controller),
+    { schemaVersion: 1, projectId: projectRes.json().project.id, ...rangeFinancialOverview });
   const projectPostingCoveragePath = `${financialOverviewPath}/indirect-postings?period=2026-12&status=NO_PROPOSAL`;
   await get(projectPostingCoveragePath, projectMember, 403);
   const projectPostingCoverage = await get(projectPostingCoveragePath, projectManager);
@@ -3274,6 +3280,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(controlDownload.headers['content-disposition'], 'attachment; filename="fila-verificacoes-controle.json"');
   assert.equal(controlDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(controlDownload.json(), { schemaVersion: 1, ...approvedChecks });
+  const scopedControlEvidence = '&evidenceReference=amostra-coleta-12&limit=1';
+  const controlEvidencePage = await get(`${controlQueuePath}&status=APPROVED${scopedControlEvidence}`, controller);
+  assert.deepEqual(controlEvidencePage.checks.map(row => row.id), [checkDraft.json().check.id]);
+  assert.equal(controlEvidencePage.summary.total, '1');
+  assert.deepEqual(await get(`${controlExportPath}${scopedControlEvidence}`, controller), { schemaVersion: 1, ...controlEvidencePage });
   const ineffectiveQueue = await get(`${controlQueuePath}&status=ALL&outcome=INEFFECTIVE`, controller);
   assert.ok(ineffectiveQueue.checks.some(row => row.id === checkDraft.json().check.id && row.status === 'APPROVED'));
   assert.ok(BigInt(ineffectiveQueue.summary.approvedIneffective) >= 1n);
@@ -6165,6 +6176,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(accessComparison.comparisonStatus, 'MATCHED');
   assert.deepEqual(accessComparison.recordedGrant, approverGrant);
   assert.deepEqual(accessComparison.currentGrant, approverGrant);
+  const accessComparisonWithHistory = await get(`${accessComparisonPath}?includePrevious=1`, accessReviewer);
+  assert.deepEqual(accessComparisonWithHistory.decisionHistory, { currentDecision: 'remove', previousDecision: null });
+  assert.deepEqual(await get(`${accessComparisonPath}/export?includePrevious=1`, accessReviewer), accessComparisonWithHistory);
   await get(accessComparisonPath, controller, 403);
   await get(`${accessComparisonPath}/export`, controller, 403);
   const accessComparisonDownload = await app.inject({ url: `${accessComparisonPath}/export`, headers: { cookie: accessReviewer } });
@@ -6859,6 +6873,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${packingPlanExportPath}?${packingQuery}`, warehouse), {
     schemaVersion: 1, saleId: lotSale.json().order.id, filters: packingFilters, ...matchingPacking,
   });
+  const afterMatchingPacking = `${packingQuery}&limit=1&cursor=${verifiedPacking.json().plan.id}`;
+  const laterPacking = await get(`${dispatchPackingPath}?${afterMatchingPacking}`, warehouse);
+  assert.deepEqual(laterPacking, { filteredCount: '1', plans: [], nextCursor: null, truncated: false });
   assert.deepEqual((await get(`${dispatchPackingPath}?${new URLSearchParams({ ...packingFilters, status: 'VERIFIED' })}`, warehouse)).plans, []);
   assert.deepEqual((await get(`${dispatchPackingPath}?${new URLSearchParams({ ...packingFilters, shipmentId: 'KIT-EXP' })}`, warehouse)).plans, []);
   assert.equal((await get(`${dispatchPackingPath}?status=OPEN`, warehouse, 400)).code, 'INVALID_DISPATCH_PACKING_STATUS');

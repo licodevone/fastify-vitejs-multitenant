@@ -2103,14 +2103,14 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), consult);
   details.append(element("summary", "Conferência antes da expedição"), filters, output);
   const warehouse = actor.role === "warehouse";
-  let activeQuery = "";
+  let activeQuery = new URLSearchParams({ limit: "100" });
   async function refresh(query = activeQuery) {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     consult.disabled = true;
     output.textContent = "Consultando conferências…";
     try {
-      const { plans, truncated } = await api(`${path}${query}`);
+      const { plans, filteredCount, nextCursor } = await api(`${path}?${query}`);
       const rows = plans.map(plan => {
         const controls = element("div", undefined, "filter");
         if (warehouse && plan.status === "VERIFIED" && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) {
@@ -2127,19 +2127,30 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
       if (warehouse && lines.length && ["CONFIRMED", "PARTIALLY_SHIPPED"].includes(order.status)) output.append(renderForm());
       output.append(rows.length ? makeTable(["Expedição", "Referência", "Situação", "Itens", "Conferida em", "Justificativa", "Ações"], rows)
         : element("p", "Nenhuma conferência neste recorte do pedido."));
-      if (truncated) output.append(element("p", "Exibindo as conferências mais recentes."));
+      output.append(element("p", `${filteredCount} conferência(s) no recorte inteiro.`));
       const download = element("a", "Baixar conferências de embalagem em JSON", "secondary");
-      download.href = `${path}/export${query}`;
-      output.append(download);
+      download.href = `${path}/export?${query}`;
+      const navigation = element("div", undefined, "filter");
+      if (query.has("cursor")) navigation.append(button("Primeira página", () => moveTo(query)));
+      if (nextCursor) navigation.append(button("Próxima página", () => moveTo(query, nextCursor)));
+      navigation.append(download);
+      output.append(navigation);
       activeQuery = query;
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { consult.disabled = false; delete details.dataset.loading; }
   }
+  function moveTo(query, cursor) {
+    const params = new URLSearchParams(query);
+    if (cursor) params.set("cursor", cursor);
+    else params.delete("cursor");
+    return refresh(params);
+  }
   filters.addEventListener("submit", event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    void refresh(params.size ? `?${params}` : "");
+    params.set("limit", "100");
+    void refresh(params);
   });
   function renderForm() {
     const panel = element("details");
@@ -2165,7 +2176,7 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
       const signature = JSON.stringify(payload);
       if (!keys.has(signature)) keys.set(signature, crypto.randomUUID());
       submit.disabled = true;
-      try { await api(path, payload, keys.get(signature)); await refresh(); }
+      try { await api(path, payload, keys.get(signature)); await moveTo(activeQuery); }
       catch (error) { status.textContent = error.message; submit.disabled = false; }
     });
     return panel;

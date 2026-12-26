@@ -1027,11 +1027,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/access-review/reviews/:id/comparison', async (request, reply) => {
-    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id);
+    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id, request.query);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/access-review/reviews/:id/comparison/export', async (request, reply) => {
-    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id);
+    const report = await compareAccessReview(pool, requireActor(request, { accessReview: true }), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="comparacao-concessao-acesso.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -80,7 +81,7 @@ export async function listControlChecks(db, actor, riskId, { period, status } = 
   return { checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listControlCheckQueue(db, actor, { period, status = 'OPEN', outcome, controlCode } = {}) {
+export async function listControlCheckQueue(db, actor, { period, status = 'OPEN', outcome, controlCode, evidenceReference, limit, cursor } = {}) {
   const scope = branchScope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_STATUS');
@@ -88,6 +89,18 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
   const code = typeof controlCode === 'string' ? controlCode.trim().toUpperCase() : '';
   if (controlCode !== undefined && !codePattern.test(code)) {
     fail(400, 'Informe o código completo do controle.', 'CONTROL_CHECK_INVALID_QUEUE_CODE');
+  }
+  const evidence = evidenceReference === undefined ? undefined : requiredText(evidenceReference, 'a referência da evidência', 160);
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 verificações.', 'CONTROL_CHECK_INVALID_QUEUE_LIMIT');
+  }
+  const position = typeof cursor === 'string' && cursor.length === 74 ? cursor.split('|') : [];
+  const [afterPeriod, afterPriority, afterTime, afterId] = position;
+  if (cursor !== undefined && (position.length !== 4 || !periodPattern.test(afterPeriod) || !/^[123]$/.test(afterPriority)
+    || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\.\d{6}Z$/.test(afterTime)
+    || !isBusinessDate(afterTime.slice(0, 10)) || !uuid.test(afterId))) {
+    fail(400, 'Informe um cursor válido para a fila de verificações.', 'CONTROL_CHECK_INVALID_QUEUE_CURSOR');
   }
   const { rows: [report] } = await db.query(`WITH latest AS (
       SELECT DISTINCT ON (item.risk_id, item.control_code, item.period) item.*
@@ -111,8 +124,11 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
       FROM queue
       WHERE ($4 = 'ALL' OR status = $4 OR ($4 = 'OPEN' AND status IN ('PENDING', 'CHANGES_REQUESTED')))
         AND ($7::text IS NULL OR outcome = $7)
+        AND ($8::text IS NULL OR strpos(lower("evidenceReference"), lower($8)) > 0)
     ), page AS (
-      SELECT * FROM filtered ORDER BY period DESC, review_priority, "createdAt", id LIMIT $5
+      SELECT *, to_char("createdAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time FROM filtered
+      WHERE $9::text IS NULL OR period < $9 OR (period = $9 AND (review_priority, "createdAt", id) > ($10::int, $11::timestamptz, $12::uuid))
+      ORDER BY period DESC, review_priority, "createdAt", id LIMIT $5
     )
     SELECT jsonb_build_object(
       'total', count(*)::text,
@@ -121,11 +137,19 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
       'approvedIneffective', count(*) FILTER (WHERE outcome = 'INEFFECTIVE' AND status = 'APPROVED')::text,
       'failedSamples', coalesce(sum("sampleCount" - "passedCount"), 0)::text
     ) AS summary,
-    ARRAY(SELECT to_jsonb(page) - 'review_priority' FROM page ORDER BY period DESC, review_priority, "createdAt", id) AS checks
-    FROM filtered`, [...scope, date, status, pageSize + 1, code || null, outcome ?? null]);
-  const checks = report.checks.slice(0, pageSize).map(check => ({ ...check, createdAt: new Date(check.createdAt) }));
+    ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, review_priority, "createdAt", id) AS checks
+    FROM filtered`, [...scope, date, status, size + 1, code || null, outcome ?? null, evidence ?? null,
+    afterPeriod ?? null, afterPriority ?? null, afterTime ?? null, afterId ?? null]);
+  const rows = report.checks.slice(0, size);
+  const checks = rows.map(({ review_priority, cursor_time, ...check }) => ({ ...check, createdAt: new Date(check.createdAt) }));
+  const truncated = report.checks.length > size;
+  const last = rows.at(-1);
   return { period: period ?? null, status, ...(outcome === undefined ? {} : { outcome }),
-    ...(code ? { controlCode: code } : {}), summary: report.summary, checks, truncated: report.checks.length > pageSize };
+    ...(code ? { controlCode: code } : {}), ...(evidence === undefined ? {} : { evidenceReference: evidence }),
+    ...(limit === undefined ? {} : { limit: size }), ...(cursor === undefined ? {} : { cursor }),
+    summary: report.summary, checks, truncated,
+    ...(limit !== undefined || cursor !== undefined || truncated
+      ? { nextCursor: truncated ? `${last.period}|${last.review_priority}|${last.cursor_time}|${last.id}` : null } : {}) };
 }
 
 export async function exportControlCheckQueue(db, actor, query) {

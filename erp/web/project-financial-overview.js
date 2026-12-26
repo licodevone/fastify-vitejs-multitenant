@@ -3,7 +3,8 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar execução', 'secondary');
   submit.type = 'submit';
-  form.append(field('period', 'Competência', { type: 'month', optional: true }), submit);
+  form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true }),
+    field('toPeriod', 'Competência final', { type: 'month', optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -16,17 +17,22 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
     output.textContent = 'Consultando a execução financeira…';
     try {
       const path = `/api/projects/${encodeURIComponent(project.id)}/financial-overview`;
-      const period = new FormData(form).get('period');
-      const query = period ? `?${new URLSearchParams({ period })}` : '';
+      const data = new FormData(form);
+      const period = data.get('period');
+      const toPeriod = data.get('toPeriod');
+      const params = new URLSearchParams([...data].filter(([, value]) => value));
+      const query = params.size ? `?${params}` : '';
       const { budget, currencies } = await api(path + query);
       const download = element('a', 'Baixar execução financeira em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'execucao-financeira-projeto.json';
       const budgetMoney = amount => formatAmount(amount, budget.currency);
+      const scope = toPeriod && period && toPeriod !== period ? `Execução de ${period} a ${toPeriod}`
+        : period ? `Execução da competência ${period}` : toPeriod ? `Execução até ${toPeriod}` : 'Execução de todas as competências';
       output.replaceChildren(element('h4', 'Orçamento acumulado na moeda do projeto'),
         makeTable(['Moeda', 'Orçamento', 'Custos aprovados', 'Saldo estimado'], [[budget.currency,
           budgetMoney(budget.amountMinor), budgetMoney(budget.approvedCostMinor), budgetMoney(budget.remainingMinor)]]),
-        element('h4', period ? `Execução da competência ${period}` : 'Execução de todas as competências'));
+        element('h4', scope));
       if (!currencies.length) output.append(element('p', 'Nenhum custo aprovado ou preparo de cobrança nesse recorte.'));
       else output.append(makeTable(['Moeda', 'Mão de obra aprovada', 'Indiretos aprovados', 'Total de custos',
         'Cobranças em revisão', 'Cobranças aprovadas', 'Cobranças rejeitadas'], currencies.map(row => {
@@ -37,7 +43,7 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
       if (budget.currency !== 'BRL' || currencies.some(row => row.currency !== 'BRL')) {
         output.append(element('p', 'Moedas diferentes de BRL são exibidas em unidades monetárias mínimas.'));
       }
-      output.append(download, renderIndirectPostingCoverage(`${path}/indirect-postings`, period, {
+      output.append(download, renderIndirectPostingCoverage(`${path}/indirect-postings`, { period, toPeriod }, {
         api, element, field, makeTable, formatAmount,
       }));
       loaded = true;
@@ -51,7 +57,7 @@ export function renderProjectFinancialOverview(project, { api, element, field, m
   return details;
 }
 
-function renderIndirectPostingCoverage(path, period, { api, element, field, makeTable, formatAmount }) {
+function renderIndirectPostingCoverage(path, { period, toPeriod }, { api, element, field, makeTable, formatAmount }) {
   const section = element('details');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar contabilização', 'secondary');
@@ -59,7 +65,7 @@ function renderIndirectPostingCoverage(path, period, { api, element, field, make
   const labels = { NO_PROPOSAL: 'Sem proposta', PENDING: 'Proposta em revisão', REJECTED: 'Proposta rejeitada',
     POSTED: 'Conferida no razão', LEDGER_MISMATCH: 'Divergência no razão' };
   form.append(field('period', 'Competência inicial ou única', { type: 'month', optional: true, value: period || undefined }),
-    field('toPeriod', 'Competência final', { type: 'month', optional: true }),
+    field('toPeriod', 'Competência final', { type: 'month', optional: true, value: toPeriod || undefined }),
     field('evidenceReference', 'Referência exata da evidência', { optional: true, maxLength: 120 }),
     field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ['UNRESOLVED', 'Todas as pendências'], ...Object.entries(labels)] }),
     submit);

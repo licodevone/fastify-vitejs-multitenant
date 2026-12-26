@@ -17,8 +17,18 @@ function overviewScope(actor, projectId, period) {
   return [actor.companyId, actor.branchId, projectId, period ? `${period}-01` : null];
 }
 
-export async function projectFinancialOverview(db, actor, projectId, { period } = {}) {
+function finalPeriodDate(period, toPeriod) {
+  if (toPeriod !== undefined && (typeof toPeriod !== 'string' || toPeriod.length !== 7 || !month.test(toPeriod)
+      || (period !== undefined && toPeriod < period))) {
+    fail(400, 'Informe uma competência final igual ou posterior à inicial.', 'INVALID_PROJECT_FINANCIAL_PERIOD');
+  }
+  const final = toPeriod ?? period;
+  return final === undefined ? null : `${final}-01`;
+}
+
+export async function projectFinancialOverview(db, actor, projectId, { period, toPeriod } = {}) {
   const scope = overviewScope(actor, projectId, period);
+  const finalDate = finalPeriodDate(period, toPeriod);
   const { rows: [result] } = await db.query(`WITH project AS (
       SELECT company_id, branch_id, id, currency, budget_minor FROM erp_project
       WHERE company_id = $1 AND branch_id = $2 AND id = $3
@@ -31,7 +41,8 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
       FROM erp_project_indirect_cost indirect JOIN project ON (project.company_id, project.branch_id, project.id) =
         (indirect.company_id, indirect.branch_id, indirect.project_id) WHERE indirect.status = 'APPROVED'
     ), entries AS (
-      SELECT currency, amount_minor, kind FROM costs WHERE $4::date IS NULL OR period = $4
+      SELECT currency, amount_minor, kind FROM costs
+      WHERE ($4::date IS NULL OR period >= $4) AND ($5::date IS NULL OR period <= $5)
       UNION ALL
       SELECT contract.currency, measurement.amount_minor, billing.status
       FROM erp_project_billing billing JOIN project ON (project.company_id, project.branch_id, project.id) =
@@ -40,7 +51,8 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
         (billing.company_id, billing.branch_id, billing.project_id, billing.measurement_id)
       JOIN erp_project_contract contract ON (contract.company_id, contract.branch_id, contract.project_id, contract.id) =
         (measurement.company_id, measurement.branch_id, measurement.project_id, measurement.contract_id)
-      WHERE $4::date IS NULL OR (measurement.measured_on >= $4 AND measurement.measured_on < $4 + interval '1 month')
+      WHERE ($4::date IS NULL OR measurement.measured_on >= $4)
+        AND ($5::date IS NULL OR measurement.measured_on < $5 + interval '1 month')
     ), breakdown AS (
       SELECT currency,
         coalesce(sum(amount_minor) FILTER (WHERE kind = 'LABOR'), 0)::text AS "laborMinor",
@@ -56,9 +68,9 @@ export async function projectFinancialOverview(db, actor, projectId, { period } 
       coalesce((SELECT jsonb_agg(to_jsonb(breakdown) ORDER BY currency) FROM breakdown), '[]') AS currencies
     FROM project CROSS JOIN LATERAL (
       SELECT coalesce(sum(amount_minor), 0) AS cost FROM costs WHERE costs.currency = project.currency
-    ) budget`, scope);
+    ) budget`, [...scope, finalDate]);
   if (!result) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
-  return { period: period ?? null, ...result };
+  return { period: period ?? null, ...(toPeriod === undefined ? {} : { toPeriod }), ...result };
 }
 
 export async function exportProjectFinancialOverview(db, actor, projectId, query) {
@@ -68,10 +80,7 @@ export async function exportProjectFinancialOverview(db, actor, projectId, query
 
 export async function readProjectIndirectPostingCoverage(db, actor, projectId, { period, toPeriod, status, evidenceReference, cursor } = {}) {
   const scope = overviewScope(actor, projectId, period);
-  if (toPeriod !== undefined && (typeof toPeriod !== 'string' || toPeriod.length !== 7 || !month.test(toPeriod)
-      || (period !== undefined && toPeriod < period))) {
-    fail(400, 'Informe uma competência final igual ou posterior à inicial.', 'INVALID_PROJECT_FINANCIAL_PERIOD');
-  }
+  const finalDate = finalPeriodDate(period, toPeriod);
   if (status !== undefined && !indirectPostingStatuses.has(status)) {
     fail(400, 'Informe uma situação válida da contabilização.', 'INVALID_PROJECT_INDIRECT_COVERAGE_STATUS');
   }
@@ -128,7 +137,7 @@ export async function readProjectIndirectPostingCoverage(db, actor, projectId, {
     SELECT project.id AS "projectId",
       ARRAY(SELECT to_jsonb(summary) FROM summary ORDER BY currency, status) AS summary,
       ARRAY(SELECT to_jsonb(page) FROM page ORDER BY period DESC, "costId" DESC) AS costs
-    FROM project`, [...scope, status ?? null, postingPageSize + 1, toPeriod === undefined ? scope[3] : `${toPeriod}-01`,
+    FROM project`, [...scope, status ?? null, postingPageSize + 1, finalDate,
     evidence || null, cursorPeriod ?? null, cursorId ?? null]);
   if (!report) fail(404, 'Projeto não encontrado nesta filial.', 'PROJECT_NOT_FOUND');
   const costs = report.costs.slice(0, postingPageSize);

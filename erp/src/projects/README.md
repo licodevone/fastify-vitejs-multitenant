@@ -106,6 +106,8 @@ O painel oferece um dossiê JSON por solicitação em `GET /api/projects/:id/mil
 
 `GET /api/projects/:id/financial-overview/export` baixa o relatório com o mesmo filtro de competência e as permissões da consulta. O JSON acrescenta `schemaVersion` e `projectId` e preserva os montantes em strings de unidades mínimas para cada moeda. A interface de execução financeira oferece o download para o recorte consultado.
 
+Combine `period` e `toPeriod` para consultar um intervalo inclusivo. Com apenas `toPeriod`, o recorte inclui todas as competências até a final. Com apenas `period`, o recorte inclui uma competência. A consulta e o JSON incluem `toPeriod` quando informado. O orçamento e seu saldo acumulado consideram o projeto inteiro em qualquer recorte.
+
 ## Revisão do orçamento
 
 `GET /api/projects/:id/budget-revisions` apresenta o orçamento original, o valor vigente e o histórico de revisões da filial. Em projetos sem revisões, o valor existente é apresentado como original e vigente. O gerente envia uma proposta de valor total em unidades mínimas, com evidência e justificativa. Há uma proposta pendente por projeto, e a controladoria decide com identidade distinta. A aprovação aplica o valor na moeda original do projeto e afeta na mesma transação a listagem e o quadro financeiro. A rejeição preserva o orçamento vigente e mantém o histórico para uma nova solicitação. O fluxo trata o orçamento interno do projeto, com o mesmo limite de valor já aceito para sua criação.

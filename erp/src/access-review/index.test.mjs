@@ -177,6 +177,15 @@ test('revisão preserva a concessão original, controla acesso e registra só um
   assert.equal(pendingFollowUp.entries[0].pendingReviewId, changedId);
   assert.ok(pendingFollowUp.entries[0].reasons.includes('REVIEW_AGE'));
   const changedDecision = await decide(backup, changedId, 'investigate');
+  const priorComparison = await compareAccessReview(db, reviewer, changedId, { includePrevious: '1' });
+  assert.equal(priorComparison.decisionHistory.currentDecision, 'investigate');
+  assert.equal(priorComparison.decisionHistory.previousDecision.reviewId, pending.id);
+  assert.equal(priorComparison.decisionHistory.previousDecision.decision, approved.decision);
+  assert.ok(Date.parse(priorComparison.decisionHistory.previousDecision.decidedAt) <= changedDecision.createdAt.getTime());
+  assert.deepEqual((await compareAccessReview(db, reviewer, pending.id, { includePrevious: '1' })).decisionHistory,
+    { currentDecision: approved.decision, previousDecision: null });
+  await assert.rejects(compareAccessReview(null, reviewer, pending.id, { includePrevious: 'no' }),
+    { code: 'INVALID_ACCESS_REVIEW_COMPARISON_HISTORY' });
   const coverage = await readAccessReviewCoverage(db, reviewer);
   assert.deepEqual(coverage.coverage.find(row => row.grant.personaId === input.personaId), {
     grant: pending.grant, latestDecision: { reviewId: changedId, decision: 'investigate', decidedAt: changedDecision.decidedAt },

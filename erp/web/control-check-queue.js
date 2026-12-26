@@ -12,16 +12,18 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     field('status', 'Situação da revisão', { choices: [['OPEN', 'Pendências'], ...Object.entries(statuses), ['ALL', 'Todas']] }),
     field('outcome', 'Resultado da amostra', { choices: [['', 'Todos'], ...Object.entries(outcomes)], optional: true }),
     field('controlCode', 'Código completo do controle', { maxLength: 60, optional: true }),
+    field('evidenceReference', 'Trecho da referência de evidência', { maxLength: 160, optional: true }),
     submit);
   let loaded = false;
 
-  async function load() {
+  async function load(filters) {
     if (submit.disabled) return;
+    const params = new URLSearchParams(filters ?? [...new FormData(form)].filter(([, value]) => value.trim()));
+    params.set('limit', '100');
     submit.disabled = true;
     output.textContent = 'Consultando revisões vigentes…';
     try {
-      const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { checks, summary, truncated } = await api(`${path}?${params}`);
+      const { checks, summary, nextCursor } = await api(`${path}?${params}`);
       const totals = makeTable(['Verificações', 'Conformes', 'Com falhas', 'Com falhas e revisão aprovada', 'Itens da amostra com falha'],
         [[summary.total, summary.effective, summary.ineffective, summary.approvedIneffective, summary.failedSamples]]);
       const rows = checks.map(check => {
@@ -44,10 +46,21 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
       output.replaceChildren(totals, rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Revisão', 'Resultado', 'Conformes / avaliados',
         'Evidência', 'Registrado em', 'Situação da revisão', 'Parecer', 'Ações'], rows)
         : element('p', 'Nenhuma verificação registrada para os filtros selecionados.'));
-      if (truncated) output.append(element('p', `Exibindo ${rows.length} revisões vigentes. Refine os filtros para consultar as demais.`));
       const download = element('a', 'Baixar fila de verificações em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
-      output.append(download);
+      const navigation = element('div', undefined, 'filter');
+      navigation.append(download);
+      if (params.has('cursor')) navigation.append(button('Primeira página', () => {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        void load(first);
+      }));
+      if (nextCursor) navigation.append(button('Próxima página', () => {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        void load(next);
+      }));
+      output.append(navigation);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

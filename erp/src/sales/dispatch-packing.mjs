@@ -4,7 +4,7 @@ import { previewShipment } from './index.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const readers = ['warehouse', 'sales', 'sales_manager', 'controller', 'transport_dispatcher'];
-const limit = 100;
+const pageLimit = 100;
 const scopeCondition = 'company_id = $1 AND branch_id = $2 AND sale_id = $3';
 const projection = `id, sale_id AS "saleId", shipment_id AS "shipmentId", reference, reason, items,
   created_by AS "createdBy", created_at AS "createdAt", cancelled_by AS "cancelledBy", cancelled_at AS "cancelledAt",
@@ -37,13 +37,21 @@ function view(plan, sale) {
   return { ...plan, status: shipped ? 'SHIPPED' : plan.cancelledAt ? 'CANCELLED' : 'VERIFIED' };
 }
 
-async function readDispatchPacking(db, actor, saleId, { status, shipmentId, reference } = {}) {
+async function readDispatchPacking(db, actor, saleId, { status, shipmentId, reference, limit, cursor } = {}) {
   const params = scope(actor, saleId);
   if (status !== undefined && !['SHIPPED', 'CANCELLED', 'VERIFIED'].includes(status)) {
     fail(400, 'Informe uma situação válida da conferência de embalagem.', 'INVALID_DISPATCH_PACKING_STATUS');
   }
   const shipment = shipmentId === undefined ? undefined : requiredText(shipmentId, 'o identificador da expedição', 120);
   const term = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência da conferência', 120);
+  const size = limit === undefined ? pageLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageLimit) {
+    fail(400, 'Informe um limite de 1 a 100 conferências.', 'INVALID_DISPATCH_PACKING_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a conferência de embalagem.', 'INVALID_DISPATCH_PACKING_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined;
   const sale = await getSale(db, params);
   const shippedIds = sale.shipments.map(shipment => shipment.dispatchPackingId).filter(Boolean);
   const { rows } = await db.query(`WITH scoped AS (
@@ -51,10 +59,25 @@ async function readDispatchPacking(db, actor, saleId, { status, shipmentId, refe
       WHEN cancelled_at IS NOT NULL THEN 'CANCELLED' ELSE 'VERIFIED' END AS status
     FROM erp_dispatch_packing WHERE ${scopeCondition} AND ($5::text IS NULL OR shipment_id = $5)
       AND ($6::text IS NULL OR strpos(lower(reference), lower($6)) > 0)
-  ) SELECT * FROM scoped WHERE ($7::text IS NULL OR status = $7)
-    ORDER BY "createdAt" DESC, id DESC LIMIT $8`, [...params, shippedIds, shipment ?? null, term ?? null, status ?? null, limit + 1]);
-  const filters = Object.fromEntries(Object.entries({ status, shipmentId: shipment, reference: term }).filter(([, value]) => value !== undefined));
-  return { filters, registry: { plans: rows.slice(0, limit), truncated: rows.length > limit } };
+  ), anchor AS (
+    SELECT "createdAt", id FROM scoped WHERE id = $9
+  ), filtered AS (
+    SELECT * FROM scoped WHERE ($7::text IS NULL OR status = $7)
+  ), page AS (
+    SELECT * FROM filtered WHERE ($9::uuid IS NULL OR ("createdAt", id) < (SELECT "createdAt", id FROM anchor))
+    ORDER BY "createdAt" DESC, id DESC LIMIT $8
+  ) SELECT page.*, ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+    CASE WHEN $10::boolean THEN (SELECT count(*)::text FROM filtered) END AS "filteredCount"
+    FROM (SELECT 1) report LEFT JOIN page ON true ORDER BY "createdAt" DESC, id DESC`,
+  [...params, shippedIds, shipment ?? null, term ?? null, status ?? null, size + 1, cursor ?? null, paged]);
+  const { cursorFound, filteredCount } = rows[0];
+  if (!cursorFound) fail(400, 'Use um cursor da venda e da expedição consultadas.', 'INVALID_DISPATCH_PACKING_CURSOR');
+  const plans = rows[0].id ? rows.slice(0, size).map(({ cursorFound, filteredCount, ...plan }) => plan) : [];
+  const truncated = rows.length > size;
+  const filters = Object.fromEntries(Object.entries({ status, shipmentId: shipment, reference: term, cursor: cursor?.toLowerCase(),
+    limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined));
+  return { filters, registry: { plans, truncated, ...(paged ? { filteredCount } : {}),
+    ...(paged || truncated ? { nextCursor: truncated ? plans.at(-1).id : null } : {}) } };
 }
 
 export async function listDispatchPacking(db, actor, saleId, selection) {

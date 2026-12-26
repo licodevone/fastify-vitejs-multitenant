@@ -39,13 +39,19 @@ export function renderAccessReviews(container, { actor, grants, registry, person
       comparisonOutput.textContent = "Consultando catálogo atual…";
       const path = `${base}/${encodeURIComponent(review.id)}/comparison`;
       try {
-        const { comparisonStatus, recordedGrant, currentGrant } = await api(path);
+        const { comparisonStatus, recordedGrant, currentGrant, decisionHistory } = await api(`${path}?includePrevious=1`);
         const grantRow = (label, grant) => [label, grant ? roleLabel(grant.role) : "—",
           grant?.approvalLimitMinor == null ? "—" : money(grant.approvalLimitMinor)];
         const report = element("a", "Baixar comparação em JSON", "secondary");
-        report.href = `${path}/export`;
+        report.href = `${path}/export?includePrevious=1`;
+        const date = value => new Date(value).toLocaleDateString("pt-BR", { timeZone: "UTC" });
+        const previous = decisionHistory.previousDecision;
         comparisonOutput.replaceChildren(element("p", comparisonLabels[comparisonStatus]),
           makeTable(["Concessão", "Papel", "Alçada de aprovação"], [grantRow("Registrada", recordedGrant), grantRow("Atual", currentGrant)]),
+          makeTable(["Parecer", "Decisão"], [
+            ["Anterior à abertura", previous ? `${decisionLabels[previous.decision]} · ${date(previous.decidedAt)} UTC` : "Sem parecer anterior"],
+            ["Nesta revisão", decisionLabels[decisionHistory.currentDecision] ?? "Pendente"],
+          ]),
           report);
       } catch (error) { comparisonOutput.textContent = error.message; }
       finally { delete comparison.dataset.loading; }

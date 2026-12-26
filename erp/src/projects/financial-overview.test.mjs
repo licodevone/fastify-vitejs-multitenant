@@ -79,6 +79,23 @@ test('execução financeira separa competência, moeda, custos aprovados e estad
   ]);
   const cumulative = await projectFinancialOverview(db, reviewer, project.id);
   assert.equal(cumulative.currencies[1].approvedCostMinor, '270');
+  const interval = { period, toPeriod: '2027-03' };
+  assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, interval), {
+    ...cumulative, ...interval,
+  });
+  assert.deepEqual(await exportProjectFinancialOverview(db, manager, project.id, interval), {
+    schemaVersion: 1, projectId: project.id, ...cumulative, ...interval,
+  });
+  assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, { toPeriod: period }), {
+    ...report, period: null, toPeriod: period,
+  });
+  assert.deepEqual(await projectFinancialOverview(db, reviewer, project.id, { period: '2027-04', toPeriod: '2027-04' }), {
+    budget: cumulative.budget, period: '2027-04', toPeriod: '2027-04', currencies: [],
+  });
+  for (const toPeriod of ['2027-01', '2027-13']) {
+    await assert.rejects(projectFinancialOverview(db, reviewer, project.id, { period, toPeriod }),
+      { code: 'INVALID_PROJECT_FINANCIAL_PERIOD' });
+  }
   const exported = await exportProjectFinancialOverview(db, manager, project.id, { period });
   assert.deepEqual(exported, { schemaVersion: 1, projectId: project.id, ...report });
   assert.equal(JSON.parse(JSON.stringify(exported)).currencies[0].approvedCostMinor, large);
