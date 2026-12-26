@@ -101,6 +101,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const supplierAfterQuery = `&orderId=${id}&cursor=${encodeURIComponent(supplierAfter)}`;
   const supplierNextPage = await get(`${supplierWorklistPath}${supplierAfterQuery}`, controller);
   assert.deepEqual(supplierNextPage.orders, []);
+  assert.deepEqual(supplierNextPage.summary, [{ deliveryStatus: 'UPCOMING', orderCount: '1', pendingLineCount: '1' }]);
   assert.deepEqual(await get(`${supplierDeliveryExportPath}${supplierAfterQuery}`, controller), {
     schemaVersion: 1, ...supplierNextPage, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, cursor: supplierAfter },
   });
@@ -2413,6 +2414,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const linkedBillingReadiness = await get(billingReadinessPath, controller);
   assert.equal(linkedBillingReadiness.fiscalReference.id, fiscalReferenceId);
   assert.equal(linkedBillingReadiness.readiness.fiscal.status, 'BLOCKED');
+  const serviceEvidencePath = `${projectBillingPath}/${preparedBilling.json().draft.id}/service-evidence`;
+  await get(serviceEvidencePath, projectManager, 403);
+  const serviceEvidence = await get(serviceEvidencePath, controller);
+  assert.equal(serviceEvidence.status, 'SERVICE_DRAFT_NOT_FOUND');
+  assert.equal(serviceEvidence.reference, referenceDeclaration.reference);
+  const serviceEvidenceFile = await app.inject({ url: `${serviceEvidencePath}/export`, headers: { cookie: controller } });
+  assert.equal(serviceEvidenceFile.statusCode, 200, serviceEvidenceFile.payload);
+  assert.equal(serviceEvidenceFile.headers['content-disposition'], 'attachment; filename="conferencia-servico-cobranca-projeto.json"');
+  assert.deepEqual(serviceEvidenceFile.json(), serviceEvidence);
   const fiscalReferenceQuery = '?status=APPROVED&limit=1';
   await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectMember, 403);
   const fiscalReferenceHistory = await get(`${fiscalReferencePath}${fiscalReferenceQuery}`, projectManager);
@@ -4120,7 +4130,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ecdReport.kind, 'ECD_INTERNAL_PREFLIGHT');
   assert.equal(ecdReport.readyForSubmission, false);
   assert.equal(ecdReport.schemaVersion, 2);
-  assert.deepEqual(ecdReport.ledgerIntegrity, { entryCount: String(ecdReport.entries.length), issueCount: '0', issues: [], truncated: false });
+  assert.deepEqual(ecdReport.ledgerIntegrity, {
+    entryCount: String(ecdReport.entries.length), issueCount: '0', filteredIssueCount: '0', issueSummary: [], issues: [], truncated: false,
+  });
+  const filteredEcd = await get(`${preflight}&issue=NO_LINES&currency=BRL`, controller);
+  assert.deepEqual(filteredEcd.report.ledgerIntegrity, {
+    ...ecdReport.ledgerIntegrity, filters: { issue: 'NO_LINES', currency: 'BRL' },
+  });
   assert.equal(ecdReport.openingBalances.status, 'AVAILABLE');
   assert.ok(ecdReport.openingBalances.balances.some(row => row.currency === 'BRL'));
   assert.match(ecdReport.balanceContinuity.previousPeriod, /^\d{4}-\d{2}$/);
@@ -4269,6 +4285,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(divergentParallel.observations, []);
   assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
+  const prematureRolloutClosure = await post(rolloutApprover, `${wavePath}/actions/conclude`, {
+    reason: 'Ensaio e janela ainda aguardam confirmação',
+  });
+  assert.equal(prematureRolloutClosure.statusCode, 409, prematureRolloutClosure.payload);
+  assert.equal(prematureRolloutClosure.json().code, 'ROLLOUT_CUTOVER_CLOSE_BLOCKED');
   assert.equal(cutover.statusCode, 200, cutover.payload);
   assert.equal(cutover.json().cutover.observationIds.length, 2);
   const rehearsalPath = `${wavePath}/rehearsals`;

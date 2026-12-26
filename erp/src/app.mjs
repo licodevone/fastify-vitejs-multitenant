@@ -55,7 +55,7 @@ import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjust
   listInventoryAdjustmentValuationReconciliations, listInventoryAdjustmentValuationReconciliationQueue,
   reviewInventoryAdjustmentValuationReconciliation } from './inventory/adjustment-valuation-reconciliation.mjs';
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
-  exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
+  exportProjectBillingFiscalReferences, getProjectBillingReadiness, inspectProjectBillingServiceEvidence, listProjectBilling, listProjectBillingFiscalQueue,
   listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
 import { createProjectIndirectCost, createProjectIndirectCostPosting, exportProjectIndirectCosts, listProjectIndirectCosts,
   listProjectIndirectCostPostings, previewProjectIndirectCostPosting, reviewProjectIndirectCost,
@@ -488,6 +488,17 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
       { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
+  const billingServiceEvidencePath = `${billingPath}/:billingId/service-evidence`;
+  async function billingServiceEvidence(request) {
+    const actor = requireActor(request);
+    const { id, billingId } = request.params;
+    return transaction(pool, client => inspectProjectBillingServiceEvidence(client, actor, id, billingId), { consistentSnapshot: true });
+  }
+  app.get(billingServiceEvidencePath, async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(await billingServiceEvidence(request)));
+  app.get(`${billingServiceEvidencePath}/export`, async (request, reply) =>
+    reply.header('Content-Disposition', 'attachment; filename="conferencia-servico-cobranca-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(await billingServiceEvidence(request)));
   const billingFiscalReferencePath = `${billingPath}/:billingId/fiscal-references`;
   const billingReferenceFilters = ({ query }) => ({ status: query.status, cursor: query.cursor, limit: query.limit });
   app.get(billingFiscalReferencePath, async request => {

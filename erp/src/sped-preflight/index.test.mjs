@@ -25,6 +25,9 @@ test('totaliza débitos e créditos por moeda com aritmética inteira', () => {
 test('bloqueia acesso e mês inválido antes de consultar a base', async () => {
   await assert.rejects(buildEcdPreflight(null, { ...actor, role: 'requester' }, { period }), { code: 'ECD_PREFLIGHT_ACCESS_DENIED' });
   await assert.rejects(buildEcdPreflight(null, actor, { period: '2026-00' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  for (const filters of [{ issue: 'ANY' }, { currency: 'brl' }, { entryId: '9223372036854775808' }, { entryId: '1\n' }]) {
+    await assert.rejects(buildEcdPreflight(null, actor, { period, ...filters }), { code: 'INVALID_ECD_INTEGRITY_FILTER' });
+  }
 });
 
 test('compara valores exatos por moeda e conta e limita apenas os detalhes das divergências', () => {
@@ -97,7 +100,9 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(open.readyForSubmission, false);
   assert.equal(open.reconciliation.balanced, true);
   assert.equal(open.entries.length, 3);
-  assert.deepEqual(open.ledgerIntegrity, { entryCount: '3', issueCount: '0', issues: [], truncated: false });
+  assert.deepEqual(open.ledgerIntegrity, {
+    entryCount: '3', issueCount: '0', filteredIssueCount: '0', issueSummary: [], issues: [], truncated: false,
+  });
   assert.equal(open.currencyTotals[0].debitMinor, '9007199254740993');
   assert.equal(open.currencyTotals[1].debitMinor, '17');
   assert.equal(open.openingBalances.status, 'AVAILABLE');
@@ -131,7 +136,8 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(divergence.checks.find(item => item.code === 'SOURCE_RECONCILIATION').status, 'BLOCKED');
   assert.equal(divergence.currencyTotals[0].netMinor, '1');
   assert.deepEqual(divergence.ledgerIntegrity, {
-    entryCount: '3', issueCount: '1', truncated: false,
+    entryCount: '3', issueCount: '1', filteredIssueCount: '1', truncated: false,
+    issueSummary: [{ currency: 'BRL', issue: 'UNBALANCED', count: '1' }],
     issues: [{ entryId: open.entries.find(entry => entry.documentId === id).id, module: 'purchase', documentId: id,
       sourceEntryId: 'J-1', currency: 'BRL', lineCount: '3', debitMinor: '9007199254740992',
       creditMinor: '9007199254740991', issue: 'UNBALANCED' }],
@@ -155,6 +161,20 @@ test('conferência determinística do razão por filial inclui saldos acumulados
   assert.equal(incomplete.ledgerIntegrity.issues[0].documentId, insufficientId);
   assert.equal(incomplete.ledgerIntegrity.issues[0].issue, 'INSUFFICIENT_LINES');
   assert.ok(incomplete.ledgerIntegrity.issues.slice(1).every(row => row.issue === 'NO_LINES' && row.lineCount === '0'));
+  const [unbalanced] = divergence.ledgerIntegrity.issues;
+  const filters = { issue: 'UNBALANCED', currency: 'BRL', entryId: unbalanced.entryId };
+  const selected = await buildEcdPreflight(db, actor, { period, ...filters });
+  assert.deepEqual(selected.ledgerIntegrity, {
+    entryCount: '105', issueCount: '103', filteredIssueCount: '1', filters, truncated: false, issues: [unbalanced],
+    issueSummary: [
+      { currency: 'BRL', issue: 'INSUFFICIENT_LINES', count: '1' },
+      { currency: 'BRL', issue: 'NO_LINES', count: '101' },
+      { currency: 'BRL', issue: 'UNBALANCED', count: '1' },
+    ],
+  });
+  const unmatched = await buildEcdPreflight(db, actor, { period, ...filters, currency: 'USD' });
+  assert.equal(unmatched.ledgerIntegrity.filteredIssueCount, '0');
+  assert.equal(unmatched.checks.find(item => item.code === 'ENTRY_TOTALS').status, 'BLOCKED');
   const otherBranch = await buildEcdPreflight(db, { ...actor, branchId: 'mg' }, { period });
   assert.equal(otherBranch.ledgerIntegrity.issueCount, '1');
   assert.equal(otherBranch.ledgerIntegrity.issues[0].issue, 'NO_LINES');

@@ -83,6 +83,8 @@ O painel, a consulta e o JSON aceitam filtros por decisão (`decision=INTERRUPT|
 
 As lacunas incluem referências ausentes no checklist, autorização ainda ausente, falta de confirmação de ensaio ou janela, ocorrências graves pendentes e decisão vigente de interrupção. O dossiê preserva as flags de truncamento das listagens. O total de ocorrências pendentes e a existência de um ensaio confirmado cobrem toda a onda, mesmo quando o histórico exibido é parcial. A autorização registrada permanece disponível na seção de operação paralela, e a janela vigente é identificada mesmo quando seu registro fica fora da página. A conferência se aplica às evidências registradas no ERP e preserva as decisões dos fluxos originais.
 
+Em ondas com corte autorizado, o aprovador só pode concluir o acompanhamento quando houver ensaio e janela confirmados, todas as ocorrências graves estiverem encerradas e a decisão vigente não indicar interrupção. A conclusão revalida as pendências do dossiê na transação que protege a onda. Um bloqueio preserva o estado e a trilha anteriores. Em ondas sem autorização, a conclusão segue os critérios do checklist.
+
 ## Conferência do retrato
 
 `GET /api/rollout/waves/:id/evidence-attestations` lista as conferências da onda. O planejador envia o dossiê com justificativa por `POST` na mesma rota. Cada envio conserva o retrato JSON das evidências, as lacunas e os indicadores de paginação em uma leitura consistente. Uma onda pode ter apenas uma conferência pendente. O detalhe em `/:attestationId` mostra a cópia original.

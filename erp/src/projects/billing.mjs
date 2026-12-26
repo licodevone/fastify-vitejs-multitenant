@@ -254,6 +254,36 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
   };
 }
 
+export async function inspectProjectBillingServiceEvidence(db, actor, projectId, billingId) {
+  const [companyId, branchId] = scope(actor, projectId, ['controller']);
+  const { draft, contract, measurement, fiscalReference, readiness } = await getProjectBillingReadiness(db, actor, projectId, billingId);
+  const report = {
+    schemaVersion: 1, billingId: draft.id, reference: fiscalReference?.reference ?? null,
+    expected: { customerId: contract.customer?.id ?? null, currency: draft.currency, amountMinor: draft.amountMinor,
+      measuredOn: measurement.measuredOn },
+    serviceDraft: null, differences: [],
+  };
+  if (fiscalReference?.status !== 'APPROVED') return { ...report, status: 'REFERENCE_REQUIRED' };
+  const { rows: [service] } = await db.query(`SELECT id, status, currency, amount_minor::text AS "amountMinor",
+    performed_on::text AS "performedOn", environment, verification, customer_snapshot->>'id' AS "customerId",
+    EXISTS (SELECT 1 FROM erp_project_billing_fiscal_reference other
+      WHERE other.company_id = $1 AND other.branch_id = $2 AND other.status = 'APPROVED'
+        AND other.billing_id <> $4 AND lower(other.reference) = lower($3)) AS "referenceReused"
+    FROM erp_service_fiscal_draft
+    WHERE company_id = $1 AND branch_id = $2 AND lower(reference) = lower($3)`,
+  [companyId, branchId, fiscalReference.reference, draft.id]);
+  if (!service) return { ...report, status: 'SERVICE_DRAFT_NOT_FOUND' };
+  const { customerId, referenceReused, ...serviceDraft } = service;
+  const { expected, differences } = report;
+  if (!expected.customerId || customerId !== expected.customerId) differences.push('CUSTOMER');
+  if (readiness.fiscal.blockers.some(({ code }) => code === 'CUSTOMER_INACTIVE')) differences.push('CUSTOMER_INACTIVE');
+  if (service.currency !== expected.currency) differences.push('CURRENCY');
+  if (service.amountMinor !== expected.amountMinor) differences.push('AMOUNT');
+  if (service.status !== 'READY') differences.push('SERVICE_STATUS');
+  if (referenceReused) differences.push('REFERENCE_REUSED');
+  return { ...report, status: differences.length ? 'DIVERGENT' : 'MATCHED', serviceDraft };
+}
+
 export async function listProjectBillingFiscalReferences(db, actor, projectId, billingId, { status, cursor, limit = 50 } = {}) {
   const keys = scope(actor, projectId);
   if (status !== undefined && !billingStatuses.includes(status)) {

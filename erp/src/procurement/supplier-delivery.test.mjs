@@ -109,16 +109,24 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   assert.equal(worklist.timeZone, 'America/Sao_Paulo');
   assert.deepEqual(worklist.orders.map(order => [order.id, order.deliveryStatus]),
     [[incomplete, 'OVERDUE'], [today, 'DUE_TODAY'], [tomorrow, 'UPCOMING'], [undated, 'NO_TARGET']]);
+  assert.deepEqual(worklist.summary, [
+    { deliveryStatus: 'OVERDUE', orderCount: '1', pendingLineCount: '2' },
+    { deliveryStatus: 'DUE_TODAY', orderCount: '1', pendingLineCount: '2' },
+    { deliveryStatus: 'UPCOMING', orderCount: '1', pendingLineCount: '1' },
+    { deliveryStatus: 'NO_TARGET', orderCount: '1', pendingLineCount: '2' },
+  ]);
   assert.deepEqual(worklist.orders[2].items, [
     { sku: 'A', orderedQuantity: '3', receivedQuantity: '2', pendingQuantity: '1' },
   ]);
   const bounded = await listSupplierDeliveryWorklist(db, actor, { supplierId: supplierId.toUpperCase(), limit: '1' });
   assert.deepEqual(bounded.orders, [worklist.orders[0]]);
   assert.equal(bounded.truncated, true);
+  assert.deepEqual(bounded.summary, worklist.summary.slice(0, 3));
   const pagedIds = [];
   let cursor;
   do {
     const page = await listSupplierDeliveryWorklist(db, actor, { cursor, limit: 1 });
+    assert.deepEqual(page.summary, worklist.summary);
     pagedIds.push(...page.orders.map(order => order.id));
     cursor = page.nextCursor;
   } while (cursor && pagedIds.length <= worklist.orders.length);
@@ -126,6 +134,7 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   const afterUndated = { cursor: `none/${undated}` };
   const lastPage = await listSupplierDeliveryWorklist(db, actor, afterUndated);
   assert.deepEqual(lastPage.orders, []);
+  assert.deepEqual(lastPage.summary, worklist.summary);
   assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, afterUndated), {
     schemaVersion: 1, ...lastPage, filters: { supplierId: null, status: null, limit: 100, ...afterUndated },
   });
@@ -141,19 +150,21 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
     schemaVersion: 1, ...bounded, filters: { supplierId, status: null, limit: 1 },
   });
   assert.deepEqual(JSON.parse(JSON.stringify(await exportSupplierDeliveryWorklist(db, actor, { status: 'UPCOMING' }))), {
-    schemaVersion: 1, ...worklist, orders: [worklist.orders[2]],
+    schemaVersion: 1, ...worklist, orders: [worklist.orders[2]], summary: [worklist.summary[2]],
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 },
   });
   assert.deepEqual((await exportSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { status: 'DUE_TODAY' })).orders, []);
   const selected = await listSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 });
-  assert.deepEqual(selected, { ...worklist, orders: [worklist.orders[0]], truncated: false });
+  assert.deepEqual(selected, { ...worklist, orders: [worklist.orders[0]], summary: [worklist.summary[0]], truncated: false });
   assert.equal(selected.orders[0].items.length, 2);
   assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 }), {
     schemaVersion: 1, ...selected, filters: { supplierId: null, status: 'OVERDUE', limit: 1, orderId: incomplete, sku: 'B' },
   });
   assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { orderId: tomorrow, sku: 'B' })).orders, []);
   assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { orderId: late, sku: 'A' })).orders, []);
-  assert.deepEqual((await listSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { orderId: incomplete, sku: 'B' })).orders, []);
+  const otherBranchWorklist = await listSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { orderId: incomplete, sku: 'B' });
+  assert.deepEqual(otherBranchWorklist.orders, []);
+  assert.deepEqual(otherBranchWorklist.summary, []);
 
   const capacitySupplier = randomUUID();
   const received = 2 ** 52;

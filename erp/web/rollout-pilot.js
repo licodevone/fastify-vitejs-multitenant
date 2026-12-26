@@ -8,13 +8,22 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar período', 'secondary');
   submit.type = 'submit';
-  form.append(field('period', 'Período', { type: 'month', value: initialMonth }), submit);
+  const issueLabels = { NO_LINES: 'Sem partidas', INSUFFICIENT_LINES: 'Partidas insuficientes',
+    UNBALANCED: 'Débito e crédito divergentes', ZERO_TOTAL: 'Total nulo' };
+  form.append(field('period', 'Período', { type: 'month', value: initialMonth }),
+    field('issue', 'Pendência de integridade', { optional: true, choices: [['', 'Todas'], ...Object.entries(issueLabels)] }),
+    field('currency', 'Moeda da pendência', { optional: true, maxLength: 3 }),
+    field('entryId', 'ID do lançamento com pendência', { optional: true, maxLength: 19, inputMode: 'numeric' }), submit);
   const result = element('section', undefined, 'accounting-section');
   result.setAttribute('aria-live', 'polite');
   container.replaceChildren(title, element('p', 'O pacote interno ajuda a revisar os movimentos do razão. A transmissão da ECD exige um arquivo oficial e a validação no programa da Receita Federal.'), form, result);
   async function load() {
-    const period = new FormData(form).get('period');
-    const url = `${endpoint}?period=${encodeURIComponent(period)}`;
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      const selected = value.trim();
+      if (selected) params.set(key, key === 'currency' ? selected.toUpperCase() : selected);
+    }
+    const url = `${endpoint}?${params}`;
     submit.disabled = true;
     result.textContent = 'Consultando razão e reconciliação…';
     try {
@@ -29,14 +38,15 @@ export function renderEcdPreflight(container, { api, element, field, makeTable, 
         ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
       ])));
       const integrity = report.ledgerIntegrity;
-      const issueLabels = { NO_LINES: 'Sem partidas', INSUFFICIENT_LINES: 'Partidas insuficientes',
-        UNBALANCED: 'Débito e crédito divergentes', ZERO_TOTAL: 'Total nulo' };
       result.append(element('h3', 'Integridade dos lançamentos'),
         element('p', `${integrity.issueCount} de ${integrity.entryCount} lançamentos requerem conferência.`));
+      if (integrity.issueSummary.length) result.append(makeTable(['Moeda', 'Pendência', 'Lançamentos no período'],
+        integrity.issueSummary.map(row => [row.currency, issueLabels[row.issue], row.count])));
+      if (integrity.filters) result.append(element('p', `${integrity.filteredIssueCount} lançamentos correspondem aos filtros de integridade.`));
       if (integrity.issues.length) result.append(makeTable(['Lançamento', 'Origem', 'Moeda', 'Partidas', 'Débito', 'Crédito', 'Pendência'],
         integrity.issues.map(row => [row.entryId, row.module, row.currency, row.lineCount,
           accountingMoney(row.debitMinor, row.currency), accountingMoney(row.creditMinor, row.currency), issueLabels[row.issue]])));
-      if (integrity.truncated) result.append(element('p', 'Exibindo os primeiros 100 lançamentos com pendências.'));
+      if (integrity.truncated) result.append(element('p', 'Exibindo os primeiros 100 lançamentos com pendências neste recorte.'));
       const balances = report.openingBalances.balances;
       result.append(element('h3', 'Saldos internos por conta'), balances.length
         ? makeTable(['Conta', 'Moeda', 'Saldo anterior', 'Abertura do mês', 'Saldo inicial', 'Movimento líquido', 'Saldo final'],
@@ -231,7 +241,9 @@ export function renderRollout(container, { data, actor, api, element, field, but
         fields.unshift({ name: 'criterion', label: 'Critério', options: { choices } });
       }
       if (action === 'record_evidence') fields.push({ name: 'evidenceReference', label: 'Referência' });
-      controls.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields)));
+      const guidance = action === 'conclude'
+        ? 'Se houve autorização de corte, consulte as pendências no dossiê de evidências antes de concluir.' : '';
+      controls.append(button(labels[action], () => openOperationalForm(labels[action], `${path}/actions/${action}`, fields, guidance)));
     }
     const history = element('details');
     history.append(element('summary', 'Histórico da onda'));

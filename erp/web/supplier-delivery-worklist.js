@@ -22,16 +22,18 @@ export function renderSupplierDeliveryWorklist({ api, element, field, makeTable 
     submit.disabled = true;
     output.textContent = 'Consultando entregas pendentes…';
     try {
-      const { orders, asOf, timeZone, nextCursor } = await api(`${path}?${params}`);
+      const { orders, summary, asOf, timeZone, nextCursor } = await api(`${path}?${params}`);
       const rows = orders.map(order => {
         const items = element('details');
         items.append(element('summary', 'Ver itens pendentes'), element('p', `UUID do pedido: ${order.id}`), makeTable(['SKU', 'Pedido', 'Recebido', 'Pendente'],
           order.items.map(item => [item.sku, item.orderedQuantity, item.receivedQuantity, item.pendingQuantity])));
         return [order.id.slice(0, 8).toUpperCase(), order.supplierName, order.deliveryDueDate ?? '—', labels[order.deliveryStatus], items];
       });
-      output.replaceChildren(element('p', `Data da filial ${asOf} · ${timeZone}`),
-        rows.length ? makeTable(['Pedido', 'Fornecedor', 'Entrega prevista', 'Situação', 'Itens'], rows)
-          : element('p', 'Nenhuma entrega pendente no recorte consultado.'));
+      output.replaceChildren(element('p', `Data da filial ${asOf} · ${timeZone}`));
+      if (summary.length) output.append(makeTable(['Situação', 'Pedidos no recorte', 'Linhas pendentes no recorte'],
+        summary.map(row => [labels[row.deliveryStatus], row.orderCount, row.pendingLineCount])));
+      output.append(rows.length ? makeTable(['Pedido', 'Fornecedor', 'Entrega prevista', 'Situação', 'Itens'], rows)
+        : element('p', 'Nenhum pedido pendente nesta página.'));
       const navigation = element('div', undefined, 'filter');
       if (params.has('cursor')) {
         const first = element('button', 'Primeira página', 'secondary');

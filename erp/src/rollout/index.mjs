@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
+import { readCutoverControls } from './cutover-controls.mjs';
 
 export const ROLLOUT_CRITERIA = Object.freeze(['TRAINING', 'MIGRATION', 'RECONCILIATION', 'ROLLBACK']);
 const roles = new Set(['rollout_planner', 'rollout_approver']);
@@ -156,6 +157,12 @@ async function changeState(client, actor, wave, action, transition, reason) {
       'SELECT count(*)::int AS count FROM erp_rollout_criterion WHERE wave_id = $1 AND evidence_reference IS NOT NULL', [wave.id],
     );
     if (count !== ROLLOUT_CRITERIA.length) fail(409, 'Registre evidências para todos os critérios antes de prosseguir.', 'ROLLOUT_CHECKLIST_INCOMPLETE');
+  }
+  if (action === 'conclude') {
+    const controls = await readCutoverControls(client, wave.id);
+    if (controls?.gaps.length) {
+      fail(409, 'Resolva as pendências do dossiê de corte antes de concluir a onda.', 'ROLLOUT_CUTOVER_CLOSE_BLOCKED');
+    }
   }
   await client.query('UPDATE erp_rollout_wave SET status = $2, updated_at = clock_timestamp() WHERE id = $1',
     [wave.id, transition.to]);

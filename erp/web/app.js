@@ -1925,7 +1925,8 @@ function renderProjectBilling(project) {
           const download = element("a", "Baixar dossiê em JSON", "secondary");
           download.href = `${readinessPath}/export`;
           controls.append(consult, download, diagnostic);
-          if (actor.role === "controller") controls.append(renderProjectPostingPreview(`${draftPath}/posting-preview`));
+          if (actor.role === "controller") controls.append(renderBillingServiceEvidence(`${draftPath}/service-evidence`),
+            renderProjectPostingPreview(`${draftPath}/posting-preview`));
         }
         if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
@@ -1952,6 +1953,45 @@ function renderProjectBilling(project) {
     if (details.open && !loaded) void load();
   });
   return details;
+}
+
+function renderBillingServiceEvidence(path) {
+  const section = element("div");
+  const output = element("div");
+  output.setAttribute("role", "status");
+  const messages = {
+    REFERENCE_REQUIRED: "A conferência exige uma referência fiscal aprovada.",
+    SERVICE_DRAFT_NOT_FOUND: "Nenhuma preparação de serviços da filial corresponde à referência aprovada.",
+    DIVERGENT: "A preparação de serviços apresenta divergências.",
+    MATCHED: "Os dados da preparação de serviços correspondem à cobrança.",
+  };
+  const fields = { CUSTOMER: "Tomador", CUSTOMER_INACTIVE: "Tomador inativo no cadastro atual",
+    CURRENCY: "Moeda", AMOUNT: "Valor", SERVICE_STATUS: "Situação da preparação",
+    REFERENCE_REUSED: "Referência aprovada em outra cobrança da filial" };
+  const consult = button("Conferir preparação de serviços", async () => {
+    consult.disabled = true;
+    output.textContent = "Conferindo preparação de serviços…";
+    try {
+      const report = await api(path);
+      output.replaceChildren(element("p", messages[report.status]));
+      if (report.serviceDraft) {
+        const { expected, serviceDraft } = report;
+        const states = { DRAFT: "Em revisão", READY: "Revisada", CANCELLED: "Cancelada" };
+        output.append(makeTable(["Referência", "Cobrança", "Valor da preparação", "Data da medição", "Data do serviço", "Situação em teste"], [[
+          report.reference,
+          accountingMoney(expected.amountMinor, expected.currency), accountingMoney(serviceDraft.amountMinor, serviceDraft.currency),
+          expected.measuredOn, serviceDraft.performedOn, states[serviceDraft.status],
+        ]]));
+      }
+      if (report.differences.length) output.append(element("p", report.differences.map(code => fields[code]).join(" · ")));
+      const download = element("a", "Baixar conferência da preparação em JSON", "secondary");
+      download.href = `${path}/export`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { consult.disabled = false; }
+  });
+  section.append(consult, output);
+  return section;
 }
 
 function renderBillingFiscalReference(path, actor, reference, reason) {

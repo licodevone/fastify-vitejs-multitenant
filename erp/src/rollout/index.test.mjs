@@ -408,6 +408,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(authorizations.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_CUTOVER_NOT_READY');
     assert.equal((await getRolloutWave(db, planner, id)).status, 'IN_PROGRESS');
     assert.equal((await getParallelRun(db, planner, id)).observations.length, 3);
+    await assert.rejects(waveAction(approver, 'conclude'), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
+    assert.deepEqual((await bundleFor(id)).gaps, ['CONFIRMED_REHEARSAL_MISSING', 'CONFIRMED_WINDOW_MISSING']);
     await assert.rejects(observe('2025-11-16', '9007199254740993'), { code: 'PARALLEL_RUN_AUTHORIZED' });
     await assert.rejects(db.query('UPDATE erp_rollout_parallel_observation SET reason = $2 WHERE id = $1',
       [mismatch.id, 'alteração direta']), { code: 'P0001' });
@@ -536,6 +538,32 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window_review WHERE window_id = $1', [third.id]), { code: 'P0001' });
     });
     await waveAction(approver, 'resume');
+    const revertClosureTest = new Error('Descartar ocorrências do ensaio de conclusão');
+    await assert.rejects(transaction(db, async client => {
+      const issue = await createRolloutSupportIssue(client, planner, id, {
+        category: 'DOCUMENT_REJECTION', severity: 'HIGH', reference: 'ENCERRAMENTO-01', summary: 'Falha grave na conclusão',
+      });
+      const conclude = () => actOnRolloutWave(client, approver, id, 'conclude', { reason: 'Controle verificado' });
+      const untouched = await getRolloutWave(client, planner, id);
+      await assert.rejects(conclude(), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
+      assert.deepEqual(await getRolloutWave(client, planner, id), untouched);
+      const propose = decision => createRolloutException(client, planner, id, {
+        decision, issueId: issue.id, evidenceReference: 'EVIDENCIA-01', reason: 'Acompanhamento da ocorrência grave',
+      });
+      const confirm = proposal => reviewRolloutException(client, approver, id, proposal.id, {
+        decision: 'confirm', reason: 'Revisão independente',
+      });
+      await confirm(await propose('INTERRUPT'));
+      for (const action of ['start', 'resolve', 'close']) {
+        await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, issue.id, {
+          action, reason: 'Tratativa da ocorrência grave', ...(action === 'resolve' ? { evidenceReference: 'CORRECAO-01' } : {}),
+        });
+      }
+      await assert.rejects(conclude(), { code: 'ROLLOUT_CUTOVER_CLOSE_BLOCKED' });
+      await confirm(await propose('CONTINUE'));
+      assert.equal((await conclude()).status, 'CONCLUDED');
+      throw revertClosureTest;
+    }), { message: revertClosureTest.message });
     await waveAction(approver, 'conclude');
     await assert.rejects(recordRehearsal({ reference: 'ENSAIO-5' }), { code: 'ROLLOUT_REHEARSAL_WAVE_STATE' });
     await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_WAVE_STATE' });

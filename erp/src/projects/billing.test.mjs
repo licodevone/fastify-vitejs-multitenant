@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
-  exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
+  exportProjectBillingFiscalReferences, getProjectBillingReadiness, inspectProjectBillingServiceEvidence, listProjectBilling, listProjectBillingFiscalQueue,
   listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
@@ -25,7 +25,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
     '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql',
     './178-project-contract-customer-amendments.sql', './106-project-billing.sql', './181-project-billing-fiscal-queue.sql',
-    './183-project-billing-fiscal-reference.sql']) {
+    './183-project-billing-fiscal-reference.sql', '../service-fiscal/028-service-fiscal-drafts.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -402,5 +402,68 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     await assert.rejects(db.query('DELETE FROM erp_project_billing_fiscal_reference WHERE id = $1', [first.id]), { code: '55000' });
     await assert.rejects(db.query("UPDATE erp_project_billing_fiscal_reference SET reference = 'ALTERADA' WHERE id = $1", [second.id]),
       { code: '55000' });
+  });
+
+  await t.test('rastreia a preparação de serviços pela referência aprovada e aponta divergências', async () => {
+    const serviceProject = await transaction(db, client => createProject(client, manager,
+      { name: 'Projeto de serviços', budgetMinor: 1000, currency: 'BRL', dueDate: '2028-12-31' }));
+    const id = serviceProject.id;
+    const { id: milestoneId } = await transaction(db, client => addProjectMilestone(client, manager, id,
+      { name: 'Entrega de serviços', dueDate: '2028-11-30' }));
+    await transaction(db, client => createProjectContract(client, manager, id,
+      { customerId, reference: 'SERVICO', agreedMinor: '1000', reason: 'Escopo aprovado' }));
+    const prepare = async number => {
+      const { id: measurementId } = await transaction(db, client => createProjectMeasurement(client, manager, id,
+        { milestoneId, reference: `MED-${number}`, measuredOn: '2028-10-30', amountMinor: '100', evidenceReference: `ACEITE-${number}`,
+          reason: 'Entrega indicada' }));
+      await transaction(db, client => reviewProjectMeasurement(client, reviewer, id, measurementId,
+        { decision: 'approve', reason: 'Aceite conferido' }));
+      const { id: billingId } = await transaction(db, client => createProjectBilling(client, manager, id,
+        { measurementId, reference: `COBRANCA-${number}`, reason: 'Preparação interna' }));
+      await transaction(db, client => reviewProjectBilling(client, reviewer, id, billingId,
+        { decision: 'approve', reason: 'Valor conferido' }));
+      return billingId;
+    };
+    const approveReference = async billingId => {
+      const { id: referenceId } = await createProjectBillingFiscalReference(db, manager, id, billingId,
+        { reference: 'OPERACAO-SERVICO', reason: 'Referência do sandbox' });
+      await transaction(db, client => reviewProjectBillingFiscalReference(client, reviewer, id, billingId, referenceId,
+        { decision: 'approve', reason: 'Conferência interna' }));
+    };
+    const billingId = await prepare(1);
+    const inspect = (actor = reviewer) => inspectProjectBillingServiceEvidence(db, actor, id, billingId);
+    assert.equal((await inspect()).status, 'REFERENCE_REQUIRED');
+    await assert.rejects(inspect(manager), { code: 'PROJECT_BILLING_ACCESS_DENIED' });
+    await assert.rejects(inspect({ ...reviewer, branchId: 'other' }), { code: 'PROJECT_BILLING_NOT_FOUND' });
+    await approveReference(billingId);
+    const seedService = async (branch, snapshot, amount) => {
+      const profileId = randomUUID();
+      const serviceId = randomUUID();
+      await db.query(`INSERT INTO erp_service_fiscal_profile
+        (id,company_id,branch_id,municipality_code,municipality_name,authority_label,integration_model,version,created_by)
+        VALUES ($1,'co',$2,'3550308','São Paulo','Teste','NATIONAL_SANDBOX',1,'billing')`, [profileId, branch]);
+      await db.query(`INSERT INTO erp_service_fiscal_draft
+        (id,company_id,branch_id,profile_id,customer_snapshot,reference,description,performed_on,amount_minor,currency,
+          environment,verification,status,created_by)
+        VALUES ($1,'co',$2,$3,$4,'operacao-servico','Descrição reservada','2028-10-27',$5,'BRL','sandbox','unverified','DRAFT','billing')`,
+      [serviceId, branch, profileId, snapshot, amount]);
+      return serviceId;
+    };
+    await seedService('other', { id: customerId }, 100);
+    assert.equal((await inspect()).status, 'SERVICE_DRAFT_NOT_FOUND');
+    const serviceId = await seedService('main', { id: inactiveId }, 101);
+    assert.deepEqual((await inspect()).differences, ['CUSTOMER', 'AMOUNT', 'SERVICE_STATUS']);
+    await db.query(`UPDATE erp_service_fiscal_draft SET customer_snapshot = $2, amount_minor = 100,
+      status = 'READY', reviewed_by = 'fiscal', reviewed_at = now(), review_reason = 'OK' WHERE id = $1`, [serviceId, { id: customerId }]);
+    const matched = await inspect();
+    assert.deepEqual(matched, { schemaVersion: 1, billingId, reference: 'OPERACAO-SERVICO', status: 'MATCHED',
+      expected: { customerId, currency: 'BRL', amountMinor: '100', measuredOn: '2028-10-30' },
+      serviceDraft: { id: serviceId, status: 'READY', currency: 'BRL', amountMinor: '100', performedOn: '2028-10-27',
+        environment: 'sandbox', verification: 'unverified' }, differences: [] });
+    await approveReference(await prepare(2));
+    assert.deepEqual((await inspect()).differences, ['REFERENCE_REUSED']);
+    const readiness = await getProjectBillingReadiness(db, reviewer, id, billingId);
+    assert.equal(readiness.readiness.fiscal.status, 'BLOCKED');
+    assert.equal(readiness.readiness.accounting.status, 'BLOCKED');
   });
 });

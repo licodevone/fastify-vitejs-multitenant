@@ -6,6 +6,7 @@ const readers = new Set(['controller', 'accounting_manager']);
 const validPeriod = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const continuityDetailLimit = 100;
 const integrityDetailLimit = 100;
+const integrityIssues = new Set(['NO_LINES', 'INSUFFICIENT_LINES', 'UNBALANCED', 'ZERO_TOTAL']);
 const officialGaps = Object.freeze([
   { code: 'ENTITY_AND_BOOK_SCOPE', description: 'Identificação fiscal do declarante, abrangência da escrituração, livro e datas aplicáveis a confirmar.' },
   { code: 'OPENING_AND_CLOSING_BALANCES', description: 'Conferência dos saldos no livro da entidade, continuidade da escrituração e recuperação do arquivo anterior quando aplicável.' },
@@ -64,7 +65,7 @@ export function compareBalanceContinuity(previousPeriod, previousBalances, curre
   return { previousPeriod, status, comparedCount: accounts.size, differenceCount, differences, truncated: differenceCount > differences.length };
 }
 
-async function readLedgerIntegrity(client, params) {
+async function readLedgerIntegrity(client, params, { issue, currency, entryId }) {
   const { rows: [result] } = await client.query(`
     WITH per_entry AS (
       SELECT e.id, e.module, e.document_id, e.source_entry_id, e.currency, e.occurred_at,
@@ -76,19 +77,28 @@ async function readLedgerIntegrity(client, params) {
       SELECT *, CASE WHEN line_count = 0 THEN 'NO_LINES' WHEN line_count < 2 THEN 'INSUFFICIENT_LINES'
         WHEN debit <> credit THEN 'UNBALANCED' WHEN debit <= 0 THEN 'ZERO_TOTAL' END AS issue
       FROM per_entry
+    ), selected AS (
+      SELECT * FROM classified WHERE issue IS NOT NULL AND ($5::text IS NULL OR issue = $5)
+        AND ($6::text IS NULL OR currency = $6) AND ($7::bigint IS NULL OR id = $7)
     ), details AS (
-      SELECT * FROM classified WHERE issue IS NOT NULL ORDER BY occurred_at, id LIMIT $4
+      SELECT * FROM selected ORDER BY occurred_at, id LIMIT $4
+    ), breakdown AS (
+      SELECT currency, issue, count(*)::text AS count FROM classified WHERE issue IS NOT NULL GROUP BY currency, issue
     )
     SELECT count(*)::text AS "entryCount", count(*) FILTER (WHERE issue IS NOT NULL)::text AS "issueCount",
+      (SELECT count(*)::text FROM selected) AS "filteredIssueCount",
+      coalesce((SELECT jsonb_agg(to_jsonb(breakdown) ORDER BY currency, issue) FROM breakdown), '[]'::jsonb) AS "issueSummary",
       coalesce((SELECT jsonb_agg(jsonb_build_object('entryId', id::text, 'module', module,
         'documentId', document_id, 'sourceEntryId', source_entry_id, 'currency', currency,
         'lineCount', line_count::text, 'debitMinor', debit::text, 'creditMinor', credit::text, 'issue', issue)
         ORDER BY occurred_at, id) FROM details), '[]'::jsonb) AS issues
-    FROM classified`, [...params, integrityDetailLimit]);
-  return { ...result, truncated: BigInt(result.issueCount) > BigInt(result.issues.length) };
+    FROM classified`, [...params, integrityDetailLimit, issue ?? null, currency ?? null, entryId ?? null]);
+  const filters = Object.fromEntries(Object.entries({ issue, currency, entryId }).filter(([, value]) => value !== undefined));
+  return { ...result, ...(Object.keys(filters).length ? { filters } : {}),
+    truncated: BigInt(result.filteredIssueCount) > BigInt(result.issues.length) };
 }
 
-async function assemble(client, actor, period) {
+async function assemble(client, actor, period, selection) {
   const params = [actor.companyId, actor.branchId, `${period}-01`];
   const { rows: [scope] } = await client.query(
     `SELECT company.name AS "companyName", branch.name AS "branchName",
@@ -105,7 +115,7 @@ async function assemble(client, actor, period) {
   const previousBalances = previousPeriod ? (await listPeriodBalances(client, actor, { period: previousPeriod })).balances : [];
   const balanceContinuity = compareBalanceContinuity(previousPeriod, previousBalances, balances);
   const reconciliation = await reconcileLedger(client, actor, { period });
-  const ledgerIntegrity = await readLedgerIntegrity(client, params);
+  const ledgerIntegrity = await readLedgerIntegrity(client, params, selection);
   const currencyTotals = summarizeLedgerMovements(ledger.balances);
   const checks = [
     check('PERIOD_CLOSED', scope.periodStatus === 'CLOSED',
@@ -116,8 +126,8 @@ async function assemble(client, actor, period) {
       'Os débitos e créditos dos movimentos retornados conferem, por lançamento e por moeda.',
       'Revise lançamentos com linhas ausentes ou valores desbalanceados.'),
     check('SOURCE_RECONCILIATION', reconciliation.balanced,
-      'Os movimentos de Compras e Vendas conferem com o razão normalizado no escopo.',
-      'Revise as divergências entre Compras, Vendas e o razão antes de continuar a conferência.'),
+      'Os documentos de origem conferem com o razão normalizado no escopo.',
+      'Revise as divergências entre os documentos de origem e o razão antes de continuar a conferência.'),
   ];
   if (balanceContinuity.status === 'MATCHED' || balanceContinuity.status === 'DIVERGENT') {
     checks.push(check('BALANCE_CONTINUITY', balanceContinuity.status === 'MATCHED',
@@ -137,16 +147,22 @@ async function assemble(client, actor, period) {
   };
 }
 
-export async function buildEcdPreflight(pool, actor, { period } = {}) {
-  if (!readers.has(actor.role)) fail(403, 'Perfil sem acesso à conferência da escrituração.', 'ECD_PREFLIGHT_ACCESS_DENIED');
-  if (typeof period !== 'string' || !validPeriod.test(period)) {
+export async function buildEcdPreflight(pool, actor, { period, issue, currency, entryId } = {}) {
+  if (!readers.has(actor?.role)) fail(403, 'Perfil sem acesso à conferência da escrituração.', 'ECD_PREFLIGHT_ACCESS_DENIED');
+  if (typeof period !== 'string' || period.length !== 7 || !validPeriod.test(period)) {
     fail(400, 'Informe o mês contábil no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
+  }
+  if ((issue !== undefined && !integrityIssues.has(issue))
+      || (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))
+      || (entryId !== undefined && (typeof entryId !== 'string' || !/^[1-9]\d{0,18}$/.test(entryId)
+        || entryId.trim() !== entryId || BigInt(entryId) > 9223372036854775807n))) {
+    fail(400, 'Informe um tipo de pendência, moeda ou identificador do lançamento válido.', 'INVALID_ECD_INTEGRITY_FILTER');
   }
   const client = await pool.connect();
   let discardClient;
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-    const result = await assemble(client, actor, period);
+    const result = await assemble(client, actor, period, { issue, currency, entryId });
     await client.query('COMMIT');
     return result;
   } catch (error) {

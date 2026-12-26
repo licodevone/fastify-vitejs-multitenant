@@ -57,7 +57,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   WHERE purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
     AND ($3::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $3)
     AND ($6::uuid IS NULL OR purchase.id = $6)
-), page AS (
+), filtered AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
     order_row."deliveryStatus", details.items
   FROM candidates order_row
@@ -80,12 +80,19 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   ) details
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
     AND ($7::text IS NULL OR details.matches_sku)
-    AND ($8::uuid IS NULL OR (order_row."deliveryDueDate" IS NULL, coalesce(order_row."deliveryDueDate", ''), order_row.id)
+), summary AS (
+  SELECT "deliveryStatus", count(*)::text AS "orderCount", sum(jsonb_array_length(items))::text AS "pendingLineCount"
+  FROM filtered GROUP BY "deliveryStatus"
+), page AS (
+  SELECT * FROM filtered
+  WHERE ($8::uuid IS NULL OR ("deliveryDueDate" IS NULL, coalesce("deliveryDueDate", ''), id)
       > ($9::text IS NULL, coalesce($9::text, ''), $8))
-  ORDER BY order_row."deliveryDueDate" NULLS LAST, order_row.id LIMIT $5
+  ORDER BY "deliveryDueDate" NULLS LAST, id LIMIT $5
 )
 SELECT zone AS "timeZone", day AS "asOf",
-  coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders
+  coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "deliveryDueDate" NULLS LAST, id) FROM page), '[]') AS orders,
+  coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY array_position(
+    ARRAY['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET'], "deliveryStatus")) FROM summary), '[]') AS summary
 FROM local_clock`;
 
 function deliveryView({ snapshot, approvedAt, approvedOn }, today, formatter) {

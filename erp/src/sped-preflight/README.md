@@ -1,6 +1,6 @@
 # Conferência interna para preparação da ECD
 
-O pacote reúne movimentos do razão normalizado de uma filial e de um mês contábil e os compara com os lançamentos de origem de Compras e Vendas. A consulta é somente leitura, exige perfil de controle ou gestão contábil e usa uma visão consistente do PostgreSQL para todas as verificações. O resultado reproduz o mesmo conteúdo enquanto os registros de origem permanecerem iguais.
+O pacote reúne movimentos do razão normalizado de uma filial e de um mês contábil e os compara com os lançamentos dos módulos de origem. A consulta é somente leitura, exige perfil de controle ou gestão contábil e usa uma visão consistente do PostgreSQL para todas as verificações. O resultado reproduz o mesmo conteúdo enquanto os registros de origem permanecerem iguais.
 
 O pacote apresenta lançamentos, movimentos acumulados por conta e moeda, totais de débitos e créditos e divergências da conciliação. Valores monetários são inteiros textuais em unidades mínimas, sem conversão entre moedas. `INTERNAL_REVIEW` indica que as verificações internas passaram. `BLOCKED` chama atenção para período aberto, ausência de movimentos, lançamentos inconsistentes ou divergências. Ausência de movimentos exige conferência do escopo e pode ser legítima.
 
@@ -9,6 +9,8 @@ Na versão 2, `openingBalances.balances` inclui, por conta e moeda, o saldo ante
 O campo `balanceContinuity` compara o saldo final do balancete anterior com o saldo anterior do balancete atual antes dos ajustes de abertura. A comparação usa a mesma filial, separa conta e moeda, considera saldo zero quando a combinação aparece em apenas uma competência e conserva os valores em unidades mínimas textuais. O JSON distingue ausência de saldos e primeiro mês suportado. Uma divergência bloqueia a conferência interna, e o total de divergências abrange todas as contas, com detalhes das primeiras 100.
 
 O painel e o campo `ledgerIntegrity` no JSON identificam lançamentos sem partidas, com quantidade insuficiente de partidas, com débitos e créditos diferentes ou com total nulo. A contagem inclui todos os lançamentos da filial e competência. Os primeiros 100 casos mostram identificação de origem, moeda, quantidade de partidas e totais exatos.
+
+Em `GET /api/sped/ecd/preflight`, use `issue` (`NO_LINES`, `INSUFFICIENT_LINES`, `UNBALANCED` ou `ZERO_TOTAL`), `currency` ou `entryId` para recortar os detalhes antes do limite de 100. O painel e o download apresentam o total de casos filtrados e o resumo de todo o período por moeda e tipo de pendência. Os filtros preservam o diagnóstico completo da competência.
 
 A continuidade do livro oficial da entidade, o mapeamento de registros e contas, as demonstrações contábeis, a assinatura e a validação oficial seguem pendentes. `readyForSubmission` é sempre falso. O artefato disponível é um JSON para conferência interna.
 
