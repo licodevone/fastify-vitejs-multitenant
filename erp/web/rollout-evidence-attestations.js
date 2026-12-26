@@ -44,6 +44,23 @@ export const sectionLabels = {
   EXCEPTIONS: 'Interrupção e retomada', SUMMARY: 'Resumo das ocorrências e dos ensaios',
 };
 
+const gapLabels = {
+  CHECKLIST_INCOMPLETE: 'Checklist incompleto',
+  CUTOVER_AUTHORIZATION_MISSING: 'Autorização de corte pendente',
+  CONFIRMED_REHEARSAL_MISSING: 'Ensaio confirmado pendente',
+  CONFIRMED_WINDOW_MISSING: 'Janela de corte confirmada pendente',
+  SEVERE_ISSUES_OPEN: 'Ocorrências graves abertas',
+  INTERRUPTION_IN_EFFECT: 'Interrupção em vigor',
+};
+
+function renderGapChanges(title, gaps, element) {
+  const section = element('div');
+  const list = element('ul');
+  list.append(...gaps.map(gap => element('li', gapLabels[gap] ?? gap)));
+  section.append(element('h4', title), list);
+  return section;
+}
+
 export function evidenceAttestationReviewActions(path, attestation, { actor, button, openOperationalForm }) {
   if (actor.role !== 'rollout_approver' || attestation.status !== 'PENDING' || attestation.createdBy === actor.id) return [];
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
@@ -66,9 +83,9 @@ function renderSectionChanges(section, element) {
   return notes;
 }
 
-export function renderEvidenceComparison(path, attestation, open, { api, element }) {
+export function renderEvidenceComparison(path, attestation, open, { api, element, snapshotLabel = 'retrato' }) {
   const details = element('details');
-  const title = element('summary', 'Comparar com o dossiê atual');
+  const title = element('summary', `Comparar ${snapshotLabel} com o dossiê atual`);
   const output = element('div');
   const comparisonPath = `${path}/comparison`;
   output.setAttribute('aria-live', 'polite');
@@ -82,7 +99,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
       const { comparison } = await api(comparisonPath);
       const label = { CURRENT: 'Retrato atualizado', OUTDATED: attestation.status === 'CONFIRMED' ? 'Conferência desatualizada' : 'Retrato desatualizado',
         INDETERMINATE: 'Comparação parcial' }[comparison.status];
-      title.textContent = label;
+      title.textContent = `Comparar ${snapshotLabel} · ${label}`;
       output.replaceChildren(element('p', label));
       if (comparison.provenance) {
         const { capturedBy, capturedAt, reviewedBy, reviewedAt, comparisonStartedAt } = comparison.provenance;
@@ -93,8 +110,8 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
         output.append(element('p', `Leitura da comparação iniciada em ${utc(comparisonStartedAt)}.`));
       }
       if (comparison.changedSections.length) output.append(element('p', `Seções alteradas: ${comparison.changedSections.map(key => sectionLabels[key]).join(', ')}.`));
-      if (comparison.addedGaps.length || comparison.resolvedGaps.length) output.append(element('p',
-        `${comparison.addedGaps.length} lacunas novas e ${comparison.resolvedGaps.length} resolvidas.`));
+      if (comparison.addedGaps.length) output.append(renderGapChanges('Lacunas novas', comparison.addedGaps, element));
+      if (comparison.resolvedGaps.length) output.append(renderGapChanges('Lacunas resolvidas', comparison.resolvedGaps, element));
       if (comparison.partialSections.length) output.append(element('p',
         `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
       output.append(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));

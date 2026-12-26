@@ -63,7 +63,7 @@ A consulta distingue lançamentos com linhas de resultado e linhas sem cadastro 
 
 Cada filial lista em `blockers` os controles pendentes, como divergências no razão, efetivação requerida após estorno ou saldos residuais. `ledgerDifferences` traz até 100 divergências da conciliação por filial, identificadas por módulo, documento e referência da partida. `ledgerDifferencesTruncated` sinaliza amostra incompleta, enquanto `ledgerSummary` mantém os totais de todas as divergências.
 
-Use `GET /api/accounting/period-closing-readiness/branches/:branchId/reconciliation?period=AAAA-MM` para detalhar a conciliação de uma filial da empresa. A gestão contábil pode usar `nextOffset` como `offset` para avançar pelas divergências de 100 em 100. A rota `/export` baixa a página no mesmo recorte, incluindo os totais da filial. Cada consulta recalcula os dados vigentes.
+Use `GET /api/accounting/period-closing-readiness/branches/:branchId/reconciliation?period=AAAA-MM` para detalhar a conciliação de uma filial da empresa. A gestão contábil pode usar `nextOffset` como `offset` para avançar pelas divergências de 100 em 100. O filtro `documentId` aceita o UUID completo do documento e pode ser combinado com `status`. A seleção é aplicada antes da paginação. A rota `/export` baixa a página no mesmo recorte, incluindo os totais da filial. Cada consulta recalcula os dados vigentes.
 
 Os detalhes de cada partida em `lineDifferences` identificam os campos divergentes e exibem os dados de origem e do razão em `source` e `ledger`. A conta e a moeda acompanham os valores exatos de débito e crédito em unidades monetárias mínimas. O lado ausente é representado por `null`. Use **Comparar partidas** no painel para consultar os dois lados.
 

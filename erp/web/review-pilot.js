@@ -111,7 +111,7 @@ export function renderBank(container, context) {
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, field, openBankMatch }, targetDocument) {
+function renderBankMatchCandidates(entry, { api, button, element, field, makeTable, activityDate, accountingMoney, openBankMatch }, targetDocument) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -121,7 +121,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, openBan
   const form = element("form", undefined, "filter");
   const status = element("p");
   status.setAttribute("role", "status");
-  const results = element("div", undefined, "filter");
+  const results = element("div");
   const search = element("button", "Consultar candidatos");
   search.type = "submit";
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
@@ -146,14 +146,20 @@ function renderBankMatchCandidates(entry, { api, button, element, field, openBan
         status.textContent = "Lançamento já conciliado.";
         return;
       }
+      const rows = [];
       for (const [source, label, direction, documentKey, referenceKey] of kinds) {
-        const choices = candidates.filter(row => row.source === source).map(row => [
-          JSON.stringify({ [documentKey]: row.documentId, [referenceKey]: row.reference }),
-          [row.reference, row.counterparty, row.documentId.slice(0, 8).toUpperCase()].filter(Boolean).join(" · "),
-        ]);
-        if (choices.length) results.append(button(label,
-          () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, choices, direction)));
+        for (const row of candidates.filter(candidate => candidate.source === source)) {
+          const document = JSON.stringify({ [documentKey]: row.documentId, [referenceKey]: row.reference });
+          const shortId = row.documentId.slice(0, 8).toUpperCase();
+          const choice = [row.reference, row.counterparty, shortId].filter(Boolean).join(" · ");
+          const select = button(label,
+            () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, [[document, choice]], direction));
+          select.setAttribute("aria-label", `${label} ${row.reference} do pedido ${shortId}`);
+          rows.push([row.reference, row.counterparty ?? "—", row.documentId,
+            row.occurredAt ? activityDate(row.occurredAt) || "—" : "—", select]);
+        }
       }
+      if (rows.length) results.append(makeTable(["Referência", "Contraparte", "Pedido", "Registro no ERP", "Ação"], rows));
       status.textContent = candidates.length
         ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Use os filtros para localizar outros candidatos. O limite é de 100 por tipo." : ""}`
         : "Nenhum documento pendente no recorte consultado.";
@@ -164,6 +170,7 @@ function renderBankMatchCandidates(entry, { api, button, element, field, openBan
     }
   }
   actions.append(element("summary", "Buscar documentos pendentes"));
+  actions.append(element("p", `Extrato de ${entry.postedOn} · ${entry.reference} · ${accountingMoney(entry.amountMinor, entry.currency)}`));
   if (targetSearch) {
     actions.open = true;
     actions.append(targetSearch);
@@ -358,7 +365,9 @@ function renderBankWorklist(context) {
       direction(row.direction), accountingMoney(row.amountMinor, row.currency)];
     if (!canMatch) return cells;
     if (!row.statementEntryId) return [...cells, button("Localizar no extrato", () => openMatchingStatements(row))];
-    return [...cells, renderBankMatchCandidates({ id: row.statementEntryId, reference: row.reference }, context)];
+    return [...cells, renderBankMatchCandidates({
+      id: row.statementEntryId, reference: row.reference, postedOn: row.recordedOn, amountMinor: row.amountMinor, currency: row.currency,
+    }, context)];
   }
   let queryVersion = 0;
   async function load() {

@@ -189,6 +189,12 @@ export function renderInventoryValuationReconciliationQueue(context) {
   const fields = { MOVEMENT: 'Movimento', CURRENCY: 'Moeda', QUANTITY: 'Quantidade', AMOUNT: 'Valor' };
   const traceLabels = { TRACE_CONFIRMED: 'Movimento conferido', DIVERGENT: 'Movimento divergente',
     MISSING_MOVEMENT: 'Movimento ausente', ZERO_DIFFERENCE: 'Sem diferença' };
+  const reviewBands = [
+    ['DAYS_0_TO_2', 'Até 2 dias', 'days0To2'],
+    ['DAYS_3_TO_7', 'De 3 a 7 dias', 'days3To7'],
+    ['DAYS_8_OR_MORE', '8 dias ou mais', 'days8OrMore'],
+    ['CREATED_AFTER', 'Criadas após a data de referência', 'createdAfter'],
+  ];
   const details = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const status = element('p');
@@ -202,6 +208,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('createdFrom', 'Criada a partir de', { type: 'date', optional: true }),
     field('createdTo', 'Criada até', { type: 'date', optional: true }),
     field('reviewAsOf', 'Data de referência para dias em revisão', { type: 'date', optional: true }),
+    field('reviewAgeBand', 'Faixa de tempo em revisão', { choices: [['', 'Todas'], ...reviewBands.map(([band, label]) => [band, label])], optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
     field('direction', 'Diferença física', { choices: [['', 'Todas'], ['SHORTAGE', 'Falta'], ['SURPLUS', 'Sobra']], optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
@@ -218,6 +225,16 @@ export function renderInventoryValuationReconciliationQueue(context) {
     void load(params);
   });
   next.hidden = true;
+  function selectReviewBand(band) {
+    const params = new URLSearchParams(current);
+    params.delete('cursor');
+    const select = form.elements.namedItem('reviewAgeBand');
+    select.value = band;
+    select.focus();
+    if (band) params.set('reviewAgeBand', band);
+    else params.delete('reviewAgeBand');
+    void load(params);
+  }
   async function load(params) {
     if (submit.disabled) return;
     submit.disabled = next.disabled = true;
@@ -259,11 +276,15 @@ export function renderInventoryValuationReconciliationQueue(context) {
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
       if (report.timeZone) output.prepend(element('p', `Datas de criação no fuso da filial (${report.timeZone}).`));
-      if (pending?.asOf && (!report.filters.status || report.filters.status === 'PENDING')) output.append(
-        element('h4', 'Tempo em revisão das pendências no recorte'),
-        element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. A situação da revisão é a atual.`),
-        makeTable(['Até 2 dias', 'De 3 a 7 dias', '8 dias ou mais', 'Criadas após a data de referência'],
-          [[pending.days0To2, pending.days3To7, pending.days8OrMore, pending.createdAfter]]));
+      if (pending?.asOf && (!report.filters.status || report.filters.status === 'PENDING')) {
+        output.append(element('h4', 'Tempo em revisão das pendências no recorte'),
+          element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. A situação da revisão é a atual. Os totais do quadro incluem todas as faixas.`),
+          makeTable(['Faixa', 'Pendências', 'Consulta'], reviewBands.map(([band, label, key]) => [
+            label, pending[key], report.filters.reviewAgeBand === band ? 'Faixa selecionada'
+              : button(`Ver pendências — ${label}`, () => selectReviewBand(band)),
+          ])));
+        if (report.filters.reviewAgeBand) output.append(button('Consultar todas as faixas', () => selectReviewBand('')));
+      }
       if (report.totalsByCurrency.length) output.append(
         element('h4', 'Valores documentais por moeda'),
         makeTable(['Moeda', 'Conferências', 'Bases distintas', 'Valor das faltas', 'Valor das sobras'],

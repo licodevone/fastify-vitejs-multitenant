@@ -1516,6 +1516,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(queueByDate.pendingAging, { asOf: createdDay, timeZone: 'America/Sao_Paulo',
     days0To2: '0', days3To7: '0', days8OrMore: '0', createdAfter: '0' });
   assert.deepEqual(queueByDate.reconciliations, valuationQueue.reconciliations);
+  const queueByBandQuery = `${valuationQueueQuery}&reviewAsOf=${createdDay}&reviewAgeBand=DAYS_0_TO_2`;
+  const queueByBand = await get(`${valuationQueuePath}${queueByBandQuery}`, controller);
+  assert.equal(queueByBand.filters.reviewAgeBand, 'DAYS_0_TO_2');
+  assert.deepEqual(queueByBand.reconciliations, []);
+  assert.deepEqual(await get(`${valuationQueuePath}/export${queueByBandQuery}`, controller), { schemaVersion: 1, ...queueByBand });
   assert.equal(valuationQueue.filters.direction, 'SHORTAGE');
   assert.equal(valuationQueue.filters.currency, 'BRL');
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
@@ -3770,6 +3775,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(filteredBranch.filteredCount, branchReconciliation.summary.missing);
   assert.deepEqual(await get(`${branchReconciliationPath}/export${branchFilter}`, localAccountingManager),
     { schemaVersion: 1, ...filteredBranch });
+  const unrelatedDocument = randomUUID();
+  const documentFilter = `${branchFilter}&documentId=${unrelatedDocument.toUpperCase()}`;
+  const documentReconciliation = await get(`${branchReconciliationPath}${documentFilter}`, localAccountingManager);
+  assert.deepEqual(documentReconciliation.summary, branchReconciliation.summary);
+  assert.equal(documentReconciliation.filteredCount, 0);
+  assert.deepEqual(documentReconciliation.filters, { status: 'MISSING', documentId: unrelatedDocument });
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${documentFilter}`, localAccountingManager),
+    { schemaVersion: 1, ...documentReconciliation });
+  assert.equal((await get(`${branchReconciliationPath}${branchFilter}&documentId=invalid`, localAccountingManager, 400)).code,
+    'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });

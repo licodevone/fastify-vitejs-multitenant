@@ -48,6 +48,8 @@ Ao selecionar **Localizar no extrato** em uma pendência, o painel mantém o ped
 
 A controladoria também pode abrir a busca de candidatos diretamente nas linhas de extrato exibidas na fila de pendências, inclusive no recorte de um recibo. A seleção e a confirmação usam o mesmo fluxo do registro de extratos.
 
+A lista de candidatos mostra a referência, a contraparte, o pedido completo e a data de registro no ERP ao lado do lançamento bancário. A ação de cada linha leva somente aquele candidato ao diálogo de confirmação.
+
 Para uma pendência de pagamento, recebimento ou reembolso, a ação **Localizar no extrato** consulta lançamentos ainda sem conciliação com a mesma moeda, direção e valor. A consulta do extrato e a exportação aceitam `currency`, `direction` e `amountMinor` como filtros combináveis. O valor exato é informado em unidades monetárias mínimas, como centavos, e o filtro vale para a página e seus totais.
 
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

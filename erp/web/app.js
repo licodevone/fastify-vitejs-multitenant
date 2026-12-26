@@ -2845,17 +2845,17 @@ function renderCompanyPeriodClosingReadiness(month) {
     submit.type = "submit";
     form.append(field("status", "Situação no razão", {
       choices: [["", "Todas"], ...Object.entries(differenceLabels)], optional: true,
-    }), submit);
-    const pageQuery = (offset, status) => new URLSearchParams(status ? { period: month, offset, status } : { period: month, offset });
+    }), field("documentId", "ID do documento", { maxLength: 36, optional: true }), submit);
+    const pageQuery = (offset, filters) => new URLSearchParams({ period: month, offset, ...filters });
     let loading = false;
-    async function loadPage(offset, status, control) {
+    async function loadPage(offset, filters, control) {
       if (loading) return;
       loading = true;
       control.disabled = true;
       notice.textContent = "Consultando divergências da filial.";
       try {
-        const report = await api(`${branchPath}?${pageQuery(offset, status)}`);
-        renderPage(report.differences, report.offset, report.nextOffset, status);
+        const report = await api(`${branchPath}?${pageQuery(offset, filters)}`);
+        renderPage(report.differences, report.offset, report.nextOffset, report.filters);
         const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
         notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
@@ -2865,17 +2865,17 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset, status = "") {
+    function renderPage(items, offset, nextOffset, filters = {}) {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
-      download.href = `${branchPath}/export?${pageQuery(offset, status)}`;
+      download.href = `${branchPath}/export?${pageQuery(offset, filters)}`;
       const controls = element("div", undefined, "filter");
       controls.append(download);
       if (offset > 0) {
-        const first = button("Primeira página", () => loadPage(0, status, first));
+        const first = button("Primeira página", () => loadPage(0, filters, first));
         controls.append(first);
       }
       if (nextOffset !== null) {
-        const next = button("Próximas divergências", () => loadPage(nextOffset, status, next));
+        const next = button("Próximas divergências", () => loadPage(nextOffset, filters, next));
         controls.append(next);
       }
       content.replaceChildren(items.length
@@ -2886,7 +2886,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     }
     form.addEventListener("submit", event => {
       event.preventDefault();
-      void loadPage(0, new FormData(form).get("status"), submit);
+      const filters = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+      void loadPage(0, filters, submit);
     });
     renderPage(row.ledgerDifferences, 0, row.ledgerDifferencesTruncated ? row.ledgerDifferences.length : null);
     details.append(element("summary", "Ver divergências do razão"), form, notice, content);

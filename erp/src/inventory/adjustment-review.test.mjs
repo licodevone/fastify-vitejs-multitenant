@@ -38,6 +38,7 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ createdFrom: '2025-02-29' }, 'DATES'], [{ createdTo: ['2025-12-02'] }, 'DATES'],
     [{ createdFrom: '2025-12-02', createdTo: '2025-12-01' }, 'DATES'],
     [{ reviewAsOf: ['2025-12-02'] }, 'REVIEW_DATE'], [{ reviewAsOf: '2025-02-29' }, 'REVIEW_DATE'],
+    [{ reviewAgeBand: 'INVALID' }, 'REVIEW_AGE_BAND'], [{ reviewAgeBand: ['DAYS_0_TO_2'] }, 'REVIEW_AGE_BAND'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -292,14 +293,36 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       await assert.rejects(decide(matching.id, approve, { ...reviewer, id: manager.id }),
         { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION' });
       const readAging = asOf => listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewAsOf: asOf, limit: 1 });
-      const ages = [['2025-12-01', null, 'createdAfter'], ['2025-12-02', 0, 'days0To2'], ['2025-12-04', 2, 'days0To2'],
-        ['2025-12-05', 3, 'days3To7'], ['2025-12-09', 7, 'days3To7'], ['2025-12-10', 8, 'days8OrMore']];
-      for (const [asOf, days, bucket] of ages) {
+      const ages = [
+        ['2025-12-01', null, 'createdAfter', 'CREATED_AFTER'],
+        ['2025-12-02', 0, 'days0To2', 'DAYS_0_TO_2'],
+        ['2025-12-04', 2, 'days0To2', 'DAYS_0_TO_2'],
+        ['2025-12-05', 3, 'days3To7', 'DAYS_3_TO_7'],
+        ['2025-12-09', 7, 'days3To7', 'DAYS_3_TO_7'],
+        ['2025-12-10', 8, 'days8OrMore', 'DAYS_8_OR_MORE'],
+      ];
+      for (const [asOf, days, bucket, reviewAgeBand] of ages) {
         const pending = await readAging(asOf);
         assert.equal(pending.reconciliations[0].reviewAgeDays, days);
         assert.deepEqual(pending.pendingAging, { asOf, timeZone: 'America/Sao_Paulo', days0To2: '0', days3To7: '0',
           days8OrMore: '0', createdAfter: '0', [bucket]: '1' });
+        const bandFilters = { reviewAsOf: asOf, reviewAgeBand, limit: 1 };
+        const bandPage = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, bandFilters);
+        assert.deepEqual(bandPage.reconciliations, pending.reconciliations);
+        assert.deepEqual(bandPage.pendingAging, pending.pendingAging);
+        assert.equal(bandPage.summary.total, '1');
+        assert.equal(bandPage.totalsByCurrency[0].reconciliationCount, '1');
+        assert.equal(bandPage.nextCursor, null);
       }
+      const emptyBandFilters = { reviewAsOf: '2025-12-10', reviewAgeBand: 'DAYS_0_TO_2', limit: 1 };
+      const emptyBand = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, emptyBandFilters);
+      assert.deepEqual(emptyBand.reconciliations, []);
+      assert.equal(emptyBand.summary.total, '0');
+      assert.deepEqual(emptyBand.totalsByCurrency, []);
+      assert.equal(emptyBand.pendingAging.days8OrMore, '1');
+      assert.equal(emptyBand.filters.reviewAgeBand, 'DAYS_0_TO_2');
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer, emptyBandFilters),
+        { schemaVersion: 1, ...emptyBand });
       const agingPage = await readAging('2025-12-10');
       const olderPage = { reviewAsOf: '2025-12-10', cursor: agingPage.nextCursor, limit: 1 };
       const agingExport = await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer, olderPage);

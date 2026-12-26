@@ -92,8 +92,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(limited.ledgerDifferences.length, 100);
   assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
   assert.equal(limited.ledgerDifferencesTruncated, true);
-  const branchReport = (branchId, offset, status) => transaction(db,
-    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status }), { consistentSnapshot: true });
+  const branchReport = (branchId, offset, status, documentId) => transaction(db,
+    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset, status, documentId }), { consistentSnapshot: true });
   const first = await branchReport(branch.branchId);
   assert.deepEqual(first.differences, limited.ledgerDifferences);
   assert.equal(first.nextOffset, 100);
@@ -114,4 +114,19 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.deepEqual((await branchReport('horizonte-sp')).differences, []);
   await assert.rejects(branchReport('vertice-pr'), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
   await assert.rejects(branchReport(branch.branchId, '-1'), { code: 'INVALID_LEDGER_DIFFERENCE_OFFSET' });
+
+  const laterDocumentId = 'ffffffff-ffff-ffff-ffff-ffffffffffff';
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1, $2, $3, $4)',
+    [laterDocumentId, branch.companyId, branch.branchId, { journal: [{ ...journal[0], id: 'J-LATER-DOCUMENT' }] }]);
+  const unfiltered = await branchReport(branch.branchId);
+  assert.ok(unfiltered.differences.every(item => item.documentId !== laterDocumentId));
+  const located = await branchReport(branch.branchId, 0, 'MISSING', laterDocumentId.toUpperCase());
+  assert.deepEqual(located.summary, unfiltered.summary);
+  assert.equal(located.filteredCount, 1);
+  assert.deepEqual(located.filters, { status: 'MISSING', documentId: laterDocumentId });
+  assert.deepEqual(located.differences.map(item => item.sourceEntryId), ['J-LATER-DOCUMENT']);
+  assert.equal(located.nextOffset, null);
+  assert.equal((await branchReport(branch.branchId, 0, 'EXTRA', laterDocumentId)).filteredCount, 0);
+  assert.deepEqual((await branchReport('horizonte-sp', 0, undefined, laterDocumentId)).differences, []);
+  await assert.rejects(branchReport(branch.branchId, 0, undefined, 'not-a-document'), { code: 'INVALID_LEDGER_DIFFERENCE_DOCUMENT' });
 });

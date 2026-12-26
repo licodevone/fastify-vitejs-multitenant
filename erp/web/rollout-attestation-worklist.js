@@ -49,9 +49,11 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
         const wavePath = `/api/rollout/waves/${encodeURIComponent(entry.waveId)}/evidence-attestations`;
         const actions = element('div', undefined, 'filter');
         if (entry.attestationId) {
+          const confirmedPath = `${wavePath}/${encodeURIComponent(entry.attestationId)}`;
           const download = element('a', 'Baixar retrato conferido');
-          download.href = `${wavePath}/${encodeURIComponent(entry.attestationId)}?download=1`;
-          actions.append(download);
+          download.href = `${confirmedPath}?download=1`;
+          actions.append(download, renderEvidenceComparison(confirmedPath, { status: 'CONFIRMED' }, false,
+            { api, element, snapshotLabel: 'retrato conferido' }));
         }
         if (entry.pendingAttestationId) {
           const pendingPath = `${wavePath}/${encodeURIComponent(entry.pendingAttestationId)}`;
@@ -59,7 +61,7 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
           const download = element('a', 'Baixar retrato pendente');
           download.href = `${pendingPath}?download=1`;
           actions.append(element('span', `Solicitação em revisão · ${pending.createdBy}`), download,
-            renderEvidenceComparison(pendingPath, pending, false, { api, element }),
+            renderEvidenceComparison(pendingPath, pending, false, { api, element, snapshotLabel: 'retrato pendente' }),
             ...evidenceAttestationReviewActions(pendingPath, pending, { actor, button, openOperationalForm }));
         }
         else if (actor.role === 'rollout_planner') {

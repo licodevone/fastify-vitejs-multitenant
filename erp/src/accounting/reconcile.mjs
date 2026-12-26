@@ -2,6 +2,7 @@ import { fail } from '../platform/errors.mjs';
 
 const allowedRoles = new Set(['controller', 'accounting_manager']);
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
+const documentIdFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const detailLimit = 100;
 const differenceStatuses = new Set(['MISSING', 'EXTRA', 'MISMATCH']);
 
@@ -111,13 +112,15 @@ WITH bounds AS (
          source_lines, posted_lines, source_metadata, posted_metadata
   FROM compared WHERE NOT source_exists OR NOT posted_exists OR cardinality(fields) > 0
 ), filtered AS (
-  SELECT * FROM differences WHERE $6::text IS NULL OR status = $6
+  SELECT * FROM differences
+  WHERE ($6::text IS NULL OR status = $6) AND ($7::uuid IS NULL OR "documentId" = $7)
 ), details AS (
   SELECT * FROM filtered ORDER BY module, "documentId", "sourceEntryId"
   LIMIT $4 OFFSET $5
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
-       CASE WHEN $6::text IS NOT NULL THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
+       CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL
+            THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
        coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
 `;
 
@@ -144,7 +147,7 @@ function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
   return differences.sort((a, b) => a.number - b.number);
 }
 
-export async function reconcileLedger(db, actor, { period, offset = 0, status } = {}) {
+export async function reconcileLedger(db, actor, { period, offset = 0, status, documentId } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
@@ -156,7 +159,11 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status } 
   if (status !== undefined && !differenceStatuses.has(status)) {
     fail(400, 'Informe uma situação de divergência válida.', 'INVALID_LEDGER_DIFFERENCE_STATUS');
   }
-  const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`, detailLimit, start, status ?? null]);
+  if (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId))) {
+    fail(400, 'Informe o UUID completo do documento.', 'INVALID_LEDGER_DIFFERENCE_DOCUMENT');
+  }
+  const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`,
+    detailLimit, start, status ?? null, documentId ?? null]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -167,9 +174,9 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status } 
     })),
     lineDifferences: compareLines(source_lines ?? [], posted_lines ?? [], source_metadata.currency, posted_metadata.currency),
   }));
-  const filteredCount = status === undefined ? differenceCount : report.filteredCount;
+  const filteredCount = report.filteredCount ?? differenceCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,
-    ...(status === undefined ? {} : { filteredCount }) };
+    ...(status === undefined && documentId === undefined ? {} : { filteredCount }) };
 }
 
 export async function exportLedgerReconciliation(db, actor, filter) {
