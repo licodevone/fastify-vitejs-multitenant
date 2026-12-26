@@ -318,7 +318,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(recordRehearsal(), { code: 'ROLLOUT_REHEARSAL_CUTOVER_REQUIRED' });
     assert.deepEqual(await listCutoverWindows(db, planner, id), { windows: [], effectiveWindowId: null, truncated: false });
     await assert.rejects(recordWindow(), { code: 'CUTOVER_WINDOW_AUTHORIZATION_REQUIRED' });
-    assert.deepEqual(await listRolloutSupport(db, approver, id), { issues: [], truncated: false });
+    assert.deepEqual(await listRolloutSupport(db, approver, id), {
+      issues: [], truncated: false, counts: { total: '0', open: '0', inProgress: '0', resolved: '0', closed: '0' },
+    });
     await assert.rejects(recordIssue(), { code: 'ROLLOUT_SUPPORT_CUTOVER_REQUIRED' });
     await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
@@ -548,16 +550,16 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(listed.history.map(event => [event.action, event.evidenceReference]), [
         ['start', null], ['resolve', 'REL-1'], ['reopen', null], ['resolve', 'REL-2'], ['close', null],
       ]);
-      assert.deepEqual(await exportRolloutSupport(db, planner, id.toUpperCase()), {
-        schemaVersion: 1, waveId: id, issues: [listed], truncated: false,
-      });
+      const closedSupport = { issues: [listed], truncated: false, counts: { total: '1', open: '0', inProgress: '0', resolved: '0', closed: '1' } };
+      const emptySupport = { issues: [], truncated: false, counts: { ...closedSupport.counts, total: '0', closed: '0' } };
+      assert.deepEqual(await exportRolloutSupport(db, planner, id.toUpperCase()), { schemaVersion: 1, waveId: id, ...closedSupport });
       const selection = { status: 'CLOSED', category: listed.category, severity: listed.severity, reference: listed.reference.toLowerCase() };
-      assert.deepEqual(await listRolloutSupport(db, approver, id, selection), { issues: [listed], truncated: false });
+      assert.deepEqual(await listRolloutSupport(db, approver, id, selection), closedSupport);
       assert.deepEqual(await exportRolloutSupport(db, planner, id, selection), {
-        schemaVersion: 1, waveId: id, filters: selection, issues: [listed], truncated: false,
+        schemaVersion: 1, waveId: id, filters: selection, ...closedSupport,
       });
-      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, status: 'RESOLVED' }), { issues: [], truncated: false });
-      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, reference: '%' }), { issues: [], truncated: false });
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, status: 'RESOLVED' }), emptySupport);
+      assert.deepEqual(await listRolloutSupport(db, planner, id, { ...selection, reference: '%' }), emptySupport);
       await assert.rejects(listRolloutSupport(db, planner, id, { severity: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_SUPPORT_FILTERS' });
       await assert.rejects(exportRolloutSupport(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutSupport(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
@@ -658,6 +660,20 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const bundle = await bundleFor(id);
       assert.equal(bundle.support.truncated, true);
       assert.ok(!bundle.support.issues.some(issue => issue.id === older.id));
+      const supportFilters = { status: 'OPEN', reference: 'TESTE-', limit: '100' };
+      const first = await listRolloutSupport(db, planner, id, supportFilters);
+      assert.deepEqual(first.counts, { total: '101', open: '101', inProgress: '0', resolved: '0', closed: '0' });
+      assert.equal(first.nextCursor, first.issues.at(-1).id);
+      const query = { ...supportFilters, cursor: first.nextCursor };
+      const next = await listRolloutSupport(db, planner, id, query);
+      assert.deepEqual(next.issues.map(issue => issue.reference), ['TESTE-1']);
+      assert.equal(next.truncated, false);
+      assert.deepEqual(next.counts, first.counts);
+      assert.deepEqual(await exportRolloutSupport(db, planner, id, query), {
+        schemaVersion: 1, waveId: id, filters: { ...query, limit: 100 }, ...next,
+      });
+      await assert.rejects(listRolloutSupport(db, planner, id, { cursor: randomUUID() }), { code: 'INVALID_ROLLOUT_SUPPORT_CURSOR' });
+      await assert.rejects(listRolloutSupport(null, planner, id, { limit: '101' }), { code: 'INVALID_ROLLOUT_SUPPORT_LIMIT' });
       assert.equal(bundle.summary.openSevereIssues, '1');
       assert.deepEqual(bundle.gaps, ['SEVERE_ISSUES_OPEN']);
       const attestation = await transaction(db, client => createEvidenceAttestation(client, planner, id,

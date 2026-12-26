@@ -7,6 +7,8 @@ const codeFormat = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const readRoles = ['budget_manager', 'budget_approver', 'controller', 'requester', 'approver'];
 const usageRoles = ['budget_manager', 'budget_approver', 'controller'];
 const releaseActions = new Set(['reject', 'amend', 'cancel']);
+const allocationStatuses = new Set(['RESERVED', 'COMMITTED', 'RELEASED']);
+const usagePageSize = 100;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta ação de orçamento.', 'BUDGET_ACCESS_DENIED');
@@ -169,9 +171,22 @@ function assertApprovedBudget(report) {
   if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
 }
 
-export async function getBudgetUsage(db, actor, budgetId) {
+async function readBudgetUsage(db, actor, budgetId, { status, cursor, limit } = {}) {
   authorize(actor, usageRoles);
   const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  if (status !== undefined && !allocationStatuses.has(status)) {
+    fail(400, 'Informe uma situação válida para a alocação orçamentária.', 'INVALID_BUDGET_USAGE_STATUS');
+  }
+  const size = limit === undefined ? usagePageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > usagePageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 revisões.', 'INVALID_BUDGET_USAGE_LIMIT');
+  }
+  const parts = typeof cursor === 'string' ? cursor.split('/') : [];
+  const [afterPurchase, afterRevision] = parts;
+  if (cursor !== undefined && (parts.length !== 2 || afterPurchase.length !== 36 || !uuid.test(afterPurchase)
+    || !/^[1-9]\d{0,9}$/.test(afterRevision) || Number(afterRevision) > 2147483647 || afterRevision.trim() !== afterRevision)) {
+    fail(400, 'Informe um cursor válido para a execução orçamentária.', 'INVALID_BUDGET_USAGE_CURSOR');
+  }
   const { rows: [report] } = await db.query(`${budgetUsageCtes()}, totals AS (
       SELECT coalesce(sum(amount_minor) FILTER (WHERE status = 'RESERVED'), 0) AS reserved,
         coalesce(sum(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed,
@@ -191,17 +206,29 @@ export async function getBudgetUsage(db, actor, budgetId) {
         'allocationCount', totals.allocation_count, 'mismatchCount', totals.mismatch_count) AS totals,
       coalesce((SELECT jsonb_agg(${usageDetail}
         ORDER BY detail.purchase_id, detail.revision DESC)
-        FROM (SELECT * FROM usage ORDER BY purchase_id, revision DESC LIMIT 100) detail), '[]'::jsonb) AS allocations,
-      totals.allocation_count > 100 AS truncated
-    FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id]);
+        FROM (SELECT * FROM usage WHERE ($4::text IS NULL OR status = $4)
+          AND ($5::uuid IS NULL OR purchase_id > $5 OR (purchase_id = $5 AND revision < $6::integer))
+          ORDER BY purchase_id, revision DESC LIMIT $7) detail), '[]'::jsonb) AS allocations
+    FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id, status ?? null, afterPurchase ?? null,
+    afterRevision ?? null, size + 1]);
   assertApprovedBudget(report);
-  const { budget, totals, allocations, truncated } = report;
-  return { budget, totals, allocations, truncated };
+  const { budget, totals } = report;
+  const allocations = report.allocations.slice(0, size);
+  const truncated = report.allocations.length > size;
+  const last = allocations.at(-1);
+  const filters = Object.fromEntries(Object.entries({ status, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size })
+    .filter(([, value]) => value !== undefined));
+  return { filters, report: { budget, totals, allocations, truncated,
+    ...(truncated ? { nextCursor: `${last.purchaseId}/${last.revision}` } : {}) } };
 }
 
-export async function exportBudgetUsage(db, actor, budgetId) {
-  const usage = await getBudgetUsage(db, actor, budgetId);
-  return { schemaVersion: 1, ...usage };
+export async function getBudgetUsage(db, actor, budgetId, selection) {
+  return (await readBudgetUsage(db, actor, budgetId, selection)).report;
+}
+
+export async function exportBudgetUsage(db, actor, budgetId, selection) {
+  const { filters, report } = await readBudgetUsage(db, actor, budgetId, selection);
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function getBudgetAllocationDossier(db, actor, budgetId, purchaseId, revision) {

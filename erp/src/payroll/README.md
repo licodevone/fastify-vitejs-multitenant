@@ -10,6 +10,8 @@ O preparador registra, corrige e submete seus apontamentos. Outro usuário, com 
 
 O filtro `assignmentValidity` combina com os demais filtros. Use `VALID` para listar datas dentro da vigência atual do vínculo ou `INVALID` para localizar apontamentos fora da vigência, inclusive os que já passaram pela revisão.
 
+O filtro `categoryCode` busca o código completo da categoria. `eventFrom` e `eventTo` limitam a data do movimento na revisão vigente com limites inclusivos em `AAAA-MM-DD`. O painel permite abrir o recorte pela categoria no resumo e mantém os filtros de data, vínculo e situação já preenchidos. O resumo agregado continua abrangendo toda a competência.
+
 `GET /api/payroll/inputs/:id/export` baixa o dossiê JSON do apontamento com `schemaVersion: 1`, a revisão vigente, o histórico de até 100 revisões e o indicador de truncamento. O painel oferece o download com o mesmo escopo de filial e as mesmas permissões da consulta individual.
 
 A prévia mensal apresenta a contagem completa por situação, até 100 registros de detalhe e o total de vínculos cuja data deixou de ser válida após mudanças no RH. O painel exibe as contagens por situação e o total da competência inteira junto à lista paginada. O resumo sempre considera a competência inteira. `readyForSubmission` é sempre falso. A prévia é de conferência interna e não contém remunerações calculadas, documentos pessoais, tributos, contabilidade ou transmissão.

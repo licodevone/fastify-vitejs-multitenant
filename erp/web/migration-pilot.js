@@ -227,6 +227,9 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
     field('assignmentValidity', 'Vínculo na data do movimento', { optional: true,
       choices: [['', 'Todos'], ['VALID', 'Dentro da vigência'], ['INVALID', 'Fora da vigência']] }),
+    field('categoryCode', 'Código da categoria', { optional: true, maxLength: 40 }),
+    field('eventFrom', 'Movimento a partir de', { type: 'date', optional: true }),
+    field('eventTo', 'Movimento até', { type: 'date', optional: true }),
     field('reference', 'Referência interna completa', { optional: true, maxLength: 80 }),
     field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }), submit);
   const result = element('section', undefined, 'accounting-section');
@@ -239,6 +242,7 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     periodChanged(period);
     const query = new URLSearchParams({ period });
     const inputQuery = new URLSearchParams([...filters].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    if (inputQuery.has('categoryCode')) inputQuery.set('categoryCode', inputQuery.get('categoryCode').toUpperCase());
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
     try {
@@ -317,7 +321,10 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       ]);
       const categorySummary = preview.categoryTotals.length
         ? makeTable(['Categoria', 'Unidade', 'Movimentos', 'Fora da vigência do vínculo', 'Aprovados com vínculo válido', 'Quantidade aprovada com vínculo válido'],
-          preview.categoryTotals.map(row => [`${row.categoryCode} · ${row.categoryName}`, units[row.unit], row.total,
+          preview.categoryTotals.map(row => [button(`${row.categoryCode} · ${row.categoryName}`, () => {
+            form.elements.namedItem('categoryCode').value = row.categoryCode;
+            void load();
+          }, 'table-button'), units[row.unit], row.total,
             row.invalidAssignments, row.validApproved, row.approvedQuantity.replace('.', ',')]))
         : element('p', 'Nenhuma categoria com movimentos nesta competência.');
       const monthDownload = element('a', 'Baixar conferência mensal em JSON', 'secondary');

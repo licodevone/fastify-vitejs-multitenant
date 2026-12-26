@@ -26,7 +26,8 @@ export async function getCutoverEvidenceBundle(client, actor, waveId) {
   const parallelRun = await getParallelRun(client, actor, wave.id);
   const rehearsals = await listCutoverRehearsals(client, actor, wave.id);
   const cutoverWindows = await listCutoverWindows(client, actor, wave.id);
-  const support = await listRolloutSupport(client, actor, wave.id);
+  const { issues, truncated } = await listRolloutSupport(client, actor, wave.id);
+  const support = { issues, truncated };
   const exceptions = await listRolloutExceptions(client, actor, wave.id);
   const summary = parallelRun.cutover ? await summarizeCutover(client, parallelRun.cutover.id)
     : { openIssues: '0', openSevereIssues: '0', confirmedRehearsal: false };

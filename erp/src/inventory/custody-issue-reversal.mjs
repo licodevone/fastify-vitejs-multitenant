@@ -74,6 +74,40 @@ export async function exportCustodyIssueReversals(db, actor, { status } = {}) {
   return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
 }
 
+export async function exportCustodyIssueReversalDossier(db, actor, id) {
+  const params = scope(actor, ['warehouse', 'controller']);
+  const reversal = await readRequest(db, params, identifier(id));
+  const { rows: [evidence] } = await db.query(`WITH allocations AS (
+      SELECT receipt.id::text AS "receiptId", receipt.reference AS "receiptReference",
+        transfer.id AS "transferId", transfer.reference AS "transferReference", allocation.quantity::text,
+        allocation.sku, allocation.lot_code AS "lotCode"
+      FROM erp_transferred_lot_release_allocation allocation
+      JOIN erp_stock_transfer_receipt receipt ON receipt.id = allocation.receipt_id
+      JOIN erp_stock_transfer transfer ON transfer.id = receipt.transfer_id
+      WHERE allocation.release_id = $3 AND transfer.company_id = $1 AND transfer.destination_branch_id = $2
+      ORDER BY receipt.id, allocation.sku, allocation.lot_code LIMIT $5
+    ), movements AS (
+      SELECT id, source_type AS type, source_id AS "sourceId", sku, occurred_at AS "occurredAt",
+        on_hand_delta::text AS "onHandDelta", reserved_delta::text AS "reservedDelta"
+      FROM erp_stock_movement WHERE company_id = $1 AND branch_id = $2
+        AND ((source_type = 'custody_lot_issue' AND source_id = $3)
+          OR (source_type = 'custody_lot_issue_reversal' AND source_id = $4))
+      ORDER BY id LIMIT $5
+    )
+    SELECT jsonb_build_object('id', issue.id, 'evidenceReference', issue.evidence_reference, 'reason', issue.reason,
+      'createdBy', issue.created_by, 'createdAt', issue.created_at, 'reviewedBy', original_review.reviewed_by,
+      'reviewedAt', original_review.reviewed_at, 'reviewReason', original_review.reason) AS issue,
+      ARRAY(SELECT row_to_json(allocation) FROM allocations allocation
+        ORDER BY allocation."receiptId"::bigint, allocation.sku, allocation."lotCode") AS allocations,
+      ARRAY(SELECT to_jsonb(movement) || jsonb_build_object('id', movement.id::text) FROM movements movement
+        ORDER BY movement.id) AS movements
+    FROM ${original} WHERE issue.company_id = $1 AND issue.branch_id = $2 AND issue.id = $3`,
+  [...params, reversal.issueId, reversal.id, pageSize + 1]);
+  const { issue, allocations, movements } = evidence;
+  return { schemaVersion: 1, reversal, issue, allocations: allocations.slice(0, pageSize), movements: movements.slice(0, pageSize),
+    truncated: allocations.length > pageSize || movements.length > pageSize };
+}
+
 export async function createCustodyIssueReversal(client, actor, { issueId, evidenceReference, reason } = {}) {
   const params = scope(actor, ['warehouse']);
   issueId = identifier(issueId);

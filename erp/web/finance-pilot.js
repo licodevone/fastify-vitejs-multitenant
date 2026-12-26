@@ -6,6 +6,18 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   const usageOutput = element("section", undefined, "accounting-section");
   usageOutput.setAttribute("aria-live", "polite");
   let usageVersion = 0;
+  async function loadUsage(path, params = new URLSearchParams()) {
+    const version = ++usageVersion;
+    usageOutput.textContent = "Conferindo uso do orçamento…";
+    try {
+      const usage = await api(path + (params.size ? `?${params}` : ""));
+      if (version === usageVersion) renderBudgetUsage(usageOutput, usage, {
+        api, element, field, button, makeTable, accountingMoney, activityDate,
+      }, path, params, selection => loadUsage(path, selection));
+    } catch (error) {
+      if (version === usageVersion) usageOutput.textContent = error.message;
+    }
+  }
   if (actor.role === "budget_manager") {
     heading.append(button("Cadastrar centro de custo", () => openOperationalForm("Cadastrar centro de custo", `${base}/centers`, [
       { name: "code", label: "Código" }, { name: "name", label: "Nome" },
@@ -21,15 +33,8 @@ export function renderBudgets(container, { data, actor, api, element, field, but
       button("Aprovar", () => openOperationalForm("Aprovar orçamento", `${base}/allocations/${encodeURIComponent(budget.id)}/actions/approve`, [
         { name: "reason", label: "Justificativa" },
       ])) : "—";
-    if (budget.status === "APPROVED" && ["budget_manager", "budget_approver", "controller"].includes(actor.role)) action = button("Conferir uso", async () => {
-      const version = ++usageVersion;
-      usageOutput.textContent = "Conferindo uso do orçamento…";
-      try {
-        const path = `${base}/allocations/${encodeURIComponent(budget.id)}/usage`;
-        const usage = await api(path);
-        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { api, element, button, makeTable, accountingMoney, activityDate }, path);
-      } catch (error) { if (version === usageVersion) usageOutput.textContent = error.message; }
-    });
+    if (budget.status === "APPROVED" && ["budget_manager", "budget_approver", "controller"].includes(actor.role)) action = button("Conferir uso",
+      () => loadUsage(`${base}/allocations/${encodeURIComponent(budget.id)}/usage`));
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
       ...[budget.amountMinor, budget.reservedMinor, budget.committedMinor, budget.availableMinor].map(value => accountingMoney(value, budget.currency)), action];
   };
@@ -85,7 +90,9 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   }
 }
 
-function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { api, element, button, makeTable, accountingMoney, activityDate }, path) {
+function renderBudgetUsage(output, { budget, totals, allocations, nextCursor }, {
+  api, element, field, button, makeTable, accountingMoney, activityDate,
+}, path, params, load) {
   const display = value => accountingMoney(value, budget.currency);
   const columns = [["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"], ["Faturado", "invoicedMinor"], ["Pago", "paidMinor"],
     ["Em aberto", "openPayableMinor"], ["Fatura bloqueada", "blockedInvoiceMinor"], ["Diferença faturado − comprometido", "varianceMinor"]];
@@ -116,14 +123,41 @@ function renderBudgetUsage(output, { budget, totals, allocations, truncated }, {
     makeTable(["Limite", "Disponível", "Liberado", ...columns.map(([label]) => label)], [[display(budget.amountMinor), display(totals.availableMinor),
       display(totals.releasedMinor), ...columns.map(([, key]) => display(totals[key]))]]));
   if (totals.mismatchCount) output.append(element("p", `${totals.mismatchCount} vínculo(s) exigem conferência de origem.`));
+  const form = element("form", undefined, "filter");
+  const search = element("button", "Consultar alocações", "secondary");
+  search.type = "submit";
+  form.append(field("status", "Situação da alocação", { optional: true,
+    choices: [["", "Todas"], ...Object.entries(states)], value: params.get("status") ?? "" }), search);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const status = new FormData(form).get("status");
+    const selected = new URLSearchParams(params);
+    selected.delete("cursor");
+    if (status) selected.set("status", status);
+    else selected.delete("status");
+    void load(selected);
+  });
+  output.append(element("p", "Os totais incluem todas as alocações da dotação."), form);
   if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido", "Ações"],
     allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
       ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), sourceLabel(row.sourceMatches), dossierButton(row)])), dossier);
-  if (truncated) output.append(element("p", "Os totais incluem todas as alocações. A tabela detalha as primeiras 100."));
-  const download = element("a", "Baixar execução orçamentária em JSON", "secondary");
-  download.href = `${path}/export`;
+  else output.append(element("p", "Nenhuma alocação nesta página."));
+  const navigation = element("div", undefined, "filter");
+  if (params.has("cursor")) {
+    const firstPage = new URLSearchParams(params);
+    firstPage.delete("cursor");
+    navigation.append(button("Primeira página", () => load(firstPage)));
+  }
+  if (nextCursor) {
+    const nextPage = new URLSearchParams(params);
+    nextPage.set("cursor", nextCursor);
+    navigation.append(button("Próximas alocações", () => load(nextPage)));
+  }
+  const download = element("a", "Baixar página da execução orçamentária em JSON", "secondary");
+  download.href = `${path}/export${params.size ? `?${params}` : ""}`;
   download.download = "execucao-orcamentaria.json";
-  output.append(download);
+  navigation.append(download);
+  output.append(navigation);
 }
 
 export function renderFixedAssets(container, {

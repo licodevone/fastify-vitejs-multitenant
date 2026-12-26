@@ -183,6 +183,23 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(paged.allocations.length, 100);
   assert.equal(paged.truncated, true);
   assert.ok(paged.allocations.every(row => row.revision !== 1));
+  assert.equal(paged.nextCursor, `${largePurchase.id}/2`);
+  const pageSelection = { status: 'RELEASED', cursor: paged.nextCursor, limit: '1' };
+  const lastPage = await getBudgetUsage(db, manager, largeBudget.id, pageSelection);
+  assert.deepEqual(lastPage.allocations.map(row => [row.purchaseId, row.revision]), [[largePurchase.id, 1]]);
+  assert.deepEqual(lastPage.totals, paged.totals);
+  assert.equal(lastPage.truncated, false);
+  assert.equal(lastPage.nextCursor, undefined);
+  assert.deepEqual(await exportBudgetUsage(db, manager, largeBudget.id, pageSelection), {
+    schemaVersion: 1, filters: { ...pageSelection, limit: 1 }, ...lastPage,
+  });
+  const committedPage = await getBudgetUsage(db, manager, largeBudget.id, { status: 'COMMITTED' });
+  assert.deepEqual(committedPage.allocations, []);
+  assert.deepEqual(committedPage.totals, paged.totals);
+  await assert.rejects(getBudgetUsage(null, manager, largeBudget.id, { cursor: `${largePurchase.id}/2147483648` }), { code: 'INVALID_BUDGET_USAGE_CURSOR' });
+  await assert.rejects(getBudgetUsage(null, manager, largeBudget.id, { status: 'UNKNOWN' }), { code: 'INVALID_BUDGET_USAGE_STATUS' });
+  await assert.rejects(getBudgetUsage(null, manager, largeBudget.id, { limit: '101' }), { code: 'INVALID_BUDGET_USAGE_LIMIT' });
+  await assert.rejects(getBudgetUsage(db, remote, largeBudget.id, pageSelection), { code: 'BUDGET_NOT_FOUND' });
   const olderRevision = await getBudgetAllocationDossier(db, manager, largeBudget.id, largePurchase.id, '1');
   assert.equal(olderRevision.allocation.amountMinor, String(large));
   assert.equal(olderRevision.allocation.revision, 1);

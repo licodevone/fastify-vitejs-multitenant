@@ -31,6 +31,9 @@ export function renderCustodyIssueReversals({ api, actor, element, field, button
       }
       const rows = reversals.map(reversal => {
         const actions = element('div', undefined, 'filter');
+        const dossier = element('a', 'Baixar dossiê do estorno em JSON', 'secondary');
+        dossier.href = `${base}/${encodeURIComponent(reversal.id)}/export`;
+        actions.append(dossier);
         if (actor.role === 'controller' && reversal.status === 'PENDING' && reversal.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) actions.append(button(label,
             () => openOperationalForm(`${label} estorno de baixa`, `${base}/${encodeURIComponent(reversal.id)}/review`, [reason], '', { decision })));

@@ -8,7 +8,8 @@ import { actOnManufacturingRouting, createManufacturingRouting, exportManufactur
 import { actOnStockTransfer, createStockTransfer, listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
-import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
+import { createCustodyIssueReversal, exportCustodyIssueReversalDossier, exportCustodyIssueReversals,
+  listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
@@ -1238,6 +1239,9 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     await assert.rejects(requestReturn(receiver, { ...returnInput, issueId: remaining.id }), { code: 'CUSTODY_ISSUE_NOT_FOUND' });
     assert.ok((await listCustodyIssueReversals(db, receiver, { status: 'APPROVED' })).eligibleIssues.some(row => row.issueId === issue.id));
     const rejected = await requestReturn();
+    const pendingDossier = await exportCustodyIssueReversalDossier(db, receiver, rejected.id);
+    assert.equal(pendingDossier.reversal.status, 'PENDING');
+    assert.deepEqual(pendingDossier.movements.map(row => [row.type, row.onHandDelta]), [['custody_lot_issue', '-1']]);
     await assert.rejects(decideReturn(rejected.id, 'approve', { ...reviewer, id: receiver.id }), { code: 'CUSTODY_ISSUE_REVERSAL_SEGREGATION' });
     await decideReturn(rejected.id, 'reject');
     assert.equal((await position()).onHand, before.onHand - 1);
@@ -1261,6 +1265,15 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
     const { rows: restoration } = await db.query(`SELECT on_hand_delta::text AS delta FROM erp_stock_movement
       WHERE source_type = 'custody_lot_issue_reversal' AND source_id = $1`, [approvedCandidate.id]);
     assert.deepEqual(restoration, [{ delta: '1' }]);
+    const dossier = await exportCustodyIssueReversalDossier(db, reviewer, approvedCandidate.id.toUpperCase());
+    assert.equal(dossier.issue.id, issue.id);
+    assert.equal(dossier.issue.reviewedBy, reviewer.id);
+    assert.equal(dossier.reversal.status, 'APPROVED');
+    assert.deepEqual(dossier.allocations.map(row => [row.receiptReference, row.quantity]), [['REC-BAIXA-1', '1']]);
+    assert.deepEqual(dossier.movements.map(row => [row.sourceId, row.onHandDelta, row.reservedDelta]),
+      [[issue.id, '-1', '0'], [approvedCandidate.id, '1', '0']]);
+    assert.equal(dossier.truncated, false);
+    await assert.rejects(exportCustodyIssueReversalDossier(db, origin, approvedCandidate.id), { code: 'CUSTODY_ISSUE_REVERSAL_NOT_FOUND' });
     const discardQueue = new Error('Descartar a fila sintética de solicitações');
     await assert.rejects(transaction(db, async client => {
       await client.query(`INSERT INTO erp_custody_issue_reversal
@@ -1271,6 +1284,7 @@ test('ordens congelam a estrutura e concluem com consumo atômico, saldo dispon�
       const general = await listCustodyIssueReversals(client, receiver);
       assert.equal(general.truncated, true);
       assert.ok(general.reversals.every(row => row.status === 'PENDING'));
+      assert.equal((await exportCustodyIssueReversalDossier(client, receiver, approvedCandidate.id)).reversal.status, 'APPROVED');
       const list = status => listCustodyIssueReversals(client, receiver, { status });
       const approved = await list('APPROVED');
       assert.deepEqual(approved.reversals.map(row => row.id), [approvedCandidate.id]);

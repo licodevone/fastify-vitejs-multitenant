@@ -173,4 +173,14 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
       total: 1, invalidAssignments: 0, validApproved: 1, approvedQuantity: '1.2' },
     { ...preview.categoryTotals[0], total: 102, invalidAssignments: 2, validApproved: 2, approvedQuantity: '5.0002' },
   ]);
+  const categorySelection = { period, categoryCode: dayCategory.code, eventFrom: '2026-04-14', eventTo: '2026-04-14',
+    status: 'APPROVED', assignmentValidity: 'VALID' };
+  const selectedCategory = await listPayrollInputs(db, officer, categorySelection);
+  assert.deepEqual(selectedCategory.inputs.map(input => input.reference), ['D-01']);
+  assert.equal(selectedCategory.nextCursor, null);
+  assert.deepEqual((await listPayrollInputs(db, officer, { ...categorySelection, eventFrom: '2026-04-15', eventTo: undefined })).inputs, []);
+  assert.deepEqual((await listPayrollInputs(db, { ...officer, branchId: 'mg' }, categorySelection)).inputs, []);
+  await assert.rejects(listPayrollInputs(null, officer, { period, eventFrom: '2026-04-30', eventTo: '2026-04-01' }), {
+    code: 'INVALID_PAYROLL_EVENT_WINDOW',
+  });
 });

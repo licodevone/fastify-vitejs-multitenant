@@ -2960,6 +2960,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetUsageDownload.headers['content-disposition'], 'attachment; filename="execucao-orcamentaria.json"');
   assert.equal(budgetUsageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(budgetUsageDownload.json(), { schemaVersion: 1, ...budgetUsage });
+  const budgetUsageFilter = 'status=COMMITTED&limit=1';
+  const committedBudgetUsage = await get(`${budgetUsagePath}?${budgetUsageFilter}`, budgetApprover);
+  assert.deepEqual(committedBudgetUsage.allocations.map(row => row.status), ['COMMITTED']);
+  assert.deepEqual(committedBudgetUsage.totals, budgetUsage.totals);
+  const committedBudgetCursor = `${committedBudgetUsage.allocations[0].purchaseId}/${committedBudgetUsage.allocations[0].revision}`;
+  const committedBudgetQuery = `${budgetUsageFilter}&cursor=${encodeURIComponent(committedBudgetCursor)}`;
+  const committedBudgetNext = await get(`${budgetUsagePath}?${committedBudgetQuery}`, budgetApprover);
+  assert.deepEqual(committedBudgetNext.allocations, []);
+  assert.deepEqual(committedBudgetNext.totals, budgetUsage.totals);
+  assert.deepEqual(await get(`${budgetUsageExportPath}?${committedBudgetQuery}`, budgetApprover), {
+    schemaVersion: 1, filters: { status: 'COMMITTED', limit: 1, cursor: committedBudgetCursor }, ...committedBudgetNext,
+  });
   const [budgetAllocation] = budgetUsage.allocations;
   const budgetDossierPath = `${budgetUsagePath}/purchases/${budgetAllocation.purchaseId}/revisions/${budgetAllocation.revision}`;
   await get(budgetDossierPath, requester, 403);
@@ -4218,6 +4230,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${supportExportPath}?${supportQuery}`, rolloutPlanner), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: supportFilters, ...filteredSupport,
   });
+  const supportCursorQuery = new URLSearchParams({ ...supportFilters, cursor: issueIdForDecision, limit: '1' });
+  const emptySupportPage = await get(`${supportPath}?${supportCursorQuery}`, rolloutPlanner);
+  assert.deepEqual(emptySupportPage, { issues: [], truncated: false, counts: filteredSupport.counts });
+  assert.deepEqual(emptySupportPage.counts, { total: '1', open: '0', inProgress: '0', resolved: '0', closed: '1' });
+  assert.deepEqual(await get(`${supportExportPath}?${supportCursorQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: { ...supportFilters, cursor: issueIdForDecision, limit: 1 }, ...emptySupportPage,
+  });
   const proposedContinuation = await post(rolloutPlanner, exceptionPath, continuation);
   assert.equal(proposedContinuation.statusCode, 201, proposedContinuation.payload);
   const confirmedContinuation = await post(rolloutApprover, `${exceptionPath}/${proposedContinuation.json().exception.id}/review`, {
@@ -4458,6 +4477,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(approvedPayrollInputs.inputs.map(row => row.id), [movement.json().input.id]);
   const payrollSearch = new URLSearchParams({ period: '2026-12', status: 'APPROVED', reference: 'APONT-01', collaboratorCode: assignment.collaboratorCode });
   assert.deepEqual(await get(`${payrollUrl}/inputs?${payrollSearch}`, payrollOfficer), approvedPayrollInputs);
+  assert.deepEqual(await get(`${payrollInputsPath}&status=APPROVED&categoryCode=H01&eventFrom=2026-12-20&eventTo=2026-12-20`, payrollOfficer),
+    approvedPayrollInputs);
+  assert.deepEqual((await get(`${payrollInputsPath}&categoryCode=H01&eventTo=2026-12-19`, payrollOfficer)).inputs, []);
   payrollSearch.set('reference', 'OUTRO-APONTAMENTO');
   assert.deepEqual((await get(`${payrollUrl}/inputs?${payrollSearch}`, payrollOfficer)).inputs, []);
   const payrollDetailPath = `${payrollUrl}/inputs/${movement.json().input.id}`;
@@ -6438,6 +6460,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reversalRegistryFile.headers['content-disposition'], 'attachment; filename="estornos-baixas-custodia.json"');
   assert.equal(reversalRegistryFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(reversalRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedCustodyReversals });
+  const reversalDossierPath = `${issueReversalPath}/${issueReversal.json().reversal.id}/export`;
+  await get(reversalDossierPath, requester, 403);
+  await get(reversalDossierPath, warehouse, 404);
+  const reversalDossierFile = await app.inject({ url: reversalDossierPath, headers: { cookie: remoteController } });
+  assert.equal(reversalDossierFile.statusCode, 200, reversalDossierFile.payload);
+  assert.equal(reversalDossierFile.headers['cache-control'], 'private, no-store');
+  assert.equal(reversalDossierFile.headers['content-disposition'], 'attachment; filename="dossie-estorno-baixa-custodia.json"');
+  const reversalDossier = reversalDossierFile.json();
+  assert.equal(reversalDossier.issue.id, reversedIssueId);
+  assert.deepEqual(reversalDossier.reversal, approvedIssueReversal.json().reversal);
+  assert.deepEqual(reversalDossier.allocations.map(row => row.quantity), ['1']);
+  assert.deepEqual(reversalDossier.movements.map(row => row.onHandDelta), ['-1', '1']);
   const { lots: restoredTrace } = await get(`/api/stock/transferred-lots/trace?${new URLSearchParams(issueLotSelection)}`, receivingWarehouse);
   assert.deepEqual([restoredTrace[0].issuedQuantity, restoredTrace[0].reversedQuantity, restoredTrace[0].protectedQuantity], ['0', '1', '1']);
   const restoredPosition = (await get('/api/stock', receivingWarehouse)).positions.find(item => item.sku === issueLotSelection.sku);

@@ -61,6 +61,8 @@ Um aprovador distinto de quem abriu e resolveu a ocorrência pode encerrá-la ou
 
 `GET /api/rollout/waves/:id/support/export` baixa em JSON versionado as ocorrências pós-corte da onda, com situação, histórico de tratativas, responsáveis, justificativas e referências às evidências. O arquivo respeita os perfis de planejamento e aprovação, o escopo da filial e o limite da consulta do painel. O campo `truncated` indica se há ocorrências adicionais.
 
+A fila permite avançar com `cursor` igual ao `nextCursor` devolvido pela página anterior e `limit` de 1 a 100. A ordem usa o instante do registro e o UUID para desempate. Cada página mantém a contagem total e por situação da onda no recorte filtrado. O painel exporta a página exibida com os mesmos filtros e cursor.
+
 A fila de suporte e o JSON aceitam filtros combináveis por situação vigente (`status`), categoria (`category`), gravidade (`severity`) e trecho literal da referência (`reference`). Os filtros se aplicam antes do limite e a situação vem da transição mais recente de cada ocorrência. A proposta de interrupção ou retomada continua sujeita à conferência da onda inteira.
 
 ## Interrupção e retomada acompanhadas

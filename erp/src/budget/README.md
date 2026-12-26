@@ -18,6 +18,8 @@ A conferência acompanha os documentos de compras ligados ao orçamento, inclusi
 
 O painel permite baixar a execução do orçamento em `GET /api/budget/allocations/:id/usage/export`. O JSON com `schemaVersion: 1` usa a mesma consulta, com as permissões da filial, os valores exatos em texto e o indicador de truncamento. O arquivo reflete a execução vigente no momento do download.
 
+A conferência filtra as revisões por `status` (`RESERVED`, `COMMITTED` ou `RELEASED`) antes da paginação. O parâmetro `limit` aceita de 1 a 100 revisões. Use `nextCursor` como `cursor` para avançar por UUID da compra e revisão decrescente dentro da compra. O painel baixa a página exibida com os mesmos filtros e os totais de toda a dotação.
+
 ## Dossiê da alocação por revisão da compra
 
 Em **Conferir uso**, cada revisão permite abrir o histórico de reserva, compromisso e liberação. O histórico mostra os autores e as datas registrados e a ação de compra que motivou a liberação. A API consulta a revisão em `GET /api/budget/allocations/:id/usage/purchases/:purchaseId/revisions/:revision`, inclusive quando ela estiver além das primeiras 100 linhas do painel. Use `/export` ao final do caminho para baixar o dossiê em JSON com `schemaVersion: 1`.

@@ -410,28 +410,43 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     const notice = element('p');
     notice.setAttribute('role', 'status');
     const output = element('div');
-    const download = element('a', 'Baixar ocorrências pós-corte em JSON', 'secondary');
-    function show({ issues, truncated }, query = '') {
-      output.replaceChildren(issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], issues.map(renderIssue))
-        : element('p', 'Nenhuma ocorrência neste recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo as ocorrências mais recentes do recorte.'));
-      download.href = `${path}/export${query}`;
+    function show({ issues, nextCursor, counts }, params = new URLSearchParams()) {
+      output.replaceChildren(element('p', `${counts.total} no recorte · Abertas ${counts.open} · Em atendimento ${counts.inProgress} · Resolvidas ${counts.resolved} · Encerradas ${counts.closed}`),
+        issues.length ? makeTable(['Referência', 'Categoria', 'Gravidade', 'Ocorrência', 'Situação', 'Histórico', 'Ações'], issues.map(renderIssue))
+          : element('p', 'Nenhuma ocorrência nesta página.'));
+      const controls = element('div', undefined, 'filter');
+      const download = element('a', 'Baixar página de ocorrências em JSON', 'secondary');
+      download.href = `${path}/export${params.size ? `?${params}` : ''}`;
+      controls.append(download);
+      if (params.has('cursor')) {
+        const first = new URLSearchParams(params);
+        first.delete('cursor');
+        controls.append(button('Primeira página', () => load(first)));
+      }
+      if (nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set('cursor', nextCursor);
+        controls.append(button('Próximas ocorrências', () => load(next)));
+      }
+      output.append(controls);
     }
-    form.addEventListener('submit', async event => {
-      event.preventDefault();
+    async function load(params) {
       if (submit.disabled) return;
-      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       const query = params.size ? `?${params}` : '';
       submit.disabled = true;
       notice.textContent = 'Consultando ocorrências…';
       try {
-        show(await api(`${path}${query}`), query);
+        show(await api(`${path}${query}`), params);
         notice.textContent = '';
       } catch (error) { notice.textContent = error.message; }
       finally { submit.disabled = false; }
+    }
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      void load(new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value)));
     });
     show(initial);
-    section.append(form, notice, output, download,
+    section.append(form, notice, output,
       renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
   return section;

@@ -23,7 +23,8 @@ import { createSupplierCorrectiveAction, exportSupplierCorrectiveActions, getSup
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
-import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
+import { createCustodyIssueReversal, exportCustodyIssueReversalDossier, exportCustodyIssueReversals, listCustodyIssueReversals,
+  reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialDossier, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
@@ -379,6 +380,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${custodyIssueReversalPath}/export`, async (request, reply) => {
     const report = await exportCustodyIssueReversals(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="estornos-baixas-custodia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${custodyIssueReversalPath}/:id/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportCustodyIssueReversalDossier(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-estorno-baixa-custodia.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(custodyIssueReversalPath, async (request, reply) => {
@@ -1512,10 +1520,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
-  app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), {
-    period: request.query.period, cursor: request.query.cursor, status: request.query.status,
-    reference: request.query.reference, collaboratorCode: request.query.collaboratorCode, assignmentValidity: request.query.assignmentValidity,
-  }));
+  app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), request.query));
   app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));
   app.get('/api/payroll/inputs/:id/export', async (request, reply) => {
     const report = await exportPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id);

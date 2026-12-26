@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 
 const preparer = 'payroll_preparer';
 const officer = 'payroll_officer';
@@ -141,7 +142,9 @@ export async function listPayrollAssignments(db, actor, { period, cursor = null 
   return paginated(rows, 'assignments', 'assignmentId');
 }
 
-export async function listPayrollInputs(db, actor, { period, cursor = null, status, reference, collaboratorCode, assignmentValidity } = {}) {
+export async function listPayrollInputs(db, actor, {
+  period, cursor = null, status, reference, collaboratorCode, assignmentValidity, categoryCode, eventFrom, eventTo,
+} = {}) {
   requireRead(actor);
   if (status !== undefined && !inputStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar os apontamentos.', 'PAYROLL_INVALID_STATUS');
@@ -149,6 +152,11 @@ export async function listPayrollInputs(db, actor, { period, cursor = null, stat
   if (assignmentValidity !== undefined && !['VALID', 'INVALID'].includes(assignmentValidity)) {
     fail(400, 'Selecione uma situação válida para o vínculo.', 'PAYROLL_INVALID_ASSIGNMENT_VALIDITY');
   }
+  if ((eventFrom !== undefined && !isBusinessDate(eventFrom)) || (eventTo !== undefined && !isBusinessDate(eventTo))
+    || (eventFrom && eventTo && eventFrom > eventTo)) {
+    fail(400, 'Informe um intervalo válido de datas dos movimentos.', 'INVALID_PAYROLL_EVENT_WINDOW');
+  }
+  const category = categoryCode === undefined ? null : code(categoryCode);
   const inputReference = reference === undefined ? null : text(reference, 'a referência completa', 80);
   const workerCode = collaboratorCode === undefined ? null : text(collaboratorCode, 'o código completo do colaborador', 32).toUpperCase();
   if ((inputReference !== null && !references.test(inputReference)) || (workerCode !== null && !collaboratorCodes.test(workerCode))) {
@@ -160,9 +168,12 @@ export async function listPayrollInputs(db, actor, { period, cursor = null, stat
        AND ($4::uuid IS NULL OR entry.id > $4) AND ($5::text IS NULL OR revision.status = $5)
        AND ($7::text IS NULL OR entry.reference = $7) AND ($8::text IS NULL OR worker.code = $8)
        AND ($9::boolean IS NULL OR ${validAssignment} = $9)
+       AND ($10::text IS NULL OR entry.category_code = $10)
+       AND ($11::date IS NULL OR revision.event_date >= $11)
+       AND ($12::date IS NULL OR revision.event_date <= $12)
      ORDER BY entry.id LIMIT $6`,
     [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), status ?? null, pageSize + 1,
-      inputReference, workerCode, assignmentValidity === undefined ? null : assignmentValidity === 'VALID'],
+      inputReference, workerCode, assignmentValidity === undefined ? null : assignmentValidity === 'VALID', category, eventFrom ?? null, eventTo ?? null],
   );
   return paginated(rows, 'inputs');
 }

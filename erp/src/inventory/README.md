@@ -74,6 +74,8 @@ O armazém registra a evidência de devolução integral da baixa aprovada. A re
 
 O painel baixa a última consulta em JSON versionado por `GET /api/stock/transferred-lots/issue-reversals/export`. O arquivo inclui o filtro de situação, os estornos, as baixas elegíveis e o indicador de truncamento, com as mesmas permissões por filial e quantidades inteiras em texto.
 
+O dossiê individual em `GET /api/stock/transferred-lots/issue-reversals/:id/export` inclui a solicitação e o parecer, a baixa original com sua revisão, os comprovantes que receberam as alocações da baixa e os movimentos físicos vinculados à baixa e ao estorno. O mesmo recorte por filial é aplicado a todos os registros. O dossiê sinaliza truncamento quando houver mais de 100 alocações ou movimentos.
+
 ### Conferência de custódia no destino
 
 `GET /api/stock/transferred-lots/reconciliation` confere por SKU os comprovantes de recebimento, as alocações das liberações e baixas aprovadas, os movimentos de baixa e estorno e o total protegido em relação ao saldo físico livre da filial. Aceita `sku` e `limit` de 1 a 100. A consulta mantém no recorte lotes com custódia esgotada e prioriza os SKUs com divergências.

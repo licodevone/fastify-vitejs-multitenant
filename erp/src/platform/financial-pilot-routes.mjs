@@ -206,9 +206,9 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="cadastro-orcamentario.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id));
+  app.get('/api/budget/allocations/:id/usage', async request => getBudgetUsage(pool, requireActor(request), request.params.id, request.query));
   app.get('/api/budget/allocations/:id/usage/export', async (request, reply) => {
-    const report = await exportBudgetUsage(pool, requireActor(request), request.params.id);
+    const report = await exportBudgetUsage(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="execucao-orcamentaria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
