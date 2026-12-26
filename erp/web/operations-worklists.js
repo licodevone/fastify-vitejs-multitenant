@@ -2096,23 +2096,32 @@ export function renderShipmentPackaging(order, { actor, api, element, field, mak
     const output = element("div");
     output.setAttribute("aria-live", "polite");
     details.append(element("summary", `Expedição ${shipment.id}`), output);
-    async function refresh() {
+    async function refresh(cursor) {
       if (details.dataset.loading) return;
       details.dataset.loading = "true";
       output.textContent = "Consultando embalagens…";
       try {
-        const { packages, remainingItems, truncated } = await api(path);
+        const query = cursor ? `?${new URLSearchParams({ cursor })}` : "";
+        const { packages, remainingItems, nextCursor } = await api(path + query);
         output.replaceChildren(packages.length ? makeTable(["Volume", "Tipo", "Itens", "Data", "Responsável", "Justificativa"], packages.map(record => [
           record.reference, kinds[record.kind] ?? record.kind, itemSummary(record.items), activityDate(record.createdAt), record.createdBy, record.reason,
-        ])) : element("p", "Nenhuma embalagem registrada nesta expedição."));
+        ])) : element("p", cursor ? "Nenhum volume após esta posição." : "Nenhuma embalagem registrada nesta expedição."));
         output.append(element("p", remainingItems.length ? `Sem volume registrado · ${itemSummary(remainingItems)}` : "Todos os itens expedidos têm volume registrado."));
         if (actor.role === "warehouse" && remainingItems.length) output.append(renderPackageForm(remainingItems));
-        if (truncated) output.append(element("p", "Exibindo os volumes mais recentes. O saldo considera todos os volumes."));
-        const download = element("a", "Baixar embalagens desta expedição em JSON", "secondary");
-        download.href = `${path}/export`;
+        const download = element("a", "Baixar página de embalagens em JSON", "secondary");
+        download.href = `${path}/export${query}`;
         const dossier = element("a", "Baixar dossiê da expedição em JSON", "secondary");
         dossier.href = `${shipmentPath}/export`;
         const downloads = element("div", undefined, "filter");
+        for (const [label, target] of [
+          ...(cursor ? [["Primeira página de embalagens", undefined]] : []),
+          ...(nextCursor ? [["Próximas embalagens", nextCursor]] : []),
+        ]) {
+          const navigation = element("button", label, "secondary");
+          navigation.type = "button";
+          navigation.addEventListener("click", () => void refresh(target));
+          downloads.append(navigation);
+        }
         downloads.append(download, dossier);
         output.append(downloads);
         details.dataset.loaded = "true";

@@ -962,6 +962,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(chartDownload.headers['content-disposition'], 'attachment; filename="plano-de-contas.json"');
   assert.equal(chartDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(chartDownload.json(), { schemaVersion: 1, filters: { cursor: accountCode }, ...chartPage });
+  const chartFilterQuery = `?code=${accountCode}&type=ASSET&active=true&postable=false`;
+  const selectedChart = await get(`${accountsUrl}${chartFilterQuery}`, controller);
+  assert.deepEqual(selectedChart.accounts.map(row => row.code), [accountCode]);
+  assert.deepEqual(await get(`${accountsUrl}/export${chartFilterQuery}`, controller), {
+    schemaVersion: 1, filters: { cursor: null, code: accountCode, type: 'ASSET', active: true, postable: false }, ...selectedChart,
+  });
 
   const [planner, productionManager] = await Promise.all(['horizonte-sp-manufacturing_planner', 'horizonte-sp-manufacturing_manager'].map(login));
   for (const [sku, name] of [['CAIXA', 'Caixa'], ['KIT', 'Kit de teste']]) {
@@ -2677,6 +2683,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const overdueSchedule = overdueSchedules.schedules.find(row => row.id === historicalScheduleId);
   assert.equal(overdueSchedule.dueOn, '2025-01-31');
   assert.equal(overdueSchedule.fulfillment, 'AWAITING_TEST');
+  const overdueCursor = `${overdueSchedule.period}/${overdueSchedule.id}`;
+  const overdueAfterQuery = `?period=2025-01&status=AWAITING_TEST&riskId=${overdueSchedule.riskId}&cursor=${encodeURIComponent(overdueCursor)}`;
+  const overdueAfter = await get(`${overdueSchedulesPath}${overdueAfterQuery}`, controller);
+  assert.deepEqual(overdueAfter.schedules, []);
+  assert.deepEqual(await get(`${overdueSchedulesPath}/export${overdueAfterQuery}`, controller), {
+    schemaVersion: 1, ...overdueAfter, filters: { period: '2025-01', status: 'AWAITING_TEST', limit: 100,
+      riskId: overdueSchedule.riskId, cursor: overdueCursor },
+  });
   const overdueControlsExportPath = `${overdueSchedulesPath}/export?period=2025-01&status=AWAITING_TEST`;
   await get(overdueControlsExportPath, warehouse, 403);
   const overdueControlsDownload = await app.inject({ url: overdueControlsExportPath, headers: { cookie: controller } });
@@ -3906,7 +3920,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     const reviewedObservation = await post(rolloutApprover, observationPath + '/review', { decision: 'approve', reason: 'Totais reconciliados' });
     assert.equal(reviewedObservation.statusCode, 200, reviewedObservation.payload);
   }
-  const parallelFilters = { from: '2026-12-19', to: '2026-12-19', status: 'APPROVED' };
+  const parallelFilters = { from: '2026-12-19', to: '2026-12-19', status: 'APPROVED', reconciliation: 'MATCHED' };
   const parallelQuery = new URLSearchParams(parallelFilters);
   const slicedParallel = await get(`${parallelRunPath}?${parallelQuery}`, rolloutApprover);
   assert.deepEqual(slicedParallel.observations.map(row => row.businessDate), ['2026-12-19']);
@@ -3914,6 +3928,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${parallelRunPath}/export?${parallelQuery}`, rolloutApprover), {
     schemaVersion: 1, waveId: wave.json().wave.id, filters: parallelFilters, ...slicedParallel,
   });
+  const divergentParallel = await get(`${parallelRunPath}?reconciliation=DIVERGENT`, rolloutApprover);
+  assert.deepEqual(divergentParallel.observations, []);
+  assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
   assert.equal(cutover.statusCode, 200, cutover.payload);
   assert.equal(cutover.json().cutover.observationIds.length, 2);
@@ -5551,6 +5568,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(packagesDownload.headers['content-disposition'], 'attachment; filename="embalagens-expedicao.json"');
   assert.equal(packagesDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(packagesDownload.json(), { schemaVersion: 1, saleId: lotSale.json().order.id, shipmentId: 'KIT-EXP-1', ...packedShipment });
+  const packagePageQuery = `?${new URLSearchParams({ cursor: packedLot.json().package.id, limit: '1' })}`;
+  const packagePage = await get(`${lotPackagesPath}${packagePageQuery}`, warehouse);
+  assert.deepEqual(packagePage, { ...packedShipment, packages: [] });
+  assert.deepEqual(await get(`${packagesExportPath}${packagePageQuery}`, warehouse), { ...packagesDownload.json(), ...packagePage });
   const shipmentDossierPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/export`;
   await get(shipmentDossierPath, requester, 403);
   const shipmentDossierDownload = await app.inject({ url: shipmentDossierPath, headers: { cookie: warehouse } });

@@ -32,6 +32,8 @@ O piloto disponibiliza plano de contas versionado, reconciliação de fechamento
 
 `GET /api/accounting/accounts/export` baixa uma página do plano de contas da empresa em JSON com `schemaVersion: 1`. O arquivo inclui o cursor aplicado, as contas com seus indicadores de atividade e lançamento, a hierarquia, a versão vigente e o próximo cursor. O download consulta os dados vigentes com as mesmas permissões e o limite de 100 contas da listagem. O parâmetro opcional `cursor` indica o código a partir do qual a próxima página é consultada.
 
+A listagem e a exportação aplicam antes da paginação os filtros combináveis `code` (código completo), `type` e os indicadores `active` e `postable` (`true` ou `false`). O painel preserva o recorte ao carregar ou exportar páginas.
+
 ## Retificação interna de abertura
 
 A controladoria da filial pode propor a reversão integral de um lançamento de abertura aplicado e reconciliado. A proposta preserva o lançamento original e troca os valores de débito e crédito de cada conta. A competência do estorno deve ser igual ou posterior à original. A gestão contábil revisa a proposta com identidade independente e registra a decisão. A aprovação gera uma nova partida no primeiro dia da competência escolhida, observando o fuso contábil e o estado aberto no momento da gravação.

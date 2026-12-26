@@ -232,6 +232,7 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const labels = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const reconciliationLabels = { MATCHED: 'Sem divergências', DIVERGENT: 'Com divergências' };
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar comparações', 'secondary');
   submit.type = 'submit';
@@ -240,7 +241,8 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
     field('status', 'Situação da revisão', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
     field('revision', 'Revisões por data de negócio', { choices: [
       ['', 'Todas'], ['LATEST', 'Última de cada dia'], ['SUPERSEDED', 'Substituídas'],
-    ], optional: true }), submit);
+    ], optional: true }),
+    field('reconciliation', 'Conciliação das métricas', { choices: [['', 'Todas'], ...Object.entries(reconciliationLabels)], optional: true }), submit);
   details.append(element('summary', 'Operação paralela e autorização de corte'), form, output);
   async function load() {
     if (details.dataset.loading) return;
@@ -266,23 +268,25 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       const rows = observations.map(row => {
         const controls = element('div', undefined, 'filter');
         const evidence = element('details');
+        const matched = row.checks.every(check => BigInt(check.difference) === 0n);
         evidence.append(element('summary', 'Ver comparação'), makeTable(['Métrica', 'Legado', 'ERP', 'Diferença'], row.checks.map(check => [
           check.metric, check.legacyCount, check.erpCount, check.difference,
         ])));
         if (actor.role === 'rollout_approver' && inProgress && row.status === 'PENDING' && !cutover) {
-          const decisions = row.checks.every(check => BigInt(check.difference) === 0n) ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']]
+          const decisions = matched ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']]
             : [['reject', 'Rejeitar']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
             `${label} comparação`, `${path}/observations/${encodeURIComponent(row.id)}/review`, [reason], '', { decision },
           )));
         }
-        return [row.businessDate, row.revision, row.legacyReference, row.erpReference, labels[row.status], evidence, row.reviewReason ?? row.reason, controls];
+        return [row.businessDate, row.revision, row.legacyReference, row.erpReference, labels[row.status],
+          reconciliationLabels[matched ? 'MATCHED' : 'DIVERGENT'], evidence, row.reviewReason ?? row.reason, controls];
       });
       const readinessText = cutover ? `Corte autorizado em ${activityDate(cutover.authorizedAt)} · ${cutover.reason}`
         : readiness.ready ? 'Conferência da operação paralela concluída para autorização.'
           : `${readiness.reviewedDays} dia(s) aprovados. São necessários pelo menos ${readiness.requiredDays} dias e a conformidade de todas as comparações registradas.`;
       output.replaceChildren(element('p', readinessText), notices, rows.length
-        ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Comparação', 'Justificativa', 'Ações'], rows)
+        ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Conciliação', 'Comparação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma comparação no recorte consultado.'));
       if (query.size) output.append(element('p', 'A análise de prontidão considera a última revisão de cada dia em toda a onda.'));
       const download = element('a', 'Baixar comparações do recorte em JSON', 'secondary');

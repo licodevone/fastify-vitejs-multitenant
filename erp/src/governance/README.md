@@ -40,6 +40,8 @@ A programação também pode ser filtrada pelo UUID do risco (`riskId`), código
 
 O painel oferece o download da fila em `GET /api/governance/control-test-schedules/overdue/export` com os filtros da última consulta. O JSON versionado inclui a data local, os filtros efetivos, a fila ordenada no momento do download e o indicador de truncamento. O download usa as mesmas permissões e o mesmo escopo da consulta.
 
+Quando há mais programações, a resposta inclui `nextCursor`. Use esse valor no parâmetro `cursor`, preservando os filtros e o limite, para seguir a ordenação por competência e identificador. O painel permite avançar ou retornar à primeira página. Cada download usa o cursor da página exibida.
+
 ### Recorrência de testes
 
 Uma recorrência usa uma programação-base aprovada do mesmo risco e controle. O responsável propõe um intervalo de 1, 3, 6 ou 12 meses e uma última competência dentro dos cinco anos posteriores à base. O revisor designado avalia a proposta. O cadastro preserva a autoria, a justificativa e a decisão. Intervalos de regras pendentes ou aprovadas para o mesmo controle e risco não podem se sobrepor.

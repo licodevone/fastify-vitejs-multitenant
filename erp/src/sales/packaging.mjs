@@ -57,14 +57,19 @@ async function findShipment(db, params, lock = false) {
   return shipment;
 }
 
-async function registry(db, params) {
+async function registry(db, params, size = pageSize, cursor = null) {
   const { rows: [result] } = await db.query(`WITH packages AS MATERIALIZED (
       SELECT ${projection} FROM erp_shipment_package WHERE company_id = $1 AND branch_id = $2 AND sale_id = $3 AND shipment_id = $4
+    ), anchor AS (
+      SELECT "createdAt", id FROM packages WHERE id = $6
     )
-    SELECT ARRAY(SELECT row_to_json(recent) FROM packages recent ORDER BY "createdAt" DESC, id DESC LIMIT $5) AS packages,
+    SELECT ARRAY(SELECT row_to_json(recent) FROM packages recent
+      WHERE $6::uuid IS NULL OR (recent."createdAt", recent.id) < (SELECT "createdAt", id FROM anchor)
+      ORDER BY "createdAt" DESC, id DESC LIMIT $5) AS packages,
+      ($6::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "validCursor",
       ARRAY(SELECT jsonb_strip_nulls(jsonb_build_object('sku', item->>'sku', 'lotCode', item->>'lotCode',
         'quantity', sum((item->>'quantity')::numeric))) FROM packages CROSS JOIN LATERAL jsonb_array_elements(items) item
-        GROUP BY item->>'sku', item->>'lotCode') AS packed`, [...params, pageSize + 1]);
+        GROUP BY item->>'sku', item->>'lotCode') AS packed`, [...params, size + 1, cursor]);
   return result;
 }
 
@@ -80,19 +85,29 @@ function remaining(shipment, packed) {
   return shipped;
 }
 
-async function readShipmentPackages(db, params, shipment) {
-  const { packages, packed } = await registry(db, params);
-  return { packages: packages.slice(0, pageSize), truncated: packages.length > pageSize,
+async function readShipmentPackages(db, params, shipment, { cursor, limit = pageSize } = {}) {
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 volumes.', 'INVALID_SHIPMENT_PACKAGE_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor de volume válido.', 'INVALID_SHIPMENT_PACKAGE_CURSOR');
+  }
+  const { packages, packed, validCursor } = await registry(db, params, size, cursor);
+  if (!validCursor) fail(400, 'Informe um cursor de volume desta expedição.', 'INVALID_SHIPMENT_PACKAGE_CURSOR');
+  const page = packages.slice(0, size);
+  const truncated = packages.length > size;
+  return { packages: page, truncated, ...(truncated ? { nextCursor: page.at(-1).id } : {}),
     remainingItems: [...remaining(shipment, packed).values()].filter(item => item.quantity > 0) };
 }
 
-export async function listShipmentPackages(db, actor, saleId, shipmentId) {
+export async function listShipmentPackages(db, actor, saleId, shipmentId, selection) {
   const params = scope(actor, saleId, shipmentId, readers);
-  return readShipmentPackages(db, params, await findShipment(db, params));
+  return readShipmentPackages(db, params, await findShipment(db, params), selection);
 }
 
-export async function exportShipmentPackages(db, actor, saleId, shipmentId) {
-  const report = await listShipmentPackages(db, actor, saleId, shipmentId);
+export async function exportShipmentPackages(db, actor, saleId, shipmentId, selection) {
+  const report = await listShipmentPackages(db, actor, saleId, shipmentId, selection);
   return { schemaVersion: 1, saleId: saleId.toLowerCase(), shipmentId: shipmentId.trim(), ...report };
 }
 

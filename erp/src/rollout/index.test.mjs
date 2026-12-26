@@ -335,7 +335,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await review(second.id);
     const blocked = await getParallelRun(db, approver, id);
     assert.ok(blocked.readiness.blockingCodes.includes('UNRESOLVED_DIFFERENCES'));
-    const parallelFilters = { from: '2025-11-15', to: '2025-11-15', status: 'APPROVED' };
+    const parallelFilters = { from: '2025-11-15', to: '2025-11-15', status: 'APPROVED', reconciliation: 'MATCHED' };
     const filtered = await getParallelRun(db, approver, id, parallelFilters);
     assert.deepEqual(filtered.observations.map(row => row.id), [second.id]);
     assert.deepEqual(filtered.readiness, blocked.readiness);
@@ -343,6 +343,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { schemaVersion: 1, waveId: id, filters: parallelFilters, ...filtered });
     await assert.rejects(getParallelRun(null, approver, id, { from: '2025-11-16', to: '2025-11-15' }),
       { code: 'INVALID_PARALLEL_RUN_FILTERS' });
+    await assert.rejects(getParallelRun(null, approver, id, { reconciliation: 'PENDING' }), { code: 'INVALID_PARALLEL_RUN_FILTERS' });
     await assert.rejects(exportParallelRun(db, other, id, parallelFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
     const corrected = await observe('2025-11-14', '9007199254740993');
@@ -355,7 +356,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const approvedFirstDay = { from: '2025-11-14', to: '2025-11-14', status: 'APPROVED' };
     const latestApproved = await getParallelRun(db, approver, id, { ...approvedFirstDay, revision: 'LATEST' });
     assert.deepEqual(latestApproved.observations, []);
-    const supersededFilters = { ...approvedFirstDay, revision: 'SUPERSEDED' };
+    const latestDivergent = await getParallelRun(db, approver, id, { revision: 'LATEST', reconciliation: 'DIVERGENT' });
+    assert.deepEqual(latestDivergent.observations, []);
+    assert.deepEqual(latestDivergent.readiness, pendingCorrection.readiness);
+    const supersededFilters = { ...approvedFirstDay, revision: 'SUPERSEDED', reconciliation: 'DIVERGENT' };
     const superseded = await exportParallelRun(db, planner, id, supersededFilters);
     assert.deepEqual(superseded.filters, supersededFilters);
     assert.deepEqual(superseded.observations.map(row => row.id), [mismatch.id]);

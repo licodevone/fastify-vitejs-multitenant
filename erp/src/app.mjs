@@ -1055,9 +1055,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Content-Disposition', 'attachment; filename="conciliacao-razao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), { cursor: request.query.cursor }));
+  app.get('/api/accounting/accounts', async request => listAccounts(pool, requireActor(request), request.query));
   app.get('/api/accounting/accounts/export', async (request, reply) => {
-    const report = await exportChartAccounts(pool, requireActor(request), { cursor: request.query.cursor });
+    const report = await exportChartAccounts(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="plano-de-contas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

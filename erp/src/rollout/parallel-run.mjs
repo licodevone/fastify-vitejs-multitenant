@@ -78,6 +78,7 @@ WITH wave AS (
    WHERE ($4::text IS NULL OR "businessDate" >= $4) AND ($5::text IS NULL OR "businessDate" <= $5)
      AND ($6::text IS NULL OR status = $6)
      AND ($7::text IS NULL OR ($7 = 'LATEST' AND priority = 1) OR ($7 = 'SUPERSEDED' AND priority > 1))
+     AND ($8::boolean IS NULL OR has_difference = $8)
    ORDER BY "businessDate" DESC, revision DESC LIMIT 101
 )
 SELECT wave.status AS "waveStatus", summary.*,
@@ -92,8 +93,11 @@ function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
-async function snapshot(db, params, { from, to, status, revision } = {}) {
-  const { rows: [result] } = await db.query(runSnapshot, [...params, from ?? null, to ?? null, status ?? null, revision ?? null]);
+async function snapshot(db, params, { from, to, status, revision, reconciliation } = {}) {
+  const { rows: [result] } = await db.query(runSnapshot, [
+    ...params, from ?? null, to ?? null, status ?? null, revision ?? null,
+    reconciliation === undefined ? null : reconciliation === 'DIVERGENT',
+  ]);
   if (!result) waveNotFound();
   const blockingCodes = [];
   if (result.waveStatus !== 'IN_PROGRESS') blockingCodes.push('WAVE_NOT_IN_PROGRESS');
@@ -109,7 +113,7 @@ async function snapshot(db, params, { from, to, status, revision } = {}) {
   };
 }
 
-export async function getParallelRun(db, actor, waveId, { from, to, status, revision } = {}) {
+export async function getParallelRun(db, actor, waveId, { from, to, status, revision, reconciliation } = {}) {
   const keys = [...scope(actor), identifier(waveId)];
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
     || (from !== undefined && to !== undefined && from > to)
@@ -119,16 +123,20 @@ export async function getParallelRun(db, actor, waveId, { from, to, status, revi
   if (revision !== undefined && !['LATEST', 'SUPERSEDED'].includes(revision)) {
     fail(400, 'Informe LATEST ou SUPERSEDED para filtrar a revisão por data de negócio.', 'INVALID_PARALLEL_RUN_FILTERS');
   }
-  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status, revision });
+  if (reconciliation !== undefined && !['MATCHED', 'DIVERGENT'].includes(reconciliation)) {
+    fail(400, 'Informe um resultado válido para a conciliação da comparação.', 'INVALID_PARALLEL_RUN_FILTERS');
+  }
+  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status, revision, reconciliation });
   return result;
 }
 
 export async function exportParallelRun(db, actor, waveId, filters = {}) {
   const result = await getParallelRun(db, actor, waveId, filters);
-  const { from, to, status, revision } = filters;
+  const { from, to, status, revision, reconciliation } = filters;
   return {
     schemaVersion: 1, waveId: waveId.toLowerCase(),
-    filters: { from: from ?? null, to: to ?? null, status: status ?? null, ...(revision === undefined ? {} : { revision }) },
+    filters: { from: from ?? null, to: to ?? null, status: status ?? null, ...(revision === undefined ? {} : { revision }),
+      ...(reconciliation === undefined ? {} : { reconciliation }) },
     ...result,
   };
 }

@@ -95,7 +95,7 @@ export async function exportControlTestSchedules(db, actor, selection) {
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize } = {}) {
+export async function listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize, cursor } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (riskId !== undefined && (typeof riskId !== 'string' || !uuid.test(riskId))) {
@@ -104,6 +104,10 @@ export async function listOverdueControlTestSchedules(db, actor, { period, statu
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((status !== undefined && !overdueStatuses.includes(status)) || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de atraso válida e um limite de 1 a 100.', 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_FILTER');
+  }
+  const [afterPeriod, afterId] = typeof cursor === 'string' ? cursor.split('/') : [];
+  if (cursor !== undefined && (!afterPeriod || !periodPattern.test(afterPeriod) || !afterId || !uuid.test(afterId) || cursor.length !== 44)) {
+    fail(400, 'Informe um cursor válido para a fila de testes em atraso.', 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_CURSOR');
   }
 
   const { rows: [result] } = await db.query(`WITH zone AS (
@@ -124,20 +128,25 @@ export async function listOverdueControlTestSchedules(db, actor, { period, statu
         SELECT ((period || '-01')::date + interval '1 month')::date - 1 AS day
       ) due
       WHERE fulfillment <> 'TEST_REVIEWED' AND ($5::text IS NULL OR fulfillment = $5)
+        AND ($7::text IS NULL OR (period, id) > ($7::text, $8::uuid))
       ORDER BY period, id LIMIT $6
     )
     SELECT to_char(day, 'YYYY-MM-DD') AS "asOf", name AS "timeZone",
       coalesce((SELECT jsonb_agg(page ORDER BY period, id) FROM page), '[]') AS schedules
-    FROM clock`, [...keys, date, riskId ?? null, status ?? null, size + 1]);
+    FROM clock`, [...keys, date, riskId ?? null, status ?? null, size + 1, afterPeriod ?? null, afterId ?? null]);
   if (!result) fail(404, 'Filial não encontrada no escopo do perfil.', 'CONTROL_TEST_SCHEDULE_BRANCH_NOT_FOUND');
   const { schedules, ...clock } = result;
-  return { ...clock, schedules: schedules.slice(0, size), truncated: schedules.length > size };
+  const page = schedules.slice(0, size);
+  const truncated = schedules.length > size;
+  const last = page.at(-1);
+  return { ...clock, schedules: page, truncated, ...(truncated ? { nextCursor: `${last.period}/${last.id}` } : {}) };
 }
 
-export async function exportOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize } = {}) {
-  const report = await listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit });
+export async function exportOverdueControlTestSchedules(db, actor, { period, status, riskId, limit = pageSize, cursor } = {}) {
+  const report = await listOverdueControlTestSchedules(db, actor, { period, status, riskId, limit, cursor });
   const filters = { period: period ?? null, status: status ?? null, limit: Number(limit) };
   if (riskId !== undefined) filters.riskId = riskId.toLowerCase();
+  if (cursor !== undefined) filters.cursor = cursor.toLowerCase();
   return { schemaVersion: 1, ...report, filters };
 }
 

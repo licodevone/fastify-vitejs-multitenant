@@ -14,6 +14,8 @@ test('restringe o acesso antes de consultar o banco', async () => {
   await assert.rejects(listAccounts(null, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(exportChartAccounts(null, { ...manager, role: 'requester' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await assert.rejects(exportChartAccounts(null, manager, { cursor: 'código inválido' }), { code: 'INVALID_ACCOUNT_CODE' });
+  await assert.rejects(listAccounts(null, manager, { type: 'OTHER' }), { code: 'INVALID_ACCOUNT_TYPE' });
+  await assert.rejects(listAccounts(null, manager, { postable: 'yes' }), { code: 'INVALID_ACCOUNT' });
   await assert.rejects(createAccount(null, { ...manager, role: 'controller' }, draft), { code: 'ACCOUNTING_ACCESS_DENIED' });
 });
 
@@ -87,6 +89,19 @@ test('mantém contas, versões e uma hierarquia concorrente por empresa', { skip
     ...await listAccounts(pool, controller, { cursor: firstPage.nextCursor }) });
   assert.ok(nextPage.accounts.length);
   assert.equal(nextPage.nextCursor, null);
+  const selection = { code: ' Z101 ', type: 'ASSET', active: 'true', postable: true };
+  const selected = await listAccounts(pool, controller, selection);
+  assert.deepEqual(selected.accounts.map(row => row.code), ['Z101']);
+  assert.deepEqual(await exportChartAccounts(pool, controller, selection), {
+    schemaVersion: 1, filters: { cursor: null, code: 'Z101', type: 'ASSET', active: true, postable: true }, ...selected,
+  });
+  assert.deepEqual(await listAccounts(pool, controller, { ...selection, active: false }), { accounts: [], nextCursor: null });
+  assert.deepEqual(await listAccounts(pool, { ...controller, companyId: 'b' }, selection), { accounts: [], nextCursor: null });
+  const postingPage = await listAccounts(pool, controller, { type: 'ASSET', postable: true });
+  const remainingPostingPage = await listAccounts(pool, controller, { type: 'ASSET', postable: true, cursor: postingPage.nextCursor });
+  assert.ok(postingPage.nextCursor);
+  assert.ok(remainingPostingPage.accounts.length);
+  assert.ok(remainingPostingPage.accounts.every(row => row.type === 'ASSET' && row.postable && row.code > postingPage.nextCursor));
   assert.deepEqual(await exportChartAccounts(pool, { ...controller, companyId: 'b' }, { cursor: firstPage.nextCursor }), {
     schemaVersion: 1, filters: { cursor: firstPage.nextCursor }, accounts: [], nextCursor: null,
   });

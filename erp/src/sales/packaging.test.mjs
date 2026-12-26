@@ -76,6 +76,21 @@ test('volumes preservam escopo, rastreio e quantidades expedidas por SKU e lote'
   assert.equal(bulkReport.truncated, true);
   assert.equal(bulkReport.packages.length, 100);
   assert.deepEqual(bulkReport.remainingItems, [{ sku: 'CAIXA', lotCode: 'L-1', quantity: 2 }]);
+  assert.equal(bulkReport.nextCursor, bulkReport.packages.at(-1).id);
+  const nextSelection = { cursor: bulkReport.nextCursor };
+  const nextPage = await listShipmentPackages(db, seller, saleId, 'ENVIO-3', nextSelection);
+  const { rows: ordered } = await db.query(`SELECT id FROM erp_shipment_package WHERE sale_id = $1 AND shipment_id = 'ENVIO-3'
+    ORDER BY created_at DESC, id DESC`, [saleId]);
+  assert.deepEqual([...bulkReport.packages, ...nextPage.packages].map(record => record.id), ordered.map(row => row.id));
+  assert.equal(nextPage.truncated, false);
+  assert.deepEqual(nextPage.remainingItems, bulkReport.remainingItems);
+  assert.deepEqual(await exportShipmentPackages(db, seller, saleId, 'ENVIO-3', nextSelection), {
+    schemaVersion: 1, saleId, shipmentId: 'ENVIO-3', ...nextPage,
+  });
+  assert.deepEqual((await listShipmentPackages(db, seller, saleId, 'ENVIO-3', { limit: '1' })).packages, bulkReport.packages.slice(0, 1));
+  await assert.rejects(listShipmentPackages(db, seller, saleId, shipmentId, nextSelection), { code: 'INVALID_SHIPMENT_PACKAGE_CURSOR' });
+  await assert.rejects(listShipmentPackages(db, seller, saleId, shipmentId, { cursor: 'invalid' }), { code: 'INVALID_SHIPMENT_PACKAGE_CURSOR' });
+  await assert.rejects(listShipmentPackages(db, seller, saleId, shipmentId, { limit: 101 }), { code: 'INVALID_SHIPMENT_PACKAGE_LIMIT' });
   await save('CX-3', result.remainingItems);
   assert.deepEqual((await listShipmentPackages(db, warehouse, saleId, shipmentId)).remainingItems, []);
   await save(pkg.reference, [{ ...lot, quantity: 1 }], warehouse, 'ENVIO-2');

@@ -380,6 +380,17 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const limitedOptions = { ...query, limit: '1' };
     const limited = await overdue(limitedOptions);
     assert.equal(limited.truncated, true);
+    assert.equal(limited.nextCursor, `${period}/${limited.schedules[0].id}`);
+    const nextOptions = { ...limitedOptions, cursor: limited.nextCursor };
+    const nextPage = await overdue(nextOptions);
+    assert.deepEqual([...limited.schedules, ...nextPage.schedules], (await overdue()).schedules);
+    assert.equal(nextPage.truncated, false);
+    assert.equal(nextPage.nextCursor, undefined);
+    assert.deepEqual((await overdue(nextOptions, outsider)).schedules, []);
+    assert.deepEqual(await exportOverdueControlTestSchedules(db, reviewer, nextOptions), {
+      schemaVersion: 1, ...nextPage, filters: { period, status: null, limit: 1, cursor: limited.nextCursor },
+    });
+    await assert.rejects(overdue({ ...query, cursor: '0000-02/not-a-schedule' }), { code: 'INVALID_CONTROL_TEST_SCHEDULE_OVERDUE_CURSOR' });
     assert.deepEqual(JSON.parse(JSON.stringify(await exportOverdueControlTestSchedules(db, reviewer, limitedOptions))), {
       schemaVersion: 1, ...limited, filters: { period, status: null, limit: 1 },
     });

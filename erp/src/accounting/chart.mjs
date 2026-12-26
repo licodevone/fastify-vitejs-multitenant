@@ -65,20 +65,36 @@ async function recordRevision(client, actor, account, reason) {
   return account;
 }
 
-export async function listAccounts(db, actor, { cursor = null } = {}) {
+async function readChartPage(db, actor, { cursor = null, code, type, active, postable } = {}) {
   requireRead(actor);
-  if (cursor !== null) cursor = parseCode(cursor);
+  const filters = { cursor: cursor === null ? null : parseCode(cursor) };
+  if (code !== undefined) filters.code = parseCode(code);
+  if (type !== undefined) {
+    if (!accountTypes.has(type)) fail(400, 'Selecione um tipo válido de conta.', 'INVALID_ACCOUNT_TYPE');
+    filters.type = type;
+  }
+  for (const [key, value] of Object.entries({ active, postable })) {
+    if (value === undefined) continue;
+    filters[key] = value === 'true' ? true : value === 'false' ? false : flag(value);
+  }
   const { rows } = await db.query(
     `SELECT ${accountColumns} FROM erp_chart_account
      WHERE company_id = $1 AND ($2::text IS NULL OR code > $2)
-     ORDER BY code LIMIT $3`, [actor.companyId, cursor, pageSize + 1],
+       AND ($3::text IS NULL OR code = $3) AND ($4::text IS NULL OR type = $4)
+       AND ($5::boolean IS NULL OR active = $5) AND ($6::boolean IS NULL OR postable = $6)
+     ORDER BY code LIMIT $7`,
+    [actor.companyId, filters.cursor, filters.code ?? null, filters.type ?? null, filters.active ?? null, filters.postable ?? null, pageSize + 1],
   );
-  return { accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
+  return { filters, accounts: rows.slice(0, pageSize), nextCursor: rows.length > pageSize ? rows[pageSize - 1].code : null };
 }
 
-export async function exportChartAccounts(db, actor, { cursor = null } = {}) {
-  const page = await listAccounts(db, actor, { cursor });
-  return { schemaVersion: 1, filters: { cursor: cursor?.trim() ?? null }, ...page };
+export async function listAccounts(db, actor, selection) {
+  const { accounts, nextCursor } = await readChartPage(db, actor, selection);
+  return { accounts, nextCursor };
+}
+
+export async function exportChartAccounts(db, actor, selection) {
+  return { schemaVersion: 1, ...await readChartPage(db, actor, selection) };
 }
 
 export async function listAccountHistory(db, actor, code, { beforeVersion = null } = {}) {

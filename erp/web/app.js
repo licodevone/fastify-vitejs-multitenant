@@ -3323,33 +3323,56 @@ function renderAccounts() {
   if (manager) heading.append(button("Cadastrar conta", () => openAccountCommand()));
   const chart = state.accounting.chart;
   const path = "/api/accounting/accounts";
-  section.append(heading, makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
+  const selection = chart.selection ?? {};
+  const form = element("form", undefined, "filter");
+  const search = element("button", "Consultar contas", "secondary");
+  search.type = "submit";
+  form.append(field("code", "Código completo", { optional: true, maxLength: 40, value: selection.code ?? "" }),
+    field("type", "Tipo", { optional: true, choices: [["", "Todos"], ...Object.entries(accountTypes)], value: selection.type ?? "" }),
+    field("active", "Situação", { optional: true, choices: [["", "Todas"], ["true", "Ativa"], ["false", "Inativa"]], value: selection.active ?? "" }),
+    field("postable", "Aceita lançamentos", { optional: true, choices: [["", "Todas"], ["true", "Sim"], ["false", "Não"]], value: selection.postable ?? "" }),
+    search);
+  const accountsQuery = (filters, cursor) => {
+    const params = new URLSearchParams(filters);
+    if (cursor) params.set("cursor", cursor);
+    return params.size ? `?${params}` : "";
+  };
+  let busy = false;
+  async function loadAccounts(filters, cursor) {
+    if (busy) return;
+    busy = search.disabled = true;
+    try {
+      const page = await api(`${path}${accountsQuery(filters, cursor)}`);
+      if (!section.isConnected || state.accounting?.chart !== chart) return;
+      state.accounting.chart = cursor ? { ...page, selection: filters, accounts: [...chart.accounts, ...page.accounts],
+        loadedCursors: [...(chart.loadedCursors ?? []), cursor] } : { ...page, selection: filters };
+      const refreshed = renderAccounts();
+      section.replaceWith(refreshed);
+      refreshed.querySelector('button[type="submit"]').focus();
+    } catch (error) {
+      if (section.isConnected) feedback(error.message, true);
+    } finally { busy = search.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const filters = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (filters.code) filters.code = filters.code.toUpperCase();
+    void loadAccounts(filters);
+  });
+  section.append(heading, form, chart.accounts.length ? makeTable(["Código", "Nome", "Tipo", "Conta superior", "Aceita lançamentos", "Situação"], chart.accounts.map(row => [
     row.code, manager ? button(row.name, () => openAccountCommand(row), "table-button") : row.name, accountTypes[row.type],
     row.parentCode ?? "—", row.postable ? "Sim" : "Não", row.active ? "Ativa" : "Inativa",
-  ])));
+  ])) : element("p", "Nenhuma conta neste recorte."));
   const downloads = element("div", undefined, "filter");
   for (const cursor of [null, ...(chart.loadedCursors ?? [])]) {
     const label = cursor ? `Baixar contas após ${cursor} em JSON` : "Baixar primeira página do plano de contas em JSON";
     const download = element("a", label, "secondary");
-    download.href = cursor ? `${path}/export?${new URLSearchParams({ cursor })}` : `${path}/export`;
+    download.href = `${path}/export${accountsQuery(selection, cursor)}`;
     downloads.append(download);
   }
   section.append(downloads);
   if (chart.nextCursor) {
-    const next = button("Carregar mais contas", async () => {
-      next.disabled = true;
-      try {
-        const cursor = chart.nextCursor;
-        const page = await api(`${path}?${new URLSearchParams({ cursor })}`);
-        chart.accounts.push(...page.accounts);
-        (chart.loadedCursors ??= []).push(cursor);
-        chart.nextCursor = page.nextCursor;
-        if (section.isConnected && state.accounting?.chart === chart) section.replaceWith(renderAccounts());
-      } catch (error) {
-        feedback(error.message, true);
-        next.disabled = false;
-      }
-    });
+    const next = button("Carregar mais contas", () => loadAccounts(selection, chart.nextCursor));
     section.append(next);
   }
   return section;

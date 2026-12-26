@@ -220,12 +220,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(packagingPath, async request => {
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;
-    return transaction(pool, client => listShipmentPackages(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+    return transaction(pool, client => listShipmentPackages(client, actor, saleId, shipmentId, request.query), { consistentSnapshot: true });
   });
   app.get(`${packagingPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { saleId, shipmentId } = request.params;
-    const report = await transaction(pool, client => exportShipmentPackages(client, actor, saleId, shipmentId), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportShipmentPackages(client, actor, saleId, shipmentId, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="embalagens-expedicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

@@ -19,22 +19,41 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment,
     optional: true, choices: [['', 'Todas'], ...['AWAITING_TEST', 'IN_REVIEW', 'REWORK'].map(status => [status, fulfillment[status]])],
   }), riskFilter, riskSuggestions, search);
   let loaded = false;
-  async function load() {
+  function readFilters() {
+    return new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+  }
+  async function load(params = readFilters()) {
     if (search.disabled) return;
     search.disabled = true;
     output.textContent = 'Consultando atrasos…';
     try {
-      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-      const { asOf, timeZone, schedules, truncated } = await api(`${path}?${params}`);
+      const { asOf, timeZone, schedules, nextCursor } = await api(`${path}?${params}`);
       const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue, fulfillment[row.fulfillment]]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
         ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente'], rows)
         : element('p', 'Nenhuma programação em atraso no recorte.'));
-      if (truncated) output.append(element('p', 'Exibindo os atrasos mais antigos. Refine os filtros para consultar os demais.'));
-      const download = element('a', 'Baixar fila de testes em atraso em JSON', 'secondary');
+      const controls = element('div', undefined, 'filter');
+      if (params.has('cursor')) {
+        const first = element('button', 'Primeira página', 'secondary');
+        first.type = 'button';
+        const firstPage = new URLSearchParams(params);
+        firstPage.delete('cursor');
+        first.addEventListener('click', () => void load(firstPage));
+        controls.append(first);
+      }
+      if (nextCursor) {
+        const next = element('button', 'Próximos atrasos', 'secondary');
+        next.type = 'button';
+        const nextPage = new URLSearchParams(params);
+        nextPage.set('cursor', nextCursor);
+        next.addEventListener('click', () => void load(nextPage));
+        controls.append(next);
+      }
+      const download = element('a', 'Baixar página da fila em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       download.download = 'fila-testes-controles-atrasados.json';
-      output.append(download);
+      controls.append(download);
+      output.append(controls);
       loaded = true;
     } catch (error) { output.textContent = error.message; }
     finally { search.disabled = false; }
