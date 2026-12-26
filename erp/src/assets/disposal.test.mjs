@@ -172,6 +172,8 @@ test('baixa sem receita liquida o valor capitalizado após conferir a depreciaç
   assert.deepEqual(disposalDossier.posting, posted);
   assert.equal(disposalDossier.ledgerEntry.id, posted.postedEntryId);
   assert.deepEqual(disposalDossier.ledgerEntry.lines, disposalLedger.lines);
+  assert.deepEqual((await exportAssetDisposalPosting(db, registrar, asset.id, accepted.id, { check: '1' })).ledgerCheck,
+    { status: 'MATCHED', differences: [] });
   assert.deepEqual(await exportAssetDisposalPosting(db, registrar, asset.id, rejected.id),
     { schemaVersion: 1, posting: denied, ledgerEntry: null });
   const rejectedOnly = await listAssetDisposal(db, registrar, asset.id, { status: 'REJECTED' });

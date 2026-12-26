@@ -480,8 +480,29 @@ export function renderFixedAssets(container, {
           const postingRow = posting => {
             const actions = element("div", undefined, "filter");
             const download = element("a", "Baixar dossiê do lançamento em JSON", "secondary");
-            download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export`;
+            download.href = `${postingPath}/${encodeURIComponent(posting.id)}/export?check=1`;
             actions.append(download);
+            if (posting.status === "APPROVED") {
+              const check = element("details");
+              const checkOutput = element("p");
+              checkOutput.setAttribute("role", "status");
+              check.append(element("summary", "Conferir com o razão"), checkOutput);
+              check.addEventListener("toggle", async () => {
+                if (!check.open || check.dataset.loading || check.dataset.loaded) return;
+                check.dataset.loading = "true";
+                checkOutput.textContent = "Consultando lançamento…";
+                try {
+                  const { ledgerCheck } = await api(download.href);
+                  const fields = { PERIOD: "competência", CURRENCY: "moeda", LINES: "partidas" };
+                  const labels = { MATCHED: "Lançamento confere com a proposta.", MISSING: "Lançamento vinculado ausente no razão.",
+                    DIVERGENT: `Diferenças no lançamento: ${ledgerCheck.differences.map(field => fields[field]).join(", ")}.` };
+                  checkOutput.textContent = labels[ledgerCheck.status];
+                  check.dataset.loaded = "true";
+                } catch (error) { checkOutput.textContent = error.message; }
+                finally { delete check.dataset.loading; }
+              });
+              actions.append(check);
+            }
             if (actor.role === "accounting_manager" && posting.status === "PENDING" && posting.createdBy !== actor.id) {
               for (const [decision, command] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(command, () => openOperationalForm(
                 `${command} lançamento`, `${postingPath}/${encodeURIComponent(posting.id)}/review`, [reason], "", { decision },

@@ -166,10 +166,10 @@ export async function exportAssetDisposal(db, actor, assetId, { status } = {}) {
   return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
 }
 
-export async function exportAssetDisposalPosting(db, actor, assetId, id) {
+export async function exportAssetDisposalPosting(db, actor, assetId, id, selection) {
   return readAssetPostingDossier(db, scope(actor), assetId, id, {
     table: 'erp_asset_disposal', columns, module: 'asset_disposal', kind: 'DISPOSAL', label: 'baixa',
-  });
+  }, selection);
 }
 
 export async function previewAssetSaleDisposal(db, actor, assetId, { saleId, invoiceId, shipmentId, sku } = {}) {

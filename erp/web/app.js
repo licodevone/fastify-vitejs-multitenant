@@ -1496,6 +1496,8 @@ function renderQuality(container) {
     const identityFields = element("dl");
     identityFields.append(element("dt", "UUID da ordem de produção"), element("dd", inspection.productionOrderId),
       element("dt", "UUID da inspeção"), element("dd", inspection.id));
+    if (inspection.specification) identityFields.append(element("dt", "UUID da revisão de qualidade"),
+      element("dd", inspection.specification.id));
     identifiers.append(element("summary", "Ver identificadores"), identityFields);
     const inspectionPath = `${base}/${encodeURIComponent(inspection.id)}`;
     const path = `${inspectionPath}/actions`;
@@ -1563,6 +1565,7 @@ function renderQuality(container) {
   ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
   field("productionOrderId", "UUID da ordem de produção", { optional: true, maxLength: 36 }),
   field("inspectionId", "UUID da inspeção", { optional: true, maxLength: 36 }),
+  field("specification", "UUID da revisão ou DEFAULT para o critério padrão", { optional: true, maxLength: 36 }),
   field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
   field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),

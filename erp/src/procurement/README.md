@@ -28,6 +28,8 @@ Use `receiptId` e `invoiceId` para localizar documentos pelos identificadores ex
 
 As linhas de recebimentos e notas exibem os valores unitário e total registrados como texto em unidades monetárias mínimas. O histórico da nota reúne as divergências registradas e as aceitas na liberação, com os valores esperados e informados. A conferência inclui as justificativas de liberação e estorno quando registradas. O filtro por SKU limita as linhas e as divergências exibidas e mantém as justificativas do documento.
 
+Com `amounts=1`, a consulta e o JSON incluem `amountReview` por SKU, com valores exatos de recebimentos vigentes e estornados e de notas vigentes, bloqueadas e estornadas. Cada grupo fornece o subtotal conhecido em `knownMinor` e o número de linhas sem valor disponível em `missingLines`. A diferença entre recebimentos e notas vigentes é nula se faltar valor em alguma dessas linhas. O painel mostra os subtotais do histórico inteiro dos SKUs selecionados, independentemente dos filtros de documentos.
+
 `GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.
 
 As novas aprovações e rejeições registram em `reviewedPurchase` a revisão, o fornecedor, a moeda e o total em unidades monetárias mínimas que o aprovador avaliou. O histórico do painel e o JSON preservam esses valores mesmo após uma alteração do pedido. A informação fica disponível a partir da decisão que registrou esses dados.

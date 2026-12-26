@@ -221,4 +221,33 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     assert.equal(cancelled.issues.filter(issue => issue.code === 'INACTIVE_SHIPMENT_LINK').length, 2);
     assert.ok(cancelled.shipments.every(row => row.transportStatus === 'READY'));
   });
+
+  await t.test('dossiê aponta mudanças em prévias aprovadas e volta a conferir com capturas atualizadas', async () => {
+    const included = [await source('main'), await source('main')];
+    const dispatcher = { ...preparer, role: 'transport_dispatcher' };
+    const load = await transaction(db, client => createTransportLoad(client, dispatcher, {
+      reference: 'CARGA-CAPTURA-ALTERADA', reason: 'Conferir a origem', transportIds: included.map(item => item.id),
+    }));
+    await transaction(db, client => actOnTransportLoad(client, dispatcher, load.id, 'release', { reason: 'Carga conferida' }));
+    async function approveLatest(transport) {
+      for (const model of ['CTE', 'MDFE']) {
+        const draft = await create(preparer, model, transport.id);
+        await review(reviewer, draft.id);
+      }
+    }
+    await approveLatest(included[0]);
+    await approveLatest(included[1]);
+    const read = () => buildTransportFiscalLoadPacket(db, reviewer, load.id);
+    assert.equal((await read()).ready, true);
+    await transaction(db, client => actOnTransportRecord(client, dispatcher, included[0].id, 'dispatch', { reason: 'Despacho registrado' }));
+    const changed = await read();
+    assert.equal(changed.ready, false);
+    const changes = [{ field: 'transportStatus', captured: 'READY', current: 'DISPATCHED' }];
+    assert.deepEqual(changed.issues, ['CTE', 'MDFE'].map(model => ({
+      code: 'PREVIEW_SOURCE_CHANGED', transportId: included[0].id, model, changes,
+    })));
+    assert.deepEqual((await compareTransportFiscalPreview(db, reviewer, changed.shipments[0].previews.CTE.id)).changes, changes);
+    await approveLatest(included[0]);
+    assert.equal((await read()).ready, true);
+  });
 });

@@ -97,10 +97,11 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     const data = new FormData(form);
     const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus'].some(key => params.has(key));
+    params.set('amounts', '1');
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
-      const { items, receipts, invoiceReview, currency } = await api(path + query);
+      const { items, receipts, invoiceReview, currency, amountReview } = await api(path + query);
       const amount = value => value == null ? '—' : currency ? accountingMoney(value, currency) : value;
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
@@ -122,6 +123,14 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
           'Pedido menos faturado', 'Recebido menos faturado'], invoiceReview.items.map(row => [row.sku, row.orderedQuantity,
           row.receivedQuantity, row.invoicedQuantity, row.blockedInvoiceQuantity, row.reversedInvoiceQuantity,
           row.orderedMinusInvoicedQuantity, row.receivedMinusInvoicedQuantity])));
+      if (amountReview.length) {
+        const showAmount = ({ knownMinor, missingLines }) => missingLines ? `${amount(knownMinor)} · ${missingLines} sem valor` : amount(knownMinor);
+        output.append(element('h4', 'Valores registrados por SKU'),
+          makeTable(['SKU', 'Recebido vigente', 'Recebimento estornado', 'Faturado vigente', 'Nota bloqueada', 'Nota estornada',
+            'Recebido menos faturado'], amountReview.map(row => [row.sku,
+            ...[row.received, row.reversedReceipt, row.invoiced, row.blockedInvoice, row.reversedInvoice].map(showAmount),
+            amount(row.receivedMinusInvoicedMinor)])));
+      }
       output.append(element('h4', 'Histórico das notas'));
       const describeIssue = ({ code, expected, actual }) => code === 'PRICE'
         ? `Preço unitário esperado ${amount(expected)} · informado ${amount(actual)}`

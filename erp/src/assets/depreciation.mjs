@@ -72,10 +72,10 @@ export async function exportAssetDepreciation(db, actor, assetId, selection) {
   return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
-export async function exportAssetDepreciationPosting(db, actor, assetId, id) {
+export async function exportAssetDepreciationPosting(db, actor, assetId, id, selection) {
   return readAssetPostingDossier(db, scope(actor), assetId, id, {
     table: 'erp_asset_depreciation', columns, module: 'depreciation', kind: 'DEPRECIATION', label: 'depreciação',
-  });
+  }, selection);
 }
 
 export async function createAssetDepreciation(client, actor, assetId, { period, debitAccount, creditAccount, reason } = {}) {

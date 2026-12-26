@@ -1,4 +1,5 @@
 import { fail } from '../platform/errors.mjs';
+import { compareTransportFiscalFields } from './index.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const models = ['CTE', 'MDFE'];
@@ -31,6 +32,7 @@ SELECT statement_timestamp() AS "generatedAt",
          'carrierId', load.carrier_id, 'carrierName', load.carrier_name, 'originJurisdiction', branch.jurisdiction) AS load,
        coalesce((SELECT jsonb_agg(jsonb_build_object('transportId', transport.id, 'saleId', transport.sale_id,
          'shipmentId', transport.shipment_id, 'transportStatus', transport.status, 'shippedAt', transport.shipped_at,
+         'carrierName', transport.carrier_name, 'carrierVersion', transport.carrier_version,
          'cancelledAt', shipment.cancelled_at, 'previews',
          jsonb_build_object('CTE', previews.by_model->'CTE', 'MDFE', previews.by_model->'MDFE')) ORDER BY shipment.position)
          FROM erp_transport_load_shipment shipment
@@ -63,23 +65,29 @@ export async function buildTransportFiscalLoadPacket(db, actor, loadId) {
   // Read membership and latest reviews in one statement to keep the dossier internally consistent.
   const { rows: [result] } = await db.query(packet, [...branchScope, loadId]);
   if (!result) fail(404, 'Carga não encontrada nesta filial.', 'TRANSPORT_FISCAL_LOAD_NOT_FOUND');
-  const { generatedAt, load, shipments } = result;
+  const { generatedAt, load } = result;
   const issues = [];
   if (!/^BR-[A-Z]{2}$/.test(load.originJurisdiction)) issues.push({ code: 'UNSUPPORTED_JURISDICTION' });
   if (load.status !== 'RELEASED') issues.push({ code: 'LOAD_NOT_RELEASED' });
-  if (shipments.length < 2) issues.push({ code: 'INCOMPLETE_SHIPMENT_GROUP' });
-  for (const shipment of shipments) {
+  if (result.shipments.length < 2) issues.push({ code: 'INCOMPLETE_SHIPMENT_GROUP' });
+  const shipments = result.shipments.map(({ carrierName, carrierVersion, ...shipment }) => {
     const { transportId, previews } = shipment;
     if (shipment.cancelledAt) issues.push({ code: 'INACTIVE_SHIPMENT_LINK', transportId });
+    const current = { saleId: shipment.saleId, shipmentId: shipment.shipmentId, shippedAt: new Date(shipment.shippedAt).toISOString(),
+      carrierId: load.carrierId, carrierName, carrierVersion, transportStatus: shipment.transportStatus, originJurisdiction: load.originJurisdiction };
     for (const model of models) {
       const preview = previews[model];
       if (!preview) issues.push({ code: 'MISSING_PREVIEW', transportId, model });
       else if (preview.status !== 'APPROVED') issues.push({ code: 'PREVIEW_NOT_APPROVED', transportId, model });
-      else if (preview.originJurisdiction !== load.originJurisdiction || preview.snapshot?.carrierId !== load.carrierId
-        || preview.snapshot?.saleId !== shipment.saleId || preview.snapshot?.shipmentId !== shipment.shipmentId) {
-        issues.push({ code: 'PREVIEW_SCOPE_MISMATCH', transportId, model });
+      else {
+        const changes = compareTransportFiscalFields({ ...preview.snapshot, originJurisdiction: preview.originJurisdiction }, current);
+        if (changes.length) {
+          const scopeMismatch = changes.some(({ field }) => ['originJurisdiction', 'carrierId', 'saleId', 'shipmentId'].includes(field));
+          issues.push({ code: scopeMismatch ? 'PREVIEW_SCOPE_MISMATCH' : 'PREVIEW_SOURCE_CHANGED', transportId, model, changes });
+        }
       }
     }
-  }
+    return shipment;
+  });
   return { kind: 'INTERNAL_TRANSPORT_FISCAL_LOAD_PACKET', generatedAt, load, shipments, ready: issues.length === 0, issues };
 }

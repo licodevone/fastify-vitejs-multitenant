@@ -295,6 +295,23 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
       specificationId: null, revision: null, minSampleQuantity: 1, maxDefectiveQuantity: 0, simulatedResult: 'FAIL',
     });
     assert.equal((await getInspection(db, inspector, observed.id)).result, 'PASS');
+    const criteriaSelection = { sku: 'AA', result: 'PASS', specification: specification.id.toUpperCase(), limit: '1' };
+    const criteriaPage = await listInspectionPage(db, manager, criteriaSelection);
+    assert.deepEqual(criteriaPage.inspections.map(row => row.id), [observed.id]);
+    assert.equal(criteriaPage.summary[0].inspectionCount, '1');
+    assert.equal(criteriaPage.nextCursor, null);
+    assert.deepEqual(await exportQualityInspections(db, manager, criteriaSelection), {
+      schemaVersion: 1, filters: { ...criteriaSelection, productionOrderId: null, specification: specification.id, limit: 1 },
+      ...criteriaPage,
+    });
+    const defaultCriteria = await listInspectionPage(db, manager, { sku: 'AA', specification: 'default', limit: '1' });
+    assert.ok(defaultCriteria.inspections.every(row => row.specification === null));
+    assert.ok(defaultCriteria.nextCursor);
+    const defaultNext = await listInspectionPage(db, manager, { sku: 'AA', specification: 'DEFAULT', limit: '1', cursor: defaultCriteria.nextCursor });
+    assert.deepEqual(defaultNext.summary, defaultCriteria.summary);
+    assert.notEqual(defaultNext.inspections[0].id, defaultCriteria.inspections[0].id);
+    assert.deepEqual((await listInspectionPage(db, other, criteriaSelection)).inspections, []);
+    await assert.rejects(listInspectionPage(null, manager, { specification: '2' }), { code: 'INVALID_QUALITY_INSPECTION_SPECIFICATION' });
     await db.query(`INSERT INTO erp_quality_specification
       (id, company_id, branch_id, sku, revision, min_sample_quantity, max_defective_quantity, created_by, creation_reason, created_at)
       SELECT gen_random_uuid(), $1, $2, 'AA', n, 4, 0, $3, 'Conferência de paginação', statement_timestamp() + interval '1 minute'

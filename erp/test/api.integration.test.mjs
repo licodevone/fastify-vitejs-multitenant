@@ -84,6 +84,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(receiptReview.items.find(row => row.sku === 'CAIXA'), {
     sku: 'CAIXA', orderedQuantity: '100', receivedQuantity: '80', reversedQuantity: '0', pendingQuantity: '20',
   });
+  const receiptAmounts = await get(`${receiptReviewPath}?sku=CAIXA&amounts=1`, warehouse);
+  assert.deepEqual(receiptAmounts.amountReview.map(row => row.sku), ['CAIXA']);
+  assert.deepEqual((await get(`${receiptReviewPath}/export?sku=CAIXA&amounts=1`, warehouse)).amountReview, receiptAmounts.amountReview);
   const supplierWorklistPath = '/api/procurement/supplier-delivery/worklist?status=UPCOMING';
   await get(supplierWorklistPath, requester, 403);
   const supplierWorklist = await get(supplierWorklistPath, controller);
@@ -1850,6 +1853,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(qualityPage, { ...failedInspections, truncated: false, nextCursor: null });
   const qualityPageExport = await get(`${qualityUrl}/export?productionOrderId=${production.id}&result=FAIL&limit=1`, inspector);
   assert.deepEqual(qualityPageExport, { schemaVersion: 1, filters: { productionOrderId: production.id, result: 'FAIL', limit: 1 }, ...qualityPage });
+  const recordedQualityQuery = `productionOrderId=${production.id}&result=FAIL&limit=1&specification=${specificationId}`;
+  const recordedQualityInspections = await get(`${qualityUrl}?${recordedQualityQuery}`, inspector);
+  assert.deepEqual(recordedQualityInspections.inspections.map(row => row.id), [inspected.id]);
+  assert.deepEqual(await get(`${qualityUrl}/export?${recordedQualityQuery}`, inspector), { schemaVersion: 1,
+    filters: { productionOrderId: production.id, result: 'FAIL', limit: 1, specification: specificationId }, ...recordedQualityInspections });
+  assert.deepEqual((await get(`${inspectionQuery}&specification=DEFAULT`, inspector)).inspections, []);
   const pendingQualityQuery = `productionOrderId=${production.id}&result=FAIL&limit=1&pendingDays=0`;
   assert.equal(qualityPage.inspections[0].treatment.pendingDays, 0);
   assert.deepEqual(await get(`${qualityUrl}?${pendingQualityQuery}`, inspector), qualityPage);
@@ -3472,6 +3481,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(depreciationPostingFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(depreciationPostingFile.json().posting, approvedDepreciation.json().posting);
   assert.deepEqual(depreciationPostingFile.json().ledgerEntry.lines, depreciationLedger.entries.find(row => row.module === 'depreciation').lines);
+  assert.deepEqual(await get(`${depreciationPostingPath}?check=1`, assetManager), {
+    ...depreciationPostingFile.json(), ledgerCheck: { status: 'MATCHED', differences: [] },
+  });
   await get(depreciationPostingPath, budgetManager, 403);
   assert.equal((await get(`/api/accounting/reconciliation?period=${depreciationMonth}`, controller)).balanced, true);
   const acquisitionPath = `${assetUrl}/acquisition`;

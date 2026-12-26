@@ -22,4 +22,6 @@ O dossiê consulta a carga, as expedições vinculadas e a revisão mais recente
 
 A prontidão representa um critério interno de conferência. Exige carga liberada, vínculos vigentes e a última revisão interna aprovada dos dois modelos para cada transporte. O dossiê sinaliza lacunas, revisões pendentes, vínculos desativados e divergências entre a captura e a origem da carga. A escolha dos dois modelos serve à cobertura da revisão do piloto. A incidência e os documentos exigidos para a operação dependem de validação fiscal própria.
 
+Se a última prévia aprovada divergir do transporte atual, a conferência identifica o modelo, a expedição e os valores capturado e atual de cada campo alterado. `PREVIEW_SCOPE_MISMATCH` indica alteração de venda, expedição, transportador ou jurisdição. `PREVIEW_SOURCE_CHANGED` indica alteração dos demais campos comparados, como a situação após despacho. O painel mostra as diferenças e o JSON preserva o detalhe.
+
 O resultado JSON é uma consulta interna, com data de geração e referência às versões que embasaram a conferência. Uma revisão posterior pode alterar o resultado da consulta seguinte. O dossiê preserva o fluxo separado de autorização fiscal.

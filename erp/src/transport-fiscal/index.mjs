@@ -69,6 +69,11 @@ function captureTransport(transport) {
   };
 }
 
+export function compareTransportFiscalFields(captured, current) {
+  return Object.entries(current).filter(([field, value]) => captured[field] !== value)
+    .map(([field, value]) => ({ field, captured: captured[field] ?? null, current: value }));
+}
+
 export async function listTransportFiscalSources(db, actor) {
   authorize(actor);
   const { rows } = await db.query(
@@ -163,14 +168,10 @@ export async function compareTransportFiscalPreview(db, actor, id) {
      WHERE p.company_id = $1 AND p.branch_id = $2 AND p.id = $3`, [...scope(actor), identifier(id, 'um rascunho')],
   );
   if (!row) fail(404, 'Prévia fiscal não encontrada nesta filial.', 'TRANSPORT_FISCAL_PREVIEW_NOT_FOUND');
-  const changes = [];
-  if (row.current_id) {
-    const current = { ...captureTransport(row), originJurisdiction: row.jurisdiction };
-    const captured = { ...row.snapshot, originJurisdiction: row.origin_jurisdiction };
-    for (const [field, value] of Object.entries(current)) {
-      if (captured[field] !== value) changes.push({ field, captured: captured[field] ?? null, current: value });
-    }
-  }
+  const changes = row.current_id ? compareTransportFiscalFields(
+    { ...row.snapshot, originJurisdiction: row.origin_jurisdiction },
+    { ...captureTransport(row), originJurisdiction: row.jurisdiction },
+  ) : [];
   return {
     schemaVersion: 1, previewId: row.preview_id, transportId: row.transport_id, model: row.model,
     version: row.version, previewStatus: row.preview_status,

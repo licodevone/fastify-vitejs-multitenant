@@ -525,18 +525,22 @@ function renderPayrollReadiness(base, period, { api, button, element, field, mak
   return panel;
 }
 
+const transportFiscalFieldLabels = { saleId: 'Venda', shipmentId: 'Expedição', shippedAt: 'Data da expedição', carrierId: 'Transportador',
+  carrierName: 'Nome do transportador', carrierVersion: 'Versão do transportador', transportStatus: 'Situação do transporte',
+  originJurisdiction: 'Jurisdição de origem' };
+
+function transportFiscalFieldValue(field, value) {
+  const statuses = { READY: 'Pronto', DISPATCHED: 'Despachado', DELIVERED: 'Entregue' };
+  return (field === 'transportStatus' ? statuses[value] ?? value : value) ?? '—';
+}
+
 function renderTransportFiscalComparison(path, { api, element, makeTable }) {
   const details = element('details');
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   details.append(element('summary', 'Comparar com o transporte atual'), output);
-  const labels = { saleId: 'Venda', shipmentId: 'Expedição', shippedAt: 'Data da expedição', carrierId: 'Transportador',
-    carrierName: 'Nome do transportador', carrierVersion: 'Versão do transportador', transportStatus: 'Situação do transporte',
-    originJurisdiction: 'Jurisdição de origem' };
   const messages = { MATCHED: 'A captura corresponde ao transporte atual.', CHANGED: 'Há alterações desde a captura.',
     SOURCE_UNAVAILABLE: 'O transporte de origem está indisponível nesta filial.' };
-  const statuses = { READY: 'Pronto', DISPATCHED: 'Despachado', DELIVERED: 'Entregue' };
-  const format = (field, value) => (field === 'transportStatus' ? statuses[value] : value) ?? '—';
   details.addEventListener('toggle', async () => {
     if (!details.open || details.dataset.loading) return;
     details.dataset.loading = 'true';
@@ -545,7 +549,8 @@ function renderTransportFiscalComparison(path, { api, element, makeTable }) {
       const { comparisonStatus, changes } = await api(`${path}/comparison`);
       output.replaceChildren(element('p', messages[comparisonStatus]));
       if (changes.length) output.append(makeTable(['Campo', 'Captura', 'Atual'],
-        changes.map(({ field, captured, current }) => [labels[field], format(field, captured), format(field, current)])));
+        changes.map(({ field, captured, current }) => [transportFiscalFieldLabels[field] ?? field,
+          transportFiscalFieldValue(field, captured), transportFiscalFieldValue(field, current)])));
       const download = element('a', 'Baixar comparação da prévia em JSON', 'secondary');
       download.href = `${path}/comparison?download=1`;
       output.append(download);
@@ -659,6 +664,7 @@ function renderFiscalLoadPacket(registry, { api, element, field, button, makeTab
     MISSING_PREVIEW: 'Prévia fiscal ausente.',
     PREVIEW_NOT_APPROVED: 'A versão mais recente aguarda revisão ou foi devolvida.',
     PREVIEW_SCOPE_MISMATCH: 'Os dados da prévia divergem dos dados da carga.',
+    PREVIEW_SOURCE_CHANGED: 'O transporte mudou desde a captura da prévia aprovada.',
   };
   const label = preview => preview ? `v${preview.version} · ${states[preview.status] ?? preview.status}` : 'Sem prévia';
   form.addEventListener('submit', async event => {
@@ -674,10 +680,14 @@ function renderFiscalLoadPacket(registry, { api, element, field, button, makeTab
         ])));
       if (packet.issues.length) {
         const shipments = new Map(packet.shipments.map(row => [row.transportId, row.shipmentId]));
-        output.append(makeTable(['Expedição', 'Modelo', 'Pendência'], packet.issues.map(issue => [
-          shipments.get(issue.transportId) ?? '—', issue.model ? (issue.model === 'CTE' ? 'CT-e' : 'MDF-e') : '—',
-          issueText[issue.code] ?? issue.code,
-        ])));
+        output.append(makeTable(['Expedição', 'Modelo', 'Pendência', 'Campo', 'Captura', 'Atual'], packet.issues.flatMap(issue => {
+          const context = [shipments.get(issue.transportId) ?? '—', issue.model ? (issue.model === 'CTE' ? 'CT-e' : 'MDF-e') : '—',
+            issueText[issue.code] ?? issue.code];
+          return issue.changes?.length ? issue.changes.map(({ field, captured, current }) => [
+            ...context, transportFiscalFieldLabels[field] ?? field,
+            transportFiscalFieldValue(field, captured), transportFiscalFieldValue(field, current),
+          ]) : [[...context, '—', '—', '—']];
+        })));
       }
       output.append(button('Baixar JSON do dossiê', () => downloadJson(element, packet, `dossie-carga-${packet.load.id}.json`)));
     } catch (error) { output.textContent = error.message; }

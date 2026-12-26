@@ -14,6 +14,8 @@ O painel e o JSON agrupam o recorte completo por resultado e situação do trata
 
 `sku` seleciona o código exato do produto. `treatmentStatus` aceita `OPEN` (aguardando responsável), `ASSIGNED` (em tratamento) e `RESOLVED` (resolvido). Ambos podem ser combinados com resultado e ordem de produção e são aplicados antes do limite.
 
+`specification` aceita o UUID da revisão registrada na inspeção ou `DEFAULT` para o critério padrão. O filtro inclui inspeções feitas sob revisões hoje retiradas. A seleção se aplica aos totais, à paginação e ao JSON. **Ver identificadores** mostra o UUID da revisão quando houver.
+
 `treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.
 
 `inspectedFrom` e `inspectedTo` filtram a data da inspeção em UTC no formato AAAA-MM-DD. Os dois limites são inclusivos, opcionais e combináveis com os demais filtros. O painel exibe a data UTC de cada inspeção e o JSON mantém o intervalo selecionado.

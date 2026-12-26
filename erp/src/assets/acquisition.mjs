@@ -62,10 +62,10 @@ export async function exportAssetAcquisition(db, actor, assetId, { status } = {}
   return { schemaVersion: 1, assetId: assetId.toLowerCase(), ...(status === undefined ? {} : { filters: { status } }), ...report };
 }
 
-export async function exportAssetAcquisitionPosting(db, actor, assetId, id) {
+export async function exportAssetAcquisitionPosting(db, actor, assetId, id, selection) {
   return readAssetPostingDossier(db, scope(actor), assetId, id, {
     table: 'erp_asset_acquisition', columns, module: 'asset_acquisition', kind: 'ACQUISITION', label: 'aquisição',
-  });
+  }, selection);
 }
 
 export async function previewAssetPurchaseAcquisition(db, actor, assetId, { purchaseId, invoiceId, sku } = {}) {

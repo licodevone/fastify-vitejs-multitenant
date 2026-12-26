@@ -50,4 +50,6 @@ Antes de solicitar a baixa sem receita, consulte a base no painel patrimonial ou
 
 Em cada linha da capitalização por aporte ou da baixa contábil, o painel oferece um dossiê individual em `GET /api/assets/:id/acquisition/:postingId/export` ou `GET /api/assets/:id/disposal/:postingId/export`. O JSON versionado combina a proposta e sua revisão com o lançamento aprovado, quando disponível. O vínculo é conferido por empresa, filial, módulo e UUID da proposta. As partidas do razão têm valores em unidades monetárias mínimas como texto. A consulta individual reaplica as permissões e pode localizar propostas antigas fora das primeiras 100 linhas.
 
+Nos dossiês individuais de aquisição, depreciação e baixa, `check=1` compara competência, moeda e a sequência de partidas da proposta com o lançamento vinculado. `ledgerCheck` informa se o lançamento confere, diverge, está ausente ou ainda não foi contabilizado. O painel permite consultar a conferência de propostas aprovadas e baixar o resultado no mesmo JSON.
+
 Os históricos de capitalização por aporte, depreciação e baixa aceitam o parâmetro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro é aplicado antes do limite de 100 lançamentos e acompanha a exportação, onde aparece em `filters.status`.

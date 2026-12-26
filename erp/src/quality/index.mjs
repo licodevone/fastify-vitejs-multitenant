@@ -224,7 +224,7 @@ function inspectionSku(sku) {
 }
 
 async function readInspectionList(db, actor, {
-  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, pendingDays, limit, cursor,
+  productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, pendingDays, limit, cursor, specification,
 } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
@@ -234,6 +234,11 @@ async function readInspectionList(db, actor, {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
   }
   const selectedSku = inspectionSku(sku);
+  const criterion = typeof specification === 'string' ? specification.trim() : '';
+  const defaultCriteria = criterion.toUpperCase() === 'DEFAULT';
+  if (specification !== undefined && !defaultCriteria && (criterion.length !== 36 || !uuidPattern.test(criterion))) {
+    fail(400, 'Informe o UUID da revisão registrada ou DEFAULT para o critério padrão.', 'INVALID_QUALITY_INSPECTION_SPECIFICATION');
+  }
   if (treatmentOwnerId !== undefined && (typeof treatmentOwnerId !== 'string' || !treatmentOwnerId.trim()
       || treatmentOwnerId.trim().length > 120 || treatmentOwnerId.includes('\0'))) {
     fail(400, 'Informe a identificação completa do responsável pelo tratamento.', 'INVALID_QUALITY_TREATMENT_OWNER_FILTER');
@@ -268,6 +273,7 @@ async function readInspectionList(db, actor, {
     result: result ?? null,
     ...(inspectionId === undefined ? {} : { inspectionId: identifier(inspectionId).toLowerCase() }),
     ...(selectedSku === undefined ? {} : { sku: selectedSku }),
+    ...(specification === undefined ? {} : { specification: defaultCriteria ? 'DEFAULT' : criterion.toLowerCase() }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
@@ -289,6 +295,8 @@ async function readInspectionList(db, actor, {
        AND ($11::uuid IS NULL OR i.id = $11)
        AND ($14::int IS NULL OR (t.status IN ('OPEN', 'ASSIGNED')
          AND ($14 = 0 OR i.inspected_at <= statement_timestamp() - $14 * interval '24 hours')))
+       AND (NOT $15::boolean OR i.specification_id IS NULL)
+       AND ($16::uuid IS NULL OR i.specification_id = $16)
     ), page AS (
       SELECT id FROM selected
       WHERE ($12::timestamptz IS NULL OR (inspected_at, id) < ($12::timestamptz, $13::uuid))
@@ -306,7 +314,8 @@ async function readInspectionList(db, actor, {
     LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id ORDER BY i.inspected_at DESC, i.id DESC`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, pageSize + 1,
       filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null,
-      filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays],
+      filters.inspectionId ?? null, cursorAt, cursorId, minimumPendingDays, defaultCriteria,
+      defaultCriteria ? null : filters.specification ?? null],
   );
   const truncated = rows.length > pageSize;
   const last = rows[pageSize - 1];

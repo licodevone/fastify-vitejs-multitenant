@@ -34,6 +34,29 @@ test('conferência recorta valores e divergências registradas no SKU selecionad
   assert.equal(purchase.invoices[0].issues.length, 2);
 });
 
+test('conferência monetária separa estados, conserva valores exatos e sinaliza linhas históricas sem valor', () => {
+  const line = (sku, totalMinor) => ({ sku, quantity: 1, totalMinor });
+  const purchase = { id: randomUUID(), currency: 'BRL', items: [line('A', 0), line('B', 0)], receipts: [
+    { id: 'R-1', status: 'RECORDED', items: [line('A', '9007199254740993'), line('A', 2), line('B', undefined)] },
+    { id: 'R-2', status: 'REVERSED', items: [line('A', 3)] },
+  ], invoices: [
+    { id: 'N-1', status: 'OPEN', items: [line('A', '9007199254740991'), line('B', 7)] },
+    { id: 'N-2', status: 'BLOCKED', items: [line('A', 4)] },
+    { id: 'N-3', status: 'REVERSED', items: [line('A', 5)] },
+  ] };
+  const filters = { sku: 'A', amounts: '1', receiptStatus: 'REVERSED', invoiceStatus: 'BLOCKED' };
+  const report = summarizePurchaseReceipts(purchase, filters);
+  assert.deepEqual(report.amountReview, [{ sku: 'A', received: { knownMinor: '9007199254740995', missingLines: 0 },
+    reversedReceipt: { knownMinor: '3', missingLines: 0 }, invoiced: { knownMinor: '9007199254740991', missingLines: 0 },
+    blockedInvoice: { knownMinor: '4', missingLines: 0 }, reversedInvoice: { knownMinor: '5', missingLines: 0 },
+    receivedMinusInvoicedMinor: '4' }]);
+  const [legacy] = summarizePurchaseReceipts(purchase, { sku: 'B', amounts: '1' }).amountReview;
+  assert.deepEqual(legacy.received, { knownMinor: '0', missingLines: 1 });
+  assert.equal(legacy.receivedMinusInvoicedMinor, null);
+  assert.deepEqual(exportPurchaseReceiptReview(purchase, filters), { schemaVersion: 1, purchaseId: purchase.id, ...report });
+  assert.throws(() => summarizePurchaseReceipts(purchase, { amounts: '0' }), { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_AMOUNTS' });
+});
+
 test('conferência de recebimentos e notas preserva quantidades exatas e evidência no escopo da filial', { skip: !testUrl }, async t => {
   const schema = `erp_receipt_review_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Pool({ connectionString: testUrl });
@@ -68,6 +91,10 @@ test('conferência de recebimentos e notas preserva quantidades exatas e evidên
   await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)', [id, actor.companyId, actor.branchId, purchase]);
   const purchases = createPurchaseStore(db);
   const snapshot = await purchases.get(actor, id);
+  const [legacy] = summarizePurchaseReceipts(snapshot, { sku: 'A', amounts: '1' }).amountReview;
+  assert.equal(legacy.received.missingLines, 1);
+  assert.equal(legacy.reversedReceipt.missingLines, 2);
+  assert.equal(legacy.receivedMinusInvoicedMinor, null);
   const review = summarizePurchaseReceipts(snapshot);
   assert.deepEqual(review.items, [
     { sku: 'A', orderedQuantity: '5000000000000000', receivedQuantity: '3', reversedQuantity: '10000000000000000', pendingQuantity: '4999999999999997' },

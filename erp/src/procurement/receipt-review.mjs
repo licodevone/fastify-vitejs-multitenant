@@ -12,13 +12,19 @@ function reviewIssues(issues, skus) {
     ({ sku, code, expected: String(expected), actual: String(actual) }));
 }
 
+function invoiceGroup(invoice) {
+  if (isPostedInvoice(invoice)) return 'active';
+  if (invoice.status === 'BLOCKED') return 'blocked';
+  if (invoice.status === 'REVERSED') return 'reversed';
+  return null;
+}
+
 function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
   const invoices = [];
   for (const invoice of documents) {
-    const group = isPostedInvoice(invoice) ? 'active'
-      : invoice.status === 'BLOCKED' ? 'blocked' : invoice.status === 'REVERSED' ? 'reversed' : null;
+    const group = invoiceGroup(invoice);
     if (group) summary[group] += 1n;
     const lines = invoice.items.map(line => {
       const { sku } = line;
@@ -71,7 +77,34 @@ function documentId(value, label) {
   return value.trim();
 }
 
-export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId } = {}) {
+function summarizeRecordedAmounts(items, receipts, invoices) {
+  const groups = ['received', 'reversedReceipt', 'invoiced', 'blockedInvoice', 'reversedInvoice'];
+  const bySku = new Map(items.map(({ sku }) => [sku, new Map(groups.map(group => [group, { amount: 0n, missingLines: 0 }]))]));
+  const receiptGroups = { RECORDED: 'received', REVERSED: 'reversedReceipt' };
+  const invoiceGroups = { active: 'invoiced', blocked: 'blockedInvoice', reversed: 'reversedInvoice' };
+  function addDocument(document, group) {
+    if (!group) return;
+    for (const { sku, totalMinor } of document.items) {
+      const bucket = bySku.get(sku)?.get(group);
+      if (!bucket) continue;
+      const known = typeof totalMinor === 'string' ? /^\d+$/.test(totalMinor) && totalMinor.trim() === totalMinor
+        : Number.isSafeInteger(totalMinor) && totalMinor >= 0;
+      if (known) bucket.amount += BigInt(totalMinor);
+      else bucket.missingLines += 1;
+    }
+  }
+  for (const receipt of receipts) addDocument(receipt, receiptGroups[receipt.status]);
+  for (const invoice of invoices) addDocument(invoice, invoiceGroups[invoiceGroup(invoice)]);
+  return [...bySku].map(([sku, amounts]) => {
+    const received = amounts.get('received');
+    const invoiced = amounts.get('invoiced');
+    const receivedMinusInvoicedMinor = received.missingLines || invoiced.missingLines ? null : String(received.amount - invoiced.amount);
+    return { sku, ...Object.fromEntries([...amounts].map(([group, { amount, missingLines }]) =>
+      [group, { knownMinor: String(amount), missingLines }])), receivedMinusInvoicedMinor };
+  });
+}
+
+export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId, amounts } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
     fail(400, 'Informe um SKU válido para a conferência da compra.', 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
@@ -81,6 +114,9 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   }
   if (receiptStatus !== undefined && !['RECORDED', 'REVERSED'].includes(receiptStatus)) {
     fail(400, 'Informe uma situação válida para o histórico dos recebimentos.', 'INVALID_PURCHASE_RECEIPT_REVIEW_RECEIPT_STATUS');
+  }
+  if (amounts !== undefined && amounts !== '1') {
+    fail(400, 'Use amounts=1 para incluir a conferência monetária.', 'INVALID_PURCHASE_RECEIPT_REVIEW_AMOUNTS');
   }
   const selectedReceiptId = documentId(receiptId, 'do recebimento');
   const selectedInvoiceId = documentId(invoiceId, 'da nota');
@@ -113,10 +149,11 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receip
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
   const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, receiptStatus,
-    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId }).filter(([, value]) => value !== undefined));
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId, amounts }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
-    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId) };
+    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId),
+    ...(amounts === '1' ? { amountReview: summarizeRecordedAmounts(items, purchase.receipts, invoices) } : {}) };
 }
 
 export function exportPurchaseReceiptReview(purchase, filters) {

@@ -363,7 +363,7 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const module = `asset-${kind}`;
     app.get(path, async request => list(pool, requireActor(request), request.params.id, request.query));
     app.get(`${path}/:postingId/export`, async (request, reply) => {
-      const report = await exportPosting(pool, requireActor(request), request.params.id, request.params.postingId);
+      const report = await exportPosting(pool, requireActor(request), request.params.id, request.params.postingId, request.query);
       return reply.header('Content-Disposition', `attachment; filename="dossie-lancamento-${filename}.json"`)
         .header('Cache-Control', 'private, no-store').send(report);
     });

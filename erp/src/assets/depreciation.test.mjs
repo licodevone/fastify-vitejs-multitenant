@@ -51,6 +51,8 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
   assert.deepEqual(await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id), {
     schemaVersion: 1, posting: pending.postings[0], ledgerEntry: null,
   });
+  assert.deepEqual((await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id, { check: '1' })).ledgerCheck,
+    { status: 'NOT_POSTED', differences: [] });
   await transaction(db, client => changePeriod(client, reviewer, { period: data.period, action: 'reopen', reason: 'Reaberto para teste' }));
   const reviews = await Promise.allSettled([approve(), approve()]);
   assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
@@ -94,4 +96,9 @@ test('depreciação protege competência, revisão e partidas exatas com concorr
     { effectiveDate: '2026-01-31', reason: 'Baixa retroativa' })), { code: 'ASSET_DISPOSAL_DEPRECIATION_CONFLICT' });
   await transaction(db, client => actOnAsset(client, manager, asset.id, 'dispose', { effectiveDate: '2026-02-01', reason: 'Baixa em fevereiro' }));
   await assert.rejects(create({ ...data, period: '2026-02' }), { code: 'ASSET_DEPRECIATION_NOT_SCHEDULED' });
+  assert.deepEqual((await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id, { check: '1' })).ledgerCheck,
+    { status: 'MATCHED', differences: [] });
+  await db.query("INSERT INTO erp_ledger_line (entry_id, line_number, account, debit_minor, credit_minor) VALUES ($1,3,'FORA_DA_PROPOSTA',1,0)", [evidence.postedEntryId]);
+  assert.deepEqual((await exportAssetDepreciationPosting(db, reviewer, asset.id, accepted.id, { check: '1' })).ledgerCheck,
+    { status: 'DIVERGENT', differences: ['LINES'] });
 });

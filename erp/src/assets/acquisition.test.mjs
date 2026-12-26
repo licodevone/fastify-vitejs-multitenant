@@ -85,6 +85,8 @@ test('apropriação de aporte em bens conserva valor exato, origem única e revi
   assert.deepEqual(acquisitionDossier.posting, posting);
   assert.equal(acquisitionDossier.ledgerEntry.id, posting.postedEntryId);
   assert.deepEqual(acquisitionDossier.ledgerEntry.lines, entries[0].lines);
+  assert.deepEqual((await exportAssetAcquisitionPosting(db, registrar, accepted.assetId, accepted.id, { check: '1' })).ledgerCheck,
+    { status: 'MATCHED', differences: [] });
   assert.deepEqual(await exportAssetAcquisition(db, registrar, accepted.assetId, { status: 'APPROVED' }),
     { ...report, filters: { status: 'APPROVED' } });
   assert.deepEqual(await listAssetAcquisition(db, registrar, accepted.assetId, { status: 'PENDING' }),
