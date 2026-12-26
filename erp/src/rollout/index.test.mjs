@@ -159,6 +159,21 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.equal((await act(approver, 'resume')).status, 'IN_PROGRESS');
   const concluded = await act(approver, 'conclude');
   assert.equal(concluded.status, 'CONCLUDED');
+  const concludedFilters = { waveStatus: 'CONCLUDED' };
+  const concludedWorklist = await worklist(concludedFilters, approver);
+  assert.deepEqual(concludedWorklist.entries.map(({ waveId, waveStatus }) => [waveId, waveStatus]), [[concluded.id, 'CONCLUDED']]);
+  assert.equal(concludedWorklist.scannedCount, 1);
+  assert.equal(concludedWorklist.nextCursor, null);
+  assert.deepEqual(concludedWorklist.filters, concludedFilters);
+  assert.deepEqual(await transaction(db, client => exportEvidenceAttestationWorklist(client, approver, concludedFilters),
+    { consistentSnapshot: true }), { schemaVersion: 1, ...concludedWorklist });
+  assert.deepEqual(await worklist(concludedFilters, other), { entries: [], scannedCount: 0, nextCursor: null, filters: concludedFilters });
+  const draftWorklist = await worklist({ waveStatus: 'DRAFT' });
+  assert.ok(draftWorklist.nextCursor);
+  const draftTail = await worklist({ waveStatus: 'DRAFT', cursor: draftWorklist.nextCursor });
+  assert.equal(draftTail.scannedCount, 1);
+  assert.deepEqual(draftTail.entries.map(row => row.waveStatus), ['DRAFT']);
+  await assert.rejects(worklist({ waveStatus: 'UNKNOWN' }), { code: 'INVALID_ROLLOUT_WAVE_STATUS' });
   await t.test('filtra a situação antes do limite e preserva a filial', async () => {
     await db.query(`INSERT INTO erp_rollout_wave (id, company_id, branch_id, name, status, created_by, updated_at)
       SELECT gen_random_uuid(), $1, $2, 'Onda de teste ' || ordinal, 'DRAFT', $3,

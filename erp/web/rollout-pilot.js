@@ -145,7 +145,7 @@ export function renderRollout(container, { data, actor, api, element, field, but
   const labels = { create: 'Abertura', record_evidence: 'Registrar evidência', clear_evidence: 'Retirar evidência', approve: 'Aprovar onda',
     start: 'Registrar início', pause: 'Pausar onda', resume: 'Retomar onda', conclude: 'Concluir acompanhamento' };
   container.replaceChildren(heading, element('p', 'O acompanhamento registra o estado da implantação. Nenhuma ação nesta tela publica software ou migra dados.'));
-  container.append(renderEvidenceAttestationWorklist({ api, actor, element, button, makeTable, openOperationalForm }));
+  container.append(renderEvidenceAttestationWorklist({ api, actor, element, field, button, makeTable, openOperationalForm }));
   const renderWave = wave => {
     const path = `${base}/${encodeURIComponent(wave.id)}`;
     const section = element('section', undefined, 'accounting-section');

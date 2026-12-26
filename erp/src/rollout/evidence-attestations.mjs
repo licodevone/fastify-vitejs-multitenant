@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { fail } from '../platform/errors.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
+import { validateRolloutWaveStatus } from './index.mjs';
 
 const readers = ['rollout_planner', 'rollout_approver'];
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -81,8 +82,9 @@ export async function compareEvidenceAttestation(client, actor, waveId, id) {
   return compareBundles(attestation, await getCutoverEvidenceBundle(client, actor, waveId));
 }
 
-export async function listEvidenceAttestationWorklist(client, actor, { cursor } = {}) {
+export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus } = {}) {
   const keys = branchScope(actor);
+  validateRolloutWaveStatus(waveStatus);
   if (cursor !== undefined) {
     if (typeof cursor !== 'string' || !uuid.test(cursor)) fail(400, 'Informe um cursor válido para a fila.', 'INVALID_EVIDENCE_ATTESTATION_CURSOR');
     const { rowCount } = await client.query(`SELECT 1 FROM erp_rollout_wave
@@ -91,7 +93,8 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor } 
   }
   const { rows } = await client.query(`WITH page AS (
       SELECT id, name, status, created_at FROM erp_rollout_wave wave
-      WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
+      WHERE company_id = $1 AND branch_id = $2 AND ($5::text IS NULL OR wave.status = $5)
+        AND ($3::uuid IS NULL OR (wave.created_at, wave.id) < (
         SELECT anchor.created_at, anchor.id FROM erp_rollout_wave anchor
         WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
       ORDER BY wave.created_at DESC, wave.id DESC LIMIT $4
@@ -103,7 +106,7 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor } 
       ORDER BY created_at DESC, id DESC LIMIT 1
     ) confirmed ON true LEFT JOIN erp_rollout_evidence_attestation pending
       ON pending.company_id = $1 AND pending.branch_id = $2 AND pending.wave_id = wave.id AND pending.status = 'PENDING'
-    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1]);
+    ORDER BY wave.created_at DESC, wave.id DESC`, [...keys, cursor ?? null, worklistPageSize + 1, waveStatus ?? null]);
 
   const entries = [];
   const page = rows.slice(0, worklistPageSize);
@@ -116,7 +119,8 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor } 
     const { status, changedSections, partialSections } = compareBundles(frozen, await getCutoverEvidenceBundle(client, actor, wave.waveId));
     if (status !== 'CURRENT') entries.push({ ...wave, status, changedSections, partialSections });
   }
-  return { entries, scannedCount: page.length, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null };
+  return { entries, scannedCount: page.length, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
+    ...(waveStatus === undefined ? {} : { filters: { waveStatus } }) };
 }
 
 export async function exportEvidenceAttestationWorklist(client, actor, filters) {

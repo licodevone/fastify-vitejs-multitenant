@@ -34,6 +34,7 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ cursor: '9223372036854775808' }, 'CURSOR'], [{ cursor: ['1'] }, 'CURSOR'], [{ comparison: ['MATCHED'] }, 'COMPARISON'],
     [{ mismatch: ['AMOUNT'] }, 'MISMATCH'], [{ mismatch: 'constructor' }, 'MISMATCH'], [{ trace: 'INVALID' }, 'TRACE'],
     [{ direction: ['SHORTAGE'] }, 'DIRECTION'], [{ direction: 'INVALID' }, 'DIRECTION'],
+    [{ currency: ['BRL'] }, 'CURRENCY'], [{ currency: 'BR12' }, 'CURRENCY'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -359,6 +360,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(amounts.filters.mismatch, 'AMOUNT');
       assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, amountFilters),
         { schemaVersion: 1, ...amounts });
+      const currencyFilters = { currency: ' brl ', direction: 'SHORTAGE', limit: 1 };
+      const byCurrency = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, currencyFilters);
+      assert.deepEqual(byCurrency.reconciliations, queue.reconciliations);
+      assert.deepEqual(byCurrency.summary, queue.summary);
+      assert.equal(byCurrency.filters.currency, 'BRL');
+      assert.equal(byCurrency.nextCursor, queue.nextCursor);
+      const currencyNext = { ...currencyFilters, cursor: byCurrency.nextCursor };
+      const currencyLast = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, currencyNext);
+      assert.deepEqual(currencyLast.reconciliations, last.reconciliations);
+      assert.deepEqual(currencyLast.summary, byCurrency.summary);
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, currencyNext),
+        { schemaVersion: 1, ...currencyLast });
+      const wrongCurrency = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { currency: 'EUR' });
+      assert.deepEqual(wrongCurrency.reconciliations, []);
+      assert.equal(wrongCurrency.summary.total, '0');
       const afterMatch = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { comparison: 'MATCHED', cursor: queue.nextCursor });
       assert.deepEqual(afterMatch.reconciliations, []);
       assert.deepEqual(afterMatch.summary, matched.summary);

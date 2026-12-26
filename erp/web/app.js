@@ -2647,11 +2647,14 @@ function renderResultClosingProposals(month) {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const postingStatuses = { UNPOSTED: "Sem contabilização", POSTED: "Contabilizada", REVERSED: "Estornada" };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar propostas", "secondary");
   submit.type = "submit";
   form.append(field("status", "Situação da revisão", {
     optional: true, choices: [["", "Todas"], ...Object.entries(statuses)],
+  }), field("postingStatus", "Situação da contabilização", {
+    optional: true, choices: [["", "Todas"], ...Object.entries(postingStatuses)],
   }), submit);
   let loading = false;
   async function load() {
@@ -2659,12 +2662,15 @@ function renderResultClosingProposals(month) {
     loading = true;
     submit.disabled = true;
     const query = new URLSearchParams({ period: month });
-    const selected = new FormData(form).get("status");
-    if (selected) query.set("status", selected);
+    const filters = new FormData(form);
+    for (const name of ["status", "postingStatus"]) {
+      const selected = filters.get(name);
+      if (selected) query.set(name, selected);
+    }
     output.textContent = "Consultando propostas de encerramento…";
     try {
       const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${query}`);
-      output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Situação", "Evidência", "Revisão"], proposals.map(proposal => {
+      output.replaceChildren(proposals.length ? makeTable(["Conta patrimonial", "Revisão", "Contabilização", "Evidência", "Ações"], proposals.map(proposal => {
         const evidence = element("details");
         const actions = element("div", undefined, "filter");
         evidence.append(element("summary", "Ver partidas e histórico"),
@@ -2701,8 +2707,8 @@ function renderResultClosingProposals(month) {
             [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
             "O ERP reconfere as partidas aprovadas e registra o encerramento no razão da filial.")));
         }
-        const status = proposal.posting?.reversal ? "Estornada" : proposal.posting ? "Contabilizada" : statuses[proposal.status];
-        return [proposal.equityAccount, status, evidence, actions];
+        const postingStatus = proposal.posting?.reversal ? "REVERSED" : proposal.posting ? "POSTED" : "UNPOSTED";
+        return [proposal.equityAccount, statuses[proposal.status], postingStatuses[postingStatus], evidence, actions];
       })) : element("p", "Nenhuma proposta no recorte consultado."));
       if (truncated) output.append(element("p", "Há mais propostas no recorte consultado."));
       const download = element("a", "Baixar propostas de encerramento em JSON", "secondary");

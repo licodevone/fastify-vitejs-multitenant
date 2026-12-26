@@ -776,7 +776,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const reconciliationQueuePath = '/api/stock/inventory-adjustments/valuation-reconciliations';
   const reconciliationFilters = ({ query }) => ({ status: query.status, sku: query.sku,
-    direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
+    currency: query.currency, direction: query.direction, comparison: query.comparison, mismatch: query.mismatch, trace: query.trace,
     cursor: query.cursor, limit: query.limit });
   app.get(reconciliationQueuePath, async request =>
     listInventoryAdjustmentValuationReconciliationQueue(pool, requireActor(request), reconciliationFilters(request)));
@@ -951,7 +951,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   app.get(closingProposalsPath, async request => listResultClosingProposals(pool, requireActor(request), request.query));
   app.get(`${closingProposalsPath}/export`, async (request, reply) => {
     const report = await exportResultClosingProposals(pool, requireActor(request), {
-      period: request.query.period, status: request.query.status,
+      period: request.query.period, status: request.query.status, postingStatus: request.query.postingStatus,
     });
     return reply.header('Content-Disposition', 'attachment; filename="propostas-encerramento-resultado.json"')
       .header('Cache-Control', 'private, no-store').send(report);

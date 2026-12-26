@@ -284,6 +284,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     field("source", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
     field("accountCode", "Código da conta do extrato", { optional: true, maxLength: 32 }),
     field("reference", "Trecho da referência do extrato", { optional: true, maxLength: 120 }), receiptField,
+    field("documentId", "ID do pedido de compra ou venda", { optional: true, maxLength: 36 }),
     field("ageBucket", "Faixa de idade", { optional: true, choices: [["", "Todas"], ...Object.entries(ageLabels)] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
@@ -300,10 +301,12 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
     const accountCode = fields.get("accountCode").trim().toUpperCase();
     const reference = fields.get("reference").trim();
     const receiptId = fields.get("receiptId").trim();
+    const documentId = fields.get("documentId").trim();
     if (currency) params.set("currency", currency);
     if (accountCode) params.set("accountCode", accountCode);
     if (reference) params.set("reference", reference);
     if (receiptId) params.set("receiptId", receiptId);
+    if (documentId) params.set("documentId", documentId);
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
@@ -326,8 +329,8 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
       }
       output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
         data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
-        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Conta do extrato", "Referência", "Data", "Dias", "Direção", "Valor"],
-        data.lines.map(row => [labels[row.source], row.accountCode ?? "—", row.reference, row.recordedOn, row.ageDays, direction(row.direction),
+        element("h4", "Pendências mais antigas"), makeTable(["Origem", "Conta do extrato", "Referência", "Pedido", "Data", "Dias", "Direção", "Valor"],
+        data.lines.map(row => [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays, direction(row.direction),
           accountingMoney(row.amountMinor, row.currency)])));
       if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
     } catch (error) {
@@ -338,7 +341,7 @@ function renderBankWorklist({ api, element, field, makeTable, accountingMoney })
   }
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   section.append(element("h3", "Pendências de conciliação"),
-    element("p", "A consulta calcula a idade das pendências na data de referência. Conta, referência e recibo filtram as linhas de extrato."),
+    element("p", "A idade considera a data de referência. Conta, referência e recibo filtram linhas de extrato. O ID do pedido filtra pagamentos, recebimentos e reembolsos."),
     form, output);
   return {
     section,

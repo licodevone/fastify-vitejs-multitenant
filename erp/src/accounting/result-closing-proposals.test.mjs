@@ -119,6 +119,8 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   const postedProposal = proposals.find(row => row.posting);
   assert.equal(postedProposal?.posting.id, posting.id);
   assert.equal(postedProposal.posting.reversal, null);
+  assert.deepEqual((await listResultClosingProposals(db, manager, { period, postingStatus: 'POSTED' })).proposals, [postedProposal]);
+  assert.deepEqual((await listResultClosingProposals(db, manager, { period, postingStatus: 'REVERSED' })).proposals, []);
   const readLater = (id = postedProposal.id, actor = controller, options) => transaction(db,
     client => reviewResultClosingLaterMovements(client, actor, id, options), { consistentSnapshot: true });
   await assert.rejects(readLater(postedProposal.id, { ...controller, branchId: 'mg' }), { code: 'RESULT_CLOSING_PROPOSAL_NOT_FOUND' });
@@ -172,6 +174,17 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(approvedRegistry.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
   assert.deepEqual(await exportResultClosingProposals(db, controller, approvedFilters),
     { schemaVersion: 1, filters: approvedFilters, ...approvedRegistry });
+  const reversedFilters = { ...approvedFilters, postingStatus: 'REVERSED' };
+  assert.deepEqual(await listResultClosingProposals(db, manager, reversedFilters),
+    { proposals: [listed.proposals.find(row => row.id === postedProposal.id)], truncated: false });
+  assert.deepEqual(await exportResultClosingProposals(db, controller, reversedFilters),
+    { schemaVersion: 1, filters: reversedFilters, proposals: [listed.proposals.find(row => row.id === postedProposal.id)], truncated: false });
+  const unpostedApproved = await listResultClosingProposals(db, manager, { ...approvedFilters, postingStatus: 'UNPOSTED' });
+  assert.deepEqual(unpostedApproved.proposals, approvedRegistry.proposals.filter(row => !row.posting));
+  assert.deepEqual(await listResultClosingProposals(db, { ...manager, branchId: 'mg' }, reversedFilters),
+    { proposals: [], truncated: false });
+  await assert.rejects(listResultClosingProposals(db, manager, { period, postingStatus: 'UNKNOWN' }),
+    { code: 'INVALID_RESULT_CLOSING_POSTING_STATUS' });
   const rejectedRegistry = await listResultClosingProposals(db, manager, { period, status: 'REJECTED' });
   assert.ok(rejectedRegistry.proposals.some(row => row.id === first.id));
   assert.ok(rejectedRegistry.proposals.every(row => row.status === 'REJECTED'));

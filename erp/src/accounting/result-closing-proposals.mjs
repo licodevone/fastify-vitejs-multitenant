@@ -9,6 +9,7 @@ const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const scopeSql = 'company_id = $1 AND branch_id = $2';
 const pageSize = 100;
 const proposalStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const postingStatuses = new Set(['UNPOSTED', 'POSTED', 'REVERSED']);
 const columns = `id, to_char(period, 'YYYY-MM') AS period, equity_account AS "equityAccount",
   snapshot, status, created_by AS "createdBy", created_at AS "createdAt", reason,
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
@@ -60,11 +61,14 @@ async function requireOpenPeriod(client, companyId, date) {
   }
 }
 
-export async function listResultClosingProposals(db, actor, { period, status } = {}) {
+export async function listResultClosingProposals(db, actor, { period, status, postingStatus } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
   if (status !== undefined && !proposalStatuses.has(status)) {
     fail(400, 'Informe uma situação de revisão válida.', 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS');
+  }
+  if (postingStatus !== undefined && !postingStatuses.has(postingStatus)) {
+    fail(400, 'Informe uma situação de contabilização válida.', 'INVALID_RESULT_CLOSING_POSTING_STATUS');
   }
   const { rows } = await db.query(`SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
       SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
@@ -75,14 +79,21 @@ export async function listResultClosingProposals(db, actor, { period, status } =
     ) posted) AS posting FROM erp_result_closing_proposal proposal
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
       AND ($4::text IS NULL OR status = $4)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $5`, [...keys, date, status ?? null, pageSize + 1]);
+      AND ($5::text IS NULL OR $5 = coalesce((
+        SELECT CASE WHEN reversal.id IS NULL THEN 'POSTED' ELSE 'REVERSED' END
+        FROM erp_result_closing_posting posting
+        LEFT JOIN erp_result_closing_reversal reversal ON reversal.posting_id = posting.id
+        WHERE posting.proposal_id = proposal.id
+      ), 'UNPOSTED'))
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $6`, [...keys, date, status ?? null, postingStatus ?? null, pageSize + 1]);
   return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportResultClosingProposals(db, actor, { period, status } = {}) {
-  const report = await listResultClosingProposals(db, actor, { period, status });
+export async function exportResultClosingProposals(db, actor, { period, status, postingStatus } = {}) {
+  const report = await listResultClosingProposals(db, actor, { period, status, postingStatus });
   const filters = { period: period ?? null };
   if (status !== undefined) filters.status = status;
+  if (postingStatus !== undefined) filters.postingStatus = postingStatus;
   return { schemaVersion: 1, filters, ...report };
 }
 

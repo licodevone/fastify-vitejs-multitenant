@@ -83,8 +83,8 @@ O revisor independente registra confirmação ou devolução em `POST .../:attes
 
 ## Fila de conferência dos dossiês
 
-`GET /api/rollout/evidence-attestation-worklist` verifica até dez ondas da filial por página, a partir das ondas criadas mais recentemente. Use `nextCursor` para continuar a consulta, inclusive quando a página não tiver pendências. A fila compara o dossiê atual com a última conferência confirmada e mostra ondas com evidências alteradas, histórico parcial ou sem conferência confirmada.
+`GET /api/rollout/evidence-attestation-worklist` verifica até dez ondas da filial por página, a partir das ondas criadas mais recentemente. O filtro opcional `waveStatus` restringe a situação da onda antes da verificação da página. Use o mesmo filtro com `nextCursor` para continuar a consulta, inclusive quando a página não tiver pendências. A fila compara o dossiê atual com a última conferência confirmada e mostra ondas com evidências alteradas, histórico parcial ou sem conferência confirmada.
 
-`GET /api/rollout/evidence-attestation-worklist/export` baixa um JSON com `schemaVersion` igual a `1`, `entries`, `scannedCount` e `nextCursor`. A exportação usa o mesmo cursor, limite e acesso por filial da fila. O link na tela consulta novamente o recorte da última página carregada e reflete os dados disponíveis no momento do download.
+`GET /api/rollout/evidence-attestation-worklist/export` baixa um JSON com `schemaVersion` igual a `1`, `entries`, `scannedCount` e `nextCursor`. A exportação usa o mesmo filtro, cursor, limite e acesso por filial da fila. A consulta e a exportação incluem `filters.waveStatus` quando o filtro é informado. O link na tela consulta novamente o recorte da última página carregada e reflete os dados disponíveis no momento do download.
 
 O planejamento pode solicitar uma nova conferência na própria fila quando ainda não houver uma pendente. A fila usa os dados disponíveis no dossiê, e os procedimentos de implantação e autorização de corte seguem seus fluxos próprios.

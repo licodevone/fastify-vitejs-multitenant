@@ -421,7 +421,8 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
     { ageBucket: 'DAYS_7_60' }, { ageBucket: ['DAYS_0_7'] }, { source: 'ALL' }, { source: ['STATEMENT'] },
     { accountCode: 'b01' }, { accountCode: '' }, { accountCode: ['B01'] },
     { reference: ['D-01'] }, { reference: 'A'.repeat(121) }, { reference: '\0' },
-    { receiptId: '' }, { receiptId: 'invalido' }, { receiptId: [randomUUID()] }]) {
+    { receiptId: '' }, { receiptId: 'invalido' }, { receiptId: [randomUUID()] },
+    { documentId: 'invalido' }, { documentId: [randomUUID()] }]) {
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
@@ -484,6 +485,14 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
   assert.deepEqual(singleDay.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]), [['P-01', asOf, 0]]);
   assert.deepEqual(singleDay.summary, [summary[1]]);
   assert.deepEqual(singleDay.agingBuckets, [agingBuckets[1]]);
+  const documentQueue = await listBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id.toUpperCase() });
+  assert.deepEqual(documentQueue, singleDay);
+  assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id.toUpperCase() }), {
+    schemaVersion: 1, ...documentQueue,
+    filters: { asOf, documentId: purchase.id, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 },
+  });
+  assert.deepEqual((await listBankReconciliationWorklist(db, remote, { asOf, documentId: purchase.id })).lines, []);
+  assert.deepEqual((await listBankReconciliationWorklist(db, treasury, { asOf, documentId: purchase.id, source: 'STATEMENT' })).lines, []);
   assert.deepEqual(await exportBankReconciliationWorklist(db, treasury, day), {
     schemaVersion: 1, ...singleDay, filters: { ...day, currency: null, direction: null, source: null, accountCode: null, ageBucket: null, limit: 50 },
   });

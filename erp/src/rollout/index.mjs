@@ -60,11 +60,15 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-async function readRolloutWaveRegistry(db, actor, { status } = {}) {
-  authorize(actor);
+export function validateRolloutWaveStatus(status) {
   if (status !== undefined && !waveStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para as ondas de implantação.', 'INVALID_ROLLOUT_WAVE_STATUS');
   }
+}
+
+async function readRolloutWaveRegistry(db, actor, { status } = {}) {
+  authorize(actor);
+  validateRolloutWaveStatus(status);
   const { rows } = await db.query(
     `SELECT ${waveColumns} FROM erp_rollout_wave w WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)

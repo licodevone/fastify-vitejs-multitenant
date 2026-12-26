@@ -198,6 +198,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
   submit.type = 'submit';
   form.append(field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true, value: 'PENDING' }),
     field('sku', 'SKU', { maxLength: 120, optional: true }),
+    field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
     field('direction', 'Diferença física', { choices: [['', 'Todas'], ['SHORTAGE', 'Falta'], ['SURPLUS', 'Sobra']], optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
       ['MISMATCHED', 'Com divergências']], optional: true }),

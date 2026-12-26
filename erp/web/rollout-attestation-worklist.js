@@ -8,23 +8,30 @@ const waveStatusLabels = {
   DRAFT: 'Rascunho', APPROVED: 'Aprovada', IN_PROGRESS: 'Em execução', PAUSED: 'Pausada', CONCLUDED: 'Concluída',
 };
 
-export function renderEvidenceAttestationWorklist({ api, actor, element, button, makeTable, openOperationalForm }) {
+export function renderEvidenceAttestationWorklist({ api, actor, element, field, button, makeTable, openOperationalForm }) {
   const details = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar ondas', 'secondary');
+  submit.type = 'submit';
+  form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatusLabels)] }), submit);
   const output = element('div');
   const progress = element('p');
   const rows = [];
   let cursor = null;
   let scanned = 0;
-  let loading = false;
   let loaded = false;
+  let waveStatus = '';
   progress.setAttribute('aria-live', 'polite');
 
   async function load() {
-    if (loading) return;
-    loading = true;
+    if (submit.disabled) return;
+    submit.disabled = true;
     progress.textContent = 'Verificando conferências da filial…';
     try {
-      const query = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+      const filter = new URLSearchParams();
+      if (waveStatus) filter.set('waveStatus', waveStatus);
+      if (cursor) filter.set('cursor', cursor);
+      const query = filter.size ? `?${filter}` : '';
       const page = await api(worklistPath + query);
       scanned += page.scannedCount;
       cursor = page.nextCursor;
@@ -57,10 +64,20 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, button,
       output.append(pageActions);
       progress.textContent = `${scanned} ondas verificadas.${cursor ? ' Há mais ondas para verificar.' : ''}`;
     } catch (error) { progress.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
   }
 
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    waveStatus = new FormData(form).get('waveStatus');
+    cursor = null;
+    scanned = 0;
+    rows.length = 0;
+    output.replaceChildren();
+    void load();
+  });
   details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
-  details.append(element('summary', 'Fila de conferência dos dossiês'), progress, output);
+  details.append(element('summary', 'Fila de conferência dos dossiês'), form, progress, output);
   return details;
 }

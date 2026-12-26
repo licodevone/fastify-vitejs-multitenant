@@ -123,7 +123,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 }
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
-  status, sku, direction, comparison, mismatch, trace, cursor, limit = 50,
+  status, sku, currency, direction, comparison, mismatch, trace, cursor, limit = 50,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if (status !== undefined && !statuses.includes(status)) {
@@ -132,6 +132,10 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   const product = typeof sku === 'string' ? sku.trim() : '';
   if (sku !== undefined && (!product || product.length > 120 || product.includes('\0'))) {
     fail(400, 'Informe um SKU válido.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_SKU');
+  }
+  const documentedCurrency = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
+  if (currency !== undefined && !/^[A-Z]{3}$/.test(documentedCurrency)) {
+    fail(400, 'Informe uma moeda válida da base documental.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CURRENCY');
   }
   if (direction !== undefined && !['SHORTAGE', 'SURPLUS'].includes(direction)) {
     fail(400, 'Informe uma direção válida da diferença física.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DIRECTION');
@@ -154,7 +158,8 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   }
   const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size,
     ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
-    ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }) };
+    ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
+    ...(documentedCurrency ? { currency: documentedCurrency } : {}) };
   const { rows: result } = await db.query(`WITH compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
@@ -166,6 +171,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     WHERE record.company_id = $1 AND record.branch_id = $2
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
+      AND ($11::text IS NULL OR basis.currency = $11)
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -201,7 +207,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
-    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null]);
+    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null]);
   const { summary } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);

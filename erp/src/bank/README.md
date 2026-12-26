@@ -38,4 +38,6 @@ O campo `agingBuckets` detalha os totais nas faixas de 0 a 7, 8 a 30, 31 a 60 e 
 
 Use `from` no formato AAAA-MM-DD para incluir somente lançamentos com data igual ou posterior à data inicial. O intervalo termina em `asOf`, inclusive, e se aplica às linhas, aos totais e às faixas de idade. Os documentos internos usam a data no fuso contábil da empresa. A exportação registra a data inicial em `filters.from`.
 
+Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamentos, recebimentos e reembolsos daquele pedido na filial. O filtro aplica-se às linhas, aos totais e às faixas de idade. A exportação inclui `filters.documentId` com o UUID normalizado.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.
