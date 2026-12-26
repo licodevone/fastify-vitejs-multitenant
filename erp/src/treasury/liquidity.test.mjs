@@ -211,6 +211,16 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(combined.scenario.projection.days[0].outflowMinor, String(BigInt(projection.days[0].outflowMinor) + 1n));
     assert.equal(combined.scenario.projection.days[1].outflowMinor, '0');
     assert.equal(combined.scenario.projection.blockedMinor, projection.blockedMinor);
+    const firstShift = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...combinedSelection, shiftedLimit: '1' });
+    const secondShift = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...combinedSelection, shiftedLimit: '1', shiftedOffset: '1' });
+    assert.deepEqual(firstShift.scenario.projection, combined.scenario.projection);
+    assert.deepEqual(secondShift.scenario.projection, combined.scenario.projection);
+    assert.deepEqual(firstShift.scenario.shiftedDocuments.pagination, { limit: 1, offset: 0, total: 2, nextOffset: 1 });
+    assert.equal(secondShift.scenario.shiftedDocuments.pagination.nextOffset, null);
+    const shiftedDocuments = [...firstShift.scenario.shiftedDocuments.documents, ...secondShift.scenario.shiftedDocuments.documents];
+    assert.deepEqual(shiftedDocuments.sort((left, right) => left.direction.localeCompare(right.direction))
+      .map(({ direction, fromDate, toDate, amountMinor }) => [direction, fromDate, toDate, amountMinor]),
+    [['inflow', '2026-12-22', null, '50'], ['outflow', '2026-12-21', '2026-12-20', '1']]);
     const zeroAdvance = await compareLiquidityPlanScenario(pool, controller, plan.id, { ...alternative, outflowAdvanceDays: '0' });
     assert.deepEqual(zeroAdvance.scenario.projection, comparison.scenario.projection);
     assert.deepEqual(zeroAdvance.scenario.outflowAdvance, { days: 0, affectedDocumentCount: 0, affectedMinor: '0' });
@@ -234,6 +244,7 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     const scenarioEvidence = JSON.parse(JSON.stringify(await exportScenario()));
     assert.deepEqual(await exportScenario(controller, delaySelection), { schemaVersion: 1, ...delayed });
     assert.deepEqual(await exportScenario(controller, combinedSelection), { schemaVersion: 1, ...combined });
+    assert.deepEqual(await exportScenario(controller, { ...combinedSelection, shiftedLimit: '1' }), { schemaVersion: 1, ...firstShift });
     assert.deepEqual(scenarioEvidence, JSON.parse(JSON.stringify({ schemaVersion: 1, ...comparison })));
     assert.equal(scenarioEvidence.plan.status, 'APPROVED');
     assert.equal(scenarioEvidence.scenario.projection.days[0].closingMinor, '9007199254740900');

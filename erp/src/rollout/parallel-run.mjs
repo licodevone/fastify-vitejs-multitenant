@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const maximumCount = 9223372036854775807n;
 const requiredDays = 2;
+const maximumPageSize = 100;
 const observationFields = `o.id, to_char(o.business_date, 'YYYY-MM-DD') AS "businessDate", o.revision,
   o.legacy_reference AS "legacyReference", o.erp_reference AS "erpReference", o.checks,
   coalesce(r.status, 'PENDING') AS status, o.created_by AS "createdBy", o.created_at AS "createdAt",
@@ -73,32 +74,47 @@ WITH wave AS (
     coalesce(bool_or(has_difference), false) AS differences,
     coalesce(array_agg(id ORDER BY "businessDate") FILTER (WHERE status = 'APPROVED' AND NOT has_difference), '{}') AS "observationIds"
   FROM daily
-), displayed AS (
+), filtered AS (
   SELECT * FROM revisions
    WHERE ($4::text IS NULL OR "businessDate" >= $4) AND ($5::text IS NULL OR "businessDate" <= $5)
      AND ($6::text IS NULL OR status = $6)
      AND ($7::text IS NULL OR ($7 = 'LATEST' AND priority = 1) OR ($7 = 'SUPERSEDED' AND priority > 1))
      AND ($8::boolean IS NULL OR has_difference = $8)
-   ORDER BY "businessDate" DESC, revision DESC LIMIT 101
+), anchor AS (
+  SELECT "businessDate", revision FROM revisions WHERE id = $9::uuid
+), displayed AS (
+  SELECT * FROM filtered
+  WHERE $9::uuid IS NULL OR ("businessDate", revision) < (SELECT "businessDate", revision FROM anchor)
+  ORDER BY "businessDate" DESC, revision DESC LIMIT $10
+), filtered_summary AS (
+  SELECT jsonb_build_object('total', count(*)::text,
+    'pending', count(*) FILTER (WHERE status = 'PENDING')::text,
+    'approved', count(*) FILTER (WHERE status = 'APPROVED')::text,
+    'rejected', count(*) FILTER (WHERE status = 'REJECTED')::text,
+    'matched', count(*) FILTER (WHERE NOT has_difference)::text,
+    'divergent', count(*) FILTER (WHERE has_difference)::text) AS totals
+  FROM filtered
 )
 SELECT wave.status AS "waveStatus", summary.*,
   NOT EXISTS(SELECT 1 FROM erp_rollout_criterion WHERE wave_id = wave.id AND evidence_reference IS NULL)
     AND (SELECT count(*) FROM erp_rollout_criterion WHERE wave_id = wave.id) = 4 AS "checklistComplete",
   (SELECT to_jsonb(cutover) FROM (SELECT ${cutoverFields} FROM erp_rollout_parallel_cutover WHERE wave_id = $3) cutover) AS cutover,
-  ARRAY(SELECT to_jsonb(displayed) - 'priority' - 'has_difference' FROM displayed ORDER BY "businessDate" DESC, revision DESC) AS observations
-FROM wave CROSS JOIN summary
+  ARRAY(SELECT to_jsonb(displayed) - 'priority' - 'has_difference' FROM displayed ORDER BY "businessDate" DESC, revision DESC) AS observations,
+  filtered_summary.totals AS "filteredSummary", ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"
+FROM wave CROSS JOIN summary CROSS JOIN filtered_summary
 `;
 
 function waveNotFound() {
   fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
 }
 
-async function snapshot(db, params, { from, to, status, revision, reconciliation } = {}) {
+async function snapshot(db, params, { from, to, status, revision, reconciliation, cursor, limit = maximumPageSize } = {}) {
   const { rows: [result] } = await db.query(runSnapshot, [
     ...params, from ?? null, to ?? null, status ?? null, revision ?? null,
-    reconciliation === undefined ? null : reconciliation === 'DIVERGENT',
+    reconciliation === undefined ? null : reconciliation === 'DIVERGENT', cursor ?? null, limit + 1,
   ]);
   if (!result) waveNotFound();
+  if (!result.cursorFound) fail(400, 'Informe um cursor do histórico desta onda.', 'INVALID_PARALLEL_RUN_CURSOR');
   const blockingCodes = [];
   if (result.waveStatus !== 'IN_PROGRESS') blockingCodes.push('WAVE_NOT_IN_PROGRESS');
   if (!result.checklistComplete) blockingCodes.push('CHECKLIST_INCOMPLETE');
@@ -106,14 +122,27 @@ async function snapshot(db, params, { from, to, status, revision, reconciliation
   if (result.unreviewed) blockingCodes.push('LATEST_REVISIONS_NOT_APPROVED');
   if (result.differences) blockingCodes.push('UNRESOLVED_DIFFERENCES');
   if (result.cutover) blockingCodes.push('CUTOVER_ALREADY_AUTHORIZED');
+  const observations = result.observations.slice(0, limit);
+  const truncated = result.observations.length > limit;
   return {
-    observations: result.observations.slice(0, 100), truncated: result.observations.length > 100,
+    observations, truncated, nextCursor: truncated ? observations.at(-1).id : null, summary: result.filteredSummary,
     cutover: result.cutover, readiness: { ready: blockingCodes.length === 0, requiredDays, reviewedDays: result.reviewedDays, blockingCodes },
     observationIds: result.observationIds,
   };
 }
 
-export async function getParallelRun(db, actor, waveId, { from, to, status, revision, reconciliation } = {}) {
+function pagination({ cursor, limit }) {
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a operação paralela.', 'INVALID_PARALLEL_RUN_CURSOR');
+  }
+  const size = limit === undefined ? maximumPageSize : typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > maximumPageSize) {
+    fail(400, 'Informe um limite de 1 a 100 comparações.', 'INVALID_PARALLEL_RUN_LIMIT');
+  }
+  return { cursor: cursor?.toLowerCase(), limit: size };
+}
+
+export async function getParallelRun(db, actor, waveId, { from, to, status, revision, reconciliation, cursor, limit } = {}) {
   const keys = [...scope(actor), identifier(waveId)];
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
     || (from !== undefined && to !== undefined && from > to)
@@ -126,17 +155,19 @@ export async function getParallelRun(db, actor, waveId, { from, to, status, revi
   if (reconciliation !== undefined && !['MATCHED', 'DIVERGENT'].includes(reconciliation)) {
     fail(400, 'Informe um resultado válido para a conciliação da comparação.', 'INVALID_PARALLEL_RUN_FILTERS');
   }
-  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status, revision, reconciliation });
+  const page = pagination({ cursor, limit });
+  const { observationIds, ...result } = await snapshot(db, keys, { from, to, status, revision, reconciliation, ...page });
   return result;
 }
 
 export async function exportParallelRun(db, actor, waveId, filters = {}) {
   const result = await getParallelRun(db, actor, waveId, filters);
-  const { from, to, status, revision, reconciliation } = filters;
+  const { from, to, status, revision, reconciliation, cursor, limit } = filters;
   return {
     schemaVersion: 1, waveId: waveId.toLowerCase(),
     filters: { from: from ?? null, to: to ?? null, status: status ?? null, ...(revision === undefined ? {} : { revision }),
-      ...(reconciliation === undefined ? {} : { reconciliation }) },
+      ...(reconciliation === undefined ? {} : { reconciliation }),
+      ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }), ...(limit === undefined ? {} : { limit: Number(limit) }) },
     ...result,
   };
 }

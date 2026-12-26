@@ -161,8 +161,12 @@ function readDeliveryDate(value) {
   return value;
 }
 
+function isApprovedForReceiving(purchase) {
+  return ['APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(purchase.status);
+}
+
 function requireApproved(purchase) {
-  requireThat(['APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED'].includes(purchase.status), 'O pedido requer aprovação.', 409);
+  requireThat(isApprovedForReceiving(purchase), 'O pedido requer aprovação.', 409);
 }
 
 function receive(purchase, payload, occurredAt) {
@@ -508,6 +512,23 @@ export function readPurchaseInvoicePaymentCoverage(purchase, id) {
   const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
   return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
     invoiceStatus: invoice.status, coverage: summarizePaymentCoverage(invoice, payments) };
+}
+
+export function readPurchaseInvoiceReleaseReadiness(purchase, id) {
+  const invoice = purchaseInvoice(purchase, id);
+  const blocked = invoice.status === 'BLOCKED';
+  const approved = isApprovedForReceiving(purchase);
+  const currentIssues = blocked && approved ? matchInvoice(purchase, invoice) : [];
+  let status = 'AWAITING_CONTROLLER';
+  if (!blocked) status = 'NOT_BLOCKED';
+  else if (!approved) status = 'PURCHASE_APPROVAL_REQUIRED';
+  else if (currentIssues.some(({ code }) => code === 'QUANTITY')) status = 'INSUFFICIENT_RECEIPTS';
+  else if (currentIssues.length) status = 'PRICE_REVIEW_REQUIRED';
+  const exactIssues = issues => issues.map(({ code, sku, expected, actual }) =>
+    ({ code, sku, expected: String(expected), actual: String(actual) }));
+  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+    purchaseStatus: purchase.status, invoiceStatus: invoice.status, status, recordedIssues: exactIssues(invoice.issues ?? []),
+    currentIssues: exactIssues(currentIssues) };
 }
 
 export function exportPurchaseInvoiceDossier(purchase, id) {

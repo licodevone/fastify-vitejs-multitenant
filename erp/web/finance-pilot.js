@@ -1070,16 +1070,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       field("minimumMinor", "Saldo mínimo alternativo em unidades mínimas", { value: plan.minimumMinor, maxLength: 30 }),
       field("receiptDelayDays", "Atraso dos recebimentos em dias", { optional: true, inputMode: "numeric", maxLength: 3 }),
       field("outflowAdvanceDays", "Antecipação das saídas em dias", { optional: true, inputMode: "numeric", maxLength: 3 }), submit);
-    form.addEventListener("submit", async event => {
-      event.preventDefault();
+    async function loadScenario(params) {
       if (submit.disabled) return;
       submit.disabled = true;
       result.textContent = "Comparando saldos diários…";
       try {
-        const params = new URLSearchParams(new FormData(form));
-        for (const key of ["receiptDelayDays", "outflowAdvanceDays"]) {
-          if (!params.get(key)?.trim()) params.delete(key);
-        }
         const scenarioPath = `${path}/${encodeURIComponent(plan.id)}/scenario`;
         const { projection, scenario, shortfall } = await api(`${scenarioPath}?${params}`);
         if (version !== current) return;
@@ -1108,8 +1103,32 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
           result.prepend(makeTable(["Antecipação em dias", "Saídas antecipadas", "Valor antecipado"],
             [[days, affectedDocumentCount, amount(affectedMinor)]]));
         }
+        if (scenario.shiftedDocuments) {
+          const { documents, pagination } = scenario.shiftedDocuments;
+          const changeTypes = { collectibleMinor: "Recebimento", payableMinor: "Pagamento", refundableMinor: "Reembolso" };
+          result.append(element("h6", "Documentos deslocados"), element("p", `${pagination.total} documentos no cenário.`));
+          if (documents.length) result.append(makeTable(["Documento", "Referência", "Movimento", "Vencimento", "Data no plano", "Data no cenário", "Valor"],
+            documents.map(row => [row.documentId, row.invoiceId, changeTypes[row.field] ?? "Saída", row.dueDate,
+              row.fromDate, row.toDate ?? "Após o horizonte", amount(row.amountMinor)])));
+          const openPage = offset => {
+            const next = new URLSearchParams(params);
+            next.set("shiftedOffset", offset);
+            void loadScenario(next);
+          };
+          if (pagination.offset) result.append(button("Página anterior", () => openPage(Math.max(0, pagination.offset - pagination.limit))));
+          if (pagination.nextOffset !== null) result.append(button("Próxima página", () => openPage(pagination.nextOffset)));
+        }
       } catch (error) { if (version === current) result.textContent = error.message; }
       finally { submit.disabled = false; }
+    }
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const params = new URLSearchParams(new FormData(form));
+      for (const key of ["receiptDelayDays", "outflowAdvanceDays"]) {
+        if (!params.get(key)?.trim()) params.delete(key);
+      }
+      if (params.has("receiptDelayDays") || params.has("outflowAdvanceDays")) params.set("shiftedLimit", "25");
+      void loadScenario(params);
     });
     const section = element("section");
     section.append(element("h5", "Cenário de liquidez"),

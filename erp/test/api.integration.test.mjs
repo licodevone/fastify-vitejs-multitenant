@@ -126,6 +126,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
+  const invoiceReadinessPath = `${purchaseUrl}/invoices/release-readiness?invoiceId=NF-SINTETICA`;
+  await get(invoiceReadinessPath, otherBranch, 404);
+  const invoiceReadiness = await get(invoiceReadinessPath, accounts);
+  assert.equal(invoiceReadiness.status, 'INSUFFICIENT_RECEIPTS');
+  assert.deepEqual(invoiceReadiness.currentIssues, [{ code: 'QUANTITY', sku: 'CAIXA', expected: '80', actual: '100' }]);
+  const invoiceReadinessFile = await app.inject({ url: `${invoiceReadinessPath}&download=1`, headers: { cookie: accounts } });
+  assert.equal(invoiceReadinessFile.headers['content-disposition'], 'attachment; filename="conferencia-liberacao-nota-compra.json"');
+  assert.deepEqual(invoiceReadinessFile.json(), invoiceReadiness);
   const blockedReceiptReview = await get(receiptReviewPath, accounts);
   const blockedInvoiceReview = blockedReceiptReview.invoiceReview;
   const receiptReviewExportPath = `${receiptReviewPath}/export`;
@@ -233,6 +241,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   } });
   assert.ok(!(await get(supplierWorklistPath, controller)).orders.some(order => order.id === id));
 
+  const complementaryReadiness = await get(invoiceReadinessPath, controller);
+  assert.equal(complementaryReadiness.status, 'AWAITING_CONTROLLER');
+  assert.deepEqual(complementaryReadiness.currentIssues, []);
+  assert.deepEqual(complementaryReadiness.recordedIssues, invoiceReadiness.recordedIssues);
   await expectPurchase(command(controller, 'resolve', { invoiceId: invoice.invoiceId, reason: 'Último lote conferido' }));
   const paid = await expectPurchase(command(treasury, 'pay', { invoiceId: invoice.invoiceId, paymentId: 'P-1' }));
   assert.equal(paid.invoices[0].status, 'PAID');
@@ -944,6 +956,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(combinedLiquidity.scenario.outflowAdvance.days, 2);
   assert.deepEqual(await get(`${scenarioExportPath}&receiptDelayDays=1&outflowAdvanceDays=2`, treasury),
     { schemaVersion: 1, ...combinedLiquidity });
+  const shiftedSelection = '&receiptDelayDays=1&outflowAdvanceDays=2&shiftedLimit=1';
+  const shiftedLiquidity = await get(`${scenarioPath}${shiftedSelection}`, treasury);
+  assert.equal(shiftedLiquidity.scenario.shiftedDocuments.pagination.limit, 1);
+  assert.equal(shiftedLiquidity.scenario.shiftedDocuments.pagination.total,
+    combinedLiquidity.scenario.receiptDelay.affectedDocumentCount + combinedLiquidity.scenario.outflowAdvance.affectedDocumentCount);
+  assert.deepEqual(await get(`${scenarioExportPath}${shiftedSelection}`, treasury), { schemaVersion: 1, ...shiftedLiquidity });
 
   const nif = await post(masterData, '/api/localization/nif/validate', { nif: 'PT500000018' });
   assert.deepEqual(nif.json(), { valid: true, normalized: '500000018', verification: 'structural' });
@@ -1927,6 +1945,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
   assert.ok(!(await get(maintenanceWorklistPath, technician)).workOrders.some(row => `${maintenanceUrl}/${row.id}` === workOrder));
   assert.equal(finished.statusCode, 200, finished.payload);
+  const releaseEvidencePath = `${maintenanceCostPath}/releases`;
+  await get(releaseEvidencePath, requester, 403);
+  const releaseEvidence = await get(releaseEvidencePath, technician);
+  assert.deepEqual(releaseEvidence.rows.map(row => [row.sku, row.releasedQuantity, row.orderCloseMovementQuantity, row.status]),
+    [['CAIXA', '1', '1', 'MATCHED']]);
+  const releaseEvidenceFile = await app.inject({ url: `${releaseEvidencePath}?download=1`, headers: { cookie: technician } });
+  assert.equal(releaseEvidenceFile.headers['content-disposition'], 'attachment; filename="conferencia-liberacoes-manutencao.json"');
+  assert.deepEqual(releaseEvidenceFile.json(), releaseEvidence);
   const partCostBasisPath = `${workOrder}/part-cost-basis`;
   const costBasisRequest = await post(maintenancePlanner, partCostBasisPath, { sku: 'CAIXA', currency: 'BRL', unitCostMinor: '1234',
     evidenceReference: 'CUSTO-PECA-01', reason: 'Valor unitário documentado para a peça consumida' });
@@ -4634,6 +4660,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const divergentParallel = await get(`${parallelRunPath}?reconciliation=DIVERGENT`, rolloutApprover);
   assert.deepEqual(divergentParallel.observations, []);
   assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);
+  const firstParallelPage = await get(`${parallelRunPath}?limit=1`, rolloutApprover);
+  assert.deepEqual(firstParallelPage.observations.map(row => row.businessDate), ['2026-12-19']);
+  assert.equal(firstParallelPage.summary.total, '2');
+  const secondParallelQuery = `limit=1&cursor=${firstParallelPage.nextCursor}`;
+  const secondParallelPage = await get(`${parallelRunPath}?${secondParallelQuery}`, rolloutApprover);
+  assert.deepEqual(secondParallelPage.observations.map(row => row.businessDate), ['2026-12-18']);
+  assert.deepEqual(secondParallelPage.summary, firstParallelPage.summary);
+  assert.deepEqual(secondParallelPage.readiness, firstParallelPage.readiness);
+  assert.deepEqual(await get(`${parallelRunPath}/export?${secondParallelQuery}`, rolloutApprover), {
+    schemaVersion: 1, waveId: wave.json().wave.id,
+    filters: { from: null, to: null, status: null, limit: 1, cursor: firstParallelPage.nextCursor }, ...secondParallelPage,
+  });
   const cutover = await post(rolloutApprover, parallelRunPath + '/authorize', { reason: 'Conferência de corte concluída' });
   const prematureRolloutClosure = await post(rolloutApprover, `${wavePath}/actions/conclude`, {
     reason: 'Ensaio e janela ainda aguardam confirmação',

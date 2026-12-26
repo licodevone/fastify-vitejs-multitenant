@@ -369,6 +369,26 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const corrected = await observe('2025-11-14', '9007199254740993');
     assert.equal(corrected.revision, 2);
     const pendingCorrection = await getParallelRun(db, approver, id);
+    const firstPage = await getParallelRun(db, approver, id, { limit: '1' });
+    assert.deepEqual(firstPage.observations.map(row => row.id), [second.id]);
+    assert.equal(firstPage.nextCursor, second.id);
+    assert.deepEqual(firstPage.summary, { total: '3', pending: '1', approved: '2', rejected: '0', matched: '2', divergent: '1' });
+    const secondPage = await getParallelRun(db, approver, id, { limit: '1', cursor: firstPage.nextCursor });
+    assert.deepEqual(secondPage.observations.map(row => row.id), [corrected.id]);
+    assert.equal(secondPage.nextCursor, corrected.id);
+    assert.equal(secondPage.truncated, true);
+    const finalFilters = { limit: '1', cursor: secondPage.nextCursor.toUpperCase(), status: 'APPROVED' };
+    const finalPage = await getParallelRun(db, approver, id, finalFilters);
+    assert.deepEqual(finalPage.observations.map(row => row.id), [mismatch.id]);
+    assert.equal(finalPage.nextCursor, null);
+    assert.equal(finalPage.truncated, false);
+    assert.deepEqual(finalPage.summary, { total: '2', pending: '0', approved: '2', rejected: '0', matched: '1', divergent: '1' });
+    assert.deepEqual(finalPage.readiness, pendingCorrection.readiness);
+    assert.deepEqual(await exportParallelRun(db, approver, id, finalFilters), {
+      schemaVersion: 1, waveId: id, filters: { from: null, to: null, status: 'APPROVED', cursor: corrected.id, limit: 1 }, ...finalPage,
+    });
+    await assert.rejects(getParallelRun(db, approver, id, { cursor: id }), { code: 'INVALID_PARALLEL_RUN_CURSOR' });
+    await assert.rejects(getParallelRun(null, approver, id, { limit: '101' }), { code: 'INVALID_PARALLEL_RUN_LIMIT' });
     const latestRevisions = await getParallelRun(db, approver, id, { revision: 'LATEST' });
     assert.deepEqual(latestRevisions.observations.map(row => row.id), [second.id, corrected.id]);
     assert.deepEqual(latestRevisions.readiness, pendingCorrection.readiness);

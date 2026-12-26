@@ -357,15 +357,15 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
     ], optional: true }),
     field('reconciliation', 'Conciliação das métricas', { choices: [['', 'Todas'], ...Object.entries(reconciliationLabels)], optional: true }), submit);
   details.append(element('summary', 'Operação paralela e autorização de corte'), form, output);
-  async function load() {
+  async function load(selection) {
     if (details.dataset.loading) return;
-    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = selection ?? new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     const suffix = query.size ? `?${query}` : '';
     details.dataset.loading = 'true';
     submit.disabled = true;
     output.textContent = 'Consultando comparações da onda…';
     try {
-      const { observations, readiness, cutover, truncated } = await api(path + suffix);
+      const { observations, readiness, cutover, nextCursor, summary } = await api(path + suffix);
       const notices = element('div', undefined, 'filter');
       const inProgress = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
       const reason = { name: 'reason', label: 'Justificativa' };
@@ -398,11 +398,13 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
       const readinessText = cutover ? `Corte autorizado em ${activityDate(cutover.authorizedAt)} · ${cutover.reason}`
         : readiness.ready ? 'Conferência da operação paralela concluída para autorização.'
           : `${readiness.reviewedDays} dia(s) aprovados. São necessários pelo menos ${readiness.requiredDays} dias e a conformidade de todas as comparações registradas.`;
-      output.replaceChildren(element('p', readinessText), notices, rows.length
+      output.replaceChildren(element('p', readinessText), notices,
+        makeTable(['Total no recorte', 'Em revisão', 'Aprovadas', 'Rejeitadas', 'Sem divergências', 'Com divergências'],
+          [[summary.total, summary.pending, summary.approved, summary.rejected, summary.matched, summary.divergent]]), rows.length
         ? makeTable(['Data', 'Revisão', 'Legado', 'ERP', 'Situação', 'Conciliação', 'Comparação', 'Justificativa', 'Ações'], rows)
         : element('p', 'Nenhuma comparação no recorte consultado.'));
       if (query.size) output.append(element('p', 'A análise de prontidão considera a última revisão de cada dia em toda a onda.'));
-      const download = element('a', 'Baixar comparações do recorte em JSON', 'secondary');
+      const download = element('a', 'Baixar página de comparações em JSON', 'secondary');
       download.href = `${path}/export${suffix}`;
       output.append(download);
       if (!cutover && readiness.blockingCodes.length) {
@@ -418,7 +420,16 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
         list.append(...readiness.blockingCodes.map(code => element('li', blockers[code] ?? code)));
         output.append(list);
       }
-      if (truncated) output.append(element('p', 'Exibindo as comparações mais recentes.'));
+      if (query.has('cursor')) output.append(button('Primeira página', () => {
+        const first = new URLSearchParams(query);
+        first.delete('cursor');
+        void load(first);
+      }));
+      if (nextCursor) output.append(button('Próxima página', () => {
+        const next = new URLSearchParams(query);
+        next.set('cursor', nextCursor);
+        void load(next);
+      }));
       if (cutover) {
         const options = { actor, api, element, field, button, makeTable, openOperationalForm, activityDate };
         output.append(...await Promise.all([

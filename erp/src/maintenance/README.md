@@ -88,6 +88,8 @@ Na conferência, **Movimentos de SKU** abre os vínculos individuais de consumo 
 
 O painel usa `scope=with-reservations` na trilha e na exportação para incluir o movimento que criou a reserva junto com consumo e estorno aprovado. `GET /api/maintenance/orders/:id/part-cost-evidence/reservations` resume por SKU a quantidade originalmente reservada e a distribuição entre reserva em aberto, liberada e consumida. Cada reserva original espera um movimento com variação zero no saldo físico e aumento da reserva igual à quantidade registrada. O total de divergências verifica a criação da reserva. As quantidades liberadas são obtidas do estado de cada reserva. O mesmo resumo é baixado em JSON com `download=1`, inclusive para ordens sem consumo.
 
+`GET /api/maintenance/orders/:id/part-cost-evidence/releases` confronta o total marcado como liberado por SKU com os movimentos manuais vinculados à reserva e os movimentos agregados vinculados ao encerramento ou cancelamento da ordem. A diferença corresponde ao total dos movimentos menos a quantidade liberada no registro da ordem. A consulta verifica alterações no saldo físico, vínculos manuais inconsistentes, quantidade, duplicidade e movimentos ausentes ou inesperados. O painel exibe as duas origens e baixa o mesmo recorte com `download=1`. O movimento agregado confirma o SKU da ordem, sem atribuição individual às reservas.
+
 Use `nextCursor` como `cursor` para consultar a próxima página. A rota correspondente em `/movements/export` baixa a página em JSON com versão de esquema, SKU e cursor consultados, IDs de movimentos e quantidades exatas em texto. Os dados vêm da mesma consulta e seguem as permissões da conferência e o escopo da empresa e da filial.
 
 ## Base interna de custo de peças

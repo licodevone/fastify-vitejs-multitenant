@@ -69,22 +69,33 @@ export function renderMaintenancePartCostEvidence(order, { api, element, makeTab
   result.setAttribute('aria-live', 'polite');
   const statuses = { DIVERGENT: 'Movimento ou quantidade divergente', NO_COST_BASIS: 'Base de custo pendente',
     NO_NET_CONSUMPTION: 'Sem consumo líquido' };
+  const releaseStatuses = { MATCHED: 'Conferido', MISSING: 'Movimento ausente', DIVERGENT: 'Movimento ou quantidade divergente',
+    UNEXPECTED: 'Movimento sem liberação registrada' };
   let loading = false;
   let loaded = false;
   const path = `/api/maintenance/orders/${encodeURIComponent(order.id)}/part-cost-evidence`;
   section.addEventListener('toggle', async () => {
     if (!section.open || loading || loaded) return;
     loading = true;
-    result.textContent = 'Consultando reservas, consumo e estornos…';
+    result.textContent = 'Consultando reservas, liberações, consumo e estornos…';
     try {
-      const [{ rows }, { rows: reservations }] = await Promise.all([api(path), api(`${path}/reservations`)]);
+      const [{ rows }, { rows: reservations }, { rows: releases }] = await Promise.all([
+        api(path), api(`${path}/reservations`), api(`${path}/releases`),
+      ]);
       const download = element('a', 'Baixar conferência das reservas em JSON', 'secondary');
       download.href = `${path}/reservations?download=1`;
+      const releaseDownload = element('a', 'Baixar conferência das liberações em JSON', 'secondary');
+      releaseDownload.href = `${path}/releases?download=1`;
       result.replaceChildren(element('h4', 'Reservas de peças'),
         reservations.length ? makeTable(['SKU', 'Reservado originalmente', 'Reserva em aberto', 'Liberado', 'Consumido',
           'Divergências na reserva original'], reservations.map(row => [row.sku, row.originalQuantity, row.openQuantity,
           row.releasedQuantity, row.consumedQuantity, row.reservationMismatches]))
-          : element('p', 'Nenhuma reserva registrada nesta ordem.'), download, element('h4', 'Consumo e estornos'),
+          : element('p', 'Nenhuma reserva registrada nesta ordem.'), download, element('h4', 'Liberações de peças'),
+        releases.length ? makeTable(['SKU', 'Liberação registrada', 'Movimento manual', 'Movimento no encerramento',
+          'Diferença', 'Movimentos inválidos', 'Conferência'], releases.map(row => [row.sku, row.releasedQuantity,
+          row.manualMovementQuantity, row.orderCloseMovementQuantity, row.quantityDifference, row.invalidMovementCount,
+          releaseStatuses[row.status]])) : element('p', 'Nenhuma liberação para conferir nesta ordem.'), releaseDownload,
+        element('h4', 'Consumo e estornos'),
         rows.length ? makeTable(['SKU', 'Consumido', 'Estornado', 'Líquido',
         'Divergências de consumo', 'Divergências de estorno', 'Situação'], rows.map(row => [row.sku, row.consumedQuantity,
         row.reversedQuantity, row.netQuantity, row.consumptionMismatches, row.reversalMismatches, statuses[row.status]]))

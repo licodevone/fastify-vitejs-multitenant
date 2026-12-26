@@ -123,6 +123,8 @@ Na própria fila, os dois perfis podem comparar o último retrato conferido com 
 
 A operação paralela aceita `from` e `to` como datas de negócio inclusivas e `status=PENDING|APPROVED|REJECTED` para a lista de revisões. Use `revision=LATEST` para consultar a última revisão registrada de cada dia ou `revision=SUPERSEDED` para consultar revisões substituídas. A última revisão é determinada antes do filtro de situação, mesmo quando ainda está pendente. A consulta e a exportação em `GET /api/rollout/waves/:id/parallel-run/export` aplicam os filtros antes do limite. A prontidão considera a última revisão de cada dia em toda a onda e a autorização existente.
 
+A consulta da operação paralela e a exportação aceitam `limit` de 1 a 100. Envie `nextCursor` como `cursor` com os filtros da página anterior. O cursor identifica uma observação da própria onda e conserva a posição por data de negócio e revisão mesmo se a observação de referência sair do recorte. A resposta inclui contagens exatas da seleção integral por situação da revisão e presença de divergência, antes do cursor. O painel permite avançar e baixar a página em JSON.
+
 A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cujas métricas coincidem e `reconciliation=DIVERGENT` para observações com pelo menos uma diferença. O filtro combina com data, situação e revisão. A lista identifica o resultado de cada conciliação e a prontidão mantém o escopo da onda inteira.
 
 ## Prontidão para conclusão da onda

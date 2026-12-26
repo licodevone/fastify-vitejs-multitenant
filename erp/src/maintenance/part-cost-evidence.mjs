@@ -84,6 +84,48 @@ export async function getMaintenanceReservationEvidence(db, actor, orderId) {
   return { schemaVersion: 1, ...report };
 }
 
+export async function getMaintenanceReleaseEvidence(db, actor, orderId) {
+  const key = scope(actor, orderId);
+  const { rows: [report] } = await db.query(`WITH work AS (
+    SELECT id, status FROM erp_maintenance_order WHERE company_id = $1 AND branch_id = $2 AND id = $3
+  ), parts AS (
+    SELECT part.id, part.status, part.sku, part.quantity FROM erp_maintenance_part part
+    JOIN work ON work.id = part.order_id WHERE part.company_id = $1 AND part.branch_id = $2
+  ), expected AS (
+    SELECT sku, sum(quantity) AS quantity FROM parts WHERE status = 'RELEASED' GROUP BY sku
+  ), matched_movements AS (
+    SELECT movement.sku, 'MANUAL' AS source, -(movement.reserved_delta::numeric) AS quantity,
+      part.status = 'RELEASED' AND movement.sku = part.sku AND movement.reserved_delta = -part.quantity
+        AND movement.on_hand_delta = 0 AND count(*) OVER (PARTITION BY part.id) = 1 AS valid
+    FROM parts part JOIN erp_stock_movement movement ON movement.company_id = $1 AND movement.branch_id = $2
+      AND movement.source_type = 'maintenance_part_release' AND movement.source_id = part.id
+    UNION ALL
+    SELECT movement.sku, 'ORDER_CLOSE', -(movement.reserved_delta::numeric),
+      work.status IN ('COMPLETED', 'CANCELLED') AND movement.reserved_delta < 0
+        AND movement.on_hand_delta = 0 AND count(*) OVER (PARTITION BY movement.sku) = 1
+    FROM work JOIN erp_stock_movement movement ON movement.company_id = $1 AND movement.branch_id = $2
+      AND movement.source_type = 'maintenance_order_close' AND movement.source_id = work.id
+  ), actual AS (
+    SELECT sku, sum(quantity) AS quantity, coalesce(sum(quantity) FILTER (WHERE source = 'MANUAL'), 0) AS manual,
+      coalesce(sum(quantity) FILTER (WHERE source = 'ORDER_CLOSE'), 0) AS closing,
+      count(*) AS count, count(*) FILTER (WHERE NOT valid) AS invalid
+    FROM matched_movements GROUP BY sku
+  ), report_rows AS (
+    SELECT sku, coalesce(expected.quantity, 0)::text AS "releasedQuantity",
+      coalesce(actual.manual, 0)::text AS "manualMovementQuantity",
+      coalesce(actual.closing, 0)::text AS "orderCloseMovementQuantity",
+      (coalesce(actual.quantity, 0) - coalesce(expected.quantity, 0))::text AS "quantityDifference",
+      coalesce(actual.count, 0)::text AS "movementCount", coalesce(actual.invalid, 0)::text AS "invalidMovementCount",
+      CASE WHEN expected.quantity IS NULL THEN 'UNEXPECTED' WHEN actual.count IS NULL THEN 'MISSING'
+        WHEN actual.invalid > 0 OR actual.quantity <> expected.quantity THEN 'DIVERGENT' ELSE 'MATCHED' END AS status
+    FROM expected FULL JOIN actual USING (sku)
+  )
+  SELECT work.id AS "orderId", work.status AS "orderStatus",
+    coalesce((SELECT jsonb_agg(to_jsonb(report_rows) ORDER BY sku) FROM report_rows), '[]') AS rows FROM work`, key);
+  if (!report) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  return { schemaVersion: 1, ...report };
+}
+
 export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor, scope: traceScope } = {}) {
   const key = scope(actor, orderId);
   if (typeof sku !== 'string' || !skuFormat.test(sku)) {

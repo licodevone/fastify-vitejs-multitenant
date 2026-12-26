@@ -11,7 +11,7 @@ import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePla
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
-import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace, getMaintenanceReservationEvidence } from './part-cost-evidence.mjs';
+import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace, getMaintenanceReleaseEvidence, getMaintenanceReservationEvidence } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
@@ -380,6 +380,12 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(consumed.decidedBy, tech.id);
     await assert.rejects(decide(tech, active.id, part.id, 'consume'), { code: 'MAINTENANCE_PART_ALREADY_DECIDED' });
     assert.deepEqual(await balances(), [{ sku: item.sku, onHand: 2, reserved: 0 }]);
+    const manual = await reserve(planner, active.id, { ...item, quantity: 1 });
+    await decide(planner, active.id, manual.id, 'release');
+    assert.deepEqual((await getMaintenanceReleaseEvidence(db, planner, active.id)).rows, [{
+      sku: item.sku, releasedQuantity: '1', manualMovementQuantity: '1', orderCloseMovementQuantity: '0',
+      quantityDifference: '0', movementCount: '1', invalidMovementCount: '0', status: 'MATCHED',
+    }]);
     const unused = await reserve(planner, active.id, { ...item, quantity: 1 });
     const cancelled = await reserve(planner, waiting.id, { ...item, quantity: 1 });
     assert.deepEqual(await getMaintenanceReservationEvidence(db, planner, waiting.id), {
@@ -413,8 +419,18 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(getMaintenanceReservationEvidence(null, { ...controller, role: 'requester' }, active.id),
       { code: 'MAINTENANCE_PART_COST_ACCESS_DENIED' });
     assert.deepEqual((await getMaintenanceReservationEvidence(db, controller, active.id)).rows, [{
-      sku: item.sku, originalQuantity: '4', openQuantity: '0', releasedQuantity: '1', consumedQuantity: '3', reservationMismatches: '0',
+      sku: item.sku, originalQuantity: '5', openQuantity: '0', releasedQuantity: '2', consumedQuantity: '3', reservationMismatches: '0',
     }]);
+    const releaseEvidence = await getMaintenanceReleaseEvidence(db, controller, active.id);
+    assert.deepEqual(releaseEvidence, { schemaVersion: 1, orderId: active.id, orderStatus: 'COMPLETED', rows: [{
+      sku: item.sku, releasedQuantity: '2', manualMovementQuantity: '1', orderCloseMovementQuantity: '1',
+      quantityDifference: '0', movementCount: '2', invalidMovementCount: '0', status: 'MATCHED',
+    }] });
+    assert.equal((await getMaintenanceReleaseEvidence(db, controller, waiting.id)).rows[0].status, 'MATCHED');
+    await assert.rejects(getMaintenanceReleaseEvidence(db, { ...controller, branchId: 'mg' }, active.id),
+      { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(getMaintenanceReleaseEvidence(null, { ...controller, role: 'requester' }, active.id),
+      { code: 'MAINTENANCE_PART_COST_ACCESS_DENIED' });
     const reservationOnly = await getMaintenancePartMovementTrace(db, controller, waiting.id,
       { sku: item.sku, scope: 'with-reservations' });
     assert.deepEqual(reservationOnly.operations.map(row =>
@@ -834,6 +850,17 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
         .find(row => row.sourceType === 'maintenance_part_reserve' && row.sourceId === part.id);
       assert.equal(reservation.status, 'MISMATCH');
       assert.deepEqual(reservation.movements.map(row => row.reservedDelta), ['2']);
+      await probe.query(`UPDATE erp_stock_movement SET on_hand_delta = 1
+        WHERE source_type = 'maintenance_part_release' AND source_id = $1`, [manual.id]);
+      const { rows: [divergentRelease] } = await getMaintenanceReleaseEvidence(probe, controller, active.id);
+      assert.equal(divergentRelease.quantityDifference, '0');
+      assert.equal(divergentRelease.invalidMovementCount, '1');
+      assert.equal(divergentRelease.status, 'DIVERGENT');
+      await probe.query(`DELETE FROM erp_stock_movement
+        WHERE source_type = 'maintenance_order_close' AND source_id = $1`, [waiting.id]);
+      const { rows: [missingRelease] } = await getMaintenanceReleaseEvidence(probe, controller, waiting.id);
+      assert.equal(missingRelease.status, 'MISSING');
+      assert.equal(missingRelease.quantityDifference, '-1');
       await probe.query(`INSERT INTO erp_maintenance_part
         (id, company_id, branch_id, order_id, sku, quantity, status, reserved_by, reserve_reason, decided_by, decided_at, decision_reason)
         SELECT id, 'a', 'sp', $1, $2, 1, 'CONSUMED', $3, 'Reserva de teste', $3, clock_timestamp(), 'Consumo de teste'

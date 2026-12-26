@@ -73,7 +73,8 @@ import { inspectSalesInvoiceLedger, requireInvoiceLedgerReader } from './sales/i
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
-import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline, readPurchaseInvoicePaymentCoverage } from './procurement/index.mjs';
+import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline, readPurchaseInvoicePaymentCoverage,
+  readPurchaseInvoiceReleaseReadiness } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
@@ -1547,6 +1548,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     return reply.header('Cache-Control', 'private, no-store')
       .send(readPurchaseInvoicePaymentCoverage(purchase, request.query.invoiceId));
+  });
+  app.get('/api/purchases/:id/invoices/release-readiness', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    const report = readPurchaseInvoiceReleaseReadiness(purchase, request.query.invoiceId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-liberacao-nota-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/purchases/:id/invoices/export', async (request, reply) => {
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
