@@ -311,6 +311,10 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
     const mismatch = await observe('2025-11-14', '9007199254740994');
     assert.equal(mismatch.checks[0].difference, '1');
+    const parallelSnapshot = await transaction(db, client => createEvidenceAttestation(client, planner, id,
+      { reason: 'Preservar diferença da operação paralela' }), { consistentSnapshot: true });
+    await transaction(db, client => reviewEvidenceAttestation(client, approver, id, parallelSnapshot.id,
+      { decision: 'return', reason: 'Aguardar correção da diferença da operação paralela' }));
     await assert.rejects(observe('2025-11-14', '9007199254740993'), { code: 'PARALLEL_RUN_REVIEW_PENDING' });
     await assert.rejects(review(mismatch.id, { ...approver, id: planner.id }), { code: 'PARALLEL_RUN_SEGREGATION_REQUIRED' });
     await review(mismatch.id);
@@ -321,6 +325,20 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
     const corrected = await observe('2025-11-14', '9007199254740993');
     assert.equal(corrected.revision, 2);
+    const parallelComparison = (await compare(id, parallelSnapshot.id)).sectionChanges.find(section => section.section === 'PARALLEL_RUN');
+    const mismatchedObservation = parallelComparison.changes.find(change => change.id === mismatch.id);
+    assert.deepEqual(mismatchedObservation.before, {
+      reference: '2025-11-14', status: 'PENDING', details: { revision: 1, legacyReference: 'LEG-001', erpReference: 'ERP-001' },
+      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount: '9007199254740994', difference: '1' }],
+      checksTruncated: false,
+    });
+    assert.equal(mismatchedObservation.after.status, 'APPROVED');
+    const correctedObservation = parallelComparison.changes.find(change => change.id === corrected.id);
+    assert.equal(correctedObservation.kind, 'ADDED');
+    assert.equal(correctedObservation.after.details.revision, 2);
+    assert.deepEqual(correctedObservation.after.checks, [
+      { metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount: '9007199254740993', difference: '0' },
+    ]);
     const reviews = await Promise.allSettled([review(corrected.id), review(corrected.id)]);
     assert.equal(reviews.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PARALLEL_RUN_ALREADY_REVIEWED');

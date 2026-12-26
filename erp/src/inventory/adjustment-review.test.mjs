@@ -198,6 +198,15 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   const { adjustments: [unregistered] } = await listInventoryAdjustmentReview(db, actor, { from: '2026-10-13', to: '2026-10-14' });
   assert.equal(unregistered.postingReadiness.period, '2026-10');
   assert.equal(unregistered.postingReadiness.periodStatus, 'PERIOD_MISSING');
+  const exactCountFilters = { countId: unregistered.countId.toUpperCase(), periodStatus: 'PERIOD_MISSING', period: '2026-10' };
+  const exactCount = await listInventoryAdjustmentReview(db, actor, exactCountFilters);
+  assert.deepEqual(exactCount.adjustments, [unregistered]);
+  assert.deepEqual([exactCount.countId, exactCount.from, exactCount.to, exactCount.nextCursor], [unregistered.countId, null, null, null]);
+  assert.deepEqual(await exportInventoryAdjustmentReview(db, actor, exactCountFilters), { schemaVersion: 1, ...exactCount });
+  assert.deepEqual((await listInventoryAdjustmentReview(db, actor, { ...exactCountFilters, from: '2026-10-15' })).adjustments, []);
+  assert.deepEqual((await listInventoryAdjustmentReview(db, actor, { ...exactCountFilters, to: '2026-10-12' })).adjustments, []);
+  assert.deepEqual((await listInventoryAdjustmentReview(db, lisbon, exactCountFilters)).adjustments, []);
+  await assert.rejects(listInventoryAdjustmentReview(null, actor, { countId: 'invalido' }), { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
   assert.ok(unregistered.postingReadiness.blockers.includes('ACCOUNTING_PERIOD_MISSING'));
 
   const external = { ...actor, companyId: 'foreign' };

@@ -74,16 +74,26 @@ function amountStrings(values) {
   return { ...Object.fromEntries(amountFields.map(field => [field, String(values[field])])), netProjectedMinor: String(net) };
 }
 
-export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId }) {
+function validateDueWindow(dueFrom, dueTo) {
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+    || (dueFrom !== undefined && dueTo !== undefined && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo de vencimento válido.', 'INVALID_FORECAST_DUE_WINDOW');
+  }
+}
+
+export function buildCashForecast({ purchases, sales, asOf = today(), currency, bucket, field, documentId, invoiceId, dueFrom, dueTo }) {
   const reference = dateMillis(asOf);
   if (reference === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
+  validateDueWindow(dueFrom, dueTo);
   const positions = [...purchases.flatMap(purchase => purchasePositions(purchase, reference)),
     ...sales.flatMap(sale => salesPositions(sale, reference))].filter(position =>
     (currency === undefined || position.currency === (currency === 'UNKNOWN' ? null : currency))
     && (bucket === undefined || position.bucket === bucket)
     && (field === undefined || position.field === field)
     && (documentId === undefined || position.documentId === documentId)
-    && (invoiceId === undefined || position.invoiceId === invoiceId));
+    && (invoiceId === undefined || position.invoiceId === invoiceId)
+    && (dueFrom === undefined || (position.dueDate !== null && position.dueDate >= dueFrom))
+    && (dueTo === undefined || (position.dueDate !== null && position.dueDate <= dueTo)));
   const grouped = new Map();
   for (const { currency, field, amount, bucket } of positions) {
     if (!grouped.has(currency)) grouped.set(currency, {
@@ -94,15 +104,11 @@ export function buildCashForecast({ purchases, sales, asOf = today(), currency, 
     group.buckets[bucket][field] += amount;
   }
 
+  const filters = Object.fromEntries(Object.entries({ currency, bucket, field, documentId, invoiceId, dueFrom, dueTo })
+    .filter(([, value]) => value !== undefined));
   return {
     asOf, basis: 'OPEN_DOCUMENTS_CURRENT_BALANCES',
-    ...(currency === undefined && bucket === undefined && field === undefined && documentId === undefined && invoiceId === undefined ? {} : { filters: {
-      ...(currency === undefined ? {} : { currency }),
-      ...(bucket === undefined ? {} : { bucket }),
-      ...(field === undefined ? {} : { field }),
-      ...(documentId === undefined ? {} : { documentId }),
-      ...(invoiceId === undefined ? {} : { invoiceId }),
-    } }),
+    ...(Object.keys(filters).length ? { filters } : {}),
     currencies: [...grouped].sort(([left], [right]) => (left ?? '').localeCompare(right ?? '')).map(([currency, values]) => ({
       currency, ...amountStrings(values.totals),
       buckets: Object.fromEntries(buckets.map(bucket => [bucket, amountStrings(values.buckets[bucket])])),
@@ -120,12 +126,13 @@ function pageInteger(value, fallback, min, max) {
   return parsed;
 }
 
-export async function getCashForecast(pool, actor, { asOf, currency, bucket, field, documentId, invoiceId, limit, offset } = {}) {
+export async function getCashForecast(pool, actor, { asOf, currency, bucket, field, documentId, invoiceId, dueFrom, dueTo, limit, offset } = {}) {
   if (!roles.has(actor?.role) || !actor?.companyId || !actor?.branchId) {
     fail(403, 'O perfil não pode consultar a projeção de tesouraria.', 'FORECAST_ACCESS_DENIED');
   }
   const reference = asOf === undefined ? today(actor.timeZone) : asOf;
   if (dateMillis(reference) === null) fail(400, 'Informe a data de referência no formato AAAA-MM-DD.', 'INVALID_FORECAST_DATE');
+  validateDueWindow(dueFrom, dueTo);
   if ((currency !== undefined && (typeof currency !== 'string' || (currency !== 'UNKNOWN' && !/^[A-Z]{3}$/.test(currency))))
     || (bucket !== undefined && !buckets.includes(bucket)) || (field !== undefined && !amountFields.includes(field))
     || (documentId !== undefined && (typeof documentId !== 'string' || !documentIdFormat.test(documentId)))
@@ -145,7 +152,7 @@ export async function getCashForecast(pool, actor, { asOf, currency, bucket, fie
      ORDER BY source, id`, [actor.companyId, actor.branchId, normalizedDocumentId ?? null],
   );
   const forecast = buildCashForecast({
-    asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(),
+    asOf: reference, currency, bucket, field, documentId: normalizedDocumentId, invoiceId: invoiceId?.trim(), dueFrom, dueTo,
     purchases: result.rows.filter(row => row.source === 'purchase'),
     sales: result.rows.filter(row => row.source === 'sales'),
   });

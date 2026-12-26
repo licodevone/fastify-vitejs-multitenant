@@ -53,7 +53,7 @@ function requireAdjustmentAccess(actor) {
   }
 }
 
-export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, period, periodStatus, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, period, periodStatus, countId, cursor, limit = 50 } = {}) {
   requireAdjustmentAccess(actor);
   const code = typeof sku === 'string' ? sku.trim() : '';
   const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -68,12 +68,15 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   if (period !== undefined && (typeof period !== 'string' || !validPeriod.test(period))) {
     fail(400, 'Informe a competência contábil no formato AAAA-MM.', 'INVALID_INVENTORY_ADJUSTMENT_PERIOD');
   }
+  if (countId !== undefined && (typeof countId !== 'string' || !validCountId.test(countId))) {
+    fail(400, 'Informe o UUID completo da contagem.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
+  }
   const position = typeof cursor === 'string' ? cursor.split('|') : [];
   if (cursor !== undefined && (position.length !== 2 || !isBusinessDate(cursorInstant.exec(position[0])?.[1])
     || !validCountId.test(position[1]))) {
     fail(400, 'Informe um cursor válido para a conferência de ajustes.', 'INVALID_INVENTORY_ADJUSTMENT_CURSOR');
   }
-  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, position });
+  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status, period, periodStatus, countId: countId?.toLowerCase(), position });
 }
 
 export const inventoryBranchZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -110,10 +113,10 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
       ) calendar
       LEFT JOIN erp_accounting_period accounting ON accounting.company_id = $1 AND accounting.period = calendar.period
       WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status = 'APPROVED'
-        AND ($8::uuid IS NOT NULL OR (
-          count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
-          AND count_row.decided_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
-        ))
+        AND (($8::uuid IS NOT NULL AND $3::date IS NULL)
+          OR count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone))
+        AND (($8::uuid IS NOT NULL AND $4::date IS NULL)
+          OR count_row.decided_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone))
         AND ($8::uuid IS NULL OR count_row.id = $8)
         AND ($5::text IS NULL OR count_row.sku = $5)
         AND ($12::date IS NULL OR calendar.period = $12)
@@ -194,12 +197,13 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
     status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
-  if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
+  if (countId === undefined && report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...reportScope } = report;
   const page = adjustments.slice(0, pageSize);
   const truncated = adjustments.length > pageSize;
   const last = page.at(-1);
   return { ...reportScope, ...(period === undefined ? {} : { period }), ...(periodStatus === undefined ? {} : { periodStatus }),
+    ...(countId === undefined ? {} : { countId, from: from ?? null, to: to ?? null }),
     adjustments: page.map(({ cursorAt, ...adjustment }) => withPostingReadiness(adjustment)), truncated,
     nextCursor: truncated ? `${last.cursorAt}|${last.countId}` : null };
 }

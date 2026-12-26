@@ -45,6 +45,14 @@ test('projeta por moeda, por vencimento e separa valor bloqueado sem confundir v
   assert.deepEqual(scoped.documents.map(doc => doc.invoiceId), ['Y']);
   assert.equal(scoped.currencies[0].netProjectedMinor, '-125');
   assert.deepEqual(buildCashForecast({ purchases, sales, asOf, currency: 'UNKNOWN' }).documents.map(doc => doc.invoiceId), ['G']);
+  const exactWindow = buildCashForecast({ purchases, sales, asOf, currency: 'BRL', dueFrom: asOf, dueTo: '2026-12-27' });
+  assert.deepEqual(exactWindow.documents.map(doc => doc.invoiceId), ['B', 'X']);
+  assert.equal(exactWindow.currencies[0].netProjectedMinor, '800');
+  const refundsOnLastDay = buildCashForecast({ purchases, sales, asOf, field: 'refundableMinor', dueTo: '2026-12-28' });
+  assert.deepEqual(refundsOnLastDay.documents.map(doc => doc.invoiceId), ['Z']);
+  assert.equal(refundsOnLastDay.currencies[0].refundableMinor, '25');
+  const lowerBound = buildCashForecast({ purchases, sales, asOf, dueFrom: '2026-12-28' });
+  assert.deepEqual(lowerBound.documents.map(doc => doc.invoiceId), ['F', 'Z']);
 });
 
 test('preserva centavos em totais agregados maiores que a precisão inteira de Number', () => {
@@ -109,6 +117,16 @@ test('consulta PostgreSQL isola empresa, filial e papel', { skip: !connectionStr
     assert.deepEqual(invoicePage.currencies, filtered.currencies);
     assert.deepEqual(invoicePage.pagination, { offset: 0, limit: 1, total: 1, nextOffset: null });
     assert.deepEqual(await exportCashForecast(pool, treasury, invoiceSelection), { schemaVersion: 1, ...invoicePage });
+    const datedFilters = { asOf, dueFrom: asOf, dueTo: asOf, limit: 1 };
+    const datedPage = await getCashForecast(pool, treasury, datedFilters);
+    assert.deepEqual(datedPage.documents, [forecast.documents[0]]);
+    assert.equal(datedPage.currencies[0].payableMinor, '100');
+    assert.deepEqual(datedPage.pagination, { offset: 0, limit: 1, total: 1, nextOffset: null });
+    assert.deepEqual(await exportCashForecast(pool, treasury, datedFilters), { schemaVersion: 1, ...datedPage });
+    assert.deepEqual((await getCashForecast(pool, treasury, { ...datedFilters, bucket: 'unknownDueDate' })).documents, []);
+    for (const invalid of [{ dueFrom: '2026-12-21', dueTo: asOf }, { dueTo: '2026-02-29' }, { dueFrom: [asOf] }]) {
+      await assert.rejects(getCashForecast(null, treasury, invalid), { code: 'INVALID_FORECAST_DUE_WINDOW' });
+    }
     assert.deepEqual((await getCashForecast(pool, treasury, { asOf, invoiceId: 'P' })).documents, [forecast.documents[0]]);
     assert.deepEqual((await getCashForecast(pool, treasury, { ...invoiceSelection, invoiceId: 's' })).currencies, []);
     assert.deepEqual((await getCashForecast(pool, { ...treasury, branchId: 'mg' }, { asOf, documentId: saleId })).documents, []);

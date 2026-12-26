@@ -9,10 +9,12 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const pageSize = 50;
 const worklistPageSize = 10;
 const sectionChangeLimit = 20;
+const parallelCheckDetailLimit = 30;
 const summaryFields = ['openIssues', 'openSevereIssues', 'confirmedRehearsal'];
 const evidenceCollections = {
   CHECKLIST: { key: 'criterion', reference: 'evidenceReference' },
-  PARALLEL_RUN: { list: 'observations', key: 'id', reference: 'businessDate' },
+  PARALLEL_RUN: { list: 'observations', key: 'id', reference: 'businessDate', includeChecks: true,
+    facts: ['revision', 'legacyReference', 'erpReference'] },
   REHEARSALS: { list: 'rehearsals', key: 'id', reference: 'reference',
     facts: ['baselineCount', 'restoredCount', 'targetMinutes', 'elapsedMinutes', 'restoredWithinTarget'] },
   CUTOVER_WINDOWS: { list: 'windows', key: 'id', reference: 'communicationReference',
@@ -74,7 +76,7 @@ function evidenceSections(bundle) {
   };
 }
 
-function compareCollection(section, before, after, { list, key, reference, facts = [] }) {
+function compareCollection(section, before, after, { list, key, reference, facts = [], includeChecks = false }) {
   const rows = value => list ? value?.[list] : value;
   const index = items => new Map((Array.isArray(items) ? items : []).map(row => [row[key], row]));
   const previous = index(rows(before));
@@ -84,7 +86,14 @@ function compareCollection(section, before, after, { list, key, reference, facts
   function describe(row) {
     if (!row) return null;
     const details = Object.fromEntries(facts.filter(field => row[field] != null).map(field => [field, row[field]]));
-    return { reference: row[reference] ?? null, status: row.status ?? null, ...(Object.keys(details).length ? { details } : {}) };
+    const description = { reference: row[reference] ?? null, status: row.status ?? null,
+      ...(Object.keys(details).length ? { details } : {}) };
+    if (includeChecks && Array.isArray(row.checks)) {
+      description.checks = row.checks.slice(0, parallelCheckDetailLimit).map(({ metric, legacyCount, erpCount, difference }) =>
+        ({ metric, legacyCount, erpCount, difference }));
+      description.checksTruncated = row.checks.length > parallelCheckDetailLimit;
+    }
+    return description;
   }
   const changes = [];
   let changeCount = 0;

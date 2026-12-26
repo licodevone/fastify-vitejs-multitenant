@@ -10,6 +10,8 @@ O inspetor trabalha com ordens concluídas na filial. Uma ordem recebe uma únic
 
 `treatmentOwnerId` seleciona o identificador exato do responsável atual pelo tratamento. O filtro pode ser combinado com os demais e não altera as permissões da inspeção. O painel exibe o responsável na lista e oferece os responsáveis conhecidos da filial como opções de busca.
 
+`inspectedFrom` e `inspectedTo` filtram a data da inspeção em UTC no formato AAAA-MM-DD. Os dois limites são inclusivos, opcionais e combináveis com os demais filtros. O painel exibe a data UTC de cada inspeção e o JSON mantém o intervalo selecionado.
+
 `GET /api/quality/inspections/:id/export` baixa o dossiê versionado de uma inspeção da filial, com a especificação registrada, a amostra e o histórico de atribuição e resolução. O painel oferece o download por inspeção.
 
 Na fila, **Ver histórico do tratamento** consulta o dossiê ao abrir e mostra os eventos na ordem de registro, com data, autoria, responsável e notas. O painel preserva o download e os controles de atribuição e resolução.

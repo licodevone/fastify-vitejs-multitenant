@@ -637,6 +637,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(requestedInvoiceForecast.currencies[0].payableMinor, '6000');
   assert.deepEqual(await get(`${cashForecastExportPath}${cashInvoiceSelection}`, treasury),
     { schemaVersion: 1, ...requestedInvoiceForecast });
+  const dueWindowSelection = `${cashInvoiceSelection}&dueFrom=${requestedInvoiceForecast.documents[0].dueDate}&dueTo=${requestedInvoiceForecast.documents[0].dueDate}`;
+  const dueWindowForecast = (await get(`${forecastUrl}${dueWindowSelection}`, treasury)).forecast;
+  assert.deepEqual(dueWindowForecast.documents, requestedInvoiceForecast.documents);
+  assert.deepEqual(dueWindowForecast.currencies, requestedInvoiceForecast.currencies);
+  assert.equal(dueWindowForecast.filters.dueFrom, requestedInvoiceForecast.documents[0].dueDate);
+  assert.deepEqual(await get(`${cashForecastExportPath}${dueWindowSelection}`, treasury),
+    { schemaVersion: 1, ...dueWindowForecast });
   const liquidityPath = '/api/treasury/liquidity-plans';
   const liquidityDraft = await post(treasury, liquidityPath, {
     reference: 'LIQUIDEZ-01', currency: 'BRL', asOf: '2026-12-20', through: '2026-12-21',
@@ -740,6 +747,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!inventoryTrace.postingReadiness.blockers.includes('PHYSICAL_TRACE_UNCONFIRMED'));
   assert.equal(String(inventoryTrace.expectedDelta), '-2');
   assert.equal(inventoryTrace.movements.length, 1);
+  const exactAdjustmentQuery = new URLSearchParams({ countId: count.id, sku: 'CAIXA', status: 'TRACE_CONFIRMED' });
+  const adjustmentByCount = await get(`/api/stock/inventory-adjustments?${exactAdjustmentQuery}`, controller);
+  assert.equal(adjustmentByCount.countId, count.id);
+  assert.deepEqual(adjustmentByCount.adjustments, [inventoryTrace]);
+  assert.deepEqual(await get(`/api/stock/inventory-adjustments/export?${exactAdjustmentQuery}`, controller),
+    { schemaVersion: 1, ...adjustmentByCount });
+  assert.deepEqual((await get(`/api/stock/inventory-adjustments?${exactAdjustmentQuery}`, accountingManager)).adjustments, []);
   const valuationPath = `/api/stock/inventory-adjustments/${count.id}/valuation-preview`;
   const valuationInput = { currency: 'BRL', unitCostMinor: '9007199254740993' };
   assert.equal((await post(warehouse, valuationPath, valuationInput)).statusCode, 403);
@@ -1385,14 +1399,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const resolved = await post(qualityOwner, `${correctiveUrl}/resolve`, { resolution: 'Procedimento corrigido e registrado' });
   assert.equal(resolved.statusCode, 200, resolved.payload);
   assert.equal(resolved.json().inspection.treatment.status, 'RESOLVED');
+  const inspectionDayUtc = new Date(inspected.inspectedAt).toISOString().slice(0, 10);
   const resolvedInspectionQuery = new URLSearchParams({ productionOrderId: production.id, result: 'FAIL', sku: inspected.sku,
-    treatmentStatus: 'RESOLVED', treatmentOwnerId: resolved.json().inspection.treatment.ownerId });
+    treatmentStatus: 'RESOLVED', treatmentOwnerId: resolved.json().inspection.treatment.ownerId,
+    inspectedFrom: inspectionDayUtc, inspectedTo: inspectionDayUtc });
   const resolvedInspections = await get(`${qualityUrl}?${resolvedInspectionQuery}`, inspector);
   assert.deepEqual(resolvedInspections.inspections.map(row => row.id), [inspected.id]);
   const resolvedInspectionListFile = await get(`${qualityUrl}/export?${resolvedInspectionQuery}`, inspector);
   assert.equal(resolvedInspectionListFile.filters.treatmentStatus, 'RESOLVED');
   assert.equal(resolvedInspectionListFile.filters.sku, inspected.sku);
   assert.equal(resolvedInspectionListFile.filters.treatmentOwnerId, resolved.json().inspection.treatment.ownerId);
+  assert.equal(resolvedInspectionListFile.filters.inspectedFrom, inspectionDayUtc);
+  assert.equal(resolvedInspectionListFile.filters.inspectedTo, inspectionDayUtc);
   assert.deepEqual(resolvedInspectionListFile.inspections, resolvedInspections.inspections);
   const qualityDossierPath = `${qualityUrl}/${inspected.id}/export`;
   await get(qualityDossierPath, requester, 403);

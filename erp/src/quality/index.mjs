@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { lockActiveQualitySpecification } from './specifications.mjs';
 
@@ -77,7 +78,7 @@ export async function getInspection(db, actor, id) {
   return { ...inspection(row), treatmentHistory: row.treatment_history };
 }
 
-async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus, treatmentOwnerId } = {}) {
+async function readInspectionList(db, actor, { productionOrderId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo } = {}) {
   authorize(actor);
   if (result !== undefined && !['PASS', 'FAIL'].includes(result)) {
     fail(400, 'Informe PASS ou FAIL para filtrar as inspeções por resultado.', 'INVALID_QUALITY_INSPECTION_RESULT');
@@ -92,12 +93,18 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
       || treatmentOwnerId.trim().length > 120 || treatmentOwnerId.includes('\0'))) {
     fail(400, 'Informe a identificação completa do responsável pelo tratamento.', 'INVALID_QUALITY_TREATMENT_OWNER_FILTER');
   }
+  if ((inspectedFrom !== undefined && !isBusinessDate(inspectedFrom)) || (inspectedTo !== undefined && !isBusinessDate(inspectedTo))
+      || (inspectedFrom && inspectedTo && inspectedFrom > inspectedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
+  }
   const filters = {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
     ...(sku === undefined ? {} : { sku: sku.trim() }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
+    ...(inspectedFrom === undefined ? {} : { inspectedFrom }),
+    ...(inspectedTo === undefined ? {} : { inspectedTo }),
   };
   const { rows } = await db.query(
     `SELECT ${inspectionColumns}
@@ -106,9 +113,11 @@ async function readInspectionList(db, actor, { productionOrderId, result, sku, t
        AND ($4::text IS NULL OR i.result = $4)
        AND ($6::text IS NULL OR i.sku = $6) AND ($7::text IS NULL OR t.status = $7)
        AND ($8::text IS NULL OR t.owner_id = $8)
+       AND ($9::date IS NULL OR i.inspected_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($10::date IS NULL OR i.inspected_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
      ORDER BY i.inspected_at DESC, i.id DESC LIMIT $5`,
     [actor.companyId, actor.branchId, filters.productionOrderId, filters.result, inspectionLimit + 1,
-      filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null],
+      filters.sku ?? null, filters.treatmentStatus ?? null, filters.treatmentOwnerId ?? null, inspectedFrom ?? null, inspectedTo ?? null],
   );
   return { filters, inspections: rows.slice(0, inspectionLimit).map(inspection), truncated: rows.length > inspectionLimit };
 }

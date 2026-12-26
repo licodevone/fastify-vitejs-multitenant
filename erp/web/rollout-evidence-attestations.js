@@ -75,14 +75,26 @@ function renderSectionChanges(section, element) {
   const criteria = { TRAINING: 'Treinamento', MIGRATION: 'Migração', RECONCILIATION: 'Reconciliação', ROLLBACK: 'Plano de retorno' };
   const facts = { baselineCount: 'Registros de origem', restoredCount: 'Registros restaurados',
     targetMinutes: 'Prazo em minutos', elapsedMinutes: 'Tempo em minutos', restoredWithinTarget: 'Restauração no prazo',
-    startsAt: 'Início', endsAt: 'Término', communicatedAt: 'Comunicado em', category: 'Categoria', severity: 'Gravidade' };
+    startsAt: 'Início', endsAt: 'Término', communicatedAt: 'Comunicado em', category: 'Categoria', severity: 'Gravidade',
+    revision: 'Revisão', legacyReference: 'Referência do legado', erpReference: 'Referência do ERP' };
   const format = value => typeof value === 'boolean' ? (value ? 'Sim' : 'Não') : value;
   const snapshot = row => row ? [row.reference, row.status, ...Object.entries(row.details ?? {}).map(([field, value]) =>
     `${facts[field] ?? field}: ${format(value)}`)].filter(Boolean).join(' · ') || 'Sem referência' : 'Ausente da página';
   const notes = element('details');
   const list = element('ul');
-  list.append(...section.changes.map(change => element('li',
-    `${criteria[change.id] ?? change.id} · ${kinds[change.kind]} · Antes: ${snapshot(change.before)} · Atual: ${snapshot(change.after)}`)));
+  list.append(...section.changes.map(change => {
+    const item = element('li',
+      `${criteria[change.id] ?? change.id} · ${kinds[change.kind]} · Antes: ${snapshot(change.before)} · Atual: ${snapshot(change.after)}`);
+    for (const [caption, row] of [['Métricas no retrato anterior', change.before], ['Métricas no retrato atual', change.after]]) {
+      if (!row?.checks?.length) continue;
+      const metrics = element('ul');
+      metrics.append(...row.checks.map(check => element('li',
+        `${check.metric} · Legado: ${check.legacyCount} · ERP: ${check.erpCount} · Diferença: ${check.difference}`)));
+      item.append(element('p', caption), metrics);
+      if (row.checksTruncated) item.append(element('p', `Exibindo as primeiras ${row.checks.length} métricas do retrato.`));
+    }
+    return item;
+  }));
   notes.append(element('summary', `${sectionLabels[section.section]} · ${section.changeCount} diferença(s) na comparação`), list);
   if (section.truncated) notes.append(element('p', `Exibindo as primeiras ${section.changes.length} diferenças.`));
   return notes;

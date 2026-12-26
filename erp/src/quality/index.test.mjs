@@ -243,4 +243,34 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(rejected.truncated, false);
     assert.ok(rejected.inspections.some(row => row.id === tested.id));
   });
+
+  await t.test('filtra datas UTC antes do limite usando início e fim inclusivos', async () => {
+    await transaction(db, client => moveStock(client, planner, 'fixture', randomUUID(), new Map([['BB', { onHand: 2, reserved: 0 }]])));
+    const early = await open(1);
+    const late = await open(1);
+    await complete(early);
+    await complete(late);
+    const firstInspected = randomUUID();
+    const secondInspected = randomUUID();
+    await db.query(`INSERT INTO erp_quality_inspection (
+        id, company_id, branch_id, production_order_id, sku, produced_quantity, inspected_quantity,
+        defective_quantity, inspector_id, inspected_at
+      ) VALUES
+        ($1, 'co', 'main', $2, 'AA', 1, 1, 0, $5, '2000-01-01T23:59:59.999999Z'),
+        ($3, 'co', 'main', $4, 'AA', 1, 1, 0, $5, '2000-01-02T00:00:00Z')`,
+    [firstInspected, early.id, secondInspected, late.id, inspector.id]);
+    const selection = { inspectedFrom: '2000-01-01', inspectedTo: '2000-01-01', result: 'PASS', sku: 'AA' };
+    const day = await listInspections(db, inspector, selection);
+    assert.deepEqual(day.map(row => row.id), [firstInspected]);
+    assert.deepEqual(await exportQualityInspections(db, owner, selection), {
+      schemaVersion: 1, filters: { productionOrderId: null, result: null, ...selection }, inspections: day, truncated: false,
+    });
+    const followingDay = await listInspections(db, inspector, { inspectedFrom: '2000-01-02', inspectedTo: '2000-01-02' });
+    assert.deepEqual(followingDay.map(row => row.id), [secondInspected]);
+    assert.deepEqual(await listInspections(db, other, selection), []);
+    await assert.rejects(listInspections(null, planner, selection), { code: 'QUALITY_ACCESS_DENIED' });
+    for (const invalid of [{ inspectedFrom: '2026-02-30' }, { inspectedFrom: '2026-01-02', inspectedTo: '2026-01-01' }, { inspectedTo: ['2026-01-02'] }]) {
+      await assert.rejects(listInspections(null, inspector, invalid), { code: 'INVALID_QUALITY_INSPECTION_DATES' });
+    }
+  });
 });

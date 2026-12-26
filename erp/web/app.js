@@ -1323,7 +1323,8 @@ function renderQuality(container) {
         { name: "resolution", label: "Resolução", options: { maxLength: 400 } },
       ])));
     }
-    return [inspection.sku, inspection.specification?.revision ?? "—", inspection.inspectedQuantity, inspection.defectiveQuantity,
+    return [inspection.sku, inspection.inspectedAt?.slice(0, 10) ?? "—", inspection.specification?.revision ?? "—",
+      inspection.inspectedQuantity, inspection.defectiveQuantity,
       inspection.result === "PASS" ? "Aprovada" : "Reprovada",
       labels[treatment?.status] ?? "—", showPerson(treatment?.ownerId),
       [inspection.observations, treatment?.actionPlan, treatment?.resolution].filter(Boolean).join(" · ") || "—", actions];
@@ -1334,7 +1335,7 @@ function renderQuality(container) {
   const download = element("a", "Baixar este recorte de inspeções em JSON", "secondary");
   download.href = `${base}/export`;
   const renderInspections = records => results.replaceChildren(records.length
-    ? makeTable(["Produto", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
+    ? makeTable(["Produto", "Data da inspeção (UTC)", "Revisão", "Inspecionadas", "Com defeito", "Resultado", "Tratamento", "Responsável", "Registros", "Ações"],
       records.map(inspectionRow))
     : element("p", "Nenhuma inspeção neste recorte.", "empty"));
   const form = element("form", undefined, "filter");
@@ -1343,6 +1344,8 @@ function renderQuality(container) {
   form.append(field("result", "Resultado", { optional: true, choices: [
     ["", "Todos"], ["PASS", "Aprovadas"], ["FAIL", "Reprovadas"],
   ] }), field("sku", "SKU completo", { optional: true, maxLength: 120 }),
+  field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", optional: true }),
+  field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", optional: true }),
   field("treatmentStatus", "Situação do tratamento", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
   field("treatmentOwnerId", "Responsável pelo tratamento", { optional: true, choices: [["", "Todos"],
     ...eligible.map(person => [person.id, person.id === state.actor.id ? `${person.name} (eu)` : person.name])] }), submit);
@@ -3252,6 +3255,8 @@ function renderTreasury(container) {
   filter.append(input, field("currency", "Moeda (código ou UNKNOWN)", { optional: true, maxLength: 7, value: filters.currency ?? "" }),
     field("bucket", "Faixa de vencimento", { optional: true, value: filters.bucket ?? "",
       choices: [["", "Todas"], ...Object.entries(forecastBuckets)] }),
+    field("dueFrom", "Vencimento a partir de", { type: "date", optional: true, value: filters.dueFrom ?? "" }),
+    field("dueTo", "Vencimento até", { type: "date", optional: true, value: filters.dueTo ?? "" }),
     field("field", "Tipo de documento", { optional: true, value: filters.field ?? "", choices: [["", "Todos"], ...movementKinds] }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36, value: filters.documentId ?? "" }),
     field("invoiceId", "Identificador exato da nota ou fatura", { optional: true, maxLength: 120, value: filters.invoiceId ?? "" }), search);

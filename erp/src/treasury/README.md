@@ -10,6 +10,8 @@ O painel exporta a previsão da carteira em `GET /api/treasury/forecast/export?a
 
 A consulta e a exportação também aceitam os filtros combináveis `currency` (código ou `UNKNOWN` para moeda não identificada), `bucket` (faixa de vencimento) e `field` (tipo de documento). As linhas, os totais por moeda e o líquido projetado refletem o mesmo recorte. Sem esses filtros, a consulta mostra toda a carteira da filial.
 
+`dueFrom` e `dueTo` delimitam um intervalo inclusivo em AAAA-MM-DD, com qualquer limite opcional. Ao informar um limite, o recorte abrange somente os documentos com vencimento conhecido. Para localizar os sem vencimento, deixe as datas vazias e use `bucket=unknownDueDate`. O recorte combina com os demais filtros e vale para os totais antes da paginação.
+
 `documentId` seleciona o UUID completo de um pedido da filial e `invoiceId` seleciona o identificador exato da nota ou fatura. Os filtros podem ser combinados entre si e com os demais, antes dos totais e da paginação. Clicar no documento de uma linha abre a previsão daquele pedido e nota/fatura no mesmo recorte. A exportação inclui os filtros atuais.
 
 A interface exibe até 50 documentos por página, com o identificador completo do pedido. A API e a exportação aceitam `limit` (1 a 100) e `offset` (posição inicial a partir de zero). Use `pagination.nextOffset` e mantenha a data de referência e os filtros para navegar. `pagination.total` e os totais monetários cobrem todo o recorte. O JSON da interface inclui os documentos da página mostrada, calculados sobre os saldos vigentes no momento do download. Consultas sem parâmetros de página continuam retornando todos os documentos.
