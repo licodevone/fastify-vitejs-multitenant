@@ -6,8 +6,8 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createOpportunity } from './index.mjs';
-import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations,
-  listQuotationsForSale } from './quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
+  listQuotations, listQuotationsForSale } from './quotations.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const agent = { id: 'agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -19,6 +19,8 @@ test('valida cotação e perfil antes da persistência', async () => {
   const offline = { query: async () => assert.fail('Cotação inválida não deveria acessar o banco') };
   await assert.rejects(listQuotations(offline, { ...agent, role: 'sales' }), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(listQuotations(offline, agent, { status: '' }), { code: 'CRM_QUOTATION_INVALID_STATUS' });
+  await assert.rejects(exportQuotationRevisionDossier(offline, seller, randomUUID(), 1), { code: 'QUOTATION_ACCESS_DENIED' });
+  await assert.rejects(exportQuotationRevisionDossier(offline, agent, randomUUID(), '01'), { code: 'QUOTATION_INVALID_REVISION' });
   await assert.rejects(createQuotation(offline, manager, {}), { code: 'QUOTATION_ACCESS_DENIED' });
   await assert.rejects(createQuotation(offline, agent, { ...reference, lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 0.5 }] }), { code: 'QUOTATION_INVALID_PRICE' });
   await assert.rejects(actOnQuotation(offline, manager, randomUUID(), 'approve', { ...reference, version: 1, lines: [] }), { code: 'QUOTATION_INVALID_VERSION' });
@@ -76,6 +78,12 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
   assert.equal(revised.totalMinor, '40');
   assert.deepEqual(revised.revisions.map(row => row.totalMinor), ['40', '27021597764222973']);
   assert.deepEqual(revised.history.map(row => row.action), ['revise', 'approve', 'submit', 'create']);
+  const firstDossier = await exportQuotationRevisionDossier(db, manager, quote.id, '1');
+  assert.deepEqual(firstDossier, { schemaVersion: 1, quotationId: quote.id, opportunityId: opportunity.id, partnerId,
+    currency: 'USD', snapshot: revised.revisions[1], history: revised.history.slice(1), conversion: null, historyTruncated: false });
+  await assert.rejects(exportQuotationRevisionDossier(db, { ...manager, branchId: 'other' }, quote.id, 1),
+    { code: 'QUOTATION_REVISION_NOT_FOUND' });
+  await assert.rejects(exportQuotationRevisionDossier(db, manager, quote.id, 3), { code: 'QUOTATION_REVISION_NOT_FOUND' });
   await act(agent, 'submit', 4);
   await db.query('UPDATE erp_partner SET active = false WHERE id = $1', [partnerId]);
   await assert.rejects(act(manager, 'approve', 5), { code: 'INVALID_CUSTOMER' });
@@ -123,6 +131,9 @@ test('congela preços exatos, mantém versões independentes e exige revisão se
       ...reference, version: approved.version, lines: [{ sku: 'ITEM', quantity: 1, unitPriceMinor: 100 }],
     }));
     assert.equal(nextRevision.revision, 2);
+    const convertedDossier = await exportQuotationRevisionDossier(db, manager, approved.id, 1);
+    assert.deepEqual(convertedDossier.conversion, nextRevision.conversion);
+    assert.equal((await exportQuotationRevisionDossier(db, manager, approved.id, 2)).conversion, null);
     const sellerQuote = (await listQuotationsForSale(db, seller)).quotations[0];
     assert.equal(sellerQuote.version, approved.version);
     assert.equal(sellerQuote.revision, approved.revision);

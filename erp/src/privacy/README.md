@@ -14,4 +14,6 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 `requestId` localiza o UUID interno da solicitação exibido no histórico. `targetFrom` e `targetTo` filtram as datas-alvo atribuídas pela equipe, com limites inclusivos e independentes em `AAAA-MM-DD`. Ao informar um limite, o recorte inclui apenas pedidos com data-alvo atribuída. Os mesmos filtros estão disponíveis na exportação.
 
-`GET /api/privacy/requests/export` gera um JSON versionado com os mesmos filtros e permissões. O arquivo contém apenas o identificador interno, tipo, situação e datas do pedido. O indicador `truncated` sinaliza quando o recorte excede 100 solicitações.
+`GET /api/privacy/requests/export` gera um JSON versionado com os mesmos filtros e permissões. O arquivo contém apenas o identificador interno, tipo, situação, datas e situação do prazo atribuído. O indicador `truncated` sinaliza quando o recorte excede 100 solicitações.
+
+O filtro `targetStatus` aplica antes do limite a classificação operacional da data-alvo atribuída. Para pedidos abertos, `OVERDUE`, `DUE_TODAY` e `UPCOMING` usam a data local da filial no momento da consulta. Para encerrados, `CLOSED_ON_TARGET` inclui encerramento até a data-alvo inclusive e `CLOSED_AFTER_TARGET` indica encerramento posterior. `NO_TARGET` reúne pedidos sem data-alvo, inclusive encerrados.

@@ -350,18 +350,29 @@ export function renderConsolidation(container, options) {
       const download = element("a", "Baixar balancete consolidado em JSON", "secondary");
       download.href = `${path}/export?${query}`;
       const columns = ["Conta", "Moeda", "Débito", "Crédito", "Movimento líquido"];
-      const balances = rows => rows.map(row => [row.groupAccount ?? row.account ?? "—", row.currency,
-        ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
-      ]);
+      const amounts = row => [row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor]
+        .map(value => accountingMoney(value, row.currency))];
       result.replaceChildren(element("h3", `${report.group.name} · ${report.period}`),
         download,
         element("p", "Os totais incluem contas mapeadas por moeda. O relatório não aplica câmbio ou eliminações entre empresas."),
-        report.totals.length ? makeTable(columns, balances(report.totals)) : element("p", "Nenhum movimento mapeado neste período."));
-      if (report.unmappedBalanceRows) result.append(element("p", `${report.unmappedBalanceRows} linha(s) sem mapeamento aparecem apenas nas entidades.`));
+        report.totals.length ? makeTable(columns, report.totals.map(row => [row.account, ...amounts(row)]))
+          : element("p", "Nenhum movimento mapeado neste período."));
+      if (report.mappingCoverage.length) {
+        const companyNames = new Map(report.entities.map(entity => [entity.companyId, entity.name]));
+        result.append(element("h4", "Cobertura das equivalências contábeis"),
+          makeTable(["Empresa", "Moeda", "Contas mapeadas", "Contas sem equivalência", "Débitos fora do total",
+            "Créditos fora do total", "Movimento líquido fora do total"], report.mappingCoverage.map(row => [
+            companyNames.get(row.companyId), row.currency, row.mappedRows, row.unmappedRows,
+            ...[row.unmappedDebitMinor, row.unmappedCreditMinor, row.unmappedNetMinor].map(value => accountingMoney(value, row.currency)),
+          ])));
+      }
+      const periodLabels = { OPEN: "Competência aberta", CLOSED: "Competência fechada", UNREGISTERED: "Competência sem cadastro" };
       for (const entity of report.entities) {
         const section = element("section", undefined, "accounting-section");
-        section.append(element("h4", entity.name), entity.balances.length ? makeTable(["Conta local", ...columns.slice(1)],
-          balances(entity.balances.map(row => ({ ...row, groupAccount: row.account })))) : element("p", "Nenhum movimento nesta empresa."));
+        section.append(element("h4", entity.name), element("p", periodLabels[entity.periodStatus]), entity.balances.length
+          ? makeTable(["Conta local", "Conta do grupo", ...columns.slice(1)], entity.balances.map(row => [
+            row.account, row.groupAccount ?? "Sem equivalência", ...amounts(row),
+          ])) : element("p", "Nenhum movimento nesta empresa."));
         result.append(section);
       }
       const reconciliations = renderReconciliations(base, period, options);

@@ -50,11 +50,17 @@ async function findPublication(db, scopeKeys, id, lock = false) {
   return publication;
 }
 
-async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference } = {}) {
+async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, regulatoryChangeId, reference, cursor, limit } = {}) {
   const params = scope(actor);
   const version = ruleVersionId === undefined ? null : identifier(ruleVersionId).toLowerCase();
   const change = regulatoryChangeId === undefined ? undefined : identifier(regulatoryChangeId).toLowerCase();
   const term = reference === undefined ? undefined : text(reference, 'o trecho da referência da publicação', 120);
+  const after = cursor === undefined ? undefined : identifier(cursor).toLowerCase();
+  const requestedSize = limit === undefined ? pageSize : limit;
+  const size = typeof requestedSize === 'string' && /^[1-9]\d{0,2}$/.test(requestedSize) ? Number(requestedSize) : requestedSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_LIMIT');
+  }
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as publicações.', 'TAX_CATALOG_PUBLICATION_INVALID_STATUS');
   }
@@ -62,10 +68,19 @@ async function readTaxCatalogPublications(db, actor, { ruleVersionId, status, re
     AND ($4::text IS NULL OR publication.status = $4)
     AND ($6::uuid IS NULL OR publication.regulatory_change_id = $6)
     AND ($7::text IS NULL OR strpos(lower(publication.reference), lower($7)) > 0)
-    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [...params, version, status ?? null, pageSize + 1, change ?? null, term ?? null]);
+    AND ($8::uuid IS NULL OR (publication.created_at, publication.id) < (
+      SELECT anchor.created_at, anchor.id FROM erp_tax_catalog_publication anchor
+      WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $8
+    ))
+    ORDER BY publication.created_at DESC, publication.id DESC LIMIT $5`, [
+    ...params, version, status ?? null, size + 1, change ?? null, term ?? null, after ?? null,
+  ]);
   const filters = { ruleVersionId: version,
-    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term }).filter(([, value]) => value !== undefined)) };
-  return { filters, registry: { publications: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
+    ...Object.fromEntries(Object.entries({ status, regulatoryChangeId: change, reference: term, cursor: after,
+      limit: limit === undefined ? undefined : size }).filter(([, value]) => value !== undefined)) };
+  const publications = rows.slice(0, size);
+  const truncated = rows.length > size;
+  return { filters, registry: { publications, truncated, ...(truncated ? { nextCursor: publications.at(-1).id } : {}) } };
 }
 
 export async function listTaxCatalogPublications(db, actor, selection) {

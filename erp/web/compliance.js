@@ -73,27 +73,43 @@ export function renderTaxRules(container, { data, actor, api, element, field, bu
       const feedback = element("p");
       feedback.setAttribute("role", "status");
       const results = element("div");
-      function show({ publications, truncated }, params) {
+      function show({ publications, nextCursor }, params) {
         results.replaceChildren(publications.length
           ? makeTable(["Publicação", "Evidência", "Registro regulatório", "Situação", "Justificativa", "Parecer", "Ações"], publications.map(publicationRow))
           : element("p", "Nenhuma publicação de teste neste recorte."));
-        if (truncated) results.append(element("p", "Exibindo as publicações mais recentes."));
-        const download = element("a", "Baixar publicações de teste em JSON", "secondary");
+        const navigation = element("div", undefined, "filter");
+        if (params.has("cursor")) {
+          const first = new URLSearchParams(params);
+          first.delete("cursor");
+          navigation.append(button("Primeira página de publicações", () => load(first), "secondary"));
+        }
+        if (nextCursor) {
+          const next = new URLSearchParams(params);
+          next.set("cursor", nextCursor);
+          navigation.append(button("Próxima página de publicações", () => load(next), "secondary"));
+        }
+        const download = element("a", "Baixar página de publicações em JSON", "secondary");
         download.href = `${path}/export?${params}`;
-        results.append(download);
+        navigation.append(download);
+        results.append(navigation);
       }
-      form.addEventListener("submit", async event => {
-        event.preventDefault();
+      async function load(params) {
         if (submit.disabled) return;
-        const params = new URLSearchParams(filters);
-        for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
         submit.disabled = true;
         feedback.textContent = "Consultando publicações…";
         try {
-          show(await api(`${path}?${params}`), params);
-          feedback.textContent = "";
-        } catch (error) { feedback.textContent = error.message; }
+          const page = await api(`${path}?${params}`);
+          if (detailVersion !== version) return;
+          show(page, params);
+          feedback.textContent = `${page.publications.length} publicações na página.`;
+        } catch (error) { if (detailVersion === version) feedback.textContent = error.message; }
         finally { submit.disabled = false; }
+      }
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        const params = new URLSearchParams(filters);
+        for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim());
+        void load(params);
       });
       show(registry, filters);
       detail.append(form, feedback, results);
@@ -232,6 +248,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     { name: "receivedDate", label: "Data de recebimento", options: { type: "date" } }, { name: "targetDate", label: "Prazo atribuído", options: { type: "date", optional: true } },
   ], "Use a referência do processo externo, sem incluir nome, contato ou documento de identidade.")));
   const statuses = { RECEIVED: "Recebida", VERIFIED: "Verificação registrada", VERIFICATION_FAILED: "Falha na verificação", DECIDED: "Decisão registrada", CLOSED: "Encerrada" };
+  const targetStatuses = { OVERDUE: "Em atraso", DUE_TODAY: "Vence hoje", UPCOMING: "Prazo futuro", NO_TARGET: "Sem prazo atribuído",
+    CLOSED_ON_TARGET: "Encerrada até a data-alvo", CLOSED_AFTER_TARGET: "Encerrada após a data-alvo" };
   const decisions = { APPROVED: "Aprovada", PARTIALLY_APPROVED: "Aprovada em parte", DENIED: "Indeferida" };
   const names = { verify: "Registrar verificação", decide: "Registrar decisão", close: "Encerrar solicitação" };
   const renderRow = request => {
@@ -264,7 +282,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
       tools.append(button(names[action], () => openOperationalForm(names[action], `${path}/actions/${action}`, fields)));
     }
     return [request.externalReference, types[request.requestType], request.receivedDate, request.targetDate ?? "—",
-      statuses[request.status], decisions[request.decision] ?? "—", tools];
+      targetStatuses[request.targetStatus], statuses[request.status], decisions[request.decision] ?? "—", tools];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar solicitações", "secondary");
@@ -273,7 +291,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     field("requestType", "Tipo de solicitação", { optional: true, choices: [["", "Todos"], ...Object.entries(types)] }),
     field("requestId", "UUID interno da solicitação", { optional: true, maxLength: 36 }),
     field("targetFrom", "Prazo atribuído a partir de", { type: "date", optional: true }),
-    field("targetTo", "Prazo atribuído até", { type: "date", optional: true }), submit);
+    field("targetTo", "Prazo atribuído até", { type: "date", optional: true }),
+    field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
@@ -281,7 +300,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     const download = element("a", "Baixar resumo de solicitações em JSON", "secondary");
     download.href = `${base}/export${query}`;
     output.replaceChildren(requests.length
-      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação", "Decisão", "Ações"], requests.map(renderRow))
+      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Decisão", "Ações"], requests.map(renderRow))
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
     feedback.textContent = requests.length === 100 ? "Exibindo até 100 solicitações." : "";
   }

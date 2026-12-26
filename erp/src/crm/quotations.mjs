@@ -13,13 +13,19 @@ const transitions = new Map([
   ['reject', { role: 'crm_manager', from: ['SUBMITTED'], to: 'REJECTED' }],
 ]);
 
+const eventJson = `jsonb_build_object('revision', h.revision, 'version', h.version, 'action', h.action,
+  'status', h.status, 'actorId', h.actor_id, 'reason', h.reason, 'occurredAt', h.occurred_at)`;
+const revisionJson = `jsonb_build_object('revision', p.revision, 'partnerName', p.partner_name, 'partnerVersion', p.partner_version,
+  'lines', p.lines, 'totalMinor', p.total_minor::text, 'authoredBy', p.authored_by, 'authoredAt', p.authored_at)`;
+const conversionJson = `jsonb_build_object('salesOrderId', conversion.sales_order_id, 'quotationRevision', conversion.quotation_revision,
+  'quotationVersion', conversion.quotation_version, 'createdBy', conversion.created_by,
+  'createdAt', conversion.created_at, 'reason', conversion.reason)`;
+
 const fields = `q.id, q.opportunity_id AS "opportunityId", q.partner_id AS "partnerId",
   q.currency, q.revision, q.version, q.status, q.created_by AS "createdBy",
   q.created_at AS "createdAt", q.updated_at AS "updatedAt", r.partner_name AS "partnerName",
   r.partner_version AS "partnerVersion", r.lines, r.total_minor::text AS "totalMinor", r.authored_by AS "authoredBy",
-  (SELECT jsonb_build_object('salesOrderId', conversion.sales_order_id, 'quotationRevision', conversion.quotation_revision,
-    'quotationVersion', conversion.quotation_version, 'createdBy', conversion.created_by,
-    'createdAt', conversion.created_at, 'reason', conversion.reason)
+  (SELECT ${conversionJson}
    FROM erp_crm_quotation_conversion conversion WHERE conversion.quotation_id = q.id) AS conversion`;
 const fromRecords = `FROM erp_crm_quotation q JOIN erp_crm_quotation_revision r
   ON r.quotation_id = q.id AND r.revision = q.revision`;
@@ -201,15 +207,34 @@ export async function convertQuotationToSale(client, actor, id, payload, createD
 export async function getQuotation(db, actor, id) {
   authorize(actor);
   const { rows: [quote] } = await db.query(`SELECT ${fields},
-    ARRAY(SELECT jsonb_build_object('revision', h.revision, 'version', h.version, 'action', h.action,
-      'status', h.status, 'actorId', h.actor_id, 'reason', h.reason, 'occurredAt', h.occurred_at)
+    ARRAY(SELECT ${eventJson}
       FROM erp_crm_quotation_event h WHERE h.quotation_id = q.id ORDER BY h.version DESC LIMIT 100) AS history,
-    ARRAY(SELECT jsonb_build_object('revision', p.revision, 'partnerName', p.partner_name, 'partnerVersion', p.partner_version,
-      'lines', p.lines, 'totalMinor', p.total_minor::text, 'authoredBy', p.authored_by, 'authoredAt', p.authored_at)
+    ARRAY(SELECT ${revisionJson}
       FROM erp_crm_quotation_revision p WHERE p.quotation_id = q.id ORDER BY p.revision DESC LIMIT 100) AS revisions
     ${fromRecords} WHERE q.company_id = $1 AND q.branch_id = $2 AND q.id = $3`, [...scope(actor), recordId(id)]);
   if (!quote) fail(404, 'Cotação não encontrada nesta filial.', 'QUOTATION_NOT_FOUND');
   return { ...quote, historyTruncated: quote.version > quote.history.length, revisionsTruncated: quote.revision > quote.revisions.length };
+}
+
+export async function exportQuotationRevisionDossier(db, actor, id, revision) {
+  authorize(actor);
+  const quotationId = recordId(id);
+  const number = typeof revision === 'string' ? Number(revision) : revision;
+  if (!Number.isInteger(number) || number < 1 || number > 2147483647
+    || (typeof revision === 'string' && revision !== String(number))) {
+    fail(400, 'Informe um número de revisão válido.', 'QUOTATION_INVALID_REVISION');
+  }
+  const { rows: [report] } = await db.query(`SELECT q.id AS "quotationId", q.opportunity_id AS "opportunityId",
+    q.partner_id AS "partnerId", q.currency, ${revisionJson} AS snapshot,
+    ARRAY(SELECT ${eventJson} FROM erp_crm_quotation_event h
+      WHERE h.quotation_id = q.id AND h.revision = p.revision ORDER BY h.version DESC LIMIT 101) AS history,
+    (SELECT ${conversionJson} FROM erp_crm_quotation_conversion conversion
+      WHERE conversion.quotation_id = q.id AND conversion.quotation_revision = p.revision) AS conversion
+    FROM erp_crm_quotation q JOIN erp_crm_quotation_revision p ON p.quotation_id = q.id AND p.revision = $4
+    WHERE q.company_id = $1 AND q.branch_id = $2 AND q.id = $3`, [...scope(actor), quotationId, number]);
+  if (!report) fail(404, 'Revisão da cotação não encontrada nesta filial.', 'QUOTATION_REVISION_NOT_FOUND');
+  const { history, ...dossier } = report;
+  return { schemaVersion: 1, ...dossier, history: history.slice(0, 100), historyTruncated: history.length > 100 };
 }
 
 export async function createQuotation(client, actor, payload) {

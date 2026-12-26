@@ -75,12 +75,25 @@ WITH allowed AS (
   SELECT jsonb_agg(jsonb_build_object('account', account, 'currency', currency,
             'debitMinor', debit::text, 'creditMinor', credit::text, 'netMinor', (debit - credit)::text)
             ORDER BY currency, account) AS value FROM aggregated
+), coverage_rows AS (
+  SELECT company_id, currency, count(*) FILTER (WHERE group_account IS NOT NULL)::integer AS "mappedRows",
+         count(*) FILTER (WHERE group_account IS NULL)::integer AS "unmappedRows",
+         coalesce(sum(debit) FILTER (WHERE group_account IS NULL), 0) AS excluded_debit,
+         coalesce(sum(credit) FILTER (WHERE group_account IS NULL), 0) AS excluded_credit
+  FROM balances GROUP BY company_id, currency
+), coverage AS (
+  SELECT jsonb_agg(jsonb_build_object('companyId', company_id, 'currency', currency,
+             'mappedRows', "mappedRows", 'unmappedRows', "unmappedRows",
+             'unmappedDebitMinor', excluded_debit::text, 'unmappedCreditMinor', excluded_credit::text,
+             'unmappedNetMinor', (excluded_debit - excluded_credit)::text)
+             ORDER BY company_id, currency) AS value FROM coverage_rows
 )
 SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
        statement_timestamp() AS "updatedAt",
        coalesce(entities.value, '[]') AS entities, coalesce(totals.value, '[]') AS totals,
-       (SELECT count(*) FROM balances WHERE group_account IS NULL)::integer AS "unmappedBalanceRows"
-FROM allowed CROSS JOIN entities CROSS JOIN totals
+       (SELECT count(*) FROM balances WHERE group_account IS NULL)::integer AS "unmappedBalanceRows",
+       coalesce(coverage.value, '[]') AS "mappingCoverage"
+FROM allowed CROSS JOIN entities CROSS JOIN totals CROSS JOIN coverage
 `;
 
 export async function getConsolidatedTrialBalance(db, actor, { groupId, period } = {}) {

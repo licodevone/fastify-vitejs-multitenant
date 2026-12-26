@@ -6,7 +6,8 @@ import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier,
   listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
-import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
+import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, exportQuotationRevisionDossier, getQuotation,
+  listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
 import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
@@ -747,6 +748,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.code(201).send(result);
   });
   app.get('/api/crm/quotations/:id', async request => ({ quotation: await getQuotation(pool, requireActor(request), request.params.id) }));
+  app.get('/api/crm/quotations/:id/revisions/:revision/export', async (request, reply) => {
+    const { id, revision } = request.params;
+    const dossier = await exportQuotationRevisionDossier(pool, requireActor(request), id, revision);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-revisao-cotacao.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
+  });
   app.post('/api/crm/quotations', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

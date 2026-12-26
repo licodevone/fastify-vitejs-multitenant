@@ -100,6 +100,14 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.equal(view.unmappedBalanceRows, 2);
   assert.equal(getBalance(view.entities[0].balances, localAccount.code, 'BRL').groupAccount, null);
   assert.equal(getBalance(view.totals, localAccount.code, 'BRL'), undefined);
+  assert.deepEqual(view.mappingCoverage, [
+    { companyId: 'horizonte', currency: 'BRL', mappedRows: 2, unmappedRows: 1,
+      unmappedDebitMinor: '3', unmappedCreditMinor: '0', unmappedNetMinor: '3' },
+    { companyId: 'vertice', currency: 'BRL', mappedRows: 2, unmappedRows: 1,
+      unmappedDebitMinor: '2', unmappedCreditMinor: '0', unmappedNetMinor: '2' },
+    { companyId: 'vertice', currency: 'USD', mappedRows: 2, unmappedRows: 0,
+      unmappedDebitMinor: '0', unmappedCreditMinor: '0', unmappedNetMinor: '0' },
+  ]);
   const snapshot = await exportConsolidatedTrialBalance(db, controller, april);
   assert.equal(snapshot.updatedAt instanceof Date, true);
   assert.deepEqual({ ...snapshot, updatedAt: view.updatedAt }, { schemaVersion: 1, ...view });
@@ -110,6 +118,13 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
   assert.deepEqual(may.entities.map(row => row.companyId), ['horizonte']);
   assert.equal(may.entities[0].periodStatus, 'UNREGISTERED');
   assert.deepEqual(may.totals, []);
+  assert.deepEqual(may.mappingCoverage, []);
+  const marchPosting = { account: localAccount.code, occurredAt: '2026-03-20T10:00:00Z' };
+  await book(controller, max, marchPosting);
+  await book(controller, max, marchPosting);
+  const march = await getConsolidatedTrialBalance(db, controller, { ...april, period: '2026-03' });
+  assert.deepEqual(march.mappingCoverage, [{ companyId: 'horizonte', currency: 'BRL', mappedRows: 1, unmappedRows: 1,
+    unmappedDebitMinor: '18014398509481982', unmappedCreditMinor: '0', unmappedNetMinor: '18014398509481982' }]);
   await t.test('prévia usa linhas mapeadas, escopo, valores exatos e lançamentos ainda vigentes', async previewTest => {
     const reversible = { id: 'original', sourceType: 'receipt', sourceId: 'estornado', currency: 'BRL', occurredAt: '2026-04-28T12:00:00.000Z',
       lines: [{ account: 'INVENTORY', debitMinor: 800, creditMinor: 0 }, { account: 'ACCOUNTS_PAYABLE', debitMinor: 0, creditMinor: 800 }] };

@@ -7,6 +7,7 @@ const requestTypes = new Set(['ACCESS', 'RECTIFICATION', 'ERASURE', 'RESTRICTION
 const outcomes = new Set(['VERIFIED', 'VERIFICATION_FAILED']);
 const decisions = new Set(['APPROVED', 'PARTIALLY_APPROVED', 'DENIED']);
 const statuses = new Set(['RECEIVED', ...outcomes, 'DECIDED', 'CLOSED']);
+const targetStatuses = new Set(['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_TARGET', 'CLOSED_ON_TARGET', 'CLOSED_AFTER_TARGET']);
 const pageSize = 100;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const transitions = new Map([
@@ -42,6 +43,7 @@ function registryRow(row) {
   return {
     id: row.id, requestType: row.request_type, status: row.status, receivedDate: row.received_iso, targetDate: row.target_iso,
     verificationDate: row.verification_iso, decisionDate: row.decision_iso, closureDate: row.closure_iso,
+    ...(row.target_status ? { targetStatus: row.target_status } : {}),
   };
 }
 
@@ -62,7 +64,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo }, projection, limit) {
+async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo, targetStatus }, projection, limit) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -74,18 +76,39 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
       || (targetFrom && targetTo && targetFrom > targetTo)) {
     fail(400, 'Informe um intervalo válido de datas-alvo.', 'INVALID_PRIVACY_TARGET_WINDOW');
   }
+  if (targetStatus !== undefined && !targetStatuses.has(targetStatus)) {
+    fail(400, 'Informe uma situação válida para o prazo atribuído.', 'INVALID_PRIVACY_TARGET_STATUS');
+  }
   const id = requestId === undefined ? undefined : identifier(requestId, 'o identificador interno do pedido').toLowerCase();
   const { rows } = await db.query(
-    `SELECT ${projection} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
-     AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR request_type = $4)
+    `WITH local_clock AS (
+       SELECT (statement_timestamp() AT TIME ZONE CASE
+         WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+         ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+           THEN 'America/Sao_Paulo' ELSE 'UTC' END) END)::date AS today
+       FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+       WHERE branch.company_id = $1 AND branch.id = $2
+     )
+     SELECT ${projection}, deadline.target_status FROM erp_privacy_request r CROSS JOIN local_clock
+     CROSS JOIN LATERAL (
+       SELECT CASE WHEN r.target_date IS NULL THEN 'NO_TARGET'
+         WHEN r.status = 'CLOSED' AND r.closure_date > r.target_date THEN 'CLOSED_AFTER_TARGET'
+         WHEN r.status = 'CLOSED' THEN 'CLOSED_ON_TARGET'
+         WHEN r.target_date < local_clock.today THEN 'OVERDUE'
+         WHEN r.target_date = local_clock.today THEN 'DUE_TODAY'
+         ELSE 'UPCOMING' END AS target_status
+     ) deadline
+     WHERE r.company_id = $1 AND r.branch_id = $2
+     AND ($3::text IS NULL OR r.status = $3) AND ($4::text IS NULL OR r.request_type = $4)
      AND ($6::uuid IS NULL OR r.id = $6)
      AND ($7::date IS NULL OR r.target_date >= $7) AND ($8::date IS NULL OR r.target_date <= $8)
-     ORDER BY updated_at DESC, id DESC LIMIT $5`, [
-      actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit, id ?? null, targetFrom ?? null, targetTo ?? null,
+     AND ($9::text IS NULL OR deadline.target_status = $9)
+     ORDER BY r.updated_at DESC, r.id DESC LIMIT $5`, [
+      actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit, id ?? null, targetFrom ?? null, targetTo ?? null, targetStatus ?? null,
     ],
   );
   const filters = { status: status ?? null, requestType: requestType ?? null,
-    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo }).filter(([, value]) => value !== undefined)) };
+    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus }).filter(([, value]) => value !== undefined)) };
   return { rows, filters };
 }
 

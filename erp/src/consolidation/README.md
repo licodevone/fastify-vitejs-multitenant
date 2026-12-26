@@ -8,6 +8,8 @@ Os saldos locais permanecem discriminados por empresa, conta e moeda. Os totais 
 
 Uma única consulta retorna a posição do grupo. Ela usa as equivalências cadastradas no piloto e preserva os períodos dos lançamentos. Quando existirem contas locais sem equivalência, o total de grupo pode ficar incompleto e a origem permanece disponível para conferência. O balancete apresenta movimentos do mês antes de eliminações e sem saldos de abertura, ajustes de consolidação, regras cambiais, cálculo de participação ou validação oficial.
 
+O painel e o JSON do balancete mostram a cobertura das equivalências em `mappingCoverage`, agrupada por empresa e moeda. Cada linha conta as contas locais com movimento mapeadas e sem equivalência e mostra os débitos, créditos e o movimento líquido excluídos dos totais do grupo. Os valores permanecem em texto nas unidades monetárias mínimas da moeda. A tabela de cada empresa exibe a situação da competência e a equivalência de cada conta local.
+
 ## Prévia de eliminação intercompanhia
 
 Com uma concessão ativa para o grupo, o controle pode indicar duas linhas mapeadas do razão para uma competência. As linhas precisam pertencer a empresas diferentes com participação vigente, ter a mesma moeda e registrar valores iguais em sentidos opostos. A consulta oferece até 100 linhas recentes da competência e indica quando há mais registros. Lançamentos de abertura, estornos e originais já estornados até a competência ficam fora da seleção.

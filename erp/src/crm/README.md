@@ -36,6 +36,8 @@ O agente submete a versão atual e a gerência aprova ou rejeita com justificati
 
 O detalhe preserva as últimas 100 revisões e ações para consulta. O perfil de vendas pode converter uma cotação aprovada em um pedido em rascunho na mesma filial, usando versão e justificativa explícitas. Um vínculo imutável registra cotação, revisão, decisão de aprovação, pedido e autoria. O fluxo normal de vendas mantém a responsabilidade do vendedor e a confirmação comercial.
 
+O painel baixa o dossiê de cada revisão por `GET /api/crm/quotations/:id/revisions/:revision/export`. O JSON versionado reúne o cliente e os preços gravados, a autoria, o histórico da revisão escolhida e o vínculo comercial quando a venda foi criada a partir daquela revisão. O identificador da revisão permite consultar registros anteriores às 100 revisões mostradas no detalhe. O download mantém as permissões e o escopo da consulta da cotação.
+
 A conversão verifica cliente e produtos ativos e copia preços positivos e quantidades da revisão aprovada na moeda original. Cotações cujo total excede a precisão suportada pelo pedido exigem uma revisão comercial. Apenas uma conversão por cotação é permitida, e sua execução preserva o estoque e o razão.
 
 ## Atendimento comercial

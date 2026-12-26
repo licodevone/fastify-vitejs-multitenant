@@ -17,7 +17,7 @@ test('registro exige etapas independentes e conserva somente referências opacas
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './027-privacy-requests.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql', './027-privacy-requests.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -98,7 +98,8 @@ test('registro exige etapas independentes e conserva somente referências opacas
   assert.deepEqual(await exportPrivacyRequestRegistry(db, closer, filters), {
     schemaVersion: 1, filters, truncated: false,
     requests: [{ id: finished.id, requestType: 'ACCESS', status: 'CLOSED', receivedDate: '2027-02-01',
-      targetDate: '2027-02-15', verificationDate: '2027-02-03', decisionDate: '2027-02-03', closureDate: '2027-02-16' }],
+      targetDate: '2027-02-15', verificationDate: '2027-02-03', decisionDate: '2027-02-03', closureDate: '2027-02-16',
+      targetStatus: 'CLOSED_AFTER_TARGET' }],
   });
   const fullExport = await exportPrivacyRequestRegistry(db, closer);
   const targetFilters = { requestId: finished.id.toUpperCase(), targetFrom: '2027-02-15', targetTo: '2027-02-15' };
@@ -110,6 +111,13 @@ test('registro exige etapas independentes e conserva somente referências opacas
   const datedExport = await exportPrivacyRequestRegistry(db, closer, targetFilters);
   assert.deepEqual(datedExport.filters, { status: null, requestType: null, ...targetFilters, requestId: finished.id });
   assert.deepEqual(datedExport.requests, (await exportPrivacyRequestRegistry(db, closer, filters)).requests);
+  const lateClosure = { ...filters, targetStatus: 'CLOSED_AFTER_TARGET' };
+  assert.deepEqual((await listPrivacyRequests(db, closer, lateClosure)).map(row => row.id), [finished.id]);
+  assert.deepEqual(await exportPrivacyRequestRegistry(db, closer, lateClosure), {
+    ...await exportPrivacyRequestRegistry(db, closer, filters), filters: lateClosure,
+  });
+  assert.deepEqual((await listPrivacyRequests(db, closer, { status: 'CLOSED', targetStatus: 'NO_TARGET' })).map(row => row.id), [closed.id]);
+  assert.deepEqual(await listPrivacyRequests(db, other, lateClosure), []);
   assert.deepEqual(await listPrivacyRequests(db, other, targetFilters), []);
   assert.deepEqual(await listPrivacyRequests(db, closer, { ...targetFilters, targetTo: '2027-02-28', targetFrom: '2027-02-16' }), []);
   await assert.rejects(listPrivacyRequests(db, closer, { targetFrom: '2027-03-01', targetTo: '2027-02-28' }), { code: 'INVALID_PRIVACY_TARGET_WINDOW' });
@@ -122,4 +130,11 @@ test('registro exige etapas independentes e conserva somente referências opacas
   await assert.rejects(exportPrivacyRequestRegistry(db, { ...closer, role: 'controller' }), { code: 'PRIVACY_ACCESS_DENIED' });
   await assert.rejects(exportPrivacyRequestRegistry(db, closer, { status: 'INVALID' }), { code: 'INVALID_PRIVACY_STATUS' });
   await assert.rejects(exportPrivacyRequestRegistry(db, closer, { requestType: 'INVALID' }), { code: 'INVALID_PRIVACY_TYPE' });
+  await assert.rejects(listPrivacyRequests(null, closer, { targetStatus: 'INVALID' }), { code: 'INVALID_PRIVACY_TARGET_STATUS' });
+  const { rows: [{ today }] } = await db.query("SELECT to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD') AS today");
+  for (const [targetDate, targetStatus] of [['2000-01-02', 'OVERDUE'], [today, 'DUE_TODAY'], ['9999-12-31', 'UPCOMING']]) {
+    const pending = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '2000-01-01', targetDate });
+    const selected = await listPrivacyRequests(db, closer, { targetStatus, status: 'RECEIVED', requestId: pending.id });
+    assert.deepEqual(selected.map(row => [row.id, row.targetStatus]), [[pending.id, targetStatus]]);
+  }
 });

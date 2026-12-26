@@ -2430,6 +2430,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(quotationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(quotationDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED', opportunityId: quotationOpportunity },
     ...approvedQuotes });
+  const revisionDossierPath = `${quotationRegistryPath}/${approvedQuote.json().quotation.id}/revisions/1/export`;
+  await get(revisionDossierPath, requester, 403);
+  const revisionDossier = await app.inject({ url: revisionDossierPath, headers: { cookie: crmManager } });
+  assert.equal(revisionDossier.statusCode, 200, revisionDossier.payload);
+  assert.equal(revisionDossier.headers['content-disposition'], 'attachment; filename="dossie-revisao-cotacao.json"');
+  assert.equal(revisionDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(revisionDossier.json().snapshot, approvedQuote.json().quotation.revisions[0]);
+  assert.deepEqual(revisionDossier.json().history, approvedQuote.json().quotation.history);
   for (const action of ['qualify', 'propose']) {
     const advanced = await post(crmAgent, `${opportunity}/actions/${action}`, { reason: 'Registro comercial' });
     assert.equal(advanced.statusCode, 200, advanced.payload);
@@ -3107,6 +3115,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reportGroup.statusCode, 200, reportGroup.payload);
   assert.deepEqual(reportGroup.json().report.entities.map(row => row.companyId).sort(), ['horizonte', 'vertice']);
   assert.ok(reportGroup.json().report.totals.some(row => row.currency === 'BRL'));
+  const groupMapping = reportGroup.json().report.mappingCoverage;
+  assert.ok(groupMapping.some(row => row.companyId === 'horizonte' && row.currency === 'BRL' && row.mappedRows > 0));
+  assert.equal(groupMapping.reduce((total, row) => total + row.unmappedRows, 0), reportGroup.json().report.unmappedBalanceRows);
   const trialBalanceExport = `${groupUrl}/${groupId}/trial-balance/export?period=${date}`;
   await get(trialBalanceExport, controller, 403);
   const trialBalanceDownload = await app.inject({ url: trialBalanceExport, headers: { cookie: groupController } });
@@ -3717,6 +3728,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(confirmedPublications.publications.map(row => row.id), [catalogPublicationId]);
   assert.deepEqual(await get(`${publicationExportPath}&status=CONFIRMED`, controller),
     { schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId, status: 'CONFIRMED' }, ...confirmedPublications });
+  const publicationPageQuery = new URLSearchParams({ ruleVersionId: publicationInput.ruleVersionId, status: 'CONFIRMED',
+    cursor: catalogPublicationId, limit: '1' });
+  const nextPublicationPage = await get(`${catalogPublicationPath}?${publicationPageQuery}`, controller);
+  assert.deepEqual(nextPublicationPage, { publications: [], truncated: false });
+  assert.deepEqual(await get(`${catalogPublicationPath}/export?${publicationPageQuery}`, controller), {
+    schemaVersion: 1, filters: { ruleVersionId: publicationInput.ruleVersionId, status: 'CONFIRMED', cursor: catalogPublicationId, limit: 1 },
+    ...nextPublicationPage,
+  });
   const publicationReference = 'cat-tst-01';
   const publicationReferenceQuery = new URLSearchParams({ reference: publicationReference });
   assert.deepEqual(await get(`${catalogPublicationPath}?${publicationReferenceQuery}`, controller), confirmedPublications);
@@ -3832,8 +3851,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(privacyRegistryFile.statusCode, 200, privacyRegistryFile.payload);
   assert.equal(privacyRegistryFile.headers['content-disposition'], 'attachment; filename="solicitacoes-privacidade.json"');
   assert.equal(privacyRegistryFile.headers['cache-control'], 'private, no-store');
-  const minimizedRequests = correctionQueue.requests.map(({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate }) =>
-    ({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate }));
+  const minimizedRequests = correctionQueue.requests.map(({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate, targetStatus }) =>
+    ({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate, targetStatus }));
   assert.deepEqual(privacyRegistryFile.json(), { schemaVersion: 1, filters: { status: 'RECEIVED', requestType: 'RECTIFICATION' },
     requests: minimizedRequests, truncated: false });
   const privacyTargetSelection = { requestId: correctionRequest.json().request.id, targetFrom: '2026-12-26', targetTo: '2026-12-26' };
@@ -3841,6 +3860,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${privacyUrl}?${privacyTargetQuery}`, privacyIntake), correctionQueue);
   assert.deepEqual(await get(`${privacyUrl}/export?${privacyTargetQuery}`, privacyIntake), {
     schemaVersion: 1, filters: { status: null, requestType: null, ...privacyTargetSelection }, requests: minimizedRequests, truncated: false,
+  });
+  const selectedTargetStatus = correctionQueue.requests[0].targetStatus;
+  assert.ok(['OVERDUE', 'DUE_TODAY', 'UPCOMING'].includes(selectedTargetStatus));
+  assert.deepEqual(await get(`${privacyUrl}/export?${privacyTargetQuery}&targetStatus=${selectedTargetStatus}`, privacyIntake), {
+    schemaVersion: 1, filters: { status: null, requestType: null, ...privacyTargetSelection, targetStatus: selectedTargetStatus },
+    requests: minimizedRequests, truncated: false,
   });
   assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=RECTIFICATION`, privacyCloser), { requests: [] });
   assert.equal((await get(`${privacyUrl}?requestType=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_TYPE');

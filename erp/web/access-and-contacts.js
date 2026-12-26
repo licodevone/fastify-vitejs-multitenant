@@ -208,12 +208,14 @@ export function renderCommercialQuotations(registry, opportunities, { actor, api
         const { quotation } = await api(path);
         history.replaceChildren(element("h4", "Histórico de decisões"), makeTable(["Revisão", "Ação", "Justificativa"], quotation.history.map(event => [
           event.revision, labels[event.action] ?? "Cadastro", event.reason,
-        ])), element("h4", "Versões de preços"), makeTable(["Revisão", "Total", "Itens"],
+        ])), element("h4", "Versões de preços"), makeTable(["Revisão", "Total", "Itens", "Dossiê"],
           quotation.revisions.map(revision => {
             const prices = element("details");
             prices.append(element("summary", "Ver itens"), makeTable(["SKU", "Quantidade", "Preço unitário"],
               revision.lines.map(line => [line.sku, line.quantity, accountingMoney(line.unitPriceMinor, quote.currency)])));
-            return [revision.revision, accountingMoney(revision.totalMinor, quote.currency), prices];
+            const dossier = element("a", `Baixar revisão ${revision.revision} em JSON`);
+            dossier.href = `${path}/revisions/${revision.revision}/export`;
+            return [revision.revision, accountingMoney(revision.totalMinor, quote.currency), prices, dossier];
           })));
         if (quotation.historyTruncated || quotation.revisionsTruncated) history.append(element("p", "Exibindo os registros mais recentes."));
         details.dataset.loaded = "true";

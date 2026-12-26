@@ -156,6 +156,25 @@ test('seleciona versões aprovadas explicitamente e produz rastreio exato sem gr
         $4::timestamptz + interval '1 minute', 'checker', $4::timestamptz + interval '2 minutes', 'Decisão de teste'
       FROM generate_series(1, 101) i`, [publishingWriter.companyId, publishingWriter.branchId, v1.id, retry.createdAt]);
     const confirmedSelection = { ruleVersionId: v1.id.toUpperCase(), status: 'CONFIRMED' };
+    const pageSelection = { ruleVersionId: v1.id, status: 'REJECTED' };
+    const first = await listTaxCatalogPublications(db, publishingReviewer, pageSelection);
+    assert.equal(first.publications.length, 100);
+    assert.equal(first.truncated, true);
+    assert.equal(first.nextCursor, first.publications[99].id);
+    const nextSelection = { ...pageSelection, cursor: first.nextCursor.toUpperCase() };
+    const nextPage = await listTaxCatalogPublications(db, publishingReviewer, nextSelection);
+    assert.equal(nextPage.publications.length, 2);
+    const all = [...first.publications, ...nextPage.publications];
+    assert.equal(new Set(all.map(row => row.id)).size, 102);
+    assert.equal(all[101].id, proposal.id);
+    assert.ok(all.slice(0, 101).every((row, index) => index === 0 || all[index - 1].id > row.id));
+    assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, nextSelection), {
+      schemaVersion: 1, filters: { ...pageSelection, cursor: first.nextCursor }, ...nextPage,
+    });
+    assert.deepEqual(await listTaxCatalogPublications(db, { ...publishingReviewer, branchId: 'mg' }, nextSelection),
+      { publications: [], truncated: false });
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { cursor: 'invalid' }), { code: 'INVALID_TAX_CATALOG_PUBLICATION' });
+    await assert.rejects(listTaxCatalogPublications(db, publishingReviewer, { limit: '101' }), { code: 'TAX_CATALOG_PUBLICATION_INVALID_LIMIT' });
     const confirmed = await listTaxCatalogPublications(db, publishingReviewer, confirmedSelection);
     assert.deepEqual(confirmed, { publications: [publications[0]], truncated: false });
     assert.deepEqual(await exportTaxCatalogPublications(db, publishingReviewer, confirmedSelection), {
