@@ -4065,6 +4065,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(debitActivity.activityByDirection.some(row => row.direction === 'DEBIT' && row.currency === 'BRL'
     && BigInt(row.unmatchedAmountMinor) > 0n));
   assert.deepEqual(await get(`${bankActivityPath}&direction=DEBIT&download=1`, treasury), debitActivity);
+  const bankLineId = bankActivity.events[0].statementEntryId;
+  const bankLinePath = `${bankActivityPath}&statementEntryId=${bankLineId.toUpperCase()}`;
+  const bankLineActivity = await get(bankLinePath, treasury);
+  assert.equal(bankLineActivity.filters.statementEntryId, bankLineId);
+  assert.deepEqual(bankLineActivity.events.map(row => row.statementEntryId), [bankLineId]);
+  assert.deepEqual(await get(`${bankLinePath}&download=1`, treasury), bankLineActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
   const invoiceBankCoveragePath = commercialInvoicePath.replace(/\/export$/, '/bank-coverage');
@@ -4268,6 +4274,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [quote.id]);
   const updatedFxReview = await post(fxChecker, `/api/fx/quotes/${updatedFxId}/review`, { decision: 'approve', reason: 'Versão de teste revisada' });
   assert.equal(updatedFxReview.statusCode, 200, updatedFxReview.payload);
+  const fxVersionComparisonPath = `/api/fx/quotes/${updatedFxId}/comparison`;
+  const fxVersionComparison = await get(fxVersionComparisonPath, fxChecker);
+  assert.equal(fxVersionComparison.previousApproval.id, quote.id);
+  assert.equal(fxVersionComparison.difference, '0.125');
+  await get(fxVersionComparisonPath, requester, 403);
+  const fxVersionFile = await app.inject({ url: `${fxVersionComparisonPath}?download=1`, headers: { cookie: fxChecker } });
+  assert.match(fxVersionFile.headers['content-disposition'], /comparacao-versoes-cambiais\.json/);
+  assert.deepEqual(fxVersionFile.json(), fxVersionComparison);
   assert.deepEqual((await get(`/api/fx/quotes?${currentFx}`, fxChecker)).quotes.map(row => row.id), [updatedFxId]);
   const historicalFx = `${fxQuotesQuery}&approvalUse=HISTORICAL`;
   const historicalFxPage = await get(`/api/fx/quotes?${historicalFx}`, fxChecker);
@@ -4593,6 +4607,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const closedPrivacyRequests = await get(`${privacyUrl}?status=CLOSED`, privacyCloser);
   assert.ok(closedPrivacyRequests.requests.some(row => row.id === recordedRequest.json().request.id));
   assert.ok(closedPrivacyRequests.requests.every(row => row.status === 'CLOSED'));
+  const closedPrivacyAges = await get(`${privacyUrl}?status=CLOSED&stageAge=1`, privacyCloser);
+  assert.ok(closedPrivacyAges.requests.length > 0 && closedPrivacyAges.requests.every(row => row.stageAgeDays === null));
+  const closedPrivacyAgeFile = await get(`${privacyUrl}/export?status=CLOSED&stageAge=1`, privacyCloser);
+  assert.ok(closedPrivacyAgeFile.requests.every(row => row.stageAgeDays === null));
   assert.ok(!(await get(`${privacyUrl}?status=RECEIVED`, privacyIntake)).requests.some(row => row.id === recordedRequest.json().request.id));
   assert.equal((await get(`${privacyUrl}?status=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_STATUS');
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);
@@ -6202,6 +6220,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(reversedLoss.json().order.status, 'RELEASED');
   assert.equal(reversedLoss.json().order.lostQuantity, 0);
   assert.equal(reversedLoss.json().order.producedQuantity, 2);
+  const productionYieldPath = `${productionUrl}/${lossOrder.json().order.id}/yield`;
+  const productionYield = await get(productionYieldPath, productionManager);
+  assert.equal(productionYield.status, 'MATCHED');
+  assert.deepEqual(productionYield.loss, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
+  assert.equal(productionYield.outputShareBasisPoints, 10000);
+  assert.deepEqual(await get(`${productionYieldPath}?download=1`, productionManager), productionYield);
+  await get(productionYieldPath, requester, 403);
   assert.equal((await post(productionManager, lossActions + '/reverse-loss', reverseLossInput)).statusCode, 409);
   const lossDossierPath = `${productionUrl}/${lossOrder.json().order.id}/reports/${reportId}/export`;
   const lossDossierFile = await app.inject({ url: lossDossierPath, headers: { cookie: productionManager } });

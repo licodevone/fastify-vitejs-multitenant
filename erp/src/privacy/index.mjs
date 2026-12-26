@@ -44,6 +44,7 @@ function registryRow(row) {
     id: row.id, requestType: row.request_type, status: row.status, receivedDate: row.received_iso, targetDate: row.target_iso,
     verificationDate: row.verification_iso, decisionDate: row.decision_iso, closureDate: row.closure_iso,
     ...(row.target_status ? { targetStatus: row.target_status } : {}),
+    ...(row.include_stage_age ? { stageAgeDays: row.stage_age_days } : {}),
   };
 }
 
@@ -64,7 +65,8 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo, targetStatus, limit, cursor }, projection) {
+async function readPrivacyRequests(db, actor,
+  { status, requestType, requestId, targetFrom, targetTo, targetStatus, limit, cursor, stageAge, minStageDays }, projection) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -79,6 +81,14 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
   if (targetStatus !== undefined && !targetStatuses.has(targetStatus)) {
     fail(400, 'Informe uma situação válida para o prazo atribuído.', 'INVALID_PRIVACY_TARGET_STATUS');
   }
+  if (stageAge !== undefined && stageAge !== '1') {
+    fail(400, 'Use stageAge=1 para consultar os dias na etapa.', 'INVALID_PRIVACY_STAGE_AGE');
+  }
+  const minimum = typeof minStageDays === 'string' && /^(?:0|[1-9]\d{0,6})$/.test(minStageDays) ? Number(minStageDays) : minStageDays;
+  if (minimum !== undefined && (!Number.isInteger(minimum) || minimum < 0 || minimum > 3652058)) {
+    fail(400, 'Informe um mínimo válido de dias na etapa.', 'INVALID_PRIVACY_MIN_STAGE_DAYS');
+  }
+  const includeStageAge = stageAge === '1' || minimum !== undefined;
   const id = requestId === undefined ? undefined : identifier(requestId, 'o identificador interno do pedido').toLowerCase();
   const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? pageSize;
   if (!Number.isInteger(size) || size < 1 || size > pageSize) {
@@ -97,7 +107,7 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
      ), anchor AS (
        SELECT id, created_at FROM erp_privacy_request WHERE company_id = $1 AND branch_id = $2 AND id = $10::uuid
      ), filtered AS (
-     SELECT r.*, deadline.target_status FROM erp_privacy_request r CROSS JOIN local_clock
+     SELECT r.*, deadline.target_status, age.stage_age_days FROM erp_privacy_request r CROSS JOIN local_clock
      CROSS JOIN LATERAL (
        SELECT CASE WHEN r.target_date IS NULL THEN 'NO_TARGET'
          WHEN r.status = 'CLOSED' AND r.closure_date > r.target_date THEN 'CLOSED_AFTER_TARGET'
@@ -106,13 +116,22 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
          WHEN r.target_date = local_clock.today THEN 'DUE_TODAY'
          ELSE 'UPCOMING' END AS target_status
      ) deadline
+     CROSS JOIN LATERAL (
+       SELECT CASE WHEN $13::boolean AND r.status <> 'CLOSED'
+         THEN coalesce(r.decision_date, r.verification_date, r.received_date) END AS started_on
+     ) stage
+     CROSS JOIN LATERAL (
+       SELECT CASE WHEN stage.started_on <= local_clock.today THEN local_clock.today - stage.started_on END AS stage_age_days
+     ) age
      WHERE r.company_id = $1 AND r.branch_id = $2
      AND ($3::text IS NULL OR r.status = $3) AND ($4::text IS NULL OR r.request_type = $4)
      AND ($6::uuid IS NULL OR r.id = $6)
      AND ($7::date IS NULL OR r.target_date >= $7) AND ($8::date IS NULL OR r.target_date <= $8)
      AND ($9::text IS NULL OR deadline.target_status = $9)
+     AND ($12::integer IS NULL OR age.stage_age_days >= $12)
      ), page AS (
-       SELECT ${projection}, r.target_status, CASE WHEN $11::boolean THEN r.created_at ELSE r.updated_at END AS paging_at
+       SELECT ${projection}, r.target_status, r.stage_age_days, $13::boolean AS include_stage_age,
+         CASE WHEN $11::boolean THEN r.created_at ELSE r.updated_at END AS paging_at
        FROM filtered r WHERE $10::uuid IS NULL OR (r.created_at, r.id) < (SELECT created_at, id FROM anchor)
        ORDER BY paging_at DESC, r.id DESC LIMIT $5
      )
@@ -120,12 +139,13 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
      FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta LEFT JOIN page ON true
      ORDER BY page.paging_at DESC, page.id DESC`, [
       actor.companyId, actor.branchId, status ?? null, requestType ?? null, size + 1, id ?? null, targetFrom ?? null, targetTo ?? null,
-      targetStatus ?? null, anchor ?? null, paged,
+      targetStatus ?? null, anchor ?? null, paged, minimum ?? null, includeStageAge,
     ],
   );
   if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRIVACY_PAGE_CURSOR');
   const filters = { status: status ?? null, requestType: requestType ?? null,
-    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus, cursor: anchor }).filter(([, value]) => value !== undefined)),
+    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus, cursor: anchor,
+      stageAge, minStageDays: minimum }).filter(([, value]) => value !== undefined)),
     ...(limit === undefined ? {} : { limit: size }) };
   const truncated = rows.length > size;
   const page = rows[0].id ? rows.slice(0, size) : [];

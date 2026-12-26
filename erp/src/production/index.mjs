@@ -121,6 +121,36 @@ export async function exportProductionOrderRegistry(db, actor, selection = {}) {
   };
 }
 
+export async function readProductionOrderYield(db, actor, orderId) {
+  authorize(actor, readers);
+  if (typeof orderId !== 'string' || orderId.length !== 36 || !validId.test(orderId)) {
+    fail(400, 'Informe o identificador completo da ordem de produção.', 'INVALID_PRODUCTION_ORDER_ID');
+  }
+  const { rows: [summary] } = await db.query(`SELECT orders.id AS "orderId", orders.sku, orders.quantity::text AS planned,
+      orders.produced_quantity::text AS "recordedOutput", orders.lost_quantity::text AS "recordedLoss",
+      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'OUTPUT'), 0)::text AS "grossOutput",
+      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'LOSS'), 0)::text AS "grossLoss",
+      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'OUTPUT' AND output_reversal.id IS NOT NULL), 0)::text AS "reversedOutput",
+      coalesce(sum(report.quantity) FILTER (WHERE report.kind = 'LOSS' AND loss_reversal.id IS NOT NULL), 0)::text AS "reversedLoss"
+    FROM erp_production_order orders
+    LEFT JOIN erp_production_report report ON (report.company_id, report.order_id) = (orders.company_id, orders.id)
+    LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
+    LEFT JOIN erp_production_loss_reversal loss_reversal ON loss_reversal.report_id = report.id
+    WHERE orders.company_id = $1 AND orders.branch_id = $2 AND orders.id = $3 GROUP BY orders.id`, [actor.companyId, actor.branchId, orderId]);
+  if (!summary) fail(404, 'Ordem de produção não encontrada nesta filial.', 'PRODUCTION_ORDER_NOT_FOUND');
+  const { orderId: id, sku, planned, recordedOutput, recordedLoss, grossOutput, grossLoss, reversedOutput, reversedLoss } = summary;
+  const output = BigInt(grossOutput) - BigInt(reversedOutput);
+  const loss = BigInt(grossLoss) - BigInt(reversedLoss);
+  const processed = output + loss;
+  const outputShareBasisPoints = processed === 0n ? null : Number((output * 10000n + processed / 2n) / processed);
+  const tracked = (gross, reversed, net, recorded) => ({ gross, reversed, net: String(net), recorded,
+    difference: String(net - BigInt(recorded)) });
+  return { schemaVersion: 1, orderId: id, sku, planned, processed: String(processed), pending: String(BigInt(planned) - processed),
+    status: output === BigInt(recordedOutput) && loss === BigInt(recordedLoss) ? 'MATCHED' : 'DIVERGENT',
+    output: tracked(grossOutput, reversedOutput, output, recordedOutput), loss: tracked(grossLoss, reversedLoss, loss, recordedLoss),
+    outputShareBasisPoints, lossShareBasisPoints: outputShareBasisPoints === null ? null : 10000 - outputShareBasisPoints };
+}
+
 export async function exportProductionReportDossier(db, actor, orderId, reportId) {
   authorize(actor, readers);
   if ([orderId, reportId].some(id => typeof id !== 'string' || id.length !== 36 || !validId.test(id))) {

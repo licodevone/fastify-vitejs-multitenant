@@ -374,7 +374,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
       tools.append(button(names[action], () => openOperationalForm(names[action], `${path}/actions/${action}`, fields)));
     }
     return [request.externalReference, types[request.requestType], request.receivedDate, request.targetDate ?? "—",
-      targetStatuses[request.targetStatus], statuses[request.status], decisions[request.decision] ?? "—", tools];
+      targetStatuses[request.targetStatus], statuses[request.status], request.stageAgeDays ?? "—", decisions[request.decision] ?? "—", tools];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar solicitações", "secondary");
@@ -384,7 +384,8 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     field("requestId", "UUID interno da solicitação", { optional: true, maxLength: 36 }),
     field("targetFrom", "Prazo atribuído a partir de", { type: "date", optional: true }),
     field("targetTo", "Prazo atribuído até", { type: "date", optional: true }),
-    field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }), submit);
+    field("targetStatus", "Situação do prazo atribuído", { optional: true, choices: [["", "Todas"], ...Object.entries(targetStatuses)] }),
+    field("minStageDays", "Mínimo de dias na etapa", { type: "number", min: 0, max: 3652058, optional: true }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
@@ -392,7 +393,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     const download = element("a", "Baixar resumo desta página em JSON", "secondary");
     download.href = `${base}/export?${params}`;
     output.replaceChildren(requests.length
-      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Decisão", "Ações"], requests.map(renderRow))
+      ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Dias na etapa", "Decisão", "Ações"], requests.map(renderRow))
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
     feedback.textContent = `${total} solicitações no recorte.`;
     if (params.has("cursor")) output.append(button("Primeira página", () => {
@@ -419,9 +420,10 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     params.set("limit", "50");
+    params.set("stageAge", "1");
     void load(params);
   });
-  show(data, new URLSearchParams({ limit: "50" }));
+  show(data, new URLSearchParams({ limit: "50", stageAge: "1" }));
   container.replaceChildren(header, element("p", "A trilha interna registra decisões. A resposta e eventuais ações sobre dados ocorrem pelo processo autorizado."),
     filters, feedback, output);
 }

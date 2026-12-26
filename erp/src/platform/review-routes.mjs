@@ -2,7 +2,7 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
-import { compareFxCoverage, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
+import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
@@ -129,6 +129,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportFxQuoteDossier(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-cotacao-cambial.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fx/quotes/:id/comparison', async (request, reply) => {
+    const report = await compareFxQuoteVersion(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-versoes-cambiais.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fx/quotes', async (request, reply) => {
     const actor = requireActor(request);

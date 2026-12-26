@@ -167,7 +167,7 @@ export async function listBankStatementEntries(db, actor, filters) {
 }
 
 export async function listBankReconciliationEvents(db, actor, {
-  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, cursor, limit = 50,
+  eventFrom, eventTo, accountCode, action, currency, direction, minimumUnmatches, statementEntryId, cursor, limit = 50,
 } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
@@ -191,6 +191,9 @@ export async function listBankReconciliationEvents(db, actor, {
   if (threshold !== undefined && (!Number.isInteger(threshold) || threshold < 1 || threshold > 1000)) {
     fail(400, 'Informe um mínimo de 1 a 1000 desconciliações por linha.', 'INVALID_BANK_EVENT_MINIMUM_UNMATCHES');
   }
+  if (statementEntryId !== undefined && (typeof statementEntryId !== 'string' || statementEntryId.length !== 36 || !uuid.test(statementEntryId))) {
+    fail(400, 'Informe o UUID completo da linha do extrato.', 'INVALID_BANK_EVENT_STATEMENT_ENTRY');
+  }
   const { rows: [report] } = await db.query(`
     WITH scoped_events AS (
       SELECT event.id, event.statement_entry_id, event.action, event.document_type, event.order_id, event.document_id,
@@ -206,6 +209,7 @@ export async function listBankReconciliationEvents(db, actor, {
         AND ($4::date IS NULL OR event.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
         AND ($5::text IS NULL OR account.code = $5)
         AND ($7::text IS NULL OR entry.currency = $7) AND ($8::text IS NULL OR entry.direction = $8)
+        AND ($12::uuid IS NULL OR entry.id = $12)
     ), selected AS (
       SELECT * FROM scoped_events WHERE ($6::text IS NULL OR action = $6)
         AND ($11::integer IS NULL OR entry_unmatched_count >= $11)
@@ -231,12 +235,13 @@ export async function listBankReconciliationEvents(db, actor, {
         'currency', currency, 'direction', direction, 'amountMinor', amount_minor::text,
         'entryUnmatchedEventCount', entry_unmatched_count::text) FROM page ORDER BY id DESC) AS events`,
   [actor.companyId, actor.branchId, eventFrom ?? null, eventTo ?? null, accountCode ?? null, action ?? null,
-    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null]);
+    currency ?? null, direction ?? null, cursor ?? null, pageSize + 1, threshold ?? null, statementEntryId ?? null]);
   const events = report.events.slice(0, pageSize).map(event => ({ ...event, occurredAt: new Date(event.occurredAt).toISOString() }));
   const truncated = report.events.length > pageSize;
   return { schemaVersion: 1, filters: { eventFrom: eventFrom ?? null, eventTo: eventTo ?? null, accountCode: accountCode ?? null,
     action: action ?? null, currency: currency ?? null, ...(direction === undefined ? {} : { direction }),
     ...(threshold === undefined ? {} : { minimumUnmatches: threshold }),
+    ...(statementEntryId === undefined ? {} : { statementEntryId: statementEntryId.toLowerCase() }),
     cursor: cursor ?? null, limit: pageSize },
   summary: report.summary, activityByDirection: report.activityByDirection, events, truncated,
   nextCursor: truncated ? events.at(-1).id : null };

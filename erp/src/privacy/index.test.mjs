@@ -172,4 +172,33 @@ test('registro exige etapas independentes e conserva somente referências opacas
     const selected = await listPrivacyRequests(db, closer, { targetStatus, status: 'RECEIVED', requestId: pending.id });
     assert.deepEqual(selected.map(row => [row.id, row.targetStatus]), [[pending.id, targetStatus]]);
   }
+
+  const baseline = new Date(`${today}T00:00:00Z`).getTime();
+  const age = from => (baseline - Date.parse(from)) / 86_400_000;
+  const older = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '1990-01-01' });
+  const staged = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '1990-04-01' });
+  await act(officer, 'verify', { effectiveDate: '1990-11-01', verificationOutcome: 'VERIFIED' }, staged.id);
+  const verification = await listPrivacyRequests(db, officer, { requestId: staged.id, stageAge: '1' });
+  assert.equal(verification[0].stageAgeDays, age('1990-11-01'));
+  await act(decide, 'decide', { effectiveDate: '1991-01-01', decision: 'APPROVED' }, staged.id);
+  const agedSelection = { minStageDays: String(age('1991-01-01')), limit: '1' };
+  const agedPage = await listPrivacyRequestPage(db, closer, agedSelection);
+  assert.equal(agedPage.total, '2');
+  assert.equal(agedPage.requests[0].id, staged.id);
+  assert.equal(agedPage.requests[0].stageAgeDays, age('1991-01-01'));
+  const agedNext = await exportPrivacyRequestRegistry(db, closer, { ...agedSelection, cursor: agedPage.nextCursor });
+  assert.equal(agedNext.total, '2');
+  assert.equal(agedNext.nextCursor, null);
+  assert.equal(agedNext.requests[0].id, older.id);
+  assert.equal(agedNext.requests[0].stageAgeDays, age('1990-01-01'));
+  assert.equal(agedNext.filters.minStageDays, age('1991-01-01'));
+  assert.doesNotMatch(JSON.stringify(agedNext), /externalReference|createdBy|evidenceReference/);
+  assert.deepEqual((await listPrivacyRequestPage(db, other, agedSelection)).requests, []);
+  assert.equal((await listPrivacyRequests(db, closer, { requestId: closed.id, stageAge: '1' }))[0].stageAgeDays, null);
+  const future = await create(intake, { ...input, externalReference: randomUUID(), receivedDate: '9999-12-31' });
+  assert.equal((await listPrivacyRequests(db, closer, { requestId: future.id, stageAge: '1' }))[0].stageAgeDays, null);
+  assert.deepEqual(await listPrivacyRequests(db, closer, { requestId: future.id, minStageDays: '0' }), []);
+  assert.equal((await listPrivacyRequests(db, closer, { requestId: older.id }))[0].stageAgeDays, undefined);
+  await assert.rejects(listPrivacyRequests(null, closer, { stageAge: '0' }), { code: 'INVALID_PRIVACY_STAGE_AGE' });
+  await assert.rejects(listPrivacyRequests(null, closer, { minStageDays: '-1' }), { code: 'INVALID_PRIVACY_MIN_STAGE_DAYS' });
 });

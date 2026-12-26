@@ -189,6 +189,25 @@ export async function exportFxQuoteDossier(db, actor, id) {
   return { schemaVersion: 1, quote };
 }
 
+export async function compareFxQuoteVersion(db, actor, id) {
+  readPermission(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  const { rows: [report] } = await db.query(`WITH selected AS (
+    SELECT * FROM erp_fx_quote WHERE company_id = $1 AND id = $2
+  ), previous AS (
+    SELECT quote.* FROM erp_fx_quote quote JOIN selected ON
+      (quote.company_id, quote.base_currency, quote.quote_currency, quote.rate_date, quote.source) =
+      (selected.company_id, selected.base_currency, selected.quote_currency, selected.rate_date, selected.source)
+    WHERE quote.status = 'APPROVED' AND quote.version < selected.version
+    ORDER BY quote.version DESC LIMIT 1
+  ) SELECT (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM selected) record) AS quote,
+    (SELECT to_jsonb(record) FROM (SELECT ${fields} FROM previous) record) AS "previousApproval"`, [actor.companyId, id]);
+  if (!report.quote) fail(404, 'Cotação não encontrada.', 'FX_QUOTE_NOT_FOUND');
+  const { quote, previousApproval } = report;
+  return { schemaVersion: 1, quote, previousApproval,
+    difference: previousApproval ? rateDifference(previousApproval.rate, quote.rate) : null };
+}
+
 export async function readFxCoverage(db, actor, input = {}) {
   readPermission(actor);
   const [baseCurrency, quoteCurrency] = pair(input);

@@ -163,6 +163,7 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
     field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção do lançamento", { optional: true, choices: [["", "Todas"], ...Object.entries(directions)] }),
+    field("statementEntryId", "UUID da linha do extrato", { optional: true, maxLength: 36 }),
     field("action", "Ação", { optional: true, choices: [["", "Todas"], ...Object.entries(actions)] }),
     field("minimumUnmatches", "Mínimo de desconciliações por linha no intervalo", { optional: true, type: "number", min: 1, max: 1000 }),
     submit);
@@ -186,11 +187,23 @@ function renderBankReconciliationEvents({ api, element, field, button, makeTable
         "Soma dos valores por ação"], report.summary.map(row => [actions[row.action], documents[row.documentType], row.currency,
         row.eventCount, row.statementEntryCount, accountingMoney(row.amountMinor, row.currency)])));
       if (report.events.length) output.append(makeTable(["Data", "Ação", "Conta", "Referência", "Documento", "Direção", "Valor da linha",
-        "Desconciliações da linha no intervalo", "Responsável", "Dossiê"],
-        report.events.map(row => [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
-          `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency),
-          row.entryUnmatchedEventCount, row.actorId,
-          bankEntryDossierLink(element, row.statementEntryId, row.reference)])));
+        "Desconciliações da linha no intervalo", "Responsável", "Linha do extrato"],
+        report.events.map(row => {
+          const controls = element("div", undefined, "filter");
+          controls.append(bankEntryDossierLink(element, row.statementEntryId, row.reference));
+          if (!report.filters.statementEntryId) controls.append(button("Filtrar por esta linha", () => {
+            const next = new URLSearchParams(params);
+            next.delete("cursor");
+            next.set("statementEntryId", row.statementEntryId);
+            const input = form.elements.namedItem("statementEntryId");
+            input.value = row.statementEntryId;
+            input.focus();
+            void load(next);
+          }));
+          return [activityDate(row.occurredAt), actions[row.action], row.accountCode, row.reference,
+            `${documents[row.documentType]} · ${row.documentId}`, directions[row.direction], accountingMoney(row.amountMinor, row.currency),
+            row.entryUnmatchedEventCount, row.actorId, controls];
+        })));
       else output.append(element("p", "Nenhuma ação registrada nesta página."));
       const download = element("a", "Baixar trilha em JSON", "secondary");
       download.href = `${path}?${query}&download=1`;
@@ -593,11 +606,34 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   ])));
   const states = { DRAFT: "Em análise", PENDING: "Em análise", PENDING_REVIEW: "Em análise", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
   const approvalUses = { CURRENT: "Utilizada por padrão", HISTORICAL: "Histórica" };
+  function versionComparison(quote) {
+    const details = element("details");
+    const content = element("div");
+    content.setAttribute("role", "status");
+    const path = `${base}/${encodeURIComponent(quote.id)}/comparison`;
+    details.append(element("summary", "Comparar com aprovação anterior"), content);
+    details.addEventListener("toggle", async () => {
+      if (!details.open || details.dataset.loaded || details.dataset.loading) return;
+      details.dataset.loading = "true";
+      content.textContent = "Consultando versões…";
+      try {
+        const { previousApproval, difference } = await api(path);
+        const download = element("a", "Baixar comparação em JSON", "secondary");
+        download.href = `${path}?download=1`;
+        content.replaceChildren(previousApproval
+          ? element("p", `Aprovação v${previousApproval.version} · taxa ${previousApproval.rate} · diferença para v${quote.version} de ${difference}.`)
+          : element("p", "Nenhuma aprovação anterior para este par, data e fonte."), download);
+        details.dataset.loaded = "true";
+      } catch (error) { content.textContent = error.message; }
+      finally { delete details.dataset.loading; }
+    });
+    return details;
+  }
   const quoteRow = quote => {
     const actions = element("div", undefined, "filter");
     const dossier = element("a", "Baixar dossiê da cotação em JSON", "secondary");
     dossier.href = `${base}/${encodeURIComponent(quote.id)}/export`;
-    actions.append(dossier);
+    actions.append(dossier, versionComparison(quote));
     if (actor.role === "fx_checker" && !["APPROVED", "REJECTED"].includes(quote.status)) {
       for (const [decision, title] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) actions.append(button(title,
         () => openOperationalForm(`${title} cotação`, `${base}/${encodeURIComponent(quote.id)}/review`, [{ name: "reason", label: "Justificativa" }], "", { decision })));

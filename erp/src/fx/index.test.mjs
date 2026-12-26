@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { compareFxCoverage, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from './index.mjs';
+import { compareFxCoverage, compareFxQuoteVersion, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
@@ -78,6 +78,16 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
   const third = await create(maker, { ...quoteInput, rate: '0.000000000001' });
   assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [quote.id]);
   await review(checker, third.id, 'approve');
+  const versionComparison = await compareFxQuoteVersion(db, checker, third.id);
+  assert.equal(versionComparison.quote.id, third.id);
+  assert.equal(versionComparison.previousApproval.id, quote.id);
+  assert.equal(versionComparison.difference, '-5.004999999999');
+  assert.equal((await compareFxQuoteVersion(db, checker, quote.id)).previousApproval, null);
+  const rejectedVersion = await compareFxQuoteVersion(db, checker, next.id);
+  assert.equal(rejectedVersion.quote.status, 'REJECTED');
+  assert.equal(rejectedVersion.previousApproval.id, quote.id);
+  assert.equal(rejectedVersion.difference, '-0.205');
+  await assert.rejects(compareFxQuoteVersion(db, { ...checker, companyId: 'b' }, third.id), { code: 'FX_QUOTE_NOT_FOUND' });
   assert.deepEqual((await listFxQuotes(db, maker, usableQuotes)).quotes.map(row => row.id), [third.id]);
   const historical = { ...usableQuotes, approvalUse: 'HISTORICAL' };
   assert.deepEqual((await listFxQuotes(db, maker, historical)).quotes.map(row => row.id), [quote.id]);

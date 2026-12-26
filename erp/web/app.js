@@ -402,7 +402,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.complianceData = { drafts, invoices };
   } else if (["regras-fiscais", "privacidade"].includes(view)) {
-    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50");
+    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50&stageAge=1");
     if (version !== state.selectionVersion) return;
     state.complianceData = data;
   } else if (["servicos-fiscais", "implantacao"].includes(view)) {
@@ -1218,6 +1218,34 @@ function renderProductionInputCost(order, path) {
   return panel;
 }
 
+function renderProductionOrderYield(path) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  panel.append(element("summary", "Conferir rendimento"), output);
+  let loading = false;
+  const percent = new Intl.NumberFormat("pt-BR", { style: "percent", maximumFractionDigits: 2 });
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Conferindo o rendimento da ordem…";
+    try {
+      const report = await api(path);
+      const download = element("a", "Baixar rendimento em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      const row = (label, values, share) => [label, values.gross, values.reversed, values.net, values.recorded,
+        values.difference, share === null ? "—" : percent.format(share / 10000)];
+      output.replaceChildren(element("p", report.status === "MATCHED" ? "Apontamentos conferem com a ordem." : "Apontamentos divergem da ordem."),
+        element("p", `Planejado ${report.planned} · Processado ${report.processed} · Pendente ${report.pending}`),
+        makeTable(["Tipo", "Bruto", "Estornado", "Líquido", "Na ordem", "Diferença", "Parcela processada"], [
+          row("Produzidas", report.output, report.outputShareBasisPoints), row("Perdidas", report.loss, report.lossShareBasisPoints),
+        ]), download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
+}
+
 function renderProductionOrders() {
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -1255,6 +1283,7 @@ function renderProductionOrders() {
           : key === "loss" ? "O registro consome os insumos correspondentes e reduz o saldo a apontar."
             : key === "report" ? "Ao informar lotes de insumos, preencha o código do lote fabricado." : "");
     }));
+    controls.append(renderProductionOrderYield(`${base}/${encodeURIComponent(order.id)}/yield`));
     if (order.reports?.length) {
       const reports = element("details");
       reports.append(element("summary", "Apontamentos"), makeTable(["Referência", "Tipo", "Quantidade", "Lote", "Data", "Justificativa", "Estorno", "Dossiê"],

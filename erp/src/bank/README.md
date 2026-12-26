@@ -84,4 +84,6 @@ A resposta totaliza todo o recorte por ação, tipo de documento e moeda. A soma
 
 `activityByDirection` reúne, por moeda e direção, as contagens de linhas distintas, as contagens de conciliações e desconciliações e as respectivas somas por ação. As contagens e os valores são textos decimais exatos. O painel e a exportação preservam o resumo do recorte completo em cada página, inclusive quando as mesmas linhas aparecem em vários eventos.
 
+`statementEntryId` filtra pelo UUID completo da linha do extrato. No painel, **Filtrar por esta linha** inicia uma nova página preservando o período e os demais filtros ativos. Os resumos e a exportação JSON usam o mesmo recorte. Um UUID válido sem eventos na filial retorna uma página vazia.
+
 O filtro `minimumUnmatches` seleciona linhas com pelo menos 1 a 1000 desconciliações no intervalo UTC da consulta. A contagem por linha, exposta em `entryUnmatchedEventCount`, considera o intervalo aplicado antes dos filtros de ação e do cursor. Assim é possível consultar conciliações de linhas que foram desconciliadas várias vezes. O painel e o JSON mantêm essa contagem e resumem todas as ações do recorte filtrado, inclusive além da página.

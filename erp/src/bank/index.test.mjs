@@ -346,6 +346,20 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...repeatedScope, minimumUnmatches: '3' })).events, []);
   assert.deepEqual((await listBankReconciliationEvents(db, remote, repeatedScope)).events, []);
   assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...repeatedScope, eventTo: '2000-01-01' })).events, []);
+  const byStatement = { statementEntryId: statementEntryId.toUpperCase(), limit: '2' };
+  const statementEvents = await listBankReconciliationEvents(db, treasury, byStatement);
+  assert.equal(statementEvents.filters.statementEntryId, statementEntryId);
+  assert.ok(statementEvents.nextCursor);
+  assert.ok(statementEvents.events.every(row => row.statementEntryId === statementEntryId && row.entryUnmatchedEventCount === '2'));
+  const olderStatement = await listBankReconciliationEvents(db, controller, { ...byStatement, cursor: statementEvents.nextCursor });
+  assert.equal(olderStatement.events.length, 2);
+  assert.equal(olderStatement.nextCursor, null);
+  assert.deepEqual(olderStatement.summary, statementEvents.summary);
+  assert.ok(olderStatement.events.every(row => row.statementEntryId === statementEntryId && row.entryUnmatchedEventCount === '2'));
+  assert.deepEqual((await listBankReconciliationEvents(db, remote, byStatement)).events, []);
+  assert.deepEqual((await listBankReconciliationEvents(db, controller, { ...byStatement, direction: 'CREDIT' })).summary, []);
+  await assert.rejects(listBankReconciliationEvents(null, controller, { statementEntryId: `${statementEntryId}\n` }),
+    { code: 'INVALID_BANK_EVENT_STATEMENT_ENTRY' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { cursor: '9223372036854775808' }), { code: 'INVALID_BANK_EVENT_CURSOR' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { eventFrom: '2030-02-30' }), { code: 'INVALID_BANK_EVENT_FILTER' });
   await assert.rejects(listBankReconciliationEvents(null, controller, { direction: 'INVALID' }), { code: 'INVALID_BANK_EVENT_FILTER' });

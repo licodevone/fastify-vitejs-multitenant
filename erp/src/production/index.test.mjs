@@ -17,7 +17,7 @@ import { listStock, moveStock } from '../platform/stock.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
-  exportProductionReportDossier, listProductionOrders } from './index.mjs';
+  exportProductionReportDossier, listProductionOrders, readProductionOrderYield } from './index.mjs';
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist,
   recordRouteExecution } from './route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
@@ -342,6 +342,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reversed.status, 'RELEASED');
     assert.equal(reversed.remainingQuantity, 1);
     assert.equal(reversed.producedQuantity, 0);
+    const reversedYield = await readProductionOrderYield(db, planner, order.id);
+    assert.deepEqual(reversedYield.output, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
+    assert.equal(reversedYield.outputShareBasisPoints, null);
     assert.deepEqual(await preview(), {
       orderId: order.id, currency: 'BRL', inputs: [], pricedSubtotalMinor: '0', totalMinor: '0', complete: true,
       comparison: { processedQuantity: '0', inputs: [
@@ -393,6 +396,16 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       actOnProductionOrder(client, operator, order.id, 'loss', { reason, reference: 'PERDA-ESTORNO', quantity: 1 }));
     const lossId = loss.reports[0].id;
     const completed = await act(operator, order.id, 'complete');
+    const completedYield = await readProductionOrderYield(db, planner, order.id);
+    assert.equal(completedYield.status, 'MATCHED');
+    assert.equal(completedYield.processed, '2');
+    assert.equal(completedYield.pending, '0');
+    assert.equal(completedYield.outputShareBasisPoints, 5000);
+    assert.equal(completedYield.lossShareBasisPoints, 5000);
+    await assert.rejects(readProductionOrderYield(db, { ...planner, branchId: 'other' }, order.id),
+      { code: 'PRODUCTION_ORDER_NOT_FOUND' });
+    await assert.rejects(readProductionOrderYield(db, { ...planner, role: 'requester' }, order.id),
+      { code: 'PRODUCTION_ACCESS_DENIED' });
     const outputId = completed.reports.find(report => report.kind === 'OUTPUT').id;
     const preview = () => previewProductionInputCost(db, manager, order.id, {
       currency: 'BRL', unitCosts: [{ sku: 'BB', unitCostMinor: 5 }, { sku: 'CC', unitCostMinor: 5 }], includeMovementTrace: true,
@@ -414,6 +427,9 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(reopened.status, 'RELEASED');
     assert.equal(reopened.completedAt, null);
     assert.equal(reopened.lostQuantity, 0);
+    const reopenedYield = await readProductionOrderYield(db, planner, order.id);
+    assert.deepEqual(reopenedYield.loss, { gross: '1', reversed: '1', net: '0', recorded: '0', difference: '0' });
+    assert.equal(reopenedYield.outputShareBasisPoints, 10000);
     const reopenedPreview = await preview();
     assert.equal(reopenedPreview.totalMinor, '30');
     assert.deepEqual(reopenedPreview.comparison, { processedQuantity: '1', inputs: [
@@ -447,6 +463,12 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     const finished = await act(operator, order.id, 'complete');
     assert.equal(finished.producedQuantity, 2);
     assert.equal(finished.reports.filter(report => report.kind === 'OUTPUT').length, 2);
+    await db.query('UPDATE erp_production_order SET produced_quantity = 1, lost_quantity = 1 WHERE id = $1', [order.id]);
+    const divergentYield = await readProductionOrderYield(db, planner, order.id);
+    assert.equal(divergentYield.status, 'DIVERGENT');
+    assert.equal(divergentYield.output.difference, '1');
+    assert.equal(divergentYield.loss.difference, '-1');
+    await db.query('UPDATE erp_production_order SET produced_quantity = 2, lost_quantity = 0 WHERE id = $1', [order.id]);
 
     const inspectedOrder = await open(2);
     await act(manager, inspectedOrder.id, 'release');

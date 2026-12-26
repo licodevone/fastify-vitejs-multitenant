@@ -29,7 +29,7 @@ import { applyMasterImport, previewMasterImport } from './migration/index.mjs';
 import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, generateMaterialPolicyCandidates,
   listMaterialPurchaseReceipts, selectMaterialPolicyCandidate } from './planning/materials.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry,
-  exportProductionReportDossier, findProductionLot, listProductionOrders } from './production/index.mjs';
+  exportProductionReportDossier, findProductionLot, listProductionOrders, readProductionOrderYield } from './production/index.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
@@ -1304,6 +1304,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportProductionOrderRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ordens-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/production/orders/:id/yield', async (request, reply) => {
+    const report = await readProductionOrderYield(pool, requireActor(request), request.params.id);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="rendimento-ordem-producao.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/production/orders/:id/reports/:reportId/export', async (request, reply) => {
     const report = await exportProductionReportDossier(pool, requireActor(request), request.params.id, request.params.reportId);
