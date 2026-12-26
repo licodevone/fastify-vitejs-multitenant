@@ -2,7 +2,8 @@ import { sectionLabels } from './rollout-evidence-attestations.js';
 
 const worklistPath = '/api/rollout/evidence-attestation-worklist';
 const statusLabels = {
-  OUTDATED: 'Evidências alteradas', INDETERMINATE: 'Comparação parcial', NO_CONFIRMED_ATTESTATION: 'Sem conferência confirmada',
+  CURRENT: 'Conferência atual', OUTDATED: 'Evidências alteradas', INDETERMINATE: 'Comparação parcial',
+  NO_CONFIRMED_ATTESTATION: 'Sem conferência confirmada',
 };
 const waveStatusLabels = {
   DRAFT: 'Rascunho', APPROVED: 'Aprovada', IN_PROGRESS: 'Em execução', PAUSED: 'Pausada', CONCLUDED: 'Concluída',
@@ -16,9 +17,12 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
   form.append(field('waveStatus', 'Situação da onda', { optional: true, choices: [['', 'Todas'], ...Object.entries(waveStatusLabels)] }), submit);
   const output = element('div');
   const progress = element('p');
+  const summary = element('div');
   const rows = [];
   let cursor = null;
   let scanned = 0;
+  let pendingReview = 0;
+  let counts = {};
   let loaded = false;
   let waveStatus = '';
   progress.setAttribute('aria-live', 'polite');
@@ -34,6 +38,11 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
       const query = filter.size ? `?${filter}` : '';
       const page = await api(worklistPath + query);
       scanned += page.scannedCount;
+      pendingReview += page.summary.pendingReview;
+      for (const [status, count] of Object.entries(page.summary.byStatus)) counts[status] = (counts[status] ?? 0) + count;
+      summary.replaceChildren(makeTable(['Conferência nas ondas verificadas', 'Ondas'],
+        Object.entries(statusLabels).map(([status, label]) => [label, counts[status]])),
+        element('p', `Ondas com solicitação em revisão: ${pendingReview}`));
       cursor = page.nextCursor;
       loaded = true;
       for (const entry of page.entries) {
@@ -73,11 +82,14 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
     waveStatus = new FormData(form).get('waveStatus');
     cursor = null;
     scanned = 0;
+    pendingReview = 0;
+    counts = {};
     rows.length = 0;
+    summary.replaceChildren();
     output.replaceChildren();
     void load();
   });
   details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
-  details.append(element('summary', 'Fila de conferência dos dossiês'), form, progress, output);
+  details.append(element('summary', 'Fila de conferência dos dossiês'), form, progress, summary, output);
   return details;
 }

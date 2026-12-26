@@ -2799,6 +2799,24 @@ function renderCompanyPeriodClosingReadiness(month) {
   const message = element("p");
   message.setAttribute("role", "status");
   const result = element("div");
+  const blockerLabels = { LEDGER_RECONCILIATION_REQUIRED: "Conciliar razão",
+    RESULT_CLOSING_POSTING_REQUIRED: "Efetivar encerramento do resultado",
+    RESULT_CLOSING_RESIDUAL_BALANCES: "Rever saldos residuais de resultado" };
+  const differenceLabels = { MISSING: "Ausente", EXTRA: "Sem origem", MISMATCH: "Divergente" };
+  const fieldLabels = { period: "Competência", occurredAt: "Data", currency: "Moeda", sourceType: "Tipo de origem",
+    sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas" };
+  function renderClosingLedgerDifferences(row) {
+    if (!row.ledgerDifferences.length) return "—";
+    const details = element("details");
+    details.append(element("summary", "Ver divergências do razão"),
+      makeTable(["Origem", "Documento", "Referência da partida", "Situação", "Campos divergentes"],
+        row.ledgerDifferences.map(item => [item.module, item.documentId, item.sourceEntryId,
+          differenceLabels[item.status] ?? item.status, item.fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—"])));
+    if (row.ledgerDifferencesTruncated) {
+      details.append(element("p", `Amostra de ${row.ledgerDifferences.length} divergências. Os totais abrangem toda a filial.`));
+    }
+    return details;
+  }
   const consult = button("Consultar prontidão das filiais", async () => {
     consult.disabled = true;
     result.replaceChildren();
@@ -2815,12 +2833,12 @@ function renderCompanyPeriodClosingReadiness(month) {
       if (!report.branches.length) return;
       const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais",
         NOT_PARTICIPATING: "Sem efetivação registrada" };
-      result.append(makeTable(["Filial", "Encerramento do resultado", "Saldos em contas de resultado", "Conferência do razão",
-        "Lançamentos ausentes", "Lançamentos sem origem", "Lançamentos divergentes"],
+      result.append(makeTable(["Filial", "Encerramento do resultado", "Saldos em contas de resultado", "Bloqueios",
+        "Lançamentos ausentes", "Lançamentos sem origem", "Lançamentos divergentes", "Evidências"],
         report.branches.map(row => [row.branchName, labels[row.resultClosingStatus] ?? row.resultClosingStatus,
           row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—",
-          row.ledgerBalanced ? "Conferido" : "Com divergências", row.ledgerSummary.missing, row.ledgerSummary.extra,
-          row.ledgerSummary.mismatched])));
+          row.blockers.map(blocker => blockerLabels[blocker] ?? blocker).join(" · ") || "—", row.ledgerSummary.missing,
+          row.ledgerSummary.extra, row.ledgerSummary.mismatched, renderClosingLedgerDifferences(row)])));
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -2985,7 +3003,7 @@ function renderAccounting(container) {
   container.append(renderInventoryAdjustmentReview({ actor: state.actor, api, element, field, button, makeTable, activityDate, openOperationalForm }));
   container.append(renderInventoryAdjustmentPostingRules({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryValuationReconciliationQueue({
-    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney,
   }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, field, button, makeTable, accountingMoney, openOperationalForm,

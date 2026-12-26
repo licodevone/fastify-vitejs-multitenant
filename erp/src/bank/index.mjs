@@ -377,6 +377,47 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
     lines, reconciliationSummary };
 }
 
+export async function listBankStatementMatchCandidates(db, actor, statementEntryId) {
+  authorize(actor, ['controller']);
+  if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
+    fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const { rows: [report] } = await db.query(`
+    WITH target AS (
+      SELECT id, direction, currency, amount_minor, matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
+      FROM erp_bank_statement_entry
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), candidates AS (
+      SELECT 'SUPPLIER_PAYMENT' AS source, purchase.id AS "documentId", item->>'id' AS reference,
+        purchase.snapshot->>'supplier' AS counterparty, item->>'occurredAt' AS "occurredAt"
+      FROM target JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
+        AND purchase.snapshot->>'currency' = target.currency
+      CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') item
+      WHERE NOT target.matched AND target.direction = 'DEBIT' AND item->>'status' = 'RECORDED'
+        AND item->>'amountMinor' = target.amount_minor::text
+      UNION ALL
+      SELECT document.source, sale.id, item->>'id', sale.snapshot->>'customer', item->>'occurredAt'
+      FROM target JOIN erp_sales_order sale ON sale.company_id = $1 AND sale.branch_id = $2
+        AND sale.snapshot->>'currency' = target.currency
+      CROSS JOIN LATERAL (
+        SELECT CASE WHEN target.direction = 'CREDIT' THEN 'CUSTOMER_RECEIPT' ELSE 'CUSTOMER_REFUND' END AS source,
+          CASE WHEN target.direction = 'CREDIT' THEN sale.snapshot->'receipts' ELSE sale.snapshot->'refunds' END AS records
+      ) document
+      CROSS JOIN LATERAL jsonb_array_elements(document.records) item
+      WHERE NOT target.matched AND coalesce(jsonb_typeof(item->'reconciliation'), 'null') = 'null'
+        AND item->>'amountMinor' = target.amount_minor::text
+    ), numbered AS (
+      SELECT *, row_number() OVER (PARTITION BY source ORDER BY "occurredAt" DESC NULLS LAST, "documentId", reference) AS position
+      FROM candidates
+    )
+    SELECT id AS "statementEntryId", matched, coalesce((
+      SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
+    ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
+    FROM target`, [actor.companyId, actor.branchId, statementEntryId]);
+  if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  return report;
+}
+
 export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || !purchase

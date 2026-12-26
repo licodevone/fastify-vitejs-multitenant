@@ -36,6 +36,8 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(initial.ready, true);
   assert.deepEqual(initial.branches.map(branch => branch.branchId), ['horizonte-mg', 'horizonte-sp']);
   assert.ok(initial.branches.every(branch => branch.resultClosingStatus === 'NOT_PARTICIPATING'));
+  assert.ok(initial.branches.every(branch => !branch.blockers.length && !branch.ledgerDifferences.length
+    && !branch.ledgerDifferencesTruncated));
 
   const journal = [{
     id: 'J-COMPANY-CHECK', currency: 'BRL', sourceType: 'receipt', sourceId: 'R-COMPANY-CHECK',
@@ -52,7 +54,14 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(pending.ledgerBalanced, false);
   assert.equal(pending.resultClosingReady, true);
   assert.equal(pending.branches[0].ledgerSummary.missing, 1);
+  assert.deepEqual(pending.branches[0].blockers, ['LEDGER_RECONCILIATION_REQUIRED']);
+  assert.deepEqual(pending.branches[0].ledgerDifferences, [{
+    module: 'purchase', documentId, sourceEntryId: 'J-COMPANY-CHECK', status: 'MISSING', fields: [],
+    lineDifferences: [{ number: 1, status: 'MISSING', fields: [] }, { number: 2, status: 'MISSING', fields: [] }],
+  }]);
+  assert.equal(pending.branches[0].ledgerDifferencesTruncated, false);
   assert.equal(pending.branches[1].ledgerBalanced, true);
+  assert.deepEqual(pending.branches[1].ledgerDifferences, []);
   assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period }),
     { consistentSnapshot: true }), { schemaVersion: 1, ...pending });
 
@@ -60,9 +69,22 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   const reconciled = await inspect();
   assert.equal(reconciled.periodStatus, 'OPEN');
   assert.equal(reconciled.ready, true);
+  assert.deepEqual(reconciled.branches[0].blockers, []);
+  assert.deepEqual(reconciled.branches[0].ledgerDifferences, []);
   await transaction(db, client => changePeriod(client, manager, { period, action: 'close', reason: 'Conferência sintética' }));
   const closed = await inspect();
   assert.equal(closed.periodStatus, 'CLOSED');
   assert.equal(closed.ready, false);
   assert.equal(closed.ledgerBalanced, true);
+
+  const manyEntries = Array.from({ length: 101 }, (_, index) => ({
+    ...journal[0], id: `J-MISSING-${String(index).padStart(3, '0')}`,
+  }));
+  await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1',
+    [documentId, { journal: [...journal, ...manyEntries] }]);
+  const limited = (await inspect()).branches[0];
+  assert.equal(limited.ledgerSummary.missing, 101);
+  assert.equal(limited.ledgerDifferences.length, 100);
+  assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
+  assert.equal(limited.ledgerDifferencesTruncated, true);
 });

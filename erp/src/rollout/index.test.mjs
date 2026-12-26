@@ -112,15 +112,23 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { consistentSnapshot: true });
     await transaction(db, client => reviewEvidenceAttestation(client, approver, current.id, attestation.id,
       { decision: 'confirm', reason: 'Conferência da onda atual' }));
+    await transaction(db, client => createEvidenceAttestation(client, planner, current.id, { reason: 'Nova revisão de conferência' }),
+      { consistentSnapshot: true });
     const remote = await create(other, { name: 'Onda de outra filial' });
     const newer = [];
     for (let index = 0; index < 9; index++) newer.push(await create(planner, { name: `Onda para fila ${index + 1}` }));
     const page = await worklist();
     assert.equal(page.scannedCount, 10);
+    assert.deepEqual(page.summary, {
+      byStatus: { CURRENT: 1, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 9 }, pendingReview: 1,
+    });
     assert.equal(page.nextCursor, current.id);
     assert.deepEqual(page.entries.map(row => row.waveId), newer.toReversed().map(wave => wave.id));
     const tail = await worklist({ cursor: page.nextCursor }, approver);
     assert.equal(tail.scannedCount, 2);
+    assert.deepEqual(tail.summary, {
+      byStatus: { CURRENT: 0, OUTDATED: 1, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 1 }, pendingReview: 1,
+    });
     assert.equal(tail.nextCursor, null);
     assert.deepEqual(tail.entries.map(row => row.status), ['OUTDATED', 'NO_CONFIRMED_ATTESTATION']);
     const exportPage = (params, actor = planner) => transaction(db, client =>
@@ -129,6 +137,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.deepEqual(await exportPage({ cursor: page.nextCursor }, approver), { schemaVersion: 1, ...tail });
     assert.deepEqual(await exportPage({ cursor: remote.id }, other), {
       schemaVersion: 1, entries: [], scannedCount: 0, nextCursor: null,
+      summary: { byStatus: { CURRENT: 0, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 0 }, pendingReview: 0 },
     });
     await assert.rejects(exportPage({ cursor: remote.id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(exportPage({}, { ...planner, role: 'requester' }), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
@@ -167,7 +176,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
   assert.deepEqual(concludedWorklist.filters, concludedFilters);
   assert.deepEqual(await transaction(db, client => exportEvidenceAttestationWorklist(client, approver, concludedFilters),
     { consistentSnapshot: true }), { schemaVersion: 1, ...concludedWorklist });
-  assert.deepEqual(await worklist(concludedFilters, other), { entries: [], scannedCount: 0, nextCursor: null, filters: concludedFilters });
+  assert.deepEqual(concludedWorklist.summary, {
+    byStatus: { CURRENT: 0, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 1 }, pendingReview: 0,
+  });
+  assert.deepEqual(await worklist(concludedFilters, other), { entries: [], scannedCount: 0, nextCursor: null, filters: concludedFilters,
+    summary: { byStatus: { CURRENT: 0, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 0 }, pendingReview: 0 } });
   const draftWorklist = await worklist({ waveStatus: 'DRAFT' });
   assert.ok(draftWorklist.nextCursor);
   const draftTail = await worklist({ waveStatus: 'DRAFT', cursor: draftWorklist.nextCursor });
@@ -489,7 +502,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(partial.changedSections, []);
       await transaction(db, client => reviewEvidenceAttestation(client, approver, id, attestation.id,
         { decision: 'confirm', reason: 'Conferência dos registros disponíveis' }));
-      const partialRow = (await worklist()).entries.find(row => row.waveId === id);
+      const page = await worklist();
+      assert.equal(page.summary.byStatus.INDETERMINATE, 1);
+      const partialRow = page.entries.find(row => row.waveId === id);
       assert.equal(partialRow.status, 'INDETERMINATE');
       assert.deepEqual(partialRow.partialSections, ['SUPPORT']);
     });

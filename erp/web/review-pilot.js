@@ -30,23 +30,7 @@ export function renderBank(container, context) {
       }
     }
     if (actor.role === "controller" && !matched) {
-      const choices = entry.direction === "DEBIT" ? data.purchases.filter(purchase => purchase.currency === entry.currency).flatMap(purchase =>
-        purchase.payments.filter(payment => payment.status === "RECORDED" && payment.amountMinor === entry.amountMinor).map(payment => [
-          JSON.stringify({ purchaseId: purchase.id, paymentId: payment.id }), `${payment.id} · ${purchase.supplier}`,
-        ])) : data.orders.filter(order => order.currency === entry.currency).flatMap(order =>
-        order.receipts.filter(receipt => !receipt.reconciliation && receipt.amountMinor === entry.amountMinor).map(receipt => [
-          JSON.stringify({ saleId: order.id, receiptId: receipt.id }), `${receipt.id} · ${order.customer}`,
-        ]));
-      const refunds = entry.direction === "DEBIT" ? data.orders.filter(order => order.currency === entry.currency).flatMap(order =>
-        order.refunds.filter(refund => !refund.reconciliation && refund.amountMinor === entry.amountMinor).map(refund => [
-          JSON.stringify({ saleId: order.id, refundId: refund.id }), `${refund.id} · ${order.customer}`,
-        ])) : [];
-      const actions = element("div", undefined, "filter");
-      if (choices.length) actions.append(button(entry.direction === "DEBIT" ? "Conciliar pagamento" : "Conciliar recebimento",
-        () => context.openBankMatch(`Conciliar lançamento ${entry.reference}`, entry.id, choices, entry.direction)));
-      if (refunds.length) actions.append(button("Conciliar reembolso",
-        () => context.openBankMatch(`Conciliar reembolso no lançamento ${entry.reference}`, entry.id, refunds, "REFUND")));
-      if (actions.children.length) control = actions;
+      control = renderBankMatchCandidates(entry, context);
     }
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control];
@@ -110,6 +94,44 @@ export function renderBank(container, context) {
   container.replaceChildren(header, form, notice, output, next,
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section);
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
+}
+
+function renderBankMatchCandidates(entry, { api, button, element, openBankMatch }) {
+  const kinds = [
+    ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
+    ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
+    ["CUSTOMER_REFUND", "Conciliar reembolso", "REFUND", "saleId", "refundId"],
+  ];
+  const actions = element("div");
+  const status = element("p");
+  status.setAttribute("role", "status");
+  const results = element("div", undefined, "filter");
+  const search = button("Buscar documentos pendentes", async () => {
+    search.disabled = true;
+    status.textContent = "Consultando documentos…";
+    results.replaceChildren();
+    try {
+      const { matched, candidates, truncated } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates`);
+      if (matched) {
+        status.textContent = "Lançamento já conciliado.";
+        return;
+      }
+      for (const [source, label, direction, documentKey, referenceKey] of kinds) {
+        const choices = candidates.filter(row => row.source === source).map(row => [
+          JSON.stringify({ [documentKey]: row.documentId, [referenceKey]: row.reference }),
+          [row.reference, row.counterparty, row.documentId.slice(0, 8).toUpperCase()].filter(Boolean).join(" · "),
+        ]);
+        if (choices.length) results.append(button(label,
+          () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, choices, direction)));
+      }
+      status.textContent = candidates.length
+        ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Consulta limitada a 100 por tipo." : ""}`
+        : "Nenhum documento pendente com a moeda e o valor do lançamento.";
+    } catch (error) { status.textContent = error.message; }
+    finally { search.disabled = false; }
+  });
+  actions.append(search, status, results);
+  return actions;
 }
 
 function renderBankImportReceipts(base, { api, element, field, button, makeTable, activityDate, accountingMoney, openReceiptWorklist }) {

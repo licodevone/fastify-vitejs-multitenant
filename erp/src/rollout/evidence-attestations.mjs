@@ -110,16 +110,23 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
 
   const entries = [];
   const page = rows.slice(0, worklistPageSize);
+  const summary = {
+    byStatus: { CURRENT: 0, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 0 },
+    pendingReview: 0,
+  };
   for (const { bundle, ...wave } of page) {
+    if (wave.pendingAttestationId) summary.pendingReview++;
     if (!bundle) {
+      summary.byStatus.NO_CONFIRMED_ATTESTATION++;
       entries.push({ ...wave, status: 'NO_CONFIRMED_ATTESTATION', changedSections: [], partialSections: [] });
       continue;
     }
     const frozen = { id: wave.attestationId, waveId: wave.waveId, status: 'CONFIRMED', bundle, gaps: bundle.gaps };
     const { status, changedSections, partialSections } = compareBundles(frozen, await getCutoverEvidenceBundle(client, actor, wave.waveId));
+    summary.byStatus[status]++;
     if (status !== 'CURRENT') entries.push({ ...wave, status, changedSections, partialSections });
   }
-  return { entries, scannedCount: page.length, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
+  return { entries, scannedCount: page.length, summary, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
     ...(waveStatus === undefined ? {} : { filters: { waveStatus } }) };
 }
 

@@ -102,6 +102,8 @@ A controladoria decide em `POST /api/stock/inventory-adjustments/:id/valuation-r
 
 Na fila de conferências, o filtro opcional `currency` aceita um código de três letras e seleciona a moeda da base documental vinculada. O filtro faz parte do recorte do resumo, da paginação e da exportação JSON. Uma divergência com a moeda declarada continua identificada por `mismatch=CURRENCY`.
 
+O quadro `totalsByCurrency` agrupa as conferências e as bases documentais distintas pela moeda da base. Os campos `shortageMinor` e `surplusMinor` usam magnitudes não negativas nas unidades monetárias mínimas. Cada base contribui apenas uma vez, inclusive quando o recorte contém uma declaração rejeitada e sua sucessora. Valores e contagens usam strings decimais exatas e cobrem todo o recorte, antes do cursor e do limite.
+
 `GET /api/stock/inventory-adjustment-rules` consulta o histórico de regras contábeis da filial com filtros opcionais `direction` e `status`. A gestão contábil propõe uma regra via `POST` no mesmo caminho, informando `direction`, `debitAccount`, `creditAccount` e `reason`. Para sobra (`SURPLUS`), use débito em ativo e crédito em receita. Para falta (`SHORTAGE`), use débito em despesa e crédito em ativo. Ambas as contas devem ser ativas e postáveis. Há até uma proposta pendente por direção e filial.
 
 A controladoria decide a proposta em `POST /api/stock/inventory-adjustment-rules/:id/review`, com `decision` (`approve` ou `reject`) e `reason`. A aprovação revalida as contas, exige outro autor e preserva a versão decidida. O campo `postingReadiness.rule` mostra a última regra aprovada na direção do ajuste, desde que suas contas continuem elegíveis. A regra elimina a pendência de configuração. A valoração permanece necessária para preparar o lançamento.

@@ -182,7 +182,7 @@ function renderValuationReconciliations(path, { actor, api, element, button, mak
 }
 
 export function renderInventoryValuationReconciliationQueue(context) {
-  const { api, element, field, button, makeTable, activityDate } = context;
+  const { api, element, field, button, makeTable, activityDate, accountingMoney } = context;
   const base = '/api/stock/inventory-adjustments';
   const path = `${base}/valuation-reconciliations`;
   const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
@@ -240,7 +240,13 @@ export function renderInventoryValuationReconciliationQueue(context) {
         'Movimento confirmado', 'Movimento não confirmado'], [[total, matched, mismatched, traceConfirmed, traceUnconfirmed]]);
       const breakdown = makeTable(['Campo divergente', 'Conferências no recorte'],
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
-      output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'),
+      output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
+      if (report.totalsByCurrency.length) output.append(
+        element('h4', 'Valores documentais por moeda'),
+        makeTable(['Moeda', 'Conferências', 'Bases distintas', 'Valor das faltas', 'Valor das sobras'],
+          report.totalsByCurrency.map(row => [row.currency, row.reconciliationCount, row.basisCount,
+            accountingMoney(row.shortageMinor, row.currency), accountingMoney(row.surplusMinor, row.currency)])));
+      output.append(
         rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências documentais', 'Rastreio atual', 'Declaração',
           'Data de revisão', 'Conferências'], rows)
         : element('p', 'Nenhuma conferência no recorte.'), download);

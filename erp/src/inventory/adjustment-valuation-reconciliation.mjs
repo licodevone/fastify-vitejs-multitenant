@@ -162,6 +162,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ...(documentedCurrency ? { currency: documentedCurrency } : {}) };
   const { rows: result } = await db.query(`WITH compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
+      basis.id AS basis_id, basis.currency, basis.value_delta_minor,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
       array_remove(ARRAY[${mismatchCases}], NULL) AS mismatches
     FROM erp_inventory_adjustment_valuation_reconciliation record
@@ -183,16 +184,27 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ${inventoryAdjustmentTraceJoin}
   ), verified AS (
     SELECT documented.id, documented.sequence, documented.sku, documented.mismatches, traced.status AS trace_status,
+      documented.basis_id, documented.currency, documented.value_delta_minor,
       (traced.status = 'TRACE_CONFIRMED' AND traced.movement_id = documented.movement_id) AS movement_confirmed
     FROM documented JOIN traced USING ("countId")
   ), filtered AS (
     SELECT * FROM verified WHERE $9::boolean IS NULL OR movement_confirmed = $9
+  ), bases AS (
+    SELECT basis_id, currency, value_delta_minor, count(*) AS reconciliation_count
+    FROM filtered GROUP BY basis_id, currency, value_delta_minor
+  ), by_currency AS (
+    SELECT currency, sum(reconciliation_count)::text AS "reconciliationCount", count(*)::text AS "basisCount",
+      coalesce(sum(-value_delta_minor) FILTER (WHERE value_delta_minor < 0), 0)::text AS "shortageMinor",
+      coalesce(sum(value_delta_minor) FILTER (WHERE value_delta_minor > 0), 0)::text AS "surplusMinor"
+    FROM bases GROUP BY currency
   ), counts AS (
     SELECT json_build_object('total', count(*)::text, 'matched', (count(*) FILTER (WHERE cardinality(mismatches) = 0))::text,
       'mismatched', (count(*) FILTER (WHERE cardinality(mismatches) > 0))::text,
       'traceConfirmed', (count(*) FILTER (WHERE movement_confirmed))::text,
       'traceUnconfirmed', (count(*) FILTER (WHERE NOT movement_confirmed))::text,
-      'byMismatch', json_build_object(${mismatchTotals})) AS summary FROM filtered
+      'byMismatch', json_build_object(${mismatchTotals})) AS summary,
+      coalesce((SELECT json_agg(by_currency ORDER BY currency) FROM by_currency), '[]'::json) AS "totalsByCurrency"
+    FROM filtered
   ), page AS (
     SELECT * FROM filtered
     WHERE $6::bigint IS NULL OR sequence < $6
@@ -201,19 +213,20 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
     record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
     record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
-    json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace", counts.summary
+    json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace",
+    counts.summary, counts."totalsByCurrency"
   FROM counts
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null]);
-  const { summary } = result[0];
+  const { summary, totalsByCurrency } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
-    reconciliations: page.map(({ sequence, summary, ...entry }) => entry),
-    filters, summary,
+    reconciliations: page.map(({ sequence, summary, totalsByCurrency, ...entry }) => entry),
+    filters, summary, totalsByCurrency,
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,
   };

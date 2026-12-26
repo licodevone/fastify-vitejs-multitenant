@@ -1512,6 +1512,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const noValuationMismatches = { MOVEMENT: '0', CURRENCY: '0', QUANTITY: '0', AMOUNT: '0' };
   assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noValuationMismatches,
     traceConfirmed: '1', traceUnconfirmed: '0' });
+  assert.deepEqual(valuationQueue.totalsByCurrency, [{ currency: 'BRL', reconciliationCount: '1', basisCount: '1',
+    shortageMinor: '2500', surplusMinor: '0' }]);
   assert.deepEqual(valuationQueue.reconciliations[0].currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: true });
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&comparison=MISMATCHED`, controller)).summary,
     { total: '0', matched: '0', mismatched: '0', byMismatch: noValuationMismatches, traceConfirmed: '0', traceUnconfirmed: '0' });
@@ -2689,6 +2691,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(repeatedPreview.json().counts, { new: 0, repeated: submittedStatement.entries.length, conflict: 0 });
   const wrongEntry = bankEntries.find(row => row.amountMinor === 2001);
   const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
+  const matchCandidatesPath = entry => `${bankUrl}/${entry.id}/match-candidates`;
+  await get(matchCandidatesPath(correctEntry), treasury, 403);
+  await get(matchCandidatesPath({ id: randomUUID() }), controller, 404);
+  const purchaseCandidates = await get(matchCandidatesPath(correctEntry), controller);
+  assert.equal(purchaseCandidates.matched, false);
+  assert.ok(purchaseCandidates.candidates.some(row =>
+    row.source === 'SUPPLIER_PAYMENT' && row.documentId === linkedPurchase.id && row.reference === 'P-EXTRATO'));
+  assert.deepEqual((await get(matchCandidatesPath(wrongEntry), controller)).candidates, []);
+  for (const [reference, source] of [['RETORNO-RC-1', 'CUSTOMER_RECEIPT'], ['RETORNO-REEMB-1', 'CUSTOMER_REFUND']]) {
+    const entry = bankEntries.find(row => row.reference === reference);
+    const report = await get(matchCandidatesPath(entry), controller);
+    assert.ok(report.candidates.some(row => row.source === source && row.documentId === refunded.id));
+  }
   const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
@@ -2698,6 +2713,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const unmatched = await linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: wrongEntry.id });
   assert.equal(unmatched.statusCode, 409, unmatched.payload);
   const bankMatched = await expectPurchase(linkedCommand(controller, 'reconcile', { paymentId: 'P-EXTRATO', statementEntryId: correctEntry.id }));
+  assert.deepEqual(await get(matchCandidatesPath(correctEntry), controller), {
+    statementEntryId: correctEntry.id, matched: true, candidates: [], truncated: false,
+  });
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
@@ -3337,6 +3355,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const driftEntry = driftWorklist.entries.find(row => row.waveId === wave.json().wave.id);
   assert.equal(driftEntry.status, 'OUTDATED');
   assert.equal(driftEntry.attestationId, attestationId);
+  assert.ok(driftWorklist.summary.byStatus.OUTDATED >= 1);
+  assert.equal(Object.values(driftWorklist.summary.byStatus).reduce((sum, count) => sum + count, 0), driftWorklist.scannedCount);
   const driftExportPath = `${driftWorklistPath}/export`;
   await get(driftExportPath, requester, 403);
   const driftDownload = await app.inject({ url: driftExportPath, headers: { cookie: rolloutPlanner } });
@@ -3668,7 +3688,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(companyClosingReport.ready, false);
   assert.equal(companyClosingReport.resultClosingReady, false);
   assert.equal(companyClosingReport.ledgerBalanced, true);
-  assert.ok(companyClosingReport.branches.some(row => row.resultClosingStatus === 'POSTING_REQUIRED' && row.ledgerBalanced));
+  const reversedClosingBranch = companyClosingReport.branches.find(row => row.resultClosingStatus === 'POSTING_REQUIRED');
+  assert.ok(reversedClosingBranch?.ledgerBalanced);
+  assert.deepEqual(reversedClosingBranch.blockers, ['RESULT_CLOSING_POSTING_REQUIRED']);
+  assert.deepEqual(reversedClosingBranch.ledgerDifferences, []);
   const companyClosingDownload = await app.inject({
     url: `${companyClosingPath}/export?period=2027-01`, headers: { cookie: localAccountingManager },
   });

@@ -66,6 +66,10 @@ export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
   for (const branch of companyBranches) {
     const closing = byBranch.get(branch.branchId);
     const ledger = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period });
+    const blockers = [];
+    if (!ledger.balanced) blockers.push('LEDGER_RECONCILIATION_REQUIRED');
+    if (closing?.status === 'POSTING_REQUIRED') blockers.push('RESULT_CLOSING_POSTING_REQUIRED');
+    if (closing?.status === 'RESIDUAL_BALANCES') blockers.push('RESULT_CLOSING_RESIDUAL_BALANCES');
     branches.push({
       ...branch,
       resultClosingStatus: closing?.status ?? 'NOT_PARTICIPATING',
@@ -73,6 +77,9 @@ export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
       residualAccounts: closing?.residualAccounts ?? [],
       ledgerBalanced: ledger.balanced,
       ledgerSummary: ledger.summary,
+      blockers,
+      ledgerDifferences: ledger.differences,
+      ledgerDifferencesTruncated: ledger.truncated,
     });
   }
 
