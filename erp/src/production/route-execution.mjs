@@ -5,6 +5,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const worklistStatuses = new Set(['NO_RECORDED_TIME', 'WITH_RECORDED_TIME']);
 const lifecycleStatuses = new Set(['NOT_STARTED', 'IN_PROGRESS', 'FINISHED']);
+const readinessStatuses = new Set(['READY_TO_START', 'WAITING_FOR_PREDECESSOR']);
 const pageSize = 50;
 const columns = `id::text AS id, step_sequence AS "stepSequence", actual_minutes AS "actualMinutes", reference, reason,
   recorded_by AS "recordedBy", recorded_at AS "recordedAt"`;
@@ -90,7 +91,7 @@ export async function exportRouteExecution(db, actor, orderId, { cursor } = {}) 
   return { schemaVersion: 1, orderId: orderId.toLowerCase(), filters: { cursor: cursor ?? null }, ...report };
 }
 
-async function readRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, limit = pageSize } = {}) {
+async function readRouteExecutionWorklist(db, actor, { sku, orderId, stepSequence, status, lifecycleStatus, readiness, limit = pageSize } = {}) {
   authorize(actor, readers);
   const sequence = typeof stepSequence === 'string' && /^[1-9]\d?$/.test(stepSequence) ? Number(stepSequence) : stepSequence;
   const size = typeof limit === 'string' && /^[1-9]\d?$/.test(limit) ? Number(limit) : limit;
@@ -99,6 +100,7 @@ async function readRouteExecutionWorklist(db, actor, { sku, orderId, stepSequenc
       || (sequence !== undefined && (!Number.isInteger(sequence) || sequence < 1 || sequence > 50))
       || (status !== undefined && !worklistStatuses.has(status))
       || (lifecycleStatus !== undefined && !lifecycleStatuses.has(lifecycleStatus))
+      || (readiness !== undefined && !readinessStatuses.has(readiness))
       || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe filtros válidos. A sequência da etapa e o limite devem estar entre 1 e 50.', 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER');
   }
@@ -133,11 +135,14 @@ async function readRouteExecutionWorklist(db, actor, { sku, orderId, stepSequenc
     ) SELECT "orderId", sku, "routingRevision", "stepSequence", description, "plannedMinutes", "actualMinutes", "entryCount", status, "lifecycleStatus", "canStart"
     FROM candidates WHERE ($5::int IS NULL OR "stepSequence" = $5)
       AND ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR "lifecycleStatus" = $7)
+      AND ($9::boolean IS NULL OR ("lifecycleStatus" = 'NOT_STARTED' AND "canStart" = $9))
     ORDER BY released_at, "orderId", "stepSequence" LIMIT $8`,
-  [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1]);
+  [actor.companyId, actor.branchId, sku ?? null, orderId ?? null, sequence ?? null, status ?? null, lifecycleStatus ?? null, size + 1,
+    readiness === undefined ? null : readiness === 'READY_TO_START']);
   return {
     filters: { sku: sku ?? null, orderId: orderId?.toLowerCase() ?? null, stepSequence: sequence ?? null,
-      status: status ?? null, lifecycleStatus: lifecycleStatus ?? null, limit: size },
+      status: status ?? null, lifecycleStatus: lifecycleStatus ?? null, limit: size,
+      ...(readiness === undefined ? {} : { readiness }) },
     steps: rows.slice(0, size), truncated: rows.length > size,
   };
 }

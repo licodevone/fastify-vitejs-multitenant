@@ -18,6 +18,8 @@ Use `sku` com o código exato do item para recortar as quantidades, os recebimen
 
 O filtro `invoiceStatus` reduz o histórico de notas a vigentes (`ACTIVE`), bloqueadas (`BLOCKED`) ou estornadas (`REVERSED`). É combinável com `sku` e vale para a consulta e o download. A comparação de quantidades, as contagens por situação e os recebimentos continuam considerando todas as situações do SKU consultado.
 
+Use `receiptId` e `invoiceId` para localizar documentos pelos identificadores exatos e `receiptStatus` para consultar recebimentos registrados (`RECORDED`) ou estornados (`REVERSED`). Esses filtros são combináveis e afetam apenas o histórico do documento correspondente. Os totais, as contagens e os saldos continuam cobrindo todas as situações do SKU. O download usa o mesmo recorte da consulta.
+
 As linhas de recebimentos e notas exibem os valores unitário e total registrados como texto em unidades monetárias mínimas. O histórico da nota reúne as divergências registradas e as aceitas na liberação, com os valores esperados e informados. A conferência inclui as justificativas de liberação e estorno quando registradas. O filtro por SKU limita as linhas e as divergências exibidas e mantém as justificativas do documento.
 
 `GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.

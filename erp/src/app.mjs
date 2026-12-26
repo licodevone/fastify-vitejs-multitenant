@@ -1258,10 +1258,10 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/periods', async request => ({
-    periods: await listPeriods(pool, requireActor(request), { status: request.query.status }),
+    periods: await listPeriods(pool, requireActor(request), request.query),
   }));
   app.get('/api/accounting/periods/export', async (request, reply) => {
-    const report = await exportAccountingPeriods(pool, requireActor(request), { status: request.query.status });
+    const report = await exportAccountingPeriods(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="periodos-contabeis.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

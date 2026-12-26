@@ -17,6 +17,9 @@ test('balancete acumulado valida o perfil e a competência antes da consulta', a
     for (const status of ['', null, 'ARCHIVED', ['OPEN', 'CLOSED']]) {
       await assert.rejects(readPeriods(db, actor, { status }), { code: 'INVALID_ACCOUNTING_PERIOD_STATUS' });
     }
+    await assert.rejects(readPeriods(db, actor, { from: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+    await assert.rejects(readPeriods(db, actor, { to: '2026-04\n' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+    await assert.rejects(readPeriods(db, actor, { from: '2026-05', to: '2026-04' }), { code: 'INVALID_ACCOUNTING_PERIOD_RANGE' });
   }
   await assert.rejects(listLedger(db, { ...actor, role: 'treasury' }, { period: '2026-04', module: 'purchase' }),
     { code: 'ACCOUNTING_ACCESS_DENIED' });
@@ -156,6 +159,13 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     { action: 'reopen', actorId: manager.id, reason: 'Ajuste documentado' },
   ]);
   assert.ok(periodExport.periods[0].history.every(event => /^\d+$/.test(event.id) && Number.isFinite(Date.parse(event.occurredAt))));
+  const periodWindow = { status: 'OPEN', from: '2026-04', to: '2026-04' };
+  assert.deepEqual(await listPeriods(pool, actor, periodWindow), [{ period: '2026-04', status: 'OPEN' }]);
+  assert.deepEqual(await exportAccountingPeriods(pool, actor, periodWindow),
+    { schemaVersion: 1, filters: periodWindow, periods: [periodExport.periods[0]] });
+  assert.deepEqual(await listPeriods(pool, actor, { from: '2026-05' }), []);
+  assert.deepEqual(await listPeriods(pool, actor, { to: '2026-03' }), []);
+  assert.deepEqual((await exportAccountingPeriods(pool, { ...actor, companyId: 'other' }, periodWindow)).periods, []);
   assert.deepEqual((await exportAccountingPeriods(pool, { ...actor, companyId: 'other', branchId: 'pr' })).periods, []);
   await assert.rejects(exportAccountingPeriods(pool, { ...actor, role: 'warehouse' }), { code: 'ACCOUNTING_ACCESS_DENIED' });
   await withTransaction(pool, client => postJournalDelta(client, actor, changed));

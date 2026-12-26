@@ -27,7 +27,7 @@ function authorize(actor, role) {
 }
 
 function identifier(value, field) {
-  if (typeof value !== 'string' || !uuid.test(value) || value === '00000000-0000-0000-0000-000000000000') {
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value) || value === '00000000-0000-0000-0000-000000000000') {
     fail(400, `Informe ${field} como UUID opaco.`, 'INVALID_PRIVACY_REFERENCE');
   }
   return value;
@@ -62,7 +62,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-async function readPrivacyRequests(db, actor, { status, requestType }, projection, limit) {
+async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo }, projection, limit) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -70,23 +70,34 @@ async function readPrivacyRequests(db, actor, { status, requestType }, projectio
   if (requestType !== undefined && !requestTypes.has(requestType)) {
     fail(400, 'Informe um tipo de pedido de privacidade válido.', 'INVALID_PRIVACY_TYPE');
   }
+  if ((targetFrom !== undefined && !isBusinessDate(targetFrom)) || (targetTo !== undefined && !isBusinessDate(targetTo))
+      || (targetFrom && targetTo && targetFrom > targetTo)) {
+    fail(400, 'Informe um intervalo válido de datas-alvo.', 'INVALID_PRIVACY_TARGET_WINDOW');
+  }
+  const id = requestId === undefined ? undefined : identifier(requestId, 'o identificador interno do pedido').toLowerCase();
   const { rows } = await db.query(
     `SELECT ${projection} FROM erp_privacy_request r WHERE company_id = $1 AND branch_id = $2
      AND ($3::text IS NULL OR status = $3) AND ($4::text IS NULL OR request_type = $4)
-     ORDER BY updated_at DESC, id DESC LIMIT $5`, [actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit],
+     AND ($6::uuid IS NULL OR r.id = $6)
+     AND ($7::date IS NULL OR r.target_date >= $7) AND ($8::date IS NULL OR r.target_date <= $8)
+     ORDER BY updated_at DESC, id DESC LIMIT $5`, [
+      actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit, id ?? null, targetFrom ?? null, targetTo ?? null,
+    ],
   );
-  return rows;
+  const filters = { status: status ?? null, requestType: requestType ?? null,
+    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo }).filter(([, value]) => value !== undefined)) };
+  return { rows, filters };
 }
 
 export async function listPrivacyRequests(db, actor, selection = {}) {
-  const rows = await readPrivacyRequests(db, actor, selection, columns, pageSize);
+  const { rows } = await readPrivacyRequests(db, actor, selection, columns, pageSize);
   return rows.map(serialize);
 }
 
-export async function exportPrivacyRequestRegistry(db, actor, { status, requestType } = {}) {
-  const rows = await readPrivacyRequests(db, actor, { status, requestType }, registryColumns, pageSize + 1);
+export async function exportPrivacyRequestRegistry(db, actor, selection = {}) {
+  const { rows, filters } = await readPrivacyRequests(db, actor, selection, registryColumns, pageSize + 1);
   return {
-    schemaVersion: 1, filters: { status: status ?? null, requestType: requestType ?? null },
+    schemaVersion: 1, filters,
     requests: rows.slice(0, pageSize).map(registryRow), truncated: rows.length > pageSize,
   };
 }

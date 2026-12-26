@@ -3064,23 +3064,54 @@ function renderLedgerEntries(month, entries) {
 }
 
 function renderAccountingPeriods(periods) {
+  const path = "/api/accounting/periods";
   const section = element("section", undefined, "accounting-section");
-  const filter = field("status", "Situação da competência", {
+  const form = element("form", undefined, "filter");
+  const statusFilter = field("status", "Situação da competência", {
     optional: true, choices: [["", "Todas"], ["OPEN", "Aberta"], ["CLOSED", "Fechada"]],
   });
+  const statusInput = statusFilter.querySelector("select");
+  const submit = element("button", "Consultar competências", "secondary");
+  submit.type = "submit";
+  form.append(statusFilter,
+    field("from", "Competência inicial", { type: "month", optional: true, placeholder: "AAAA-MM", maxLength: 7 }),
+    field("to", "Competência final", { type: "month", optional: true, placeholder: "AAAA-MM", maxLength: 7 }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
   const results = element("div");
   const download = element("a", "Baixar histórico de competências em JSON", "secondary");
-  function show(status = "") {
-    const records = status ? periods.filter(period => period.status === status) : periods;
-    results.replaceChildren(records.length ? makeTable(["Competência", "Situação"],
-      records.map(period => [period.period, period.status === "CLOSED" ? "Fechada" : "Aberta"]))
+  function show(records, query = "") {
+    results.replaceChildren(records.length ? makeTable(["Competência", "Situação", "Histórico"],
+      records.map(period => {
+        const link = element("a", `Baixar histórico de ${period.period}`);
+        link.href = `${path}/export?${new URLSearchParams({ from: period.period, to: period.period })}`;
+        return [period.period, period.status === "CLOSED" ? "Fechada" : "Aberta", link];
+      }))
       : element("p", "Nenhuma competência neste recorte.", "empty"));
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
-    download.href = `/api/accounting/periods/export${query}`;
+    download.href = `${path}/export${query}`;
   }
-  filter.addEventListener("change", event => show(event.target.value));
-  show();
-  section.append(element("h3", "Competências contábeis"), filter, results, download);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const parameters = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    const query = parameters.size ? `?${parameters}` : "";
+    submit.disabled = true;
+    statusInput.disabled = true;
+    notice.textContent = "Consultando competências…";
+    try {
+      const { periods: records } = await api(path + query);
+      show(records, query);
+      notice.textContent = "";
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+      statusInput.disabled = false;
+    }
+  });
+  statusFilter.addEventListener("change", () => form.requestSubmit());
+  show(periods);
+  section.append(element("h3", "Competências contábeis"), form, notice, results, download);
   return section;
 }
 

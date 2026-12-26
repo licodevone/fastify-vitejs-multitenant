@@ -116,6 +116,19 @@ test('conferência de recebimentos e notas preserva quantidades exatas e evidên
   assert.deepEqual(blockedOnly.items, review.items);
   assert.deepEqual(blockedOnly.invoiceReview.invoices.map(invoice => invoice.id), ['N-4']);
   assert.deepEqual(blockedOnly.invoiceReview.summary, review.invoiceReview.summary);
+  const documentFilters = { receiptId: ' R-2 ', receiptStatus: 'REVERSED', invoiceId: 'N-1', invoiceStatus: 'ACTIVE' };
+  const scopedHistory = summarizePurchaseReceipts(snapshot, documentFilters);
+  assert.deepEqual(scopedHistory, { ...review, filters: { ...documentFilters, receiptId: 'R-2' }, receipts: [review.receipts[1]],
+    invoiceReview: { ...review.invoiceReview, invoices: [review.invoiceReview.invoices[0]] } });
+  assert.deepEqual(exportPurchaseReceiptReview(snapshot, documentFilters), { schemaVersion: 1, purchaseId: id, ...scopedHistory });
+  const mismatched = summarizePurchaseReceipts(snapshot, { sku: 'B', receiptId: 'R-2', invoiceId: 'N-2', invoiceStatus: 'REVERSED' });
+  assert.deepEqual(mismatched.items, [review.items[1]]);
+  assert.deepEqual(mismatched.receipts, []);
+  assert.deepEqual(mismatched.invoiceReview.invoices, []);
+  assert.throws(() => summarizePurchaseReceipts(snapshot, { receiptId: ['R-1', 'R-2'] }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_DOCUMENT_ID' });
+  assert.throws(() => summarizePurchaseReceipts(snapshot, { receiptStatus: 'ACTIVE' }),
+    { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_RECEIPT_STATUS' });
   assert.throws(() => summarizePurchaseReceipts(snapshot, { invoiceStatus: ['BLOCKED'] }),
     { code: 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_STATUS' });
   assert.deepEqual(summarizePurchaseReceipts(snapshot, { sku: 'AUSENTE' }), { filters: { sku: 'AUSENTE' },

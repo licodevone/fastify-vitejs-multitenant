@@ -479,6 +479,16 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       [[1, 'Montar', 20, '0', '0'], [2, 'Conferir', 10, '0', '0']]);
     assert.equal(visible[0].routingRevision, routing.revision);
     assert.deepEqual(visible.map(({ lifecycleStatus, canStart }) => [lifecycleStatus, canStart]), [['NOT_STARTED', true], ['NOT_STARTED', false]]);
+    const ready = { orderId: order.id, readiness: 'READY_TO_START', limit: 1 };
+    const waiting = { ...ready, readiness: 'WAITING_FOR_PREDECESSOR' };
+    const waitingPage = { steps: [visible[1]], truncated: false };
+    assert.deepEqual(await worklist(ready), { steps: [visible[0]], truncated: false });
+    assert.deepEqual(await worklist(waiting), waitingPage);
+    assert.deepEqual(await exportRouteExecutionWorklist(db, planner, waiting), {
+      schemaVersion: 1, filters: { sku: null, stepSequence: null, status: null, lifecycleStatus: null, ...waiting }, ...waitingPage,
+    });
+    assert.deepEqual(await listRouteExecutionWorklist(db, other, waiting), { steps: [], truncated: false });
+    await assert.rejects(worklist({ readiness: 'FINISHED' }), { code: 'INVALID_ROUTE_EXECUTION_WORKLIST_FILTER' });
     const selectedStep = await worklist({
       orderId: order.id.toUpperCase(), stepSequence: '2', status: 'NO_RECORDED_TIME', lifecycleStatus: 'NOT_STARTED', limit: 1,
     });
@@ -530,12 +540,15 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(started.startReason, reason);
     assert.equal((await worklist({ lifecycleStatus: 'IN_PROGRESS' })).steps.find(step => step.orderId === order.id).stepSequence, 1);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, false);
+    assert.deepEqual(await worklist(ready), { steps: [], truncated: false });
     const finished = await stepAction(operator, 1, 'finish');
     assert.equal(finished.lifecycleStatus, 'FINISHED');
     assert.equal(finished.startedAt, started.startedAt);
     assert.ok(finished.finishedAt >= finished.startedAt);
     assert.equal((await worklist({ lifecycleStatus: 'NOT_STARTED' })).steps.find(step => step.orderId === order.id).canStart, true);
     assert.equal((await worklist({ orderId: order.id, stepSequence: 2 })).steps[0].canStart, true);
+    assert.deepEqual(await worklist(waiting), { steps: [], truncated: false });
+    assert.deepEqual((await worklist(ready)).steps.map(step => step.stepSequence), [2]);
     assert.equal((await stepAction(operator, 2, 'start')).lifecycleStatus, 'IN_PROGRESS');
     const audited = await getRouteExecution(db, planner, order.id);
     assert.deepEqual(audited.completionGate, { required: true, ready: false, pendingStepSequences: [2] });

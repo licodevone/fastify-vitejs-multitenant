@@ -231,13 +231,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
 
   app.get('/api/privacy/requests', async request => ({
-    requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true }), {
-      status: request.query.status, requestType: request.query.requestType,
-    }),
+    requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true }), request.query),
   }));
   app.get('/api/privacy/requests/export', async (request, reply) => {
-    const { status, requestType } = request.query;
-    const report = await exportPrivacyRequestRegistry(pool, requireActor(request, { privacy: true }), { status, requestType });
+    const report = await exportPrivacyRequestRegistry(pool, requireActor(request, { privacy: true }), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="solicitacoes-privacidade.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

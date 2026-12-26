@@ -101,6 +101,19 @@ test('registro exige etapas independentes e conserva somente referências opacas
       targetDate: '2027-02-15', verificationDate: '2027-02-03', decisionDate: '2027-02-03', closureDate: '2027-02-16' }],
   });
   const fullExport = await exportPrivacyRequestRegistry(db, closer);
+  const targetFilters = { requestId: finished.id.toUpperCase(), targetFrom: '2027-02-15', targetTo: '2027-02-15' };
+  const datedRequests = await listPrivacyRequests(db, closer, targetFilters);
+  assert.deepEqual(datedRequests.map(row => row.id), [finished.id]);
+  const dueOnTarget = await listPrivacyRequests(db, closer, { targetFrom: '2027-02-15', targetTo: '2027-02-15' });
+  assert.ok(dueOnTarget.some(row => row.id === finished.id));
+  assert.ok(dueOnTarget.every(row => row.targetDate === '2027-02-15'));
+  const datedExport = await exportPrivacyRequestRegistry(db, closer, targetFilters);
+  assert.deepEqual(datedExport.filters, { status: null, requestType: null, ...targetFilters, requestId: finished.id });
+  assert.deepEqual(datedExport.requests, (await exportPrivacyRequestRegistry(db, closer, filters)).requests);
+  assert.deepEqual(await listPrivacyRequests(db, other, targetFilters), []);
+  assert.deepEqual(await listPrivacyRequests(db, closer, { ...targetFilters, targetTo: '2027-02-28', targetFrom: '2027-02-16' }), []);
+  await assert.rejects(listPrivacyRequests(db, closer, { targetFrom: '2027-03-01', targetTo: '2027-02-28' }), { code: 'INVALID_PRIVACY_TARGET_WINDOW' });
+  await assert.rejects(listPrivacyRequests(db, closer, { requestId: `${finished.id}\n` }), { code: 'INVALID_PRIVACY_REFERENCE' });
   assert.deepEqual(fullExport.filters, { status: null, requestType: null });
   assert.equal(fullExport.truncated, true);
   assert.deepEqual(fullExport.requests.map(row => row.id), unfiltered.map(row => row.id));

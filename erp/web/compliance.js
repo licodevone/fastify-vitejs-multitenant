@@ -238,7 +238,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
       history.replaceChildren(history.firstChild, result);
       try {
         const detail = (await api(path)).request;
-        result.replaceWith(makeTable(["Etapa", "Data efetiva", "Situação", "Referência"], detail.history.map(event => [
+        result.replaceWith(element("p", `UUID interno: ${detail.id}`), makeTable(["Etapa", "Data efetiva", "Situação", "Referência"], detail.history.map(event => [
           names[event.action] ?? "Recebimento", event.effectiveDate, statuses[event.nextStatus] ?? event.nextStatus, event.evidenceReference ?? "—",
         ])));
         history.dataset.loaded = "true";
@@ -263,7 +263,10 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   const submit = element("button", "Consultar solicitações", "secondary");
   submit.type = "submit";
   filters.append(field("status", "Situação da solicitação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
-    field("requestType", "Tipo de solicitação", { optional: true, choices: [["", "Todos"], ...Object.entries(types)] }), submit);
+    field("requestType", "Tipo de solicitação", { optional: true, choices: [["", "Todos"], ...Object.entries(types)] }),
+    field("requestId", "UUID interno da solicitação", { optional: true, maxLength: 36 }),
+    field("targetFrom", "Prazo atribuído a partir de", { type: "date", optional: true }),
+    field("targetTo", "Prazo atribuído até", { type: "date", optional: true }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
@@ -278,7 +281,7 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando solicitações…";

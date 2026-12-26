@@ -123,6 +123,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${receiptReviewExportPath}${postedInvoiceFilter}`, accounts),
     { schemaVersion: 1, purchaseId: id, ...postedOnlyReceiptReview });
   await get(`${receiptReviewExportPath}${postedInvoiceFilter}`, otherBranch, 404);
+  const purchaseDocumentFilters = { receiptId: 'R-80', receiptStatus: 'RECORDED', invoiceId: 'NF-SINTETICA', invoiceStatus: 'BLOCKED' };
+  const purchaseDocumentQuery = new URLSearchParams(purchaseDocumentFilters);
+  const purchaseDocumentReview = await get(`${receiptReviewPath}?${purchaseDocumentQuery}`, accounts);
+  assert.deepEqual(purchaseDocumentReview, { ...blockedReceiptReview, filters: purchaseDocumentFilters });
+  assert.deepEqual(await get(`${receiptReviewExportPath}?${purchaseDocumentQuery}`, accounts),
+    { schemaVersion: 1, purchaseId: id, ...purchaseDocumentReview });
+  await get(`${receiptReviewPath}?${purchaseDocumentQuery}`, otherBranch, 404);
   const purchaseTimelinePath = `${purchaseUrl}/timeline/export`;
   await get(purchaseTimelinePath, otherBranch, 404);
   await get(purchaseTimelinePath, otherCompany, 404);
@@ -586,6 +593,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const periodHistory = exportedPeriods.periods.find(row => row.period === date).history;
   assert.deepEqual(periodHistory.map(row => [row.action, row.reason]), [['close', 'Fechamento mensal'], ['reopen', 'Revisão contábil autorizada']]);
   assert.ok(periodHistory.every(row => typeof row.id === 'string' && row.actorId && row.occurredAt));
+  const exactAccountingPeriod = { status: 'OPEN', from: date, to: date };
+  const exactAccountingPeriodQuery = new URLSearchParams(exactAccountingPeriod);
+  assert.deepEqual(await get(`/api/accounting/periods?${exactAccountingPeriodQuery}`, controller),
+    { periods: [{ period: date, status: 'OPEN' }] });
+  assert.deepEqual(await get(`${accountingPeriodsExportPath}?${exactAccountingPeriodQuery}`, controller), {
+    schemaVersion: 1, filters: exactAccountingPeriod, periods: [{ period: date, status: 'OPEN', history: periodHistory }],
+  });
   const openAccountingPeriods = await get('/api/accounting/periods?status=OPEN', controller);
   assert.ok(openAccountingPeriods.periods.some(row => row.period === date));
   const openAccountingExport = await get(`${accountingPeriodsExportPath}?status=OPEN`, controller);
@@ -1238,6 +1252,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(executionQueueFile.json(), { schemaVersion: 1,
     filters: { sku: 'KIT', orderId: production.id, stepSequence: 1, status: 'NO_RECORDED_TIME', lifecycleStatus: null, limit: 50 }, ...scopedRoute });
   assert.deepEqual(scopedRoute.steps.map(row => [row.orderId, row.stepSequence]), [[production.id, 1]]);
+  assert.deepEqual(await get(`${routeWorklist}&orderId=${production.id}&stepSequence=1&status=NO_RECORDED_TIME&readiness=READY_TO_START`, planner), scopedRoute);
+  assert.deepEqual(await get(`${executionQueueExport}&readiness=READY_TO_START`, planner), {
+    ...executionQueueFile.json(), filters: { ...executionQueueFile.json().filters, readiness: 'READY_TO_START' },
+  });
   assert.deepEqual((await get(`${routeWorklist}&orderId=${randomUUID()}`, planner)).steps, []);
   await get(`${routeWorklist}&stepSequence=0`, planner, 400);
   await get(`${routeWorklist}&orderId=invalida`, planner, 400);
@@ -3319,7 +3337,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(`${privacyUrl}?status=CLOSED`, controller, 403);
   assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=ACCESS`, privacyCloser), closedPrivacyRequests);
   const correctionRequest = await post(privacyIntake, privacyUrl, {
-    ...requestBody, externalReference: randomUUID(), requestType: 'RECTIFICATION',
+    ...requestBody, externalReference: randomUUID(), requestType: 'RECTIFICATION', targetDate: '2026-12-26',
   });
   assert.equal(correctionRequest.statusCode, 201, correctionRequest.payload);
   const correctionQueue = await get(`${privacyUrl}?status=RECEIVED&requestType=RECTIFICATION`, privacyIntake);
@@ -3334,6 +3352,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ({ id, requestType, status, receivedDate, targetDate, verificationDate, decisionDate, closureDate }));
   assert.deepEqual(privacyRegistryFile.json(), { schemaVersion: 1, filters: { status: 'RECEIVED', requestType: 'RECTIFICATION' },
     requests: minimizedRequests, truncated: false });
+  const privacyTargetSelection = { requestId: correctionRequest.json().request.id, targetFrom: '2026-12-26', targetTo: '2026-12-26' };
+  const privacyTargetQuery = new URLSearchParams(privacyTargetSelection);
+  assert.deepEqual(await get(`${privacyUrl}?${privacyTargetQuery}`, privacyIntake), correctionQueue);
+  assert.deepEqual(await get(`${privacyUrl}/export?${privacyTargetQuery}`, privacyIntake), {
+    schemaVersion: 1, filters: { status: null, requestType: null, ...privacyTargetSelection }, requests: minimizedRequests, truncated: false,
+  });
   assert.deepEqual(await get(`${privacyUrl}?status=CLOSED&requestType=RECTIFICATION`, privacyCloser), { requests: [] });
   assert.equal((await get(`${privacyUrl}?requestType=INVALID`, privacyIntake, 400)).code, 'INVALID_PRIVACY_TYPE');
   await get(`${privacyUrl}?requestType=ACCESS`, controller, 403);

@@ -7,7 +7,7 @@ const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correctio
 const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
 
 function periodDate(period) {
-  if (typeof period !== 'string' || !periodFormat.test(period)) {
+  if (typeof period !== 'string' || period.length !== 7 || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
   }
   return `${period}-01`;
@@ -131,28 +131,34 @@ export async function changePeriod(client, actor, { period, action, reason }) {
   return { period, status };
 }
 
-function periodStatusFilter(status) {
-  if (status === undefined) return null;
-  if (status !== 'OPEN' && status !== 'CLOSED') {
+function periodFilters({ status, from, to } = {}) {
+  if (status !== undefined && status !== 'OPEN' && status !== 'CLOSED') {
     fail(400, 'Informe uma situação válida para consultar as competências contábeis.', 'INVALID_ACCOUNTING_PERIOD_STATUS');
   }
-  return status;
+  const fromDate = from === undefined ? null : periodDate(from);
+  const toDate = to === undefined ? null : periodDate(to);
+  if (fromDate && toDate && fromDate > toDate) {
+    fail(400, 'Informe as competências inicial e final em ordem cronológica.', 'INVALID_ACCOUNTING_PERIOD_RANGE');
+  }
+  const filters = Object.fromEntries(Object.entries({ status, from, to }).filter(([, value]) => value !== undefined));
+  return { filters, parameters: [status ?? null, fromDate, toDate] };
 }
 
-export async function listPeriods(pool, actor, { status } = {}) {
+export async function listPeriods(pool, actor, selection) {
   requireRead(actor);
-  const selectedStatus = periodStatusFilter(status);
+  const { parameters } = periodFilters(selection);
   const { rows } = await pool.query(
     `SELECT to_char(period, 'YYYY-MM') AS period, status
      FROM erp_accounting_period WHERE company_id = $1 AND ($2::text IS NULL OR status = $2)
-     ORDER BY period DESC`, [actor.companyId, selectedStatus],
+       AND ($3::date IS NULL OR period >= $3) AND ($4::date IS NULL OR period <= $4)
+     ORDER BY period DESC`, [actor.companyId, ...parameters],
   );
   return rows;
 }
 
-export async function exportAccountingPeriods(pool, actor, { status } = {}) {
+export async function exportAccountingPeriods(pool, actor, selection) {
   requireRead(actor);
-  const selectedStatus = periodStatusFilter(status);
+  const { parameters, filters } = periodFilters(selection);
   const { rows } = await pool.query(
     `SELECT to_char(period.period, 'YYYY-MM') AS period, period.status,
        coalesce(jsonb_agg(jsonb_build_object('id', event.id::text, 'action', event.action,
@@ -161,9 +167,10 @@ export async function exportAccountingPeriods(pool, actor, { status } = {}) {
      FROM erp_accounting_period period
      LEFT JOIN erp_accounting_period_action event USING (company_id, period)
      WHERE period.company_id = $1 AND ($2::text IS NULL OR period.status = $2)
-     GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId, selectedStatus],
+       AND ($3::date IS NULL OR period.period >= $3) AND ($4::date IS NULL OR period.period <= $4)
+     GROUP BY period.period, period.status ORDER BY period.period DESC`, [actor.companyId, ...parameters],
   );
-  return { schemaVersion: 1, ...(selectedStatus ? { filters: { status: selectedStatus } } : {}), periods: rows };
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };
 }
 
 export async function listLedger(pool, actor, { period, module, sourceReference } = {}) {

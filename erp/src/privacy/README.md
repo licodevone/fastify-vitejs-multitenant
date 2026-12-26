@@ -12,4 +12,6 @@ O registro interno não executa divulgações, exclusões ou notificações. A d
 
 `GET /api/privacy/requests` aceita o filtro opcional `status` com `RECEIVED`, `VERIFIED`, `VERIFICATION_FAILED`, `DECIDED` ou `CLOSED`. O filtro opcional `requestType` aceita os tipos do cadastro, como `ACCESS` e `ERASURE`. Os filtros podem ser combinados e incidem antes do limite de 100 registros da filial.
 
+`requestId` localiza o UUID interno da solicitação exibido no histórico. `targetFrom` e `targetTo` filtram as datas-alvo atribuídas pela equipe, com limites inclusivos e independentes em `AAAA-MM-DD`. Ao informar um limite, o recorte inclui apenas pedidos com data-alvo atribuída. Os mesmos filtros estão disponíveis na exportação.
+
 `GET /api/privacy/requests/export` gera um JSON versionado com os mesmos filtros e permissões. O arquivo contém apenas o identificador interno, tipo, situação e datas do pedido. O indicador `truncated` sinaliza quando o recorte excede 100 solicitações.

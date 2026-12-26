@@ -1,5 +1,6 @@
 const labels = { NO_RECORDED_TIME: 'Sem apontamento de tempo', WITH_RECORDED_TIME: 'Com tempo apontado' };
 const lifecycleLabels = { NOT_STARTED: 'Sem início registrado', IN_PROGRESS: 'Em execução', FINISHED: 'Encerrada' };
+const readinessLabels = { READY_TO_START: 'Pronta para iniciar', WAITING_FOR_PREDECESSOR: 'Aguardando etapa anterior' };
 const path = '/api/production/route-execution/worklist';
 
 export function renderProductionRouteWorklist({ actor, api, element, field, button, makeTable, openOperationalForm }) {
@@ -11,7 +12,8 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
     field('orderId', 'Identificador completo da ordem', { optional: true, maxLength: 36 }),
     field('stepSequence', 'Número da etapa', { type: 'number', optional: true, min: 1, max: 50 }),
     field('status', 'Situação do apontamento', { choices: [['', 'Todas'], ...Object.entries(labels)], optional: true }),
-    field('lifecycleStatus', 'Situação da etapa', { choices: [['', 'Todas'], ...Object.entries(lifecycleLabels)], optional: true }), submit);
+    field('lifecycleStatus', 'Situação da etapa', { choices: [['', 'Todas'], ...Object.entries(lifecycleLabels)], optional: true }),
+    field('readiness', 'Prontidão para início', { choices: [['', 'Todas'], ...Object.entries(readinessLabels)], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   let loaded = false;
@@ -45,7 +47,8 @@ export function renderProductionRouteWorklist({ actor, api, element, field, butt
         'Ordem', 'Produto', 'Revisão', 'Etapa', 'Minutos previstos', 'Minutos apontados', 'Apontamentos', 'Situação da etapa', 'Ação',
       ], steps.map(step => [orderReference(step.orderId), step.sku, step.routingRevision,
         `${step.stepSequence} · ${step.description}`, step.plannedMinutes, step.actualMinutes, step.entryCount,
-        lifecycleLabels[step.lifecycleStatus], stepAction(step)]))
+        step.lifecycleStatus === 'NOT_STARTED'
+          ? readinessLabels[step.canStart ? 'READY_TO_START' : 'WAITING_FOR_PREDECESSOR'] : lifecycleLabels[step.lifecycleStatus], stepAction(step)]))
         : element('p', 'Nenhuma etapa nas ordens liberadas para este recorte.'));
       if (truncated) output.append(element('p', 'Exibindo as primeiras 50 etapas. Use os filtros para refinar a consulta.'));
       const download = element('a', 'Baixar este recorte de etapas em JSON', 'secondary');

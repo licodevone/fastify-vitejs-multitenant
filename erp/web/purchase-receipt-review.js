@@ -11,6 +11,10 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
   submit.type = 'submit';
   form.append(field('sku', 'SKU da conferência', { optional: true,
     choices: [['', 'Todos os SKUs'], ...purchase.items.map(({ sku }) => [sku, sku])] }),
+    field('receiptId', 'ID completo do recebimento', { optional: true, maxLength: 120 }),
+    field('receiptStatus', 'Situação dos recebimentos no histórico', { optional: true,
+      choices: [['', 'Todas'], ...Object.entries(receiptStatus)] }),
+    field('invoiceId', 'ID completo da nota', { optional: true, maxLength: 120 }),
     field('invoiceStatus', 'Situação das notas no histórico', { optional: true,
       choices: [['', 'Todas'], ['ACTIVE', 'Vigentes'], ['BLOCKED', 'Bloqueadas'], ['REVERSED', 'Estornadas']] }), submit);
   let loading = false;
@@ -19,8 +23,8 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
     loading = true;
     submit.disabled = true;
     const data = new FormData(form);
-    const params = new URLSearchParams([...data].filter(([, value]) => value));
-    const invoiceStatusFilter = params.get('invoiceStatus');
+    const params = new URLSearchParams([...data].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const documentFiltered = ['receiptId', 'receiptStatus', 'invoiceId', 'invoiceStatus'].some(key => params.has(key));
     const query = params.size ? `?${params}` : '';
     output.textContent = 'Consultando recebimentos e notas…';
     try {
@@ -29,6 +33,7 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
       output.replaceChildren(makeTable(['SKU', 'Pedido', 'Recebido vigente', 'Estornado', 'Pendente'], items.map(row => [
         row.sku, row.orderedQuantity, row.receivedQuantity, row.reversedQuantity, row.pendingQuantity,
       ])));
+      if (documentFiltered) output.append(element('p', 'Os totais por SKU consideram todo o histórico do item.'));
       if (receipts.length) {
         const evidence = receipts.flatMap(receipt => receipt.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) => [
           receipt.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor), receiptStatus[receipt.status] ?? receipt.status,
@@ -46,7 +51,6 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
           row.receivedQuantity, row.invoicedQuantity, row.blockedInvoiceQuantity, row.reversedInvoiceQuantity,
           row.orderedMinusInvoicedQuantity, row.receivedMinusInvoicedQuantity])));
       output.append(element('h4', 'Histórico das notas'));
-      if (invoiceStatusFilter) output.append(element('p', 'Os totais por SKU incluem todas as situações.'));
       const describeIssue = ({ code, expected, actual }) => code === 'PRICE'
         ? `Preço unitário esperado ${amount(expected)} · informado ${amount(actual)}`
         : `Quantidade disponível ${expected} · informada ${actual}`;

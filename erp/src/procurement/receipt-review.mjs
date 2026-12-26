@@ -12,7 +12,7 @@ function reviewIssues(issues, skus) {
     ({ sku, code, expected: String(expected), actual: String(actual) }));
 }
 
-function summarizePurchaseInvoices(documents, items, selectedStatus) {
+function summarizePurchaseInvoices(documents, items, selectedStatus, invoiceId) {
   const summary = { active: 0n, blocked: 0n, reversed: 0n };
   const quantities = new Map();
   const invoices = [];
@@ -30,7 +30,7 @@ function summarizePurchaseInvoices(documents, items, selectedStatus) {
       }
       return reviewLine(line, amount);
     });
-    if (selectedStatus === undefined || group === selectedStatus) {
+    if ((selectedStatus === undefined || group === selectedStatus) && (invoiceId === undefined || invoice.id === invoiceId)) {
       const skus = new Set(lines.map(line => line.sku));
       const issues = reviewIssues(invoice.issues, skus);
       const resolution = invoice.resolution;
@@ -63,7 +63,15 @@ function selectDocuments(documents, sku) {
   });
 }
 
-export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {}) {
+function documentId(value, label) {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 120) {
+    fail(400, `Informe o identificador completo ${label}.`, 'INVALID_PURCHASE_RECEIPT_REVIEW_DOCUMENT_ID');
+  }
+  return value.trim();
+}
+
+export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus, receiptStatus, receiptId, invoiceId } = {}) {
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120
     || /[\u0000-\u001f\u007f]/.test(sku))) {
     fail(400, 'Informe um SKU válido para a conferência da compra.', 'INVALID_PURCHASE_RECEIPT_REVIEW_SKU');
@@ -71,9 +79,15 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {})
   if (invoiceStatus !== undefined && !['ACTIVE', 'BLOCKED', 'REVERSED'].includes(invoiceStatus)) {
     fail(400, 'Informe uma situação válida para o histórico das notas.', 'INVALID_PURCHASE_RECEIPT_REVIEW_INVOICE_STATUS');
   }
+  if (receiptStatus !== undefined && !['RECORDED', 'REVERSED'].includes(receiptStatus)) {
+    fail(400, 'Informe uma situação válida para o histórico dos recebimentos.', 'INVALID_PURCHASE_RECEIPT_REVIEW_RECEIPT_STATUS');
+  }
+  const selectedReceiptId = documentId(receiptId, 'do recebimento');
+  const selectedInvoiceId = documentId(invoiceId, 'da nota');
   const selectedSku = sku?.trim();
   const totals = new Map();
-  const receipts = selectDocuments(purchase.receipts, selectedSku).map(receipt => {
+  const receipts = [];
+  for (const receipt of selectDocuments(purchase.receipts, selectedSku)) {
     const items = receipt.items.map(line => {
       const { sku } = line;
       const amount = BigInt(line.quantity);
@@ -83,10 +97,13 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {})
       totals.set(sku, total);
       return reviewLine(line, amount);
     });
-    return { id: receipt.id, status: receipt.status, occurredAt: receipt.occurredAt ?? null,
-      reversedAt: receipt.reversal?.occurredAt ?? null, items,
-      ...(receipt.reversal?.reason ? { reversalReason: receipt.reversal.reason } : {}) };
-  });
+    if ((receiptStatus === undefined || receipt.status === receiptStatus)
+        && (selectedReceiptId === undefined || receipt.id === selectedReceiptId)) {
+      receipts.push({ id: receipt.id, status: receipt.status, occurredAt: receipt.occurredAt ?? null,
+        reversedAt: receipt.reversal?.occurredAt ?? null, items,
+        ...(receipt.reversal?.reason ? { reversalReason: receipt.reversal.reason } : {}) });
+    }
+  }
   const items = purchase.items.filter(item => selectedSku === undefined || item.sku === selectedSku).map(({ sku, quantity }) => {
     const ordered = BigInt(quantity);
     const { received, reversed } = totals.get(sku) ?? { received: 0n, reversed: 0n };
@@ -95,11 +112,11 @@ export function summarizePurchaseReceipts(purchase, { sku, invoiceStatus } = {})
       reversedQuantity: reversed.toString(), pendingQuantity: (pending > 0n ? pending : 0n).toString() };
   });
   const invoices = selectDocuments(purchase.invoices ?? [], selectedSku);
-  const filters = { ...(selectedSku === undefined ? {} : { sku: selectedSku }),
-    ...(invoiceStatus === undefined ? {} : { invoiceStatus }) };
+  const filters = Object.fromEntries(Object.entries({ sku: selectedSku, invoiceStatus, receiptStatus,
+    receiptId: selectedReceiptId, invoiceId: selectedInvoiceId }).filter(([, value]) => value !== undefined));
   return { ...(Object.keys(filters).length ? { filters } : {}),
     ...(purchase.currency ? { currency: purchase.currency } : {}),
-    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase()) };
+    items, receipts, invoiceReview: summarizePurchaseInvoices(invoices, items, invoiceStatus?.toLowerCase(), selectedInvoiceId) };
 }
 
 export function exportPurchaseReceiptReview(purchase, filters) {
