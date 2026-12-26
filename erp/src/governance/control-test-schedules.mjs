@@ -8,6 +8,7 @@ const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
 const scheduleStatuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const overdueStatuses = ['AWAITING_TEST', 'IN_REVIEW', 'REWORK'];
+const fulfillmentStatuses = ['NOT_ACTIVE', ...overdueStatuses, 'TEST_REVIEWED'];
 const projection = `SELECT schedule.id, schedule.risk_id AS "riskId", risk.title AS "riskTitle", risk.owner_id AS "ownerId",
     risk.reviewer_id AS "reviewerId", schedule.control_code AS "controlCode", to_char(schedule.period, 'YYYY-MM') AS period,
     schedule.evidence_reference AS "evidenceReference", schedule.reason, schedule.status, schedule.created_by AS "createdBy",
@@ -41,7 +42,7 @@ function riskScope(actor, riskId, role) {
 }
 
 function periodDate(period) {
-  if (typeof period !== 'string' || !periodPattern.test(period)) fail(400, 'Informe a competência no formato AAAA-MM.', 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD');
+  if (typeof period !== 'string' || period.length !== 7 || !periodPattern.test(period)) fail(400, 'Informe a competência no formato AAAA-MM.', 'CONTROL_TEST_SCHEDULE_INVALID_PERIOD');
   return `${period}-01`;
 }
 
@@ -58,22 +59,39 @@ async function findSchedule(db, keys, id) {
   return schedule;
 }
 
-export async function listControlTestSchedules(db, actor, { period, status } = {}) {
+async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment } = {}) {
   const keys = scope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (status !== undefined && !scheduleStatuses.includes(status)) {
     fail(400, 'Informe uma situação válida da programação.', 'CONTROL_TEST_SCHEDULE_INVALID_STATUS');
   }
-  const { rows } = await db.query(`${projection} AND ($3::date IS NULL OR schedule.period = $3)
-    AND ($4::text IS NULL OR schedule.status = $4)
-    ORDER BY schedule.period DESC, schedule.created_at DESC, schedule.id DESC LIMIT $5`, [...keys, date, status ?? null, pageSize + 1]);
-  return { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (riskId !== undefined && (typeof riskId !== 'string' || riskId.length !== 36 || !uuid.test(riskId))) {
+    fail(400, 'Informe um identificador válido de risco.', 'CONTROL_TEST_SCHEDULE_INVALID_RISK');
+  }
+  if (fulfillment !== undefined && !fulfillmentStatuses.includes(fulfillment)) {
+    fail(400, 'Informe uma situação válida do teste vigente.', 'CONTROL_TEST_SCHEDULE_INVALID_FULFILLMENT');
+  }
+  const code = controlCode === undefined ? undefined : requiredText(controlCode, 'o código do controle', 60).toUpperCase();
+  if (code !== undefined && !codePattern.test(code)) fail(400, 'Informe um código de controle válido.', 'CONTROL_TEST_SCHEDULE_INVALID_INPUT');
+  const id = riskId?.toLowerCase();
+  const { rows } = await db.query(`WITH matching AS (
+      ${projection} AND ($3::date IS NULL OR schedule.period = $3) AND ($4::text IS NULL OR schedule.status = $4)
+        AND ($6::uuid IS NULL OR schedule.risk_id = $6) AND ($7::text IS NULL OR schedule.control_code = $7)
+    ) SELECT * FROM matching WHERE ($8::text IS NULL OR fulfillment = $8)
+    ORDER BY period DESC, "createdAt" DESC, id DESC LIMIT $5`, [
+    ...keys, date, status ?? null, pageSize + 1, id ?? null, code ?? null, fulfillment ?? null,
+  ]);
+  const filters = { period: period ?? null,
+    ...Object.fromEntries(Object.entries({ status, riskId: id, controlCode: code, fulfillment }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { schedules: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
 }
 
-export async function exportControlTestSchedules(db, actor, { period, status } = {}) {
-  const report = await listControlTestSchedules(db, actor, { period, status });
-  const filters = { period: period ?? null };
-  if (status !== undefined) filters.status = status;
+export async function listControlTestSchedules(db, actor, selection) {
+  return (await readControlTestSchedules(db, actor, selection)).report;
+}
+
+export async function exportControlTestSchedules(db, actor, selection) {
+  const { filters, report } = await readControlTestSchedules(db, actor, selection);
   return { schemaVersion: 1, filters, ...report };
 }
 

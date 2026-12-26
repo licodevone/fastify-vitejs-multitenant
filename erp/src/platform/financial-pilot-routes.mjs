@@ -1,4 +1,4 @@
-import { actOnAsset, createAsset, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
+import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets } from '../assets/index.mjs';
 import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
@@ -177,6 +177,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/assets/:id', async request => ({ asset: await getAsset(pool, requireActor(request), request.params.id) }));
+  app.get('/api/assets/:id/export', async (request, reply) => {
+    const report = await exportAssetDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-cadastro-patrimonial.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/assets/:id/schedule', async request => ({ schedule: await getAssetSchedule(pool, requireActor(request), request.params.id) }));
   app.get('/api/assets/:id/schedule/export', async (request, reply) => {
     const report = await exportAssetSchedule(pool, requireActor(request), request.params.id);

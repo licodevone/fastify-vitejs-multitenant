@@ -2059,6 +2059,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fiscalQueueDownload.statusCode, 200, fiscalQueueDownload.payload);
   assert.equal(fiscalQueueDownload.headers['content-disposition'], 'attachment; filename="fila-fiscal-cobrancas-projetos.json"');
   assert.deepEqual(fiscalQueueDownload.json(), { schemaVersion: 1, ...fiscalQueue });
+  const billingQueueLookup = new URLSearchParams({ billingId: preparedBilling.json().draft.id.toUpperCase(), reference: 'piloto-01' });
+  const locatedBillingQueue = await get(`${fiscalQueuePath}?${billingQueueLookup}`, controller);
+  assert.deepEqual(locatedBillingQueue.rows, fiscalQueue.rows);
+  assert.deepEqual(locatedBillingQueue.summary, fiscalQueue.summary);
+  assert.equal(locatedBillingQueue.filters.billingId, preparedBilling.json().draft.id);
+  assert.equal(locatedBillingQueue.filters.reference, 'piloto-01');
+  assert.deepEqual(await get(`${fiscalQueuePath}/export?${billingQueueLookup}`, controller), { schemaVersion: 1, ...locatedBillingQueue });
   const fiscalReferencePath = `${projectBillingPath}/${preparedBilling.json().draft.id}/fiscal-references`;
   const referenceDeclaration = { reference: 'OPERACAO-INTERNA-PROJETO-01', reason: 'Referência declarada para conferência' };
   assert.equal((await post(projectMember, fiscalReferencePath, referenceDeclaration)).statusCode, 403);
@@ -2432,6 +2439,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${controlSchedulesPath}&status=INVALID`, controller, 400)).code, 'CONTROL_TEST_SCHEDULE_INVALID_STATUS');
   const currentSchedule = async () => (await get(controlSchedulesPath, controller)).schedules.find(row => row.id === plannedTestId);
   assert.equal((await currentSchedule()).fulfillment, 'AWAITING_TEST');
+  const scheduledControlFilters = { riskId: plannedTest.json().schedule.riskId, controlCode: 'COLETA', fulfillment: 'AWAITING_TEST' };
+  const scheduledControlQuery = new URLSearchParams(scheduledControlFilters);
+  const scheduledControlScope = await get(`${controlSchedulesPath}&${scheduledControlQuery}`, controller);
+  assert.deepEqual(scheduledControlScope.schedules.map(row => row.id), [plannedTestId]);
+  assert.deepEqual(await get(`${scheduleRegistryExportPath}&${scheduledControlQuery}`, controller), {
+    schemaVersion: 1, filters: { period: '2026-12', ...scheduledControlFilters }, ...scheduledControlScope,
+  });
   const overdueSchedulesPath = '/api/governance/control-test-schedules/overdue';
   await get(overdueSchedulesPath, warehouse, 403);
   await get(`${overdueSchedulesPath}?limit=101`, controller, 400);
@@ -2674,6 +2688,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`/api/accounting/reconciliation?period=${acquisitionMonth}`, controller)).balanced, true);
   const retiredAsset = await post(assetManager, `${assetUrl}/actions/dispose`, { effectiveDate: '2026-11-10', reason: 'Baixa em teste' });
   assert.equal(retiredAsset.statusCode, 200, retiredAsset.payload);
+  const assetDossierPath = `${assetUrl}/export`;
+  const assetDossierFile = await app.inject({ url: assetDossierPath, headers: { cookie: assetManager } });
+  assert.equal(assetDossierFile.statusCode, 200, assetDossierFile.payload);
+  assert.equal(assetDossierFile.headers['content-disposition'], 'attachment; filename="dossie-cadastro-patrimonial.json"');
+  assert.equal(assetDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(assetDossierFile.json(), { schemaVersion: 1, ...await get(assetUrl, assetManager) });
+  assert.deepEqual(assetDossierFile.json().asset.history.map(row => row.action), ['create', 'activate', 'dispose']);
+  await get(assetDossierPath, requester, 403);
   const disposedAssets = await get('/api/assets?status=DISPOSED', assetManager);
   assert.ok(disposedAssets.assets.some(row => row.id === fixedAssetId));
   assert.ok(disposedAssets.assets.every(row => row.status === 'DISPOSED'));
@@ -4538,6 +4560,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(loadRegistryDownload.headers['content-disposition'], 'attachment; filename="cargas-transporte.json"');
   assert.equal(loadRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(loadRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'RELEASED' }, ...releasedLoads });
+  const loadSearchFilters = { status: 'RELEASED', search: 'carga-piloto', shipmentId: stagedLoad.json().load.shipments[0].shipmentId };
+  const loadSearchQuery = new URLSearchParams(loadSearchFilters);
+  const loadSearch = await get(`${loadsUrl}?${loadSearchQuery}`, deliveryReceiver);
+  assert.deepEqual(loadSearch.loads.map(row => row.id), [stagedLoad.json().load.id]);
+  assert.equal(loadSearch.loads[0].shipments.length, 2);
+  assert.deepEqual(await get(`${loadsUrl}/export?${loadSearchQuery}`, deliveryReceiver), {
+    schemaVersion: 1, filters: loadSearchFilters, ...loadSearch,
+  });
   const unchangedTransport = await get('/api/transport/records/' + transportIds[0], dispatcher);
   assert.equal(unchangedTransport.record.status, 'READY');
   const transportListPath = '/api/transport/records';

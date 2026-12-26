@@ -63,22 +63,36 @@ async function writeEvent(client, actor, id, action, reason) {
   );
 }
 
-export async function listTransportLoads(db, actor, { status } = {}) {
+async function readTransportLoadRegistry(db, actor, { status, search, shipmentId } = {}) {
   const scoped = scope(actor);
   if (status !== undefined && !loadStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as cargas.', 'INVALID_TRANSPORT_LOAD_STATUS');
   }
+  const term = search === undefined ? undefined : boundedText(search, 'um trecho da referência ou transportadora', 120);
+  const shipment = shipmentId === undefined ? undefined : boundedText(shipmentId, 'o identificador da expedição', 120);
   const { rows } = await db.query(
     `${withShipments} FROM erp_transport_load load WHERE load.company_id = $1 AND load.branch_id = $2
       AND ($3::text IS NULL OR load.status = $3)
-      ORDER BY load.created_at DESC, load.id DESC LIMIT $4`, [...scoped, status ?? null, pageSize + 1],
+      AND ($4::text IS NULL OR strpos(lower(load.reference), lower($4)) > 0 OR strpos(lower(load.carrier_name), lower($4)) > 0)
+      AND ($5::text IS NULL OR EXISTS (
+        SELECT 1 FROM erp_transport_load_shipment member
+        JOIN erp_transport_record record ON record.id = member.transport_record_id
+        WHERE member.load_id = load.id AND record.shipment_id = $5
+      ))
+      ORDER BY load.created_at DESC, load.id DESC LIMIT $6`, [...scoped, status ?? null, term ?? null, shipment ?? null, pageSize + 1],
   );
-  return { loads: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  const filters = { status: status ?? null,
+    ...(term === undefined ? {} : { search: term }), ...(shipment === undefined ? {} : { shipmentId: shipment }) };
+  return { filters, registry: { loads: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
 }
 
-export async function exportTransportLoadRegistry(db, actor, { status } = {}) {
-  const report = await listTransportLoads(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+export async function listTransportLoads(db, actor, selection) {
+  return (await readTransportLoadRegistry(db, actor, selection)).registry;
+}
+
+export async function exportTransportLoadRegistry(db, actor, selection) {
+  const { filters, registry } = await readTransportLoadRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function getTransportLoad(db, actor, id) {

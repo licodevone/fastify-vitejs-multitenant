@@ -422,6 +422,16 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     assert.equal(all.loads.length, 100);
     assert.equal(all.truncated, true);
     assert.ok(all.loads.every(load => load.status === 'DRAFT'));
+    const target = cancelled.loads.find(load => load.shipments.length > 1);
+    const shipmentId = target.shipments[0].shipmentId;
+    const terms = { status: 'CANCELLED', search: target.reference.toLowerCase(), shipmentId };
+    const found = await listTransportLoads(db, receiver, { ...terms, search: ` ${terms.search} ` });
+    assert.deepEqual(found, { loads: [target], truncated: false });
+    assert.deepEqual(await exportTransportLoadRegistry(db, receiver, terms), { schemaVersion: 1, filters: terms, ...found });
+    assert.deepEqual(await listTransportLoads(db, other, terms), { loads: [], truncated: false });
+    assert.deepEqual(await listTransportLoads(db, receiver, { ...terms, shipmentId: `${shipmentId}-OUTRO` }), { loads: [], truncated: false });
+    assert.deepEqual(await listTransportLoads(db, receiver, { search: '% piloto' }), all);
+    await assert.rejects(listTransportLoads(db, receiver, { shipmentId: ' ' }), { code: 'INVALID_TRANSPORT_LOAD_INPUT' });
     assert.deepEqual(await listTransportLoads(db, receiver, { status: 'CANCELLED' }), cancelled);
     assert.deepEqual(await listTransportLoads(db, other, { status: 'CANCELLED' }), { loads: [], truncated: false });
     assert.deepEqual(await listTransportLoads(db, external, { status: 'CANCELLED' }), { loads: [], truncated: false });

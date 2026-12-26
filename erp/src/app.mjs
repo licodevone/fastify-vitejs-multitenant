@@ -422,7 +422,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const fiscalQueuePath = '/api/projects/billing/fiscal-queue';
   const fiscalQueueFilters = ({ query }) => ({ period: query.period, customerStatus: query.customerStatus,
     fiscalReferenceStatus: query.fiscalReferenceStatus, fiscalReferenceFrom: query.fiscalReferenceFrom,
-    fiscalReferenceTo: query.fiscalReferenceTo, projectId: query.projectId, cursor: query.cursor, limit: query.limit });
+    fiscalReferenceTo: query.fiscalReferenceTo, projectId: query.projectId, billingId: query.billingId, reference: query.reference,
+    cursor: query.cursor, limit: query.limit });
   app.get(fiscalQueuePath, async request => listProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request)));
   app.get(`${fiscalQueuePath}/export`, async (request, reply) => {
     const report = await exportProjectBillingFiscalQueue(pool, requireActor(request), fiscalQueueFilters(request));

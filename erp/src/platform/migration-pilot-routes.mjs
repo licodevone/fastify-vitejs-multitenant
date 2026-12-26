@@ -714,9 +714,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { quotation };
   });
 
-  app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/transport/loads', async request => listTransportLoads(pool, requireActor(request), request.query));
   app.get('/api/transport/loads/export', async (request, reply) => {
-    const report = await exportTransportLoadRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportTransportLoadRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="cargas-transporte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

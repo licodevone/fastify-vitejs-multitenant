@@ -203,7 +203,9 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar cargas", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação da carga", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }), submit);
+  form.append(field("status", "Situação da carga", { optional: true, choices: [["", "Todas"], ...Object.entries(states)] }),
+    field("search", "Referência ou transportadora", { optional: true, maxLength: 120 }),
+    field("shipmentId", "Identificador exato da expedição", { optional: true, maxLength: 120 }), submit);
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div");
@@ -218,8 +220,8 @@ function renderTransportLoads(registry, eligibility, { actor, api, element, fiel
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selected = new FormData(form).get("status");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     status.textContent = "Consultando cargas…";
     try {

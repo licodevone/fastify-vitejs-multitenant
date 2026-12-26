@@ -16,9 +16,9 @@ O módulo mantém o acompanhamento operacional. Emissão de CT-e ou MDF-e, cálc
 
 Uma carga reúne de dois a trinta transportes prontos da mesma filial e transportadora ativa. O despachante registra referência e justificativa, e cada transporte pode pertencer a uma única carga ativa. A liberação confere novamente a situação de todos os transportes e a atividade da transportadora.
 
-O painel e `GET /api/transport/loads` consultam as cargas no escopo da filial. O parâmetro opcional `status` aceita `DRAFT`, `RELEASED` e `CANCELLED`. O filtro é aplicado antes do limite de 100 cargas, e `truncated` indica se há mais registros no recorte.
+O painel e `GET /api/transport/loads` consultam as cargas no escopo da filial. O parâmetro opcional `status` aceita `DRAFT`, `RELEASED` e `CANCELLED`. `search` busca um trecho literal da referência ou do nome registrado da transportadora, sem distinção de maiúsculas. `shipmentId` busca o identificador exato da expedição e mantém todas as expedições da carga encontrada. Os filtros se combinam antes do limite de 100 cargas, e `truncated` indica se há mais registros no recorte.
 
-`GET /api/transport/loads/export` baixa o cadastro da filial em JSON com `schemaVersion`, `filters.status`, `loads` e `truncated`. O download mantém as permissões, a ordenação e o limite da consulta. O painel envia a situação da última consulta concluída.
+`GET /api/transport/loads/export` baixa o cadastro da filial em JSON com `schemaVersion`, `filters`, `loads` e `truncated`. O download mantém as permissões, os filtros, a ordenação e o limite da consulta. O painel envia os filtros da última consulta concluída.
 
 O cancelamento de um rascunho libera os vínculos para nova montagem. A carga já liberada pode ser cancelada enquanto todos os seus transportes permanecem prontos. O histórico conserva transportes, responsáveis, datas e motivos.
 

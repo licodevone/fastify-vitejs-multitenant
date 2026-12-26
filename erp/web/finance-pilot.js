@@ -97,7 +97,9 @@ function renderBudgetUsage(output, { budget, totals, allocations, truncated }, {
   output.append(download);
 }
 
-export function renderFixedAssets(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm, initialMonth }) {
+export function renderFixedAssets(container, {
+  data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm, initialMonth, activityDate,
+}) {
   const base = "/api/assets";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Ativos patrimoniais"));
@@ -111,12 +113,28 @@ export function renderFixedAssets(container, { data, actor, api, element, field,
   const detail = element("section", undefined, "accounting-section");
   detail.setAttribute("aria-live", "polite");
   const states = { DRAFT: "Rascunho", ACTIVE: "Ativo", DISPOSED: "Baixado" };
+  const historyActions = { create: "Cadastro", activate: "Ativação", dispose: "Baixa" };
   const postingStates = { PENDING: "Em revisão", APPROVED: "Contabilizada", REJECTED: "Rejeitada" };
   const reason = { name: "reason", label: "Justificativa", options: { maxLength: 400 } };
   let selection = 0;
   const assetRow = asset => {
     const path = `${base}/${encodeURIComponent(asset.id)}`;
     const controls = element("div", undefined, "filter");
+    controls.append(button("Ver histórico patrimonial", async () => {
+      const current = ++selection;
+      detail.textContent = "Consultando histórico patrimonial…";
+      try {
+        const { asset: record } = await api(path);
+        if (selection !== current) return;
+        const download = element("a", "Baixar dossiê patrimonial em JSON", "secondary");
+        download.href = `${path}/export`;
+        detail.replaceChildren(element("h3", `Histórico de ${record.assetTag}`),
+          makeTable(["Ação", "Data efetiva", "Registrada em", "Situação anterior", "Nova situação", "Autor", "Justificativa"], record.history.map(event => [
+            historyActions[event.action] ?? event.action, event.effectiveDate, activityDate(event.occurredAt),
+            states[event.previousStatus] ?? "—", states[event.nextStatus] ?? "—", event.actorId, event.reason ?? "—",
+          ])), download);
+      } catch (error) { if (selection === current) detail.textContent = error.message; }
+    }));
     if (asset.status !== "DRAFT") controls.append(button("Ver projeção", async () => {
       const current = ++selection;
       detail.textContent = "Carregando projeção…";

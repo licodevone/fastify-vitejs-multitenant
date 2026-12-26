@@ -230,6 +230,15 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     assert.deepEqual(afterProject.rows, []);
     assert.deepEqual(afterProject.summary, projectPage.summary);
     assert.deepEqual(await exportProjectBillingFiscalQueue(db, reviewer, byProject), { schemaVersion: 1, ...projectPage });
+    const byBilling = { period, billingId: legacyDraft.id.toUpperCase(), reference: ` ${legacyDraft.reference.toLowerCase()} `, limit: 1 };
+    const billingPage = await fiscalQueue(byBilling);
+    assert.deepEqual(billingPage.rows, [missing]);
+    assert.deepEqual(billingPage.summary, projectPage.summary);
+    assert.equal(billingPage.filters.billingId, legacyDraft.id);
+    assert.equal(billingPage.filters.reference, legacyDraft.reference.toLowerCase());
+    assert.deepEqual(await exportProjectBillingFiscalQueue(db, reviewer, byBilling), { schemaVersion: 1, ...billingPage });
+    assert.deepEqual((await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' }, byBilling)).rows, []);
+    assert.deepEqual((await fiscalQueue({ ...byBilling, reference: '%' })).rows, []);
     const outsideProjectScope = await listProjectBillingFiscalQueue(db, { ...reviewer, branchId: 'other' }, byProject);
     assert.deepEqual(outsideProjectScope.rows, []);
     assert.deepEqual(outsideProjectScope.summary, { total: '0', groups: [] });
@@ -251,6 +260,8 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
       await assert.rejects(fiscalQueue(dates), { code: 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_RANGE' });
     }
     await assert.rejects(fiscalQueue({ projectId: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_PROJECT' });
+    await assert.rejects(fiscalQueue({ billingId: `${legacyDraft.id}\n` }), { code: 'PROJECT_BILLING_INVALID_QUEUE_BILLING' });
+    await assert.rejects(fiscalQueue({ reference: ' ' }), { code: 'INVALID_PROJECT_BILLING_INPUT' });
     await assert.rejects(fiscalQueue({ cursor: '0' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_CURSOR' });
     await assert.rejects(fiscalQueue({ limit: '101' }), { code: 'PROJECT_BILLING_INVALID_QUEUE_LIMIT' });
 

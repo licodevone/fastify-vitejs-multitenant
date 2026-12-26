@@ -156,6 +156,10 @@ export async function getAssetSchedule(db, actor, id) {
   return projectDepreciation(await getAsset(db, actor, id));
 }
 
+export async function exportAssetDossier(db, actor, id) {
+  return { schemaVersion: 1, asset: await getAsset(db, actor, id) };
+}
+
 export async function exportAssetSchedule(db, actor, id) {
   const asset = await getAsset(db, actor, id);
   const { assetTag, name, status, activationDate, disposalDate } = asset;

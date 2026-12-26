@@ -1751,6 +1751,8 @@ function renderProjectBillingFiscalQueue() {
   submit.type = "submit";
   const { searchForm, searchMessage, projectField } = buildProjectLookup({ api, element, field, projects: state.projects });
   form.append(projectField, field("period", "Competência da medição", { type: "month", optional: true }),
+    field("billingId", "UUID da preparação de cobrança", { maxLength: 36, optional: true }),
+    field("reference", "Trecho da referência comercial", { maxLength: 120, optional: true }),
     field("customerStatus", "Situação do tomador", { choices: [["", "Todas"], ...Object.entries(customers)], optional: true }),
     field("fiscalReferenceStatus", "Situação da referência fiscal", { choices: [["", "Todas"], ...Object.entries(references)], optional: true }),
     field("fiscalReferenceFrom", "Declaração a partir de (UTC)", { type: "date", optional: true }),
@@ -1773,7 +1775,7 @@ function renderProjectBillingFiscalQueue() {
       const rows = report.rows.map(row => {
         const dossier = element("a", "Baixar dossiê em JSON", "secondary");
         dossier.href = `/api/projects/${encodeURIComponent(row.projectId)}/billing/${encodeURIComponent(row.id)}/readiness/export`;
-        return [row.reference, row.projectId, row.period, customers[row.customerStatus], references[row.fiscalReferenceStatus], row.fiscalReferenceDeclaredOn ?? "—",
+        return [row.reference, row.id, row.projectId, row.period, customers[row.customerStatus], references[row.fiscalReferenceStatus], row.fiscalReferenceDeclaredOn ?? "—",
           row.fiscalBlockerCodes.map(code => blockers[code] ?? code).join(" · "), dossier];
       });
       const exportPage = element("a", "Baixar página em JSON", "secondary");
@@ -1783,7 +1785,7 @@ function renderProjectBillingFiscalQueue() {
       summary.append(element("p", `Cobranças aprovadas no recorte: ${total}.`));
       if (groups.length) summary.append(makeTable(["Tomador", "Referência fiscal", "Cobranças no recorte"],
         groups.map(row => [customers[row.customerStatus], references[row.fiscalReferenceStatus], row.count])));
-      output.replaceChildren(summary, rows.length ? makeTable(["Cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal",
+      output.replaceChildren(summary, rows.length ? makeTable(["Referência comercial", "UUID da cobrança", "ID do projeto", "Competência", "Tomador", "Referência fiscal",
         "Data da declaração (UTC)", "Pendências fiscais", "Dossiê"], rows)
         : element("p", "Nenhuma cobrança aprovada no recorte."), exportPage);
       status.textContent = `${rows.length} preparação(ões) de cobrança nesta página.`;

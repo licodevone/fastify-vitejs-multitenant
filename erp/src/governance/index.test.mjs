@@ -303,6 +303,14 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(reviewed.schedules.filter(row => row.controlCode === 'PRAZO-01').map(row => row.id), [requested.id]);
     assert.deepEqual(await exportControlTestSchedules(db, reviewer, reviewedFilter),
       { schemaVersion: 1, filters: reviewedFilter, ...reviewed });
+    const pendingTestSelection = { ...reviewedFilter, riskId: risk.id.toUpperCase(), controlCode: ' prazo-01 ', fulfillment: 'AWAITING_TEST' };
+    const pendingTestSchedules = await listControlTestSchedules(db, reviewer, pendingTestSelection);
+    assert.deepEqual(pendingTestSchedules.schedules.map(row => row.id), [requested.id]);
+    assert.deepEqual(await exportControlTestSchedules(db, reviewer, pendingTestSelection), {
+      schemaVersion: 1, filters: { ...pendingTestSelection, riskId: risk.id, controlCode: 'PRAZO-01' }, ...pendingTestSchedules,
+    });
+    assert.deepEqual(await listControlTestSchedules(db, outsider, pendingTestSelection), { schedules: [], truncated: false });
+    await assert.rejects(listControlTestSchedules(db, reviewer, { fulfillment: 'INVALID' }), { code: 'CONTROL_TEST_SCHEDULE_INVALID_FULFILLMENT' });
     assert.ok((await listControlTestSchedules(db, reviewer, { ...reviewedFilter, status: 'REJECTED' }))
       .schedules.some(row => row.id === first.id));
     assert.deepEqual((await listControlTestSchedules(db, reviewer, { ...reviewedFilter, period: '2026-12' })).schedules, []);
@@ -326,6 +334,9 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const fulfilled = await current();
     assert.equal(fulfilled.checkId, revised.id);
     assert.equal(fulfilled.fulfillment, 'TEST_REVIEWED');
+    assert.deepEqual((await listControlTestSchedules(db, reviewer, pendingTestSelection)).schedules, []);
+    assert.deepEqual((await listControlTestSchedules(db, reviewer, { ...pendingTestSelection, fulfillment: 'TEST_REVIEWED' })).schedules
+      .map(row => row.checkId), [revised.id]);
     await assert.rejects(db.query('UPDATE erp_control_test_schedule SET reason = $1 WHERE id = $2', ['Mudança', first.id]), { code: '55000' });
   });
 

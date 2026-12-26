@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnAsset, createAsset, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule, listAssets, projectDepreciation } from './index.mjs';
+import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, exportAssetSchedule, getAsset, getAssetSchedule,
+  listAssets, projectDepreciation } from './index.mjs';
 
 const pureAsset = {
   id: 'fixture', currency: 'BRL', acquisitionAmountMinor: 130, residualAmountMinor: 30,
@@ -97,6 +98,10 @@ test('cadastro patrimonial preserva escopo, unicidade, separação de papéis e 
   assert.equal(disposed.status, 'DISPOSED');
   assert.deepEqual(disposed.history.map(({ action }) => action), ['create', 'activate', 'dispose']);
   assert.equal(disposed.history[2].effectiveDate, '2027-02-01');
+  assert.deepEqual(await exportAssetDossier(db, stateManager, asset.id), { schemaVersion: 1, asset: disposed });
+  await assert.rejects(exportAssetDossier(db, { ...stateManager, role: 'requester' }, asset.id), { code: 'ASSET_ACCESS_DENIED' });
+  await assert.rejects(exportAssetDossier(db, outside, asset.id), { code: 'ASSET_NOT_FOUND' });
+  await assert.rejects(exportAssetDossier(db, external, asset.id), { code: 'ASSET_NOT_FOUND' });
   assert.equal((await getAssetSchedule(db, stateManager, asset.id)).projectedBookValueMinor, 63);
   const exported = JSON.parse(JSON.stringify(await exportAssetSchedule(db, stateManager, asset.id)));
   assert.deepEqual(exported, {

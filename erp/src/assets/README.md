@@ -12,6 +12,8 @@ O painel de ativos combina a situação com a busca por trecho literal do nome o
 
 `GET /api/assets/export` baixa a mesma consulta em JSON com `schemaVersion: 1`, `filters.status`, `filters.q` quando há termo de busca e `assets`. O arquivo traz até 100 ativos, preserva os valores em unidades monetárias mínimas e sinaliza com `truncated` quando há mais registros no recorte. O download refaz a consulta vigente com as mesmas permissões.
 
+O histórico de cada ativo mostra o cadastro, a ativação e a baixa, com situação anterior e seguinte, data efetiva, hora de registro, autoria e justificativa quando houver. O dossiê `GET /api/assets/:id/export` reúne os dados e a trilha do cadastro em JSON versionado, com as mesmas permissões e o mesmo escopo de empresa e filial da consulta individual.
+
 O painel oferece o download em `GET /api/assets/:id/schedule/export`. O arquivo JSON com `schemaVersion: 1` inclui a identificação e a situação vigente do ativo, as datas de ativação e baixa e o mesmo cronograma projetado da consulta. O download usa os dados vigentes da filial no momento da geração e preserva os valores em unidades monetárias mínimas.
 
 ## Contabilização mensal
