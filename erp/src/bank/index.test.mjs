@@ -5,7 +5,9 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, transaction } from '../platform/store.mjs';
-import { importBankStatement, listBankStatementEntries, matchBankStatementEntry } from './index.mjs';
+import {
+  exportBankStatementRegistry, importBankStatement, listBankStatementEntries, matchBankStatementEntry, readBankStatementRegistry,
+} from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -34,7 +36,7 @@ async function bankFixture(t) {
 
 test('busca o trecho literal da referência do extrato antes do limite e no escopo da conta', { skip: !url }, async t => {
   const { db, treasury, controller, remote, external } = await bankFixture(t);
-  const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: 250 };
+  const base = { postedOn: '2026-12-19', currency: 'BRL', direction: 'DEBIT', amountMinor: Number.MAX_SAFE_INTEGER };
   const add = (actor, accountCode, entries) => transaction(db, client =>
     importBankStatement(client, actor, { accountCode, accountLabel: accountCode, entries }));
   const { entries: [expected] } = await add(treasury, 'B01', [{ ...base, reference: 'Conciliação %_ 01' }]);
@@ -54,6 +56,38 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   await assert.rejects(listBankStatementEntries(db, controller, { reference: 'x'.repeat(121) }),
     { code: 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH' });
   await assert.rejects(listBankStatementEntries(db, { ...controller, role: 'requester' }, query), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
+
+  const purchase = {
+    id: randomUUID(), companyId: controller.companyId, branchId: controller.branchId, currency: 'BRL',
+    payments: [{ id: 'P-1', status: 'RECORDED', amountMinor: base.amountMinor }],
+  };
+  await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+    [purchase.id, purchase.companyId, purchase.branchId, purchase]);
+  await transaction(db, client => matchBankStatementEntry(client, controller, { statementEntryId: expected.id, purchase, paymentId: 'P-1' }));
+  await add(treasury, 'B01', [{ ...base, currency: 'EUR', direction: 'CREDIT', amountMinor: 30, reference: 'C-EUR' }]);
+
+  const registry = await readBankStatementRegistry(db, controller, { accountCode: 'B01' });
+  assert.equal(registry.entries.length, 100);
+  assert.equal(registry.truncated, true);
+  assert.deepEqual(registry.summary, [
+    { currency: 'BRL', direction: 'DEBIT', status: 'MATCHED', count: '1', amountMinor: String(base.amountMinor) },
+    { currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '100', amountMinor: String(BigInt(base.amountMinor) * 100n) },
+    { currency: 'EUR', direction: 'CREDIT', status: 'UNMATCHED', count: '1', amountMinor: '30' },
+  ]);
+
+  const filters = { ...query, status: 'MATCHED' };
+  const matched = await readBankStatementRegistry(db, treasury, filters);
+  assert.deepEqual(matched.entries.map(row => row.id), [expected.id]);
+  assert.deepEqual(matched.summary, [registry.summary[0]]);
+  assert.equal(matched.truncated, false);
+  assert.deepEqual(await exportBankStatementRegistry(db, treasury, filters), {
+    schemaVersion: 1, filters: { ...filters, reference: filters.reference.trim() }, ...matched,
+  });
+  for (const isolated of [remote, external]) {
+    assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false });
+  }
+  await assert.rejects(readBankStatementRegistry(db, controller, { status: 'PENDING' }), { code: 'INVALID_BANK_STATEMENT_STATUS' });
+  await assert.rejects(exportBankStatementRegistry(db, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
 });
 
 test('desconcilia débito de compra uma vez, preserva o diário e protege vínculos refeitos', { skip: !url }, async t => {

@@ -385,12 +385,12 @@ async function loadView() {
     state.financialView = data;
     state.financialAssetLinks = assetLinks;
   } else if (view === "extratos") {
-    const [{ entries }, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements"),
+    const [statementRegistry, { purchases }, { orders }] = await Promise.all([api("/api/bank/statements"),
       state.actor.role === "controller" ? api("/api/purchases") : { purchases: [] },
       state.actor.role === "controller" ? api("/api/sales") : { orders: [] },
     ]);
     if (version !== state.selectionVersion) return;
-    state.reviewData = { entries, purchases, orders };
+    state.reviewData = { statementRegistry, purchases, orders };
   } else if (["cambio", "regulatorio"].includes(view)) {
     const data = await api(view === "cambio" ? "/api/fx/quotes" : "/api/regulatory/changes");
     if (version !== state.selectionVersion) return;
@@ -684,7 +684,7 @@ function renderManufacturing(container) {
   renderManufacturingCapacity(state.production, { api, element, button, field, makeTable }), renderProductionSchedule(
     state.productionResources, state.production, { actor: state.actor, api, element, button, field, makeTable, openOperationalForm },
   ), renderReplenishmentProposals(state.replenishmentProposals, {
-    actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
+    actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }), renderMaterialPolicies(state.materialPolicies));
   container.append(renderProductionRouteWorklist({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm }), renderProductionOrders());
 }

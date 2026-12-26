@@ -6,7 +6,9 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
   submit.type = 'submit';
   form.append(field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
-    field('currency', 'Moeda', { maxLength: 3, optional: true }), submit);
+    field('currency', 'Moeda', { maxLength: 3, optional: true }),
+    field('exception', 'Pendência', { choices: [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
+      ['RECONCILIATION_PENDING', 'Reembolso a conciliar']], optional: true }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const statuses = { PENDING: 'A conciliar', RECONCILED: 'Conciliado', LINK_UNCONFIRMED: 'Vínculo bancário divergente' };

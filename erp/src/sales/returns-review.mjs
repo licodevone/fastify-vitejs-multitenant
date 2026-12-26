@@ -2,6 +2,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'sales_manager', 'treasury']);
+const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
 
 const query = `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -39,8 +40,9 @@ const query = `WITH scope AS (
       AND bank.currency = selected.currency AND bank.direction = 'DEBIT' AND bank.amount_minor = (refund->>'amountMinor')::numeric
     WHERE refund->>'returnId' = document->>'id'
   ) totals
-), classified AS MATERIALIZED (
+), classified AS (
   SELECT reviewed.*, balance.residual,
+    CASE WHEN invoice.refundable IS NOT NULL THEN least(balance.residual, invoice.refundable) END AS eligible,
     CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
          WHEN balance.residual > 0 THEN 'PARTIAL' ELSE 'FULL' END AS progress,
     CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
@@ -49,6 +51,15 @@ const query = `WITH scope AS (
   FROM reviewed CROSS JOIN LATERAL (
     SELECT greatest((document->>'amountMinor')::numeric - pending - reconciled, 0) AS residual
   ) balance
+  LEFT JOIN LATERAL (
+    SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
+    WHERE row->>'id' = document->>'invoiceId' LIMIT 1
+  ) invoice ON true
+), filtered AS MATERIALIZED (
+  SELECT * FROM classified
+  WHERE $7::text IS NULL
+    OR ($7 = 'REFUND_DUE' AND eligible > 0)
+    OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0)
 ), summary AS (
   SELECT order_id AS "orderId", currency, count(*)::text AS "returnCount", sum((document->>'amountMinor')::numeric)::text AS "creditMinor",
     sum(pending)::text AS "pendingRefundMinor", sum(reconciled)::text AS "reconciledRefundMinor",
@@ -56,18 +67,15 @@ const query = `WITH scope AS (
     count(*) FILTER (WHERE progress = 'NO_REFUND')::text AS "noRefundCount",
     count(*) FILTER (WHERE progress = 'PARTIAL')::text AS "partialRefundCount",
     count(*) FILTER (WHERE progress = 'FULL')::text AS "fullRefundCount"
-  FROM classified GROUP BY GROUPING SETS ((currency), (order_id, currency))
+  FROM filtered GROUP BY GROUPING SETS ((currency), (order_id, currency))
 ), page AS (
   SELECT order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
     occurred_at AS "occurredAt", to_char(occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
     document->>'amountMinor' AS "creditMinor", document->>'reason' AS reason,
     progress AS "refundProgress", reconciliation_status AS "refundReconciliationStatus", residual::text AS "residualCreditMinor",
-    CASE WHEN invoice.refundable IS NOT NULL THEN least(residual, invoice.refundable)::text END AS "eligibleRefundMinor",
-    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, classified.rows AS refunds
-  FROM classified LEFT JOIN LATERAL (
-    SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(classified.invoices) row
-    WHERE row->>'id' = document->>'invoiceId' LIMIT 1
-  ) invoice ON true CROSS JOIN LATERAL (
+    eligible::text AS "eligibleRefundMinor",
+    document->>'lotInspectionReference' AS "lotInspectionReference", items.rows AS items, filtered.rows AS refunds
+  FROM filtered CROSS JOIN LATERAL (
     SELECT coalesce(jsonb_agg(jsonb_build_object('shipmentId', item->>'shipmentId', 'sku', item->>'sku', 'positionId', item->>'positionId',
       'lotCode', item->>'lotCode', 'quantity', item->>'quantity') ORDER BY ordinal), '[]') AS rows
     FROM jsonb_array_elements(document->'items') WITH ORDINALITY AS detail(item, ordinal)
@@ -81,20 +89,23 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, limit = 50 } = {}) {
+export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, limit = 50 } = {}) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à conferência de devoluções.', 'SALES_RETURN_REVIEW_ACCESS_DENIED');
   }
   const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
+    || (exception !== undefined && !exceptions.has(exception))
     || !Number.isInteger(size) || size < 1 || size > 100) {
-    fail(400, 'Informe datas em ordem, moeda com três letras e limite de 1 a 100.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+    fail(400, 'Informe datas em ordem, moeda com três letras, uma pendência válida e limite de 1 a 100.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
-  const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1]);
+  const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
+    exception ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
-  return { ...report, returns: report.returns.slice(0, size), truncated: report.returns.length > size };
+  return { ...report, ...(exception === undefined ? {} : { exception }),
+    returns: report.returns.slice(0, size), truncated: report.returns.length > size };
 }
 
 export async function exportSalesReturnsReview(db, actor, filters) {

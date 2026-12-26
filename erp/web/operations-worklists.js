@@ -1,4 +1,4 @@
-export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm }) {
+export function renderReplenishmentProposals(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const base = "/api/planning/proposals";
   const section = element("section", undefined, "accounting-section");
   section.append(element("h3", "Propostas de reposição"));
@@ -22,6 +22,28 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       })));
     if (proposal.replacementProposalId) evidence.append(element("p", `Proposta substituta: ${proposal.replacementProposalId}`));
     if (proposal.plan.selection?.replacesProposalId) evidence.append(element("p", `Proposta de origem: ${proposal.plan.selection.replacesProposalId}`));
+    if (proposal.replacementProposalId || proposal.plan.selection?.replacesProposalId) {
+      const path = `${base}/${encodeURIComponent(proposal.id)}/replacement-chain`;
+      const result = element("div");
+      result.setAttribute("aria-live", "polite");
+      const consult = button("Consultar histórico de reapresentações", async () => {
+        consult.disabled = true;
+        result.textContent = "Consultando histórico…";
+        try {
+          const report = await api(path);
+          result.replaceChildren(makeTable(["Proposta", "Situação", "Autoria", "Revisão"], report.proposals.map(row => [
+            row.reference, status[row.status], `${row.createdBy} · ${activityDate(row.createdAt)} · ${row.reason}`,
+            row.reviewedAt ? `${row.reviewedBy} · ${activityDate(row.reviewedAt)} · ${row.reviewReason}` : "—",
+          ])));
+          if (report.truncated) result.append(element("p", "O histórico atingiu o limite de elos exibidos."));
+          if (report.cycleDetected) result.append(element("p", "O histórico contém um vínculo circular."));
+        } catch (error) { result.textContent = error.message; }
+        finally { consult.disabled = false; }
+      });
+      const exportChain = element("a", "Baixar histórico em JSON", "secondary");
+      exportChain.href = `${path}/export`;
+      evidence.append(consult, exportChain, result);
+    }
     if (proposal.plan.selection) {
       const diagnostic = element("div");
       diagnostic.setAttribute("aria-live", "polite");

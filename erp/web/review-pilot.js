@@ -58,14 +58,23 @@ export function renderBank(container, context) {
   const submit = element("button", "Consultar extratos", "secondary");
   submit.type = "submit";
   form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
-    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }), submit);
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
   const output = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
-  function show(entries) {
-    output.replaceChildren(entries.length
+  function show({ entries, summary, truncated }, params = new URLSearchParams()) {
+    output.replaceChildren();
+    if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
+      summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
+        row.status === "MATCHED" ? "Conciliado" : "A conciliar", row.count, accountingMoney(row.amountMinor, row.currency)])));
+    output.append(entries.length
       ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], entries.map(entryRow))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
+    if (truncated) output.append(element("p", "O resumo inclui as linhas além do limite exibido."));
+    const download = element("a", "Baixar extratos em JSON", "secondary");
+    download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
+    output.append(download);
   }
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -75,16 +84,16 @@ export function renderBank(container, context) {
     submit.disabled = true;
     notice.textContent = "Consultando extratos…";
     try {
-      const { entries } = await api(params.size ? `${base}?${params}` : base);
-      show(entries);
-      notice.textContent = `Linhas exibidas: ${entries.length}.`;
+      const registry = await api(params.size ? `${base}?${params}` : base);
+      show(registry, params);
+      notice.textContent = `Linhas exibidas: ${registry.entries.length}.`;
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
   });
-  show(data.entries);
+  show(data.statementRegistry);
   container.replaceChildren(header, form, notice, output, renderBankWorklist(context));
 }
 

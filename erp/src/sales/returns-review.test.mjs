@@ -14,6 +14,7 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(listSalesReturnsReview(null, actor, { from: '2026-12-20', to: '2026-12-19' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(exportSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
   await assert.rejects(exportSalesReturnsReview(null, actor, { limit: 101 }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { exception: 'PARTIAL' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -87,5 +88,24 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   const unknown = all.returns.find(row => row.currency === 'USD');
   assert.equal(unknown.refundProgress, 'NO_REFUND');
   assert.equal(unknown.eligibleRefundMinor, null);
+  const refundDue = await listSalesReturnsReview(db, actor, { ...filters, exception: 'REFUND_DUE' });
+  assert.equal(refundDue.exception, 'REFUND_DUE');
+  assert.equal(refundDue.truncated, false);
+  assert.deepEqual(refundDue.returns.map(row => row.returnId), [document.id]);
+  assert.equal(refundDue.summary[0].returnCount, '1');
+  assert.equal(refundDue.summary[0].pendingRefundMinor, '125');
+  assert.equal(refundDue.orderSummary[0].returnCount, '1');
+
+  const pendingFilters = { ...filters, exception: 'RECONCILIATION_PENDING' };
+  const pending = await listSalesReturnsReview(db, actor, pendingFilters);
+  assert.equal(pending.truncated, true);
+  assert.deepEqual(pending.returns.map(row => row.returnId), [document.id]);
+  assert.equal(pending.summary[0].returnCount, '2');
+  assert.equal(pending.summary[0].pendingRefundMinor, '145');
+  assert.equal(pending.orderSummary[0].returnCount, '2');
+  const onlyPending = await listSalesReturnsReview(db, actor, { ...pendingFilters, limit: 2 });
+  assert.deepEqual(onlyPending.returns.map(row => row.returnId), [document.id, secondReturn.id]);
+  assert.equal(onlyPending.truncated, false);
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, pendingFilters), { schemaVersion: 1, ...pending });
   assert.deepEqual((await listSalesReturnsReview(db, actor, { from: '2026-12-20', to: '2026-12-20' })).returns, []);
 });

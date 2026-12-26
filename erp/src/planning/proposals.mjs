@@ -17,6 +17,7 @@ const datedFields = ['sku', 'dueDate', 'quantity', 'reference'];
 const policyFields = ['sku', 'safetyStock', 'leadTimeDays'];
 const scenarioFields = ['reference', 'reason', 'asOf', 'demands', 'policies', 'scheduledReceipts'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const replacementChainDepth = 25;
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem permissão para esta operação de reposição.', 'REPLENISHMENT_ACCESS_DENIED');
@@ -65,6 +66,55 @@ export async function listReplenishmentProposals(db, actor, { status } = {}) {
 export async function exportReplenishmentProposals(db, actor, { status } = {}) {
   const registry = await listReplenishmentProposals(db, actor, { status });
   return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+}
+
+export async function getReplenishmentReplacementChain(db, actor, id) {
+  authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  const { rows } = await db.query(`
+    WITH RECURSIVE anchor AS (
+      SELECT id, replacement_proposal_id FROM erp_replenishment_proposal
+      WHERE company_id = $1 AND branch_id = $2 AND id = $3
+    ), walk AS (
+      SELECT anchor.id, anchor.replacement_proposal_id, direction, 0 AS depth, ARRAY[anchor.id] AS visited, false AS cycle
+      FROM anchor CROSS JOIN (VALUES (-1), (1)) directions(direction)
+      UNION ALL
+      SELECT neighbor.id, neighbor.replacement_proposal_id, walk.direction, walk.depth + 1,
+        walk.visited || neighbor.id, neighbor.id = ANY(walk.visited)
+      FROM walk
+      CROSS JOIN LATERAL (
+        SELECT proposal.id, proposal.replacement_proposal_id FROM erp_replenishment_proposal proposal
+        WHERE walk.direction = 1 AND proposal.company_id = $1 AND proposal.branch_id = $2
+          AND proposal.id = walk.replacement_proposal_id
+        UNION ALL
+        SELECT proposal.id, proposal.replacement_proposal_id FROM erp_replenishment_proposal proposal
+        WHERE walk.direction = -1 AND proposal.company_id = $1 AND proposal.branch_id = $2
+          AND proposal.replacement_proposal_id = walk.id
+      ) neighbor
+      WHERE NOT walk.cycle AND walk.depth <= $4
+    ), members AS (
+      SELECT DISTINCT ON (id) id, direction * depth AS position
+      FROM walk WHERE NOT cycle AND depth <= $4
+      ORDER BY id, depth, direction
+    )
+    SELECT proposal.id, proposal.reference, proposal.status, proposal.reason,
+      proposal.created_by AS "createdBy", proposal.created_at AS "createdAt",
+      proposal.reviewed_by AS "reviewedBy", proposal.reviewed_at AS "reviewedAt", proposal.review_reason AS "reviewReason",
+      predecessor.id AS "replacesProposalId", successor.id AS "replacementProposalId",
+      proposal.plan->'selection'->>'selectedId' AS "selectedId", proposal.scenario->>'asOf' AS "asOf",
+      EXISTS (SELECT 1 FROM walk WHERE depth > $4 AND NOT cycle) AS truncated,
+      EXISTS (SELECT 1 FROM walk WHERE cycle) AS "cycleDetected"
+    FROM members
+    JOIN erp_replenishment_proposal proposal ON proposal.company_id = $1 AND proposal.branch_id = $2 AND proposal.id = members.id
+    LEFT JOIN erp_replenishment_proposal predecessor ON predecessor.company_id = $1 AND predecessor.branch_id = $2
+      AND predecessor.replacement_proposal_id = proposal.id
+    LEFT JOIN erp_replenishment_proposal successor ON successor.company_id = $1 AND successor.branch_id = $2
+      AND successor.id = proposal.replacement_proposal_id
+    ORDER BY members.position`, [actor.companyId, actor.branchId, id, replacementChainDepth]);
+  if (!rows.length) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  const [{ truncated, cycleDetected }] = rows;
+  const proposals = rows.map(({ truncated: _truncated, cycleDetected: _cycleDetected, ...proposal }) => proposal);
+  return { schemaVersion: 1, proposalId: id.toLowerCase(), proposals, truncated, cycleDetected };
 }
 
 export async function createReplenishmentProposal(client, actor, payload, calculatePlan) {

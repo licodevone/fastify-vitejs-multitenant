@@ -52,19 +52,63 @@ const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS poste
     JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
       AND account.id = entry.account_id`;
 
-export async function listBankStatementEntries(db, actor, { accountCode, reference } = {}) {
+async function statementRegistry(db, actor, { accountCode, reference, status } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
     fail(400, 'Informe até 120 caracteres da referência do extrato.', 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   }
+  if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
+    fail(400, 'Informe uma situação válida da conciliação do extrato.', 'INVALID_BANK_STATEMENT_STATUS');
+  }
   const term = reference?.trim().normalize('NFC') || null;
-  const { rows } = await db.query(
-    `${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
-       AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
-     ORDER BY entry.posted_on DESC, entry.id DESC LIMIT 100`, [actor.companyId, actor.branchId, accountCode ?? null, term],
+  const pageSize = 100;
+  const { rows: [{ entries, summary }] } = await db.query(
+    `WITH selected AS (
+       ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
+         AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
+     ), classified AS (
+       SELECT selected.*, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
+         THEN 'MATCHED' ELSE 'UNMATCHED' END AS status
+       FROM selected
+     ), filtered AS (
+       SELECT * FROM classified WHERE $5::text IS NULL OR status = $5
+     ), totals AS (
+       SELECT currency, direction, status, count(*)::text AS count, sum(amount_minor)::text AS "amountMinor"
+       FROM filtered GROUP BY currency, direction, status
+     ), page AS (
+       SELECT * FROM filtered ORDER BY posted_on DESC, id DESC LIMIT $6
+     )
+     SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
+       coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, direction, status) FROM totals), '[]') AS summary`,
+    [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, pageSize + 1],
   );
-  return rows.map(expose);
+  return {
+    filters: { accountCode: accountCode ?? null, reference: term, status: status ?? null },
+    report: {
+      entries: entries.slice(0, pageSize).map(entry => {
+        const row = expose(entry);
+        return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt) };
+      }),
+      summary,
+      truncated: entries.length > pageSize,
+    },
+  };
+}
+
+export async function readBankStatementRegistry(db, actor, filters) {
+  const { report } = await statementRegistry(db, actor, filters);
+  return report;
+}
+
+export async function exportBankStatementRegistry(db, actor, filters) {
+  const result = await statementRegistry(db, actor, filters);
+  return { schemaVersion: 1, filters: result.filters, ...result.report };
+}
+
+export async function listBankStatementEntries(db, actor, filters) {
+  const { entries } = await readBankStatementRegistry(db, actor, filters);
+  return entries;
 }
 
 export async function importBankStatement(client, actor, payload) {

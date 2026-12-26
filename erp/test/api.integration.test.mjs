@@ -892,6 +892,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replacedApproval.json().code, 'REPLENISHMENT_ALREADY_REPLACED');
   const replacedProposals = await get('/api/planning/proposals?status=PENDING', planner);
   assert.equal(replacedProposals.proposals.find(row => row.id === originalSelectionId).replacementProposalId, replacement.id);
+  const replacementChainPath = `/api/planning/proposals/${replacement.id}/replacement-chain`;
+  await get(replacementChainPath, requester, 403);
+  const replacementChain = await get(replacementChainPath, planner);
+  assert.deepEqual(replacementChain.proposals.map(row => row.id), [originalSelectionId, replacement.id]);
+  assert.equal(replacementChain.proposals[0].replacementProposalId, replacement.id);
+  const replacementChainFile = await app.inject({ url: `${replacementChainPath}/export`, headers: { cookie: productionManager } });
+  assert.equal(replacementChainFile.statusCode, 200, replacementChainFile.payload);
+  assert.equal(replacementChainFile.headers['content-disposition'], 'attachment; filename="historico-reapresentacoes-reposicao.json"');
+  assert.deepEqual(replacementChainFile.json(), replacementChain);
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
@@ -2590,6 +2599,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const correctEntry = bankEntries.find(row => row.amountMinor === 2000);
   const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
+  assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
   assert.deepEqual((await get(`${bankUrl}?reference=sem-essa-referencia`, controller)).entries, []);
   assert.equal((await get(`${bankUrl}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   await get(`${bankUrl}?reference=p-extrato`, requester, 403);
@@ -2599,6 +2609,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const bankRegistryQuery = '?accountCode=TES-01&status=MATCHED';
+  const matchedBankRegistry = await get(`${bankUrl}${bankRegistryQuery}`, controller);
+  assert.deepEqual(matchedBankRegistry.entries.map(row => row.id), [correctEntry.id]);
+  assert.deepEqual(matchedBankRegistry.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'MATCHED', count: '1', amountMinor: '2000' }]);
+  const bankRegistryFile = await app.inject({ url: `${bankUrl}/export${bankRegistryQuery}`, headers: { cookie: controller } });
+  assert.equal(bankRegistryFile.statusCode, 200, bankRegistryFile.payload);
+  assert.equal(bankRegistryFile.headers['content-disposition'], 'attachment; filename="extratos-bancarios.json"');
+  assert.deepEqual(bankRegistryFile.json(), { schemaVersion: 1, filters: { accountCode: 'TES-01', reference: null, status: 'MATCHED' },
+    ...matchedBankRegistry });
   const creditEntry = bankEntries.find(row => row.reference === 'RETORNO-RC-1');
   const settledSale = await saleAction(controller, 'reconcile', {
     receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Crédito da venda conferido no extrato',
@@ -2638,6 +2657,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedRefund.refunds[0].reconciliation, undefined);
   assert.equal(releasedRefund.refunds[0].reconciliationHistory[0].unmatchReason, refundLink.reason);
   assert.deepEqual(releasedRefund.journal, settledRefund.journal);
+  const reconciliationExceptionsPath = '/api/sales/returns-review?currency=BRL&exception=RECONCILIATION_PENDING';
+  const unsettledReturns = await get(reconciliationExceptionsPath, treasury);
+  assert.equal(unsettledReturns.exception, 'RECONCILIATION_PENDING');
+  assert.ok(unsettledReturns.returns.some(row => row.orderId === refunded.id && row.returnId === 'DEV-1'));
   const relinkedRefund = await saleAction(controller, 'reconcile', refundLink);
   assert.equal(relinkedRefund.refunds[0].reconciliation.version, settledRefund.refunds[0].reconciliation.version + 1);
   const returnsReviewPath = '/api/sales/returns-review?currency=BRL';
@@ -2664,6 +2687,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const refundOrderSummary = returnsReview.orderSummary.find(row => row.orderId === refunded.id);
   assert.equal(refundOrderSummary.fullRefundCount, '1');
   assert.equal(refundOrderSummary.residualCreditMinor, '0');
+  const settledReturns = await get(reconciliationExceptionsPath, treasury);
+  assert.ok(!settledReturns.returns.some(row => row.orderId === refunded.id && row.returnId === 'DEV-1'));
+  const refundDue = await get(`${returnsReviewPath}&exception=REFUND_DUE`, treasury);
+  assert.ok(refundDue.returns.every(row => BigInt(row.eligibleRefundMinor) > 0n));
 
   const [fxMaker, fxChecker, regulatoryAnalyst, regulatoryReviewer, regulatoryRelease] = await Promise.all(
     ['fx_maker', 'fx_checker', 'regulatory_analyst', 'regulatory_reviewer', 'regulatory_release'].map(role => login(`horizonte-sp-${role}`)),

@@ -4,7 +4,9 @@ A tesouraria importa um lote JSON de até 100 lançamentos com código e rótulo
 
 A tesouraria e o controle consultam a filial. O controle vincula um débito ao pagamento registrado de uma compra ou a um reembolso de venda, ou vincula um crédito ao recebimento de uma venda, quando moeda e valor coincidem. Cada lançamento e documento financeiro admite um vínculo ativo. O extrato distingue o reembolso pelo campo `matchedRefundId`. O vínculo e a trilha no documento são gravados na mesma transação.
 
-A consulta `GET /api/bank/statements` aceita os filtros opcionais `accountCode` e `reference`. O painel permite combiná-los para localizar linhas de uma conta por trecho literal da referência, sem distinção de maiúsculas e minúsculas. Os filtros são aplicados no escopo da filial antes do limite de 100 linhas.
+A consulta `GET /api/bank/statements` aceita os filtros opcionais `accountCode`, `reference` e `status`. O painel permite combiná-los para localizar linhas de uma conta por trecho literal da referência, sem distinção de maiúsculas e minúsculas, e situação atual da conciliação (`MATCHED` ou `UNMATCHED`). Os filtros são aplicados no escopo da filial antes do limite de 100 linhas. O campo `truncated` indica se há mais linhas no recorte.
+
+O campo `summary` contabiliza todas as linhas do recorte, separadas por moeda, direção e situação. Quantidade de linhas e total em unidades monetárias mínimas são enviados como texto decimal exato. `GET /api/bank/statements/export` baixa as mesmas linhas, totais e indicação de truncamento em JSON, com os filtros efetivos e `schemaVersion: 1`.
 
 O controle pode desfazer a conciliação de recebimentos e reembolsos de vendas com versão e justificativa. O lançamento importado volta a ficar disponível, e o vínculo anterior permanece no histórico do documento. O razão preserva o lançamento financeiro original.
 

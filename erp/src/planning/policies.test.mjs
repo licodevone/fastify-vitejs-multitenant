@@ -13,7 +13,7 @@ import {
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
 } from './policies.mjs';
 import {
-  convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, listReplenishmentProposals,
+  convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, getReplenishmentReplacementChain, listReplenishmentProposals,
   recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
 } from './proposals.mjs';
 
@@ -460,6 +460,18 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.equal(original.status, 'APPROVED');
       assert.equal(original.replacementProposalId, replacement.id);
       assert.deepEqual(original.plan, stale.plan);
+      const dossier = await getReplenishmentReplacementChain(pool, manager, replacement.id);
+      assert.equal(dossier.schemaVersion, 1);
+      assert.equal(dossier.proposalId, replacement.id);
+      assert.equal(dossier.truncated, false);
+      assert.equal(dossier.cycleDetected, false);
+      assert.deepEqual(dossier.proposals.map(item => [item.id, item.replacesProposalId, item.replacementProposalId, item.status]), [
+        [stale.id, null, replacement.id, 'APPROVED'], [replacement.id, stale.id, null, 'PENDING'],
+      ]);
+      assert.equal(dossier.proposals[0].reviewedBy, manager.id);
+      assert.equal(dossier.proposals[1].selectedId, replacement.plan.selection.selectedId);
+      assert.deepEqual((await getReplenishmentReplacementChain(pool, planner, stale.id)).proposals, dossier.proposals);
+      await assert.rejects(getReplenishmentReplacementChain(pool, otherBranch, stale.id), { code: 'REPLENISHMENT_NOT_FOUND' });
       await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
       await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
     });
@@ -474,6 +486,34 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       FROM erp_replenishment_proposal WHERE id = $1`, [proposal.id, legacyId, manualId]);
     assert.equal((await recheck(planner, legacyId)).reason, 'ORIGINAL_INPUTS_UNAVAILABLE');
     assert.equal((await recheck(planner, manualId)).reason, 'NOT_SELECTED_PROPOSAL');
+    const legacyChain = await getReplenishmentReplacementChain(pool, planner, legacyId);
+    assert.deepEqual(legacyChain.proposals.map(row => [row.id, row.replacesProposalId, row.replacementProposalId]), [[legacyId, null, null]]);
+    await assert.rejects(getReplenishmentReplacementChain(null, { ...planner, role: 'requester' }, manualId),
+      { code: 'REPLENISHMENT_ACCESS_DENIED' });
+    await selectionTest.test('histórico limita a cadeia e identifica ciclos sem repetir propostas', async () => {
+      const longIds = Array.from({ length: 55 }, () => randomUUID());
+      const cycleIds = Array.from({ length: 3 }, () => randomUUID());
+      const insertChain = (ids, prefix, wrap) => pool.query(`WITH members AS (
+        SELECT id, ordinality AS position, lead(id) OVER (ORDER BY ordinality) AS successor,
+          first_value(id) OVER (ORDER BY ordinality) AS first
+        FROM unnest($2::uuid[]) WITH ORDINALITY AS candidate(id, ordinality)
+      )
+      INSERT INTO erp_replenishment_proposal (id, company_id, branch_id, reference, reason, scenario, plan, created_by, replacement_proposal_id)
+      SELECT members.id, source.company_id, source.branch_id, $3 || members.position::text, source.reason,
+        source.scenario, source.plan - 'selection', source.created_by, coalesce(members.successor, CASE WHEN $4 THEN members.first END)
+      FROM members CROSS JOIN erp_replenishment_proposal source WHERE source.id = $1`, [manualId, ids, prefix, wrap]);
+      await insertChain(longIds, 'RP-LONGA-', false);
+      const truncated = await getReplenishmentReplacementChain(pool, planner, longIds[27]);
+      assert.equal(truncated.truncated, true);
+      assert.equal(truncated.cycleDetected, false);
+      assert.deepEqual(truncated.proposals.map(row => row.id), longIds.slice(2, 53));
+      await insertChain(cycleIds, 'RP-CICLO-', true);
+      const cyclic = await getReplenishmentReplacementChain(pool, planner, cycleIds[0]);
+      assert.equal(cyclic.truncated, false);
+      assert.equal(cyclic.cycleDetected, true);
+      assert.equal(cyclic.proposals.length, cycleIds.length);
+      assert.deepEqual(new Set(cyclic.proposals.map(row => row.id)), new Set(cycleIds));
+    });
 
     await pool.query("INSERT INTO erp_stock_position (company_id, branch_id, sku, on_hand) VALUES ('horizonte', 'horizonte-sp', 'CX-01', 1)");
     const changed = await recheck(planner, proposal.id);

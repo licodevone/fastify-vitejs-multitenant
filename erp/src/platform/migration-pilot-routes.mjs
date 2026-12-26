@@ -58,7 +58,8 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
-  recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+  getReplenishmentReplacementChain, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
+  reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -974,6 +975,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { id } = request.params;
     const report = await transaction(pool, client => recheckSelectedReplenishmentProposal(client, actor, id), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const replacementChainPath = '/api/planning/proposals/:id/replacement-chain';
+  app.get(replacementChainPath, async request => getReplenishmentReplacementChain(pool, requireActor(request), request.params.id));
+  app.get(`${replacementChainPath}/export`, async (request, reply) => {
+    const report = await getReplenishmentReplacementChain(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="historico-reapresentacoes-reposicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/planning/proposals/:id/replacement', async (request, reply) => {
     const actor = requireActor(request);
