@@ -1801,7 +1801,7 @@ function renderCrm(container) {
     }), renderServiceEscalationQueue({
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderServiceLevelPolicies(state.serviceLevels, {
-      actor: state.actor, element, button, makeTable, openOperationalForm, activityDate,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
     }), renderCommercialContacts(state.commercialContacts, {
       actor: state.actor, api, element, button, makeTable, openOperationalForm, activityDate,
     }));
@@ -2200,11 +2200,20 @@ function renderResultClosingProposals(month) {
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const statuses = { PENDING: "Pendente", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
-  const query = new URLSearchParams({ period: month });
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar propostas", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da revisão", {
+    optional: true, choices: [["", "Todas"], ...Object.entries(statuses)],
+  }), submit);
   let loading = false;
-  panel.addEventListener("toggle", async () => {
+  async function load() {
     if (!panel.open || loading) return;
     loading = true;
+    submit.disabled = true;
+    const query = new URLSearchParams({ period: month });
+    const selected = new FormData(form).get("status");
+    if (selected) query.set("status", selected);
     output.textContent = "Consultando propostas de encerramento…";
     try {
       const { proposals, truncated } = await api(`${resultClosingProposalsPath}?${query}`);
@@ -2247,15 +2256,23 @@ function renderResultClosingProposals(month) {
         }
         const status = proposal.posting?.reversal ? "Estornada" : proposal.posting ? "Contabilizada" : statuses[proposal.status];
         return [proposal.equityAccount, status, evidence, actions];
-      })) : element("p", "Nenhuma proposta nesta competência."));
-      if (truncated) output.append(element("p", "Há mais propostas nesta competência."));
+      })) : element("p", "Nenhuma proposta no recorte consultado."));
+      if (truncated) output.append(element("p", "Há mais propostas no recorte consultado."));
       const download = element("a", "Baixar propostas de encerramento em JSON", "secondary");
       download.href = `${resultClosingProposalsPath}/export?${query}`;
       output.append(download);
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally {
+      loading = false;
+      submit.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
-  panel.append(element("summary", "Propostas de encerramento do resultado"), output);
+  panel.addEventListener("toggle", load);
+  panel.append(element("summary", "Propostas de encerramento do resultado"), form, output);
   return panel;
 }
 

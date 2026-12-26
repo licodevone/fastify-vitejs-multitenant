@@ -3129,6 +3129,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(proposalDownload.headers['cache-control'], 'private, no-store');
   assert.equal(proposalRegistry.proposals.find(row => row.id === closingDraftId).posting.reversal.id, postedReversal.json().reversal.id);
   assert.deepEqual(proposalDownload.json(), { schemaVersion: 1, filters: { period: '2027-01' }, ...proposalRegistry });
+  const approvedClosingProposals = await get(`${closingProposalsPath}?period=2027-01&status=APPROVED`, controller);
+  assert.ok(approvedClosingProposals.proposals.some(row => row.id === closingDraftId && row.posting.reversal.id === postedReversal.json().reversal.id));
+  assert.deepEqual((await get(`${closingProposalsPath}?period=2027-01&status=PENDING`, controller)).proposals, []);
+  assert.deepEqual(await get(`${proposalExportPath}&status=APPROVED`, controller),
+    { schemaVersion: 1, filters: { period: '2027-01', status: 'APPROVED' }, ...approvedClosingProposals });
+  assert.equal((await get(`${closingProposalsPath}?status=INVALID`, controller, 400)).code, 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS');
   const duplicateClosingReversal = await post(localAccountingManager, closingReversalPath, closingReversalReason);
   assert.equal(duplicateClosingReversal.statusCode, 409, duplicateClosingReversal.payload);
   assert.equal(duplicateClosingReversal.json().code, 'RESULT_CLOSING_ALREADY_REVERSED');
@@ -3703,6 +3709,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(servicePolicyDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(servicePolicyRegistry.policies.slice(0, 2).map(row => row.targetMinutes), [240, 120]);
   assert.deepEqual(servicePolicyDownload.json(), { schemaVersion: 1, ...servicePolicyRegistry });
+  const currentServiceLevel = await get('/api/crm/service-levels?status=CURRENT', crmAgent);
+  assert.deepEqual(currentServiceLevel.policies.map(row => row.targetMinutes), [240]);
+  const pastServiceLevels = await get('/api/crm/service-levels?status=HISTORICAL', crmAgent);
+  assert.deepEqual(pastServiceLevels.policies.map(row => row.targetMinutes), [120]);
+  assert.deepEqual(await get(`${policyExportUrl}?status=HISTORICAL`, crmAgent),
+    { schemaVersion: 1, filters: { status: 'HISTORICAL' }, ...pastServiceLevels });
+  assert.equal((await get('/api/crm/service-levels?status=INVALID', crmAgent, 400)).code, 'CRM_SERVICE_LEVEL_INVALID_STATUS');
   const slaQueuePath = `${ticketsUrl}/sla-queue?bucket=DUE_SOON&soonMinutes=1440`;
   const slaQueue = await get(slaQueuePath, crmAgent);
   const queuedTicket = slaQueue.tickets.find(item => item.id === ticket.id);
@@ -3916,7 +3929,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
   assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
   assert.equal(shippedLot.json().order.shipments[0].dispatchPackingId, verifiedPacking.json().plan.id);
-  assert.equal((await get(dispatchPackingPath, warehouse)).plans[0].status, 'SHIPPED');
+  const packingPlans = await get(dispatchPackingPath, warehouse);
+  assert.equal(packingPlans.plans[0].status, 'SHIPPED');
+  const packingPlanExportPath = `${dispatchPackingPath}/export`;
+  await get(packingPlanExportPath, requester, 403);
+  const packingPlanFile = await app.inject({ url: packingPlanExportPath, headers: { cookie: warehouse } });
+  assert.equal(packingPlanFile.statusCode, 200, packingPlanFile.payload);
+  assert.equal(packingPlanFile.headers['content-disposition'], 'attachment; filename="conferencias-embalagem-expedicao.json"');
+  assert.equal(packingPlanFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(packingPlanFile.json(), { schemaVersion: 1, saleId: lotSale.json().order.id, ...packingPlans });
   const lotPackagesPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/packages`;
   const packagedItem = { sku: 'KIT', lotCode: lotSelection.lotCode, quantity: 1 };
   assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, [packagedItem]);

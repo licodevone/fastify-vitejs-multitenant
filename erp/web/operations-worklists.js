@@ -1675,6 +1675,9 @@ export function renderDispatchPacking(order, lines, { actor, api, element, field
       output.append(rows.length ? makeTable(["Expedição", "Referência", "Situação", "Itens", "Conferida em", "Justificativa", "Ações"], rows)
         : element("p", "Nenhuma conferência registrada para este pedido."));
       if (truncated) output.append(element("p", "Exibindo as conferências mais recentes."));
+      const download = element("a", "Baixar conferências de embalagem em JSON", "secondary");
+      download.href = `${path}/export`;
+      output.append(download);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { delete details.dataset.loading; }

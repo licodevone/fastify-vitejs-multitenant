@@ -45,6 +45,11 @@ export async function listDispatchPacking(db, actor, saleId) {
   return { plans: rows.slice(0, limit).map(plan => view(plan, sale)), truncated: rows.length > limit };
 }
 
+export async function exportDispatchPacking(db, actor, saleId) {
+  const registry = await listDispatchPacking(db, actor, saleId);
+  return { schemaVersion: 1, saleId: saleId.toLowerCase(), ...registry };
+}
+
 export async function createDispatchPacking(client, actor, saleId, payload = {}) {
   const params = scope(actor, saleId, ['warehouse']);
   const shipmentId = requiredText(payload.shipmentId, 'a identificação proposta da expedição', 120);

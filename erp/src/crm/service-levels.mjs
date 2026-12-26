@@ -13,16 +13,24 @@ function authorize(actor, manage = false) {
   return [actor.companyId, actor.branchId];
 }
 
-export async function listServiceLevelPolicies(db, actor) {
+export async function listServiceLevelPolicies(db, actor, { status } = {}) {
   const scope = authorize(actor);
+  if (status !== undefined && !['CURRENT', 'HISTORICAL'].includes(status)) {
+    fail(400, 'Informe uma situação válida para a política de atendimento.', 'CRM_SERVICE_LEVEL_INVALID_STATUS');
+  }
+  const current = status === undefined ? null : status === 'CURRENT';
   const { rows } = await db.query(`SELECT ${fields} FROM erp_crm_service_level_policy
-    WHERE company_id = $1 AND branch_id = $2 ORDER BY version DESC LIMIT $3`, [...scope, limit + 1]);
+    WHERE company_id = $1 AND branch_id = $2
+      AND ($3::boolean IS NULL OR (version = (
+        SELECT max(version) FROM erp_crm_service_level_policy WHERE company_id = $1 AND branch_id = $2
+      )) = $3)
+    ORDER BY version DESC LIMIT $4`, [...scope, current, limit + 1]);
   return { policies: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-export async function exportServiceLevelPolicies(db, actor) {
-  const registry = await listServiceLevelPolicies(db, actor);
-  return { schemaVersion: 1, ...registry };
+export async function exportServiceLevelPolicies(db, actor, { status } = {}) {
+  const registry = await listServiceLevelPolicies(db, actor, { status });
+  return { schemaVersion: 1, ...registry, ...(status === undefined ? {} : { filters: { status } }) };
 }
 
 export async function createServiceLevelPolicy(client, actor, payload) {

@@ -8,6 +8,7 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const scopeSql = 'company_id = $1 AND branch_id = $2';
 const pageSize = 100;
+const proposalStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
 const columns = `id, to_char(period, 'YYYY-MM') AS period, equity_account AS "equityAccount",
   snapshot, status, created_by AS "createdBy", created_at AS "createdAt", reason,
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
@@ -59,9 +60,12 @@ async function requireOpenPeriod(client, companyId, date) {
   }
 }
 
-export async function listResultClosingProposals(db, actor, { period } = {}) {
+export async function listResultClosingProposals(db, actor, { period, status } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   const date = period === undefined ? null : dateFor(period);
+  if (status !== undefined && !proposalStatuses.has(status)) {
+    fail(400, 'Informe uma situação de revisão válida.', 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS');
+  }
   const { rows } = await db.query(`SELECT ${columns}, (SELECT to_jsonb(posted) FROM (
       SELECT ${postingColumns}, (SELECT to_jsonb(reversed) FROM (
         SELECT ${reversalColumns}, to_char(posting.period, 'YYYY-MM') AS period,
@@ -70,13 +74,16 @@ export async function listResultClosingProposals(db, actor, { period } = {}) {
       ) reversed) AS reversal FROM erp_result_closing_posting posting WHERE proposal_id = proposal.id
     ) posted) AS posting FROM erp_result_closing_proposal proposal
     WHERE ${scopeSql} AND ($3::date IS NULL OR period = $3)
-    ORDER BY period DESC, created_at DESC, id DESC LIMIT $4`, [...keys, date, pageSize + 1]);
+      AND ($4::text IS NULL OR status = $4)
+    ORDER BY period DESC, created_at DESC, id DESC LIMIT $5`, [...keys, date, status ?? null, pageSize + 1]);
   return { proposals: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function exportResultClosingProposals(db, actor, { period } = {}) {
-  const report = await listResultClosingProposals(db, actor, { period });
-  return { schemaVersion: 1, filters: { period: period ?? null }, ...report };
+export async function exportResultClosingProposals(db, actor, { period, status } = {}) {
+  const report = await listResultClosingProposals(db, actor, { period, status });
+  const filters = { period: period ?? null };
+  if (status !== undefined) filters.status = status;
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function reviewResultClosingLaterMovements(db, actor, proposalId) {

@@ -166,6 +166,19 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.equal(listed.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
   const dossier = await exportResultClosingProposals(db, controller, { period });
   assert.deepEqual(dossier, { schemaVersion: 1, filters: { period }, ...listed });
+  const approvedFilters = { period, status: 'APPROVED' };
+  const approvedRegistry = await listResultClosingProposals(db, manager, approvedFilters);
+  assert.deepEqual(approvedRegistry.proposals, listed.proposals.filter(row => row.status === 'APPROVED'));
+  assert.equal(approvedRegistry.proposals.find(row => row.id === postedProposal.id).posting.reversal.id, reversal.id);
+  assert.deepEqual(await exportResultClosingProposals(db, controller, approvedFilters),
+    { schemaVersion: 1, filters: approvedFilters, ...approvedRegistry });
+  const rejectedRegistry = await listResultClosingProposals(db, manager, { period, status: 'REJECTED' });
+  assert.ok(rejectedRegistry.proposals.some(row => row.id === first.id));
+  assert.ok(rejectedRegistry.proposals.every(row => row.status === 'REJECTED'));
+  assert.deepEqual((await listResultClosingProposals(db, manager, { ...approvedFilters, period: '2027-01' })).proposals, []);
+  assert.deepEqual((await exportResultClosingProposals(db, { ...controller, branchId: 'mg' }, approvedFilters)).proposals, []);
+  await assert.rejects(exportResultClosingProposals(db, controller, { period, status: 'INVALID' }),
+    { code: 'INVALID_RESULT_CLOSING_PROPOSAL_STATUS' });
   const saved = dossier.proposals.find(row => row.id === first.id);
   assert.equal(saved.snapshot.currencies[0].resultMinor, '9007199254741000');
   assert.equal(saved.reviewedBy, manager.id);

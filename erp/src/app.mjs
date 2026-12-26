@@ -738,7 +738,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const closingProposalsPath = '/api/accounting/result-closing-proposals';
   app.get(closingProposalsPath, async request => listResultClosingProposals(pool, requireActor(request), request.query));
   app.get(`${closingProposalsPath}/export`, async (request, reply) => {
-    const report = await exportResultClosingProposals(pool, requireActor(request), { period: request.query.period });
+    const report = await exportResultClosingProposals(pool, requireActor(request), {
+      period: request.query.period, status: request.query.status,
+    });
     return reply.header('Content-Disposition', 'attachment; filename="propostas-encerramento-resultado.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

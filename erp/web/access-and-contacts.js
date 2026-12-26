@@ -433,23 +433,51 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
   }
 }
 
-export function renderServiceLevelPolicies({ policies, truncated }, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+export function renderServiceLevelPolicies(registry, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const base = "/api/crm/service-levels";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
   header.append(element("h3", "Níveis de serviço do atendimento"));
-  const latest = policies[0];
+  const latest = registry.policies[0];
   if (actor.role === "crm_manager") header.append(button("Registrar meta", () => openOperationalForm("Registrar nova meta de resolução",
-    "/api/crm/service-levels", [
+    base, [
       { name: "targetMinutes", label: "Prazo em minutos corridos", options: { type: "number", min: 1, value: latest?.targetMinutes } },
       { name: "reason", label: "Justificativa" },
     ], "A meta vale para chamados abertos a partir desta revisão. A contagem inclui fins de semana.", { version: latest?.version ?? 0 })));
-  section.append(header, policies.length ? makeTable(["Versão", "Prazo em minutos", "Registrada em", "Justificativa"], policies.map(policy => [
-    policy.version, policy.targetMinutes, activityDate(policy.createdAt), policy.reason,
-  ])) : element("p", "Nenhuma meta de resolução cadastrada nesta filial."));
-  if (truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar políticas", "secondary");
+  submit.type = "submit";
+  form.append(field("status", "Situação da política", { optional: true, choices: [
+    ["", "Todas"], ["CURRENT", "Vigente"], ["HISTORICAL", "Históricas"],
+  ] }), submit);
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
   const download = element("a", "Baixar políticas de atendimento em JSON", "secondary");
-  download.href = "/api/crm/service-levels/export";
-  section.append(download);
+  function show({ policies, truncated }, query = "") {
+    output.replaceChildren(policies.length
+      ? makeTable(["Versão", "Prazo em minutos", "Registrada em", "Justificativa"], policies.map(policy => [
+        policy.version, policy.targetMinutes, activityDate(policy.createdAt), policy.reason,
+      ]))
+      : element("p", "Nenhuma política de atendimento neste recorte."));
+    if (truncated) output.append(element("p", "Exibindo as revisões mais recentes."));
+    download.href = `${base}/export${query}`;
+  }
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const status = new FormData(form).get("status");
+    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    submit.disabled = true;
+    try {
+      show(await api(base + query), query);
+      notice.textContent = "";
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  show(registry);
+  section.append(header, form, notice, output, download);
   return section;
 }
 

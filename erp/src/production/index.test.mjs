@@ -13,7 +13,7 @@ import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/
 import { transaction } from '../platform/store.mjs';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
-import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
+import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking, matchDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { exportProductionInputCostPreview, previewProductionInputCost } from './input-cost-preview.mjs';
 import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier, exportProductionOrderRegistry, findProductionLot,
   listProductionOrders } from './index.mjs';
@@ -850,7 +850,24 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(shipped.shipments[0].dispatchPackingId, activePlan.id);
     assert.equal(shipped.shipments[0].items[0].lotCode, lot.lotCode);
     await assert.rejects(transaction(db, client => cancelDispatchPacking(client, warehouse, released.id, activePlan.id, { reason })), { code: 'DISPATCH_PACKING_CLOSED' });
-    assert.deepEqual((await listDispatchPacking(db, warehouse, released.id)).plans.map(plan => plan.status), ['SHIPPED', 'CANCELLED']);
+    const packingRegistry = await listDispatchPacking(db, warehouse, released.id);
+    assert.deepEqual(packingRegistry.plans.map(plan => plan.status), ['SHIPPED', 'CANCELLED']);
+    assert.deepEqual(await exportDispatchPacking(db, warehouse, released.id.toUpperCase()),
+      { schemaVersion: 1, saleId: released.id, ...packingRegistry });
+    await assert.rejects(exportDispatchPacking(db, { ...warehouse, branchId: 'other' }, released.id),
+      { code: 'DISPATCH_PACKING_SALE_NOT_FOUND' });
+    await assert.rejects(exportDispatchPacking(db, { ...warehouse, role: 'requester' }, released.id),
+      { code: 'DISPATCH_PACKING_ACCESS_DENIED' });
+    await assert.rejects(exportDispatchPacking(db, warehouse, 'invalida'), { code: 'INVALID_DISPATCH_PACKING_ID' });
+    await db.query(`INSERT INTO erp_dispatch_packing (id, company_id, branch_id, sale_id, shipment_id, reference, items, reason, created_by, created_at)
+      SELECT sample.id, packing.company_id, packing.branch_id, packing.sale_id, 'HIST-' || sample.ordinal, 'CONF-HIST-' || sample.ordinal,
+        packing.items, packing.reason, packing.created_by, packing.created_at - interval '1 day'
+      FROM erp_dispatch_packing packing CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS sample(id, ordinal)
+      WHERE packing.id = $1`, [activePlan.id, Array.from({ length: 99 }, () => randomUUID())]);
+    const truncatedPacking = await exportDispatchPacking(db, warehouse, released.id);
+    assert.equal(truncatedPacking.truncated, true);
+    assert.equal(truncatedPacking.plans.length, 100);
+    assert.deepEqual(truncatedPacking, { schemaVersion: 1, saleId: released.id, ...await listDispatchPacking(db, warehouse, released.id) });
     await assert.rejects(db.query('DELETE FROM erp_dispatch_packing WHERE id = $1', [activePlan.id]), { code: 'P8301' });
     const after = await lotStock();
     assert.equal(after.quantity, '1');

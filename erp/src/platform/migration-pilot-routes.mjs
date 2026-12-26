@@ -23,7 +23,7 @@ import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCu
 import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
 import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
-import { cancelDispatchPacking, createDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
+import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
@@ -162,6 +162,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(dispatchPackingPath, async request => {
     const actor = requireActor(request);
     return transaction(pool, client => listDispatchPacking(client, actor, request.params.saleId), { consistentSnapshot: true });
+  });
+  app.get(`${dispatchPackingPath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportDispatchPacking(client, actor, request.params.saleId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="conferencias-embalagem-expedicao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(dispatchPackingPath, async (request, reply) => {
     const actor = requireActor(request);
@@ -781,9 +787,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="chamados-atendimento.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
-  app.get('/api/crm/service-levels', async request => listServiceLevelPolicies(pool, requireActor(request)));
+  app.get('/api/crm/service-levels', async request => listServiceLevelPolicies(pool, requireActor(request), { status: request.query.status }));
   app.get('/api/crm/service-levels/export', async (request, reply) => {
-    const report = await exportServiceLevelPolicies(pool, requireActor(request));
+    const report = await exportServiceLevelPolicies(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="politicas-prazo-atendimento.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

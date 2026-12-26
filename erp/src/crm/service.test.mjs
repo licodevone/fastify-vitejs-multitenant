@@ -136,6 +136,16 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const policyRegistry = await listServiceLevelPolicies(db, agent);
     assert.deepEqual(policyRegistry.policies.map(policy => policy.version), [2, 1]);
     assert.deepEqual(await exportServiceLevelPolicies(db, manager), { schemaVersion: 1, ...policyRegistry });
+    const currentPolicy = await listServiceLevelPolicies(db, agent, { status: 'CURRENT' });
+    assert.deepEqual(currentPolicy, { policies: [policyRegistry.policies[0]], truncated: false });
+    const historicalPolicies = await listServiceLevelPolicies(db, agent, { status: 'HISTORICAL' });
+    assert.deepEqual(historicalPolicies, { policies: [first], truncated: false });
+    assert.deepEqual(await exportServiceLevelPolicies(db, manager, { status: 'HISTORICAL' }), {
+      schemaVersion: 1, ...historicalPolicies, filters: { status: 'HISTORICAL' },
+    });
+    assert.deepEqual(await listServiceLevelPolicies(db, { ...agent, branchId: 'other' }, { status: 'CURRENT' }),
+      { policies: [], truncated: false });
+    await assert.rejects(exportServiceLevelPolicies(db, manager, { status: 'INVALID' }), { code: 'CRM_SERVICE_LEVEL_INVALID_STATUS' });
     assert.deepEqual(await exportServiceLevelPolicies(db, { ...agent, branchId: 'other' }), {
       schemaVersion: 1, policies: [], truncated: false,
     });
@@ -293,5 +303,12 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       schemaVersion: 1, ...ownedAfterReopen, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],
       totals: { pending: '0', acknowledged: '1', pendingClosed: '0' },
     });
+    await db.query(`INSERT INTO erp_crm_service_level_policy (company_id, branch_id, id, version, target_minutes, reason, created_by)
+      SELECT 'co', 'main', gen_random_uuid(), version, 30, 'Histórico de teste', $1 FROM generate_series(3, 102) AS version`, [manager.id]);
+    const cappedPolicies = await listServiceLevelPolicies(db, agent, { status: 'HISTORICAL' });
+    assert.equal(cappedPolicies.policies.length, 100);
+    assert.equal(cappedPolicies.truncated, true);
+    assert.deepEqual(cappedPolicies.policies.map(policy => policy.version), Array.from({ length: 100 }, (_, index) => 101 - index));
+    assert.deepEqual((await listServiceLevelPolicies(db, agent, { status: 'CURRENT' })).policies.map(policy => policy.version), [102]);
   });
 });
