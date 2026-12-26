@@ -98,32 +98,33 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar propostas", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da proposta", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }), submit);
+  filters.append(field("status", "Situação da proposta", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }),
+    field("replacement", "Reapresentação", { optional: true, choices: [["", "Todas"], ["CURRENT", "Sem substituta"],
+      ["REPLACED", "Substituídas"]] }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ proposals, truncated }, selected) {
+  function show({ proposals, truncated, total }, params = new URLSearchParams()) {
     output.replaceChildren(proposals.length
       ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], proposals.map(proposalRow))
       : element("p", "Nenhuma proposta neste recorte da filial."));
-    if (truncated) output.append(element("p", selected ? "Exibindo até 100 propostas nesta situação."
-      : "Exibindo até 100 propostas, com prioridade para as pendentes de revisão."));
+    notice.textContent = `${proposals.length} de ${total} proposta(s) no recorte.`;
+    if (truncated) output.append(element("p", "A consulta exibe até 100 propostas do recorte."));
     const download = element("a", "Baixar este recorte de propostas em JSON", "secondary");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const query = params.size ? `?${params}` : "";
     download.href = `${base}/export${query}`;
     output.append(download);
   }
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selected = new FormData(filters).get("status");
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando propostas…";
     try {
       const result = await api(base + query);
-      show(result, selected);
-      notice.textContent = `${result.proposals.length} proposta(s) nesta consulta.`;
+      show(result, params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {

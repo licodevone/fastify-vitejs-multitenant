@@ -52,7 +52,7 @@ const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS poste
     JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
       AND account.id = entry.account_id`;
 
-async function statementRegistry(db, actor, { accountCode, reference, status } = {}) {
+async function statementRegistry(db, actor, { accountCode, reference, status, from, to } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
@@ -61,12 +61,17 @@ async function statementRegistry(db, actor, { accountCode, reference, status } =
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
     fail(400, 'Informe uma situação válida da conciliação do extrato.', 'INVALID_BANK_STATEMENT_STATUS');
   }
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
+      || (from !== undefined && to !== undefined && from > to)) {
+    fail(400, 'Informe um intervalo válido de datas do extrato, no formato AAAA-MM-DD.', 'INVALID_BANK_STATEMENT_DATE_RANGE');
+  }
   const term = reference?.trim().normalize('NFC') || null;
   const pageSize = 100;
   const { rows: [{ entries, summary }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
+         AND ($6::date IS NULL OR entry.posted_on >= $6) AND ($7::date IS NULL OR entry.posted_on <= $7)
      ), classified AS (
        SELECT selected.*, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
          THEN 'MATCHED' ELSE 'UNMATCHED' END AS status
@@ -77,14 +82,15 @@ async function statementRegistry(db, actor, { accountCode, reference, status } =
        SELECT currency, direction, status, count(*)::text AS count, sum(amount_minor)::text AS "amountMinor"
        FROM filtered GROUP BY currency, direction, status
      ), page AS (
-       SELECT * FROM filtered ORDER BY posted_on DESC, id DESC LIMIT $6
+       SELECT * FROM filtered ORDER BY posted_on DESC, id DESC LIMIT $8
      )
      SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
        coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, direction, status) FROM totals), '[]') AS summary`,
-    [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, pageSize + 1],
+    [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null, pageSize + 1],
   );
   return {
-    filters: { accountCode: accountCode ?? null, reference: term, status: status ?? null },
+    filters: { accountCode: accountCode ?? null, reference: term, status: status ?? null,
+      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) },
     report: {
       entries: entries.slice(0, pageSize).map(entry => {
         const row = expose(entry);

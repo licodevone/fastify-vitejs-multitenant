@@ -17,6 +17,7 @@ const datedFields = ['sku', 'dueDate', 'quantity', 'reference'];
 const policyFields = ['sku', 'safetyStock', 'leadTimeDays'];
 const scenarioFields = ['reference', 'reason', 'asOf', 'demands', 'policies', 'scheduledReceipts'];
 const statuses = new Set(['PENDING', 'APPROVED', 'REJECTED']);
+const replacementStatuses = new Set(['CURRENT', 'REPLACED']);
 const replacementChainDepth = 25;
 
 function authorize(actor, roles) {
@@ -42,30 +43,48 @@ function scenarioRows(rows, fields) {
   }
 }
 
-export async function listReplenishmentProposals(db, actor, { status } = {}) {
+export async function listReplenishmentProposals(db, actor, { status, replacement } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_STATUS');
   }
+  if (replacement !== undefined && !replacementStatuses.has(replacement)) {
+    fail(400, 'Informe uma situação de substituição válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_REPLACEMENT');
+  }
+  const replaced = replacement === undefined ? null : replacement === 'REPLACED';
   const { rows } = await db.query(
-    `SELECT ${columns}, ARRAY(
+    `WITH matching AS (
+       SELECT id, status, created_at
+       FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2
+         AND ($3::text IS NULL OR status = $3)
+         AND ($4::boolean IS NULL OR (replacement_proposal_id IS NOT NULL) = $4)
+     ), page AS (
+       SELECT id AS page_id FROM matching ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101
+     ), totals AS (
+       SELECT count(*)::text AS total FROM matching
+     )
+     SELECT ${columns}, totals.total, ARRAY(
        SELECT jsonb_build_object('lineNumber', conversion.line_number, 'productionOrderId', conversion.production_order_id,
          'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
        FROM erp_replenishment_production_conversion conversion
        WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
          AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number
      ) AS "productionConversions", replacement_proposal_id AS "replacementProposalId"
-     FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2
-       AND ($3::text IS NULL OR status = $3)
-       ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId, status ?? null],
+     FROM totals LEFT JOIN page ON true
+     LEFT JOIN erp_replenishment_proposal proposal ON proposal.id = page.page_id
+       AND proposal.company_id = $1 AND proposal.branch_id = $2
+     ORDER BY (proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
+    [actor.companyId, actor.branchId, status ?? null, replaced],
   );
-  return { proposals: rows.slice(0, 100).map(({ replacementProposalId, ...proposal }) =>
-    replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated: rows.length > 100 };
+  const [{ total }] = rows;
+  const proposals = rows.filter(row => row.id !== null);
+  return { proposals: proposals.slice(0, 100).map(({ total: _total, replacementProposalId, ...proposal }) =>
+    replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated: proposals.length > 100, total };
 }
 
-export async function exportReplenishmentProposals(db, actor, { status } = {}) {
-  const registry = await listReplenishmentProposals(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function exportReplenishmentProposals(db, actor, { status, replacement } = {}) {
+  const registry = await listReplenishmentProposals(db, actor, { status, replacement });
+  return { schemaVersion: 1, filters: { status: status ?? null, ...(replacement === undefined ? {} : { replacement }) }, ...registry };
 }
 
 export async function getReplenishmentReplacementChain(db, actor, id) {

@@ -183,29 +183,55 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
   });
 
   await t.test('filtra antes do limite e preserva escopo e prioridade da fila geral', async () => {
+    const replacedId = randomUUID();
     await pool.query(`INSERT INTO erp_replenishment_proposal
       (id, company_id, branch_id, reference, reason, scenario, plan, created_by)
-      SELECT gen_random_uuid(), company_id, branch_id, 'PENDENTE-' || sequence, reason, scenario, plan, created_by
+      SELECT gen_random_uuid(), company_id, branch_id, 'PENDENTE-' || sequence, reason, scenario,
+        CASE WHEN sequence = 1 THEN plan || jsonb_build_object('selection', jsonb_build_object('replacesProposalId', $2::uuid))
+          ELSE plan END, created_by
       FROM erp_replenishment_proposal CROSS JOIN generate_series(1, 101) AS quantity(sequence)
-      WHERE id = $1`, [original.id]);
+      WHERE id = $1`, [original.id, replacedId]);
     const unfiltered = await listReplenishmentProposals(pool, manager);
     assert.equal(unfiltered.truncated, true);
+    assert.equal(unfiltered.total, '104');
     assert.equal(unfiltered.proposals.length, 100);
     assert.ok(unfiltered.proposals.every(row => row.status === 'PENDING'));
     const reviewed = await listReplenishmentProposals(pool, planner, { status: success.value.status });
     assert.equal(reviewed.truncated, false);
     assert.ok(reviewed.proposals.some(row => row.id === original.id));
     assert.ok(reviewed.proposals.every(row => row.status === success.value.status));
-    assert.deepEqual(await listReplenishmentProposals(pool, remote, { status: success.value.status }), { proposals: [], truncated: false });
+    assert.deepEqual(await listReplenishmentProposals(pool, remote, { status: success.value.status }),
+      { proposals: [], truncated: false, total: '0' });
     await assert.rejects(listReplenishmentProposals(pool, manager, { status: 'ALL' }), { code: 'INVALID_REPLENISHMENT_STATUS' });
     await assert.rejects(listReplenishmentProposals(pool, requester, { status: 'PENDING' }), { statusCode: 403 });
     const selection = { status: success.value.status };
     assert.deepEqual(await exportReplenishmentProposals(pool, manager), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
     assert.deepEqual(await exportReplenishmentProposals(pool, planner, selection), { schemaVersion: 1, filters: selection, ...reviewed });
     assert.deepEqual(await exportReplenishmentProposals(pool, remote, selection), {
-      schemaVersion: 1, filters: selection, proposals: [], truncated: false,
+      schemaVersion: 1, filters: selection, proposals: [], truncated: false, total: '0',
     });
     await assert.rejects(exportReplenishmentProposals(pool, manager, { status: 'ALL' }), { code: 'INVALID_REPLENISHMENT_STATUS' });
     await assert.rejects(exportReplenishmentProposals(pool, requester, selection), { statusCode: 403 });
+
+    await pool.query(`INSERT INTO erp_replenishment_proposal
+      (id, company_id, branch_id, reference, reason, scenario, plan, created_by, created_at)
+      SELECT $2, company_id, branch_id, 'ORIGINAL-ANTIGA', reason, scenario, plan, created_by, '2000-01-01'
+      FROM erp_replenishment_proposal WHERE id = $1`, [original.id, replacedId]);
+    await pool.query(`UPDATE erp_replenishment_proposal SET replacement_proposal_id = (
+      SELECT id FROM erp_replenishment_proposal WHERE company_id = $2 AND branch_id = $3 AND reference = 'PENDENTE-1'
+    ) WHERE id = $1`, [replacedId, manager.companyId, manager.branchId]);
+    const replacementFilter = { status: 'PENDING', replacement: 'REPLACED' };
+    const replaced = await listReplenishmentProposals(pool, manager, replacementFilter);
+    assert.deepEqual(replaced.proposals.map(row => row.id), [replacedId]);
+    assert.equal(replaced.total, '1');
+    assert.equal(replaced.truncated, false);
+    assert.deepEqual(await exportReplenishmentProposals(pool, manager, replacementFilter),
+      { schemaVersion: 1, filters: replacementFilter, ...replaced });
+    assert.deepEqual(await listReplenishmentProposals(pool, remote, replacementFilter), { proposals: [], truncated: false, total: '0' });
+    const current = await listReplenishmentProposals(pool, manager, { replacement: 'CURRENT' });
+    assert.equal(current.total, '104');
+    assert.equal(current.truncated, true);
+    assert.ok(current.proposals.every(row => !row.replacementProposalId));
+    await assert.rejects(listReplenishmentProposals(pool, manager, { replacement: 'ALL' }), { code: 'INVALID_REPLENISHMENT_REPLACEMENT' });
   });
 });

@@ -923,9 +923,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { review };
   });
 
-  app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), { status: request.query.status }));
+  const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement });
+  app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), proposalFilters(request)));
   app.get('/api/planning/proposals/export', async (request, reply) => {
-    const report = await exportReplenishmentProposals(pool, requireActor(request), { status: request.query.status });
+    const report = await exportReplenishmentProposals(pool, requireActor(request), proposalFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="propostas-reposicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

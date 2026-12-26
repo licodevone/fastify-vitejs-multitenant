@@ -1,10 +1,12 @@
-export function renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }) {
+export function renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }) {
   const path = '/api/sales/returns-review';
   const section = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar devoluções', 'secondary');
   submit.type = 'submit';
-  form.append(field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
+  const orderField = field('orderId', 'ID completo do pedido', { maxLength: 36, optional: true });
+  const orderInput = orderField.querySelector('input');
+  form.append(orderField, field('from', 'Data inicial da devolução', { type: 'date', optional: true }),
     field('to', 'Data final da devolução', { type: 'date', optional: true }),
     field('currency', 'Moeda', { maxLength: 3, optional: true }),
     field('exception', 'Pendência', { choices: [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
@@ -47,7 +49,13 @@ export function renderSalesReturnsReview({ api, element, field, makeTable, accou
           if (row.refunds.length) evidence.append(makeTable(['Reembolso', 'Valor', 'Situação', 'Linha do extrato'], row.refunds.map(refund => [
             refund.refundId, accountingMoney(refund.amountMinor, row.currency), statuses[refund.status], refund.statementEntryId ?? '—',
           ])));
-          return [row.returnedOn, row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.returnId,
+          const orderButton = button(row.orderId.slice(0, 8).toUpperCase(), () => {
+            orderInput.value = row.orderId;
+            orderInput.focus();
+            void load();
+          }, 'table-button');
+          orderButton.setAttribute('aria-label', `Filtrar devoluções do pedido ${row.orderId}`);
+          return [row.returnedOn, orderButton, row.invoiceId, row.returnId,
             accountingMoney(row.creditMinor, row.currency), accountingMoney(row.residualCreditMinor, row.currency),
             row.eligibleRefundMinor === null ? 'Sem evidência da fatura' : accountingMoney(row.eligibleRefundMinor, row.currency),
             progress[row.refundProgress], reconciliation[row.refundReconciliationStatus], evidence];

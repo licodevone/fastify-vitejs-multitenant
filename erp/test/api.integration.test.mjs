@@ -892,6 +892,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replacedApproval.json().code, 'REPLENISHMENT_ALREADY_REPLACED');
   const replacedProposals = await get('/api/planning/proposals?status=PENDING', planner);
   assert.equal(replacedProposals.proposals.find(row => row.id === originalSelectionId).replacementProposalId, replacement.id);
+  const replacedProposalQuery = '?status=PENDING&replacement=REPLACED';
+  const replacedProposalList = await get(`/api/planning/proposals${replacedProposalQuery}`, planner);
+  assert.equal(replacedProposalList.total, '1');
+  assert.deepEqual(replacedProposalList.proposals.map(row => row.id), [originalSelectionId]);
+  const currentProposalList = await get('/api/planning/proposals?status=PENDING&replacement=CURRENT', planner);
+  assert.ok(currentProposalList.proposals.some(row => row.id === replacement.id));
+  assert.ok(currentProposalList.proposals.every(row => !row.replacementProposalId));
+  assert.deepEqual(await get(`/api/planning/proposals/export${replacedProposalQuery}`, planner),
+    { schemaVersion: 1, filters: { status: 'PENDING', replacement: 'REPLACED' }, ...replacedProposalList });
   const replacementChainPath = `/api/planning/proposals/${replacement.id}/replacement-chain`;
   await get(replacementChainPath, requester, 403);
   const replacementChain = await get(replacementChainPath, planner);
@@ -2613,11 +2622,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const matchedBankRegistry = await get(`${bankUrl}${bankRegistryQuery}`, controller);
   assert.deepEqual(matchedBankRegistry.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchedBankRegistry.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'MATCHED', count: '1', amountMinor: '2000' }]);
+  const bankRegistryDateQuery = `${bankRegistryQuery}&from=2026-12-20&to=2026-12-20`;
+  assert.deepEqual(await get(`${bankUrl}${bankRegistryDateQuery}`, controller), matchedBankRegistry);
+  assert.deepEqual((await get(`${bankUrl}${bankRegistryQuery}&to=2026-12-19`, controller)).summary, []);
   const bankRegistryFile = await app.inject({ url: `${bankUrl}/export${bankRegistryQuery}`, headers: { cookie: controller } });
   assert.equal(bankRegistryFile.statusCode, 200, bankRegistryFile.payload);
   assert.equal(bankRegistryFile.headers['content-disposition'], 'attachment; filename="extratos-bancarios.json"');
   assert.deepEqual(bankRegistryFile.json(), { schemaVersion: 1, filters: { accountCode: 'TES-01', reference: null, status: 'MATCHED' },
     ...matchedBankRegistry });
+  assert.deepEqual(await get(`${bankUrl}/export${bankRegistryDateQuery}`, controller), {
+    schemaVersion: 1, filters: { accountCode: 'TES-01', reference: null, status: 'MATCHED', from: '2026-12-20', to: '2026-12-20' },
+    ...matchedBankRegistry,
+  });
   const creditEntry = bankEntries.find(row => row.reference === 'RETORNO-RC-1');
   const settledSale = await saleAction(controller, 'reconcile', {
     receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Crédito da venda conferido no extrato',
@@ -2687,6 +2703,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const refundOrderSummary = returnsReview.orderSummary.find(row => row.orderId === refunded.id);
   assert.equal(refundOrderSummary.fullRefundCount, '1');
   assert.equal(refundOrderSummary.residualCreditMinor, '0');
+  const scopedOrderReturns = await get(`${returnsReviewPath}&orderId=${refunded.id.toUpperCase()}`, treasury);
+  assert.equal(scopedOrderReturns.orderId, refunded.id);
+  assert.ok(scopedOrderReturns.returns.length > 0 && scopedOrderReturns.returns.every(row => row.orderId === refunded.id));
+  assert.deepEqual(scopedOrderReturns.orderSummary, [refundOrderSummary]);
+  assert.deepEqual((await get(`${returnsReviewPath}&orderId=${randomUUID()}`, treasury)).orderSummary, []);
+  assert.deepEqual(await get(`${returnsExportPath}&orderId=${refunded.id}`, treasury), { schemaVersion: 1, ...scopedOrderReturns });
   const settledReturns = await get(reconciliationExceptionsPath, treasury);
   assert.ok(!settledReturns.returns.some(row => row.orderId === refunded.id && row.returnId === 'DEV-1'));
   const refundDue = await get(`${returnsReviewPath}&exception=REFUND_DUE`, treasury);

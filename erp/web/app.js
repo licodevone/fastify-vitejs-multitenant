@@ -509,7 +509,7 @@ function renderAlternate() {
       openOperationalForm, accountingMoney, openBankMatch };
     if (state.view === "extratos") {
       renderBank(container, options);
-      container.append(renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }));
+      container.append(renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }));
       return;
     }
     if (state.view === "cambio") return renderFx(container, options);
@@ -582,7 +582,7 @@ function renderAlternate() {
     element, button, makeTable, accountingMoney, openOperationalForm, purchaseNumber,
   }));
   if (["controller", "treasury", "sales_manager"].includes(state.actor.role)) {
-    container.append(renderSalesReturnsReview({ api, element, field, makeTable, accountingMoney }));
+    container.append(renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }));
   }
   renderSale();
 }

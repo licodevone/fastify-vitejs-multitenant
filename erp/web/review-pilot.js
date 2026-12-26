@@ -59,6 +59,8 @@ export function renderBank(container, context) {
   submit.type = "submit";
   form.append(field("accountCode", "Código da conta", { optional: true, maxLength: 32 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("from", "Lançamentos a partir de", { type: "date", optional: true }),
+    field("to", "Lançamentos até", { type: "date", optional: true }),
     field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
   const output = element("div");
   const notice = element("p");

@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'sales_manager', 'treasury']);
 const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const query = `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -21,6 +22,7 @@ const query = `WITH scope AS (
   FROM erp_sales_order sale CROSS JOIN bounds
   CROSS JOIN LATERAL jsonb_array_elements(sale.snapshot->'returns') document
   WHERE sale.company_id = $1 AND sale.branch_id = $2 AND ($5::text IS NULL OR sale.snapshot->>'currency' = $5)
+    AND ($8::uuid IS NULL OR sale.id = $8)
     AND (document->>'occurredAt')::timestamptz >= (bounds.since::timestamp AT TIME ZONE bounds.zone)
     AND (document->>'occurredAt')::timestamptz < ((bounds.through + 1)::timestamp AT TIME ZONE bounds.zone)
 ), reviewed AS MATERIALIZED (
@@ -89,7 +91,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, limit = 50 } = {}) {
+export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, limit = 50 } = {}) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à conferência de devoluções.', 'SALES_RETURN_REVIEW_ACCESS_DENIED');
   }
@@ -97,14 +99,18 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
     || (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
     || (exception !== undefined && !exceptions.has(exception))
+    || (orderId !== undefined && (typeof orderId !== 'string' || !uuid.test(orderId)))
     || !Number.isInteger(size) || size < 1 || size > 100) {
-    fail(400, 'Informe datas em ordem, moeda com três letras, uma pendência válida e limite de 1 a 100.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+    fail(400, 'Informe filtros de devolução válidos. O pedido deve ser um UUID e o limite deve estar entre 1 e 100.',
+      'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
+  const normalizedOrderId = orderId?.toLowerCase();
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null]);
+    exception ?? null, normalizedOrderId ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
   return { ...report, ...(exception === undefined ? {} : { exception }),
+    ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
     returns: report.returns.slice(0, size), truncated: report.returns.length > size };
 }
 

@@ -20,7 +20,9 @@ O crédito residual é o saldo da devolução após todos os reembolsos registra
 
 O filtro `exception=REFUND_DUE` seleciona devoluções com valor elegível para reembolso. O filtro `exception=RECONCILIATION_PENDING` seleciona devoluções com reembolso registrado e ainda sem conciliação confirmada, inclusive quando a referência ao extrato não confere. Uma devolução pode atender aos dois critérios. A consulta e o download em JSON indicam o filtro aplicado e calculam os totais no recorte filtrado antes do limite da página.
 
-`GET /api/sales/returns-review/export` baixa a conferência em JSON versionado, com o mesmo escopo e permissões e os mesmos filtros `from`, `to`, `currency` e `limit`. O painel preserva as datas e a moeda da última consulta. O arquivo consulta os dados no momento do download e preserva os valores exatos, os resumos do recorte e o indicador de truncamento.
+`orderId` filtra pelo UUID completo de um pedido da filial. Os totais de devoluções, créditos e reembolsos incluem todas as devoluções do pedido que atendem aos filtros, inclusive as que ficam além do limite da tabela.
+
+`GET /api/sales/returns-review/export` baixa a conferência em JSON versionado, com o mesmo escopo e permissões e os mesmos filtros `from`, `to`, `currency`, `exception`, `orderId` e `limit`. O arquivo consulta os dados no momento do download e preserva os valores exatos, os resumos do recorte e o indicador de truncamento.
 
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.
 

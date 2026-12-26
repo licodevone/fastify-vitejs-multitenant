@@ -86,6 +86,20 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   for (const isolated of [remote, external]) {
     assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false });
   }
+  const datedFilters = { ...filters, from: '2026-12-19', to: '2026-12-19' };
+  assert.deepEqual(await readBankStatementRegistry(db, treasury, datedFilters), matched);
+  assert.deepEqual(await exportBankStatementRegistry(db, treasury, datedFilters), {
+    schemaVersion: 1, filters: { ...datedFilters, reference: filters.reference.trim() }, ...matched,
+  });
+  const since = await readBankStatementRegistry(db, controller, { accountCode: 'B01', from: '2026-12-20' });
+  assert.equal(since.entries.length, 100);
+  assert.equal(since.truncated, false);
+  assert.deepEqual(since.summary, [registry.summary[1]]);
+  const until = await readBankStatementRegistry(db, controller, { accountCode: 'B01', to: '2026-12-19' });
+  assert.deepEqual(until.summary, [registry.summary[0], registry.summary[2]]);
+  for (const dates of [{ from: '2026-02-30' }, { to: '' }, { from: '2026-12-20', to: '2026-12-19' }]) {
+    await assert.rejects(readBankStatementRegistry(null, controller, dates), { code: 'INVALID_BANK_STATEMENT_DATE_RANGE' });
+  }
   await assert.rejects(readBankStatementRegistry(db, controller, { status: 'PENDING' }), { code: 'INVALID_BANK_STATEMENT_STATUS' });
   await assert.rejects(exportBankStatementRegistry(db, { ...controller, role: 'requester' }), { code: 'BANK_STATEMENT_ACCESS_DENIED' });
 });

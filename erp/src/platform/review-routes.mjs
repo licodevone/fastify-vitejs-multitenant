@@ -34,7 +34,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return idempotentMutation(pool, actor, idempotencyKey(request), intent, execute);
   }
 
-  const bankStatementFilters = ({ query }) => ({ accountCode: query.accountCode, reference: query.reference, status: query.status });
+  const bankStatementFilters = ({ query }) => ({ accountCode: query.accountCode, reference: query.reference,
+    status: query.status, from: query.from, to: query.to });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/export', async (request, reply) => {
     const report = await exportBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request));

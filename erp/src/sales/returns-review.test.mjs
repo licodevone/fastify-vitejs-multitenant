@@ -15,6 +15,7 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(exportSalesReturnsReview(null, { ...actor, role: 'sales' }), { code: 'SALES_RETURN_REVIEW_ACCESS_DENIED' });
   await assert.rejects(exportSalesReturnsReview(null, actor, { limit: 101 }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { exception: 'PARTIAL' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { orderId: 'PED-1' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -52,8 +53,8 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   ], [{ id: document.invoiceId, refundableMinor: 99 }]);
   await addSale(actor, 'BRL', [{ ...document, amountMinor: 10, occurredAt: '2026-12-19T23:00:00Z' }]);
   await addSale(actor, 'USD', [{ ...document, amountMinor: 250 }]);
-  await addSale({ ...actor, branchId: 'mg' }, 'BRL', [document]);
-  await addSale({ ...actor, companyId: 'b' }, 'BRL', [document]);
+  const otherBranchOrder = await addSale({ ...actor, branchId: 'mg' }, 'BRL', [document]);
+  const otherCompanyOrder = await addSale({ ...actor, companyId: 'b' }, 'BRL', [document]);
   const account = randomUUID();
   await db.query(`INSERT INTO erp_bank_statement_account (id, company_id, branch_id, code, label, registered_by)
     VALUES ($1,'a','sp','C1','Conta','treasury')`, [account]);
@@ -79,6 +80,21 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.equal(report.returns[0].eligibleRefundMinor, '99');
   const download = await exportSalesReturnsReview(db, actor, filters);
   assert.deepEqual(JSON.parse(JSON.stringify(download)), { schemaVersion: 1, ...report });
+  const orderFilters = { ...filters, orderId: originalOrder.toUpperCase() };
+  const orderReport = await listSalesReturnsReview(db, actor, orderFilters);
+  assert.equal(orderReport.orderId, originalOrder);
+  assert.equal(orderReport.truncated, true);
+  assert.deepEqual(orderReport.returns, report.returns);
+  assert.deepEqual(orderReport.orderSummary, report.orderSummary);
+  assert.deepEqual(orderReport.summary, report.orderSummary.map(({ orderId, ...totals }) => totals));
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, orderFilters), { schemaVersion: 1, ...orderReport });
+  for (const orderId of [otherBranchOrder, otherCompanyOrder, randomUUID()]) {
+    const empty = await listSalesReturnsReview(db, actor, { ...orderFilters, orderId });
+    assert.deepEqual(empty.returns, []);
+    assert.deepEqual(empty.summary, []);
+    assert.deepEqual(empty.orderSummary, []);
+    assert.equal(empty.truncated, false);
+  }
   const all = await listSalesReturnsReview(db, actor, { from: '2026-12-19', to: '2026-12-19' });
   assert.deepEqual(all.summary.map(row => row.currency), ['BRL', 'USD']);
   const full = all.returns.find(row => row.returnId === secondReturn.id);
