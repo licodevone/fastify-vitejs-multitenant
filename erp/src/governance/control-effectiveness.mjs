@@ -8,6 +8,7 @@ const readers = ['risk_owner', 'risk_reviewer', 'controller'];
 const pageSize = 100;
 const checkStatuses = new Set(['PENDING', 'CHANGES_REQUESTED', 'APPROVED']);
 const queueStatuses = new Set(['OPEN', ...checkStatuses, 'ALL']);
+const outcomes = new Set(['EFFECTIVE', 'INEFFECTIVE']);
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'changes_requested' THEN 'CHANGES_REQUESTED' ELSE 'PENDING' END";
 const projection = `SELECT item.id, item.risk_id AS "riskId", item.control_code AS "controlCode",
     to_char(item.period, 'YYYY-MM') AS period, item.revision, item.sample_count AS "sampleCount", item.passed_count AS "passedCount",
@@ -79,14 +80,20 @@ export async function listControlChecks(db, actor, riskId, { period, status } = 
   return { checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
-export async function listControlCheckQueue(db, actor, { period, status = 'OPEN' } = {}) {
+export async function listControlCheckQueue(db, actor, { period, status = 'OPEN', outcome, controlCode } = {}) {
   const scope = branchScope(actor);
   const date = period === undefined ? null : periodDate(period);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_STATUS');
-  const { rows } = await db.query(`WITH latest AS (
+  if (outcome !== undefined && !outcomes.has(outcome)) fail(400, 'Informe um resultado válido para a fila.', 'CONTROL_CHECK_INVALID_QUEUE_OUTCOME');
+  const code = typeof controlCode === 'string' ? controlCode.trim().toUpperCase() : '';
+  if (controlCode !== undefined && !codePattern.test(code)) {
+    fail(400, 'Informe o código completo do controle.', 'CONTROL_CHECK_INVALID_QUEUE_CODE');
+  }
+  const { rows: [report] } = await db.query(`WITH latest AS (
       SELECT DISTINCT ON (item.risk_id, item.control_code, item.period) item.*
       FROM erp_control_check item
       WHERE item.company_id = $1 AND item.branch_id = $2 AND ($3::date IS NULL OR item.period = $3)
+        AND ($6::text IS NULL OR item.control_code = $6)
       ORDER BY item.risk_id, item.control_code, item.period, item.revision DESC
     ), queue AS (
       SELECT item.id, item.risk_id AS "riskId", risk.title AS "riskTitle", risk.status AS "riskStatus",
@@ -99,12 +106,26 @@ export async function listControlCheckQueue(db, actor, { period, status = 'OPEN'
       FROM latest item
       JOIN erp_risk_register risk ON risk.company_id = item.company_id AND risk.branch_id = item.branch_id AND risk.id = item.risk_id
       LEFT JOIN erp_control_check_review review ON review.check_id = item.id
+    ), filtered AS (
+      SELECT *, CASE status WHEN 'PENDING' THEN 1 WHEN 'CHANGES_REQUESTED' THEN 2 ELSE 3 END AS review_priority
+      FROM queue
+      WHERE ($4 = 'ALL' OR status = $4 OR ($4 = 'OPEN' AND status IN ('PENDING', 'CHANGES_REQUESTED')))
+        AND ($7::text IS NULL OR outcome = $7)
+    ), page AS (
+      SELECT * FROM filtered ORDER BY period DESC, review_priority, "createdAt", id LIMIT $5
     )
-    SELECT * FROM queue
-    WHERE $4 = 'ALL' OR status = $4 OR ($4 = 'OPEN' AND status IN ('PENDING', 'CHANGES_REQUESTED'))
-    ORDER BY period DESC, CASE status WHEN 'PENDING' THEN 1 WHEN 'CHANGES_REQUESTED' THEN 2 ELSE 3 END,
-      "createdAt" ASC, id LIMIT $5`, [...scope, date, status, pageSize + 1]);
-  return { period: period ?? null, status, checks: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+    SELECT jsonb_build_object(
+      'total', count(*)::text,
+      'effective', count(*) FILTER (WHERE outcome = 'EFFECTIVE')::text,
+      'ineffective', count(*) FILTER (WHERE outcome = 'INEFFECTIVE')::text,
+      'approvedIneffective', count(*) FILTER (WHERE outcome = 'INEFFECTIVE' AND status = 'APPROVED')::text,
+      'failedSamples', coalesce(sum("sampleCount" - "passedCount"), 0)::text
+    ) AS summary,
+    ARRAY(SELECT to_jsonb(page) - 'review_priority' FROM page ORDER BY period DESC, review_priority, "createdAt", id) AS checks
+    FROM filtered`, [...scope, date, status, pageSize + 1, code || null, outcome ?? null]);
+  const checks = report.checks.slice(0, pageSize).map(check => ({ ...check, createdAt: new Date(check.createdAt) }));
+  return { period: period ?? null, status, ...(outcome === undefined ? {} : { outcome }),
+    ...(code ? { controlCode: code } : {}), summary: report.summary, checks, truncated: report.checks.length > pageSize };
 }
 
 export async function exportControlCheckQueue(db, actor, query) {

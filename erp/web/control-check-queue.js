@@ -7,8 +7,12 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
   const submit = element('button', 'Consultar verificações', 'secondary');
   submit.type = 'submit';
   const statuses = { PENDING: 'Em revisão', CHANGES_REQUESTED: 'Ajustes solicitados', APPROVED: 'Aprovado' };
+  const outcomes = { EFFECTIVE: 'Amostra conforme', INEFFECTIVE: 'Amostra com falhas' };
   form.append(field('period', 'Competência', { type: 'month', optional: true }),
-    field('status', 'Situação', { choices: [['OPEN', 'Pendências'], ...Object.entries(statuses), ['ALL', 'Todas']] }), submit);
+    field('status', 'Situação da revisão', { choices: [['OPEN', 'Pendências'], ...Object.entries(statuses), ['ALL', 'Todas']] }),
+    field('outcome', 'Resultado da amostra', { choices: [['', 'Todos'], ...Object.entries(outcomes)], optional: true }),
+    field('controlCode', 'Código completo do controle', { maxLength: 60, optional: true }),
+    submit);
   let loaded = false;
 
   async function load() {
@@ -17,7 +21,9 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
     output.textContent = 'Consultando revisões vigentes…';
     try {
       const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
-      const { checks, truncated } = await api(`${path}?${params}`);
+      const { checks, summary, truncated } = await api(`${path}?${params}`);
+      const totals = makeTable(['Verificações', 'Conformes', 'Com falhas', 'Com falhas e revisão aprovada', 'Itens da amostra com falha'],
+        [[summary.total, summary.effective, summary.ineffective, summary.approvedIneffective, summary.failedSamples]]);
       const rows = checks.map(check => {
         const evidence = element('details');
         evidence.append(element('summary', check.evidenceReference), element('p', check.method));
@@ -32,11 +38,12 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
               [{ name: 'note', label: 'Parecer', options: { maxLength: 800 } }], '', { decision })));
           }
         }
-        return [check.riskTitle, check.controlCode, check.period, check.revision, `${check.passedCount} / ${check.sampleCount}`,
+        return [check.riskTitle, check.controlCode, check.period, check.revision, outcomes[check.outcome], `${check.passedCount} / ${check.sampleCount}`,
           evidence, activityDate(check.createdAt), statuses[check.status], check.reviewNote ?? '—', actions];
       });
-      output.replaceChildren(rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Revisão', 'Conformes / avaliados', 'Evidência',
-        'Registrado em', 'Situação', 'Parecer', 'Ações'], rows) : element('p', 'Nenhuma verificação registrada para os filtros selecionados.'));
+      output.replaceChildren(totals, rows.length ? makeTable(['Risco', 'Controle', 'Competência', 'Revisão', 'Resultado', 'Conformes / avaliados',
+        'Evidência', 'Registrado em', 'Situação da revisão', 'Parecer', 'Ações'], rows)
+        : element('p', 'Nenhuma verificação registrada para os filtros selecionados.'));
       if (truncated) output.append(element('p', `Exibindo ${rows.length} revisões vigentes. Refine os filtros para consultar as demais.`));
       const download = element('a', 'Baixar fila de verificações em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
@@ -47,6 +54,11 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
   }
 
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  form.append(button('Ver amostras com falhas', () => {
+    form.elements.namedItem('status').value = 'ALL';
+    form.elements.namedItem('outcome').value = 'INEFFECTIVE';
+    void load();
+  }));
   panel.addEventListener('toggle', () => { if (panel.open && !loaded) void load(); });
   panel.append(element('summary', 'Fila de testes de eficácia'),
     element('p', 'A fila reúne a revisão mais recente dos controles já testados em cada competência.'), form, output);

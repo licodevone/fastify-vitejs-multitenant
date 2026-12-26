@@ -91,3 +91,41 @@ export function renderHrStaffingMovements({ api, element, field, makeTable }, te
     element('p', 'A consulta usa as datas de vigência registradas, inclusive movimentações futuras dentro do período.'), form, result);
   return section;
 }
+
+export function renderHrStaffingHistory({ api, element, field, makeTable }, teams) {
+  const path = '/api/hr/staffing-history';
+  const section = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar histórico', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Data inicial', { type: 'date' }), field('to', 'Data final', { type: 'date' }),
+    field('teamId', 'Equipe', { optional: true, choices: [['', 'Todas as equipes'], ...teams.map(team => [team.id, team.name])] }), submit);
+  const status = element('p');
+  status.setAttribute('role', 'status');
+  const result = element('div');
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    submit.disabled = true;
+    status.textContent = 'Consultando histórico de lotação…';
+    result.replaceChildren();
+    try {
+      const report = await api(`${path}?${params}`);
+      const download = element('a', 'Baixar histórico em JSON', 'secondary');
+      download.href = `${path}?${params}&download=1`;
+      result.append(makeTable(['Data de referência', 'Posições cadastradas', 'Com atribuição', 'Sem atribuição', 'Colaboradores atribuídos'],
+        report.months.map(row => [row.asOf, row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment, row.assignedCollaborators])), download);
+      const selectedTeam = teams.find(team => team.id === report.filters.teamId);
+      status.textContent = `${report.months.length} competências · ${selectedTeam?.name ?? 'Total da filial'}`;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  section.append(element('summary', 'Histórico mensal de lotação'),
+    element('p', 'O histórico usa as atribuições registradas e a estrutura atual. Cada linha mostra o último dia do mês ou a data final da consulta.'), form, status, result);
+  return section;
+}

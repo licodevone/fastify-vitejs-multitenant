@@ -1,5 +1,5 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
-import { renderHrStaffingMovements, renderHrStaffingSummary } from './hr-staffing-summary.js';
+import { renderHrStaffingHistory, renderHrStaffingMovements, renderHrStaffingSummary } from './hr-staffing-summary.js';
 import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets, renderLiquidityPlans } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
@@ -481,7 +481,8 @@ function renderAlternate() {
     const options = { actor: state.actor, personas: state.personas, api, element, field, button, makeTable, openOperationalForm, activityDate, accountingMoney };
     if (state.view === "rh") {
       renderHr(container, { ...options, data: state.hr });
-      container.append(renderHrStaffingSummary(options), renderHrStaffingMovements(options, state.hr.teams));
+      container.append(renderHrStaffingSummary(options), renderHrStaffingMovements(options, state.hr.teams),
+        renderHrStaffingHistory(options, state.hr.teams));
       return;
     }
     if (state.view === "transporte") {
@@ -727,8 +728,8 @@ function renderMaterialsPlanning() {
         finally { download.disabled = false; }
       });
       result.append(download);
-      const [{ sku, dueDate }] = scenario.demands;
-      if (dueDate >= scenario.asOf) result.append(renderMaterialPurchaseReceipts(sku, scenario.asOf, dueDate));
+      const [{ sku, dueDate, quantity }] = scenario.demands;
+      if (dueDate >= scenario.asOf) result.append(renderMaterialPurchaseReceipts(sku, scenario.asOf, dueDate, quantity));
       result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario), renderMaterialPolicyGeneration(scenario));
       if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
@@ -743,11 +744,12 @@ function renderMaterialsPlanning() {
   return section;
 }
 
-function renderMaterialPurchaseReceipts(sku, asOf, through) {
+function renderMaterialPurchaseReceipts(sku, asOf, through, demandQuantity) {
   const path = "/api/planning/materials/purchase-receipts";
   const details = element("details", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const statusNames = { IN_HORIZON: "No horizonte", OVERDUE: "Anterior à data-base", UNDATED: "Sem previsão" };
+  const coverageNames = { COVERED: "Coberta pelas compras previstas", PARTIAL: "Coberta parcialmente", NO_PURCHASE_RECEIPTS: "Sem compras previstas no horizonte" };
   const submit = element("button", "Consultar recebimentos pendentes", "secondary");
   submit.type = "submit";
   const outcome = element("div");
@@ -756,7 +758,7 @@ function renderMaterialPurchaseReceipts(sku, asOf, through) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selection = new URLSearchParams({ sku, asOf, through });
+    const selection = new URLSearchParams({ sku, asOf, through, demandQuantity });
     const window = new FormData(form).get("window");
     if (window) selection.set("window", window);
     outcome.textContent = "Consultando recebimentos…";
@@ -765,7 +767,10 @@ function renderMaterialPurchaseReceipts(sku, asOf, through) {
       const report = await api(`${path}?${selection}`);
       const download = element("a", "Baixar recebimentos em JSON", "secondary");
       download.href = `${path}/export?${selection}`;
-      outcome.replaceChildren(makeTable(["Previsão", "Pedidos", "Quantidade pendente"],
+      const { coverage } = report;
+      outcome.replaceChildren(makeTable(["Demanda informada", "Compras no horizonte", "Demanda sem cobertura por compras", "Cobertura"],
+        [[coverage.demandQuantity, coverage.inHorizonQuantity, coverage.uncoveredQuantity, coverageNames[coverage.status]]]),
+      makeTable(["Previsão", "Pedidos", "Quantidade pendente"],
         report.summary.map(row => [statusNames[row.status], row.orderCount, row.remainingQuantity])),
         report.orders.length ? makeTable(["Pedido", "Revisão", "Entrega prevista", "Qtd. pedida", "Recebida", "Pendente"],
           report.orders.map(row => [row.purchaseId, row.purchaseRevision, row.dueDate ?? "—",
@@ -776,7 +781,7 @@ function renderMaterialPurchaseReceipts(sku, asOf, through) {
     finally { submit.disabled = false; }
   });
   details.append(element("summary", `Conferir compras em aberto de ${sku}`),
-    element("p", "Compare o horizonte da demanda com as entregas previstas."), form, outcome);
+    element("p", "A cobertura compara a demanda informada com as compras previstas no horizonte. O saldo de estoque e os pedidos sem data ou em atraso ficam fora desse cálculo."), form, outcome);
   return details;
 }
 

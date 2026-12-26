@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
-  listHrPositions, listHrRegistry, listHrStaffingMovements } from './index.mjs';
+  listHrPositions, listHrRegistry, listHrStaffingHistory, listHrStaffingMovements } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('RH isola filial e permissões e preserva lotações sob transferência concorrente', { skip: !url }, async t => {
@@ -161,6 +161,31 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     }
     assert.deepEqual(await getHrStaffingSummary(db, reader, { teamId: remoteTeam.id, asOf: '2000-03-01' }),
       { ...emptySummary, asOf: '2000-03-01' });
+
+    const range = { from: '2000-02-10', to: '2000-03-01' };
+    const expectedHistory = {
+      schemaVersion: 1, filters: { ...range, teamId: operations.id }, months: [
+        { asOf: '2000-02-29', ...counts('3', '2', '1', '3') },
+        { asOf: '2000-03-01', ...counts('3', '3', '0', '3') },
+      ],
+    };
+    assert.deepEqual(await listHrStaffingHistory(db, reader, { ...range, teamId: operations.id.toUpperCase() }), expectedHistory);
+    assert.deepEqual(await listHrStaffingHistory(db, reader, range),
+      { ...expectedHistory, filters: { ...range, teamId: null } });
+    assert.deepEqual((await listHrStaffingHistory(db, reader, { ...range, teamId: emptyTeam.id })).months,
+      expectedHistory.months.map(({ asOf }) => ({ asOf, ...counts('0', '0', '0', '0') })));
+    assert.deepEqual((await listHrStaffingHistory(db, reader, { from: '2000-06-30', to: '2000-07-01' })).months, [
+      { asOf: '2000-06-30', ...counts('3', '3', '0', '3') },
+      { asOf: '2000-07-01', ...counts('3', '2', '1', '2') },
+    ]);
+    assert.equal((await listHrStaffingHistory(db, reader, { from: '2000-01-01', to: '2001-12-31' })).months.length, 24);
+    await assert.rejects(listHrStaffingHistory(db, reader, { ...range, teamId: remoteTeam.id }), { code: 'HR_STAFFING_TEAM_NOT_FOUND' });
+    await assert.rejects(listHrStaffingHistory(db, external, { ...range, teamId: operations.id }), { code: 'HR_STAFFING_TEAM_NOT_FOUND' });
+    await assert.rejects(listHrStaffingHistory(null, { ...reader, role: 'controller' }, range), { code: 'HR_ACCESS_DENIED' });
+    await assert.rejects(listHrStaffingHistory(null, reader, { from: '2000-01-31', to: '2002-01-01' }), { code: 'INVALID_HR_STAFFING_HISTORY_RANGE' });
+    await assert.rejects(listHrStaffingHistory(null, reader, { ...range, from: '2000-03-02' }), { code: 'INVALID_HR_STAFFING_HISTORY_RANGE' });
+    await assert.rejects(listHrStaffingHistory(null, reader, { ...range, to: '2000-02-30' }), { code: 'INVALID_HR_DATE' });
+    await assert.rejects(listHrStaffingHistory(null, reader, { ...range, teamId: 'inválido' }), { code: 'INVALID_HR_STAFFING_TEAM' });
   });
 
   await t.test('consulta posições por equipe com somente os campos da estrutura', async () => {

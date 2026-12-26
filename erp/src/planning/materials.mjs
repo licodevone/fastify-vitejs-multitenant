@@ -18,13 +18,17 @@ function authorize(actor) {
   }
 }
 
-export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window } = {}) {
+export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, through, window, demandQuantity } = {}) {
   authorize(actor);
   const itemSku = typeof sku === 'string' ? sku.trim() : '';
   if (!itemSku || itemSku.length > 120 || itemSku.includes('\0') || !isBusinessDate(asOf)
       || !isBusinessDate(through) || asOf > through
       || (window !== undefined && !['IN_HORIZON', 'OVERDUE', 'UNDATED'].includes(window))) {
     fail(400, 'Informe o SKU, as datas do horizonte e uma situação de entrega válida.', 'INVALID_MATERIAL_RECEIPT_FILTER');
+  }
+  const demand = Number.isSafeInteger(demandQuantity) ? String(demandQuantity) : demandQuantity;
+  if (demand !== undefined && (typeof demand !== 'string' || !/^[1-9][0-9]{0,29}$/.test(demand) || demand.trim() !== demand)) {
+    fail(400, 'Informe uma quantidade de demanda inteira e positiva.', 'INVALID_MATERIAL_RECEIPT_DEMAND');
   }
   const { rows: [report] } = await db.query(`
     WITH pending AS (
@@ -60,8 +64,16 @@ export async function listMaterialPurchaseReceipts(db, actor, { sku, asOf, throu
     SELECT coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY status) FROM totals), '[]') AS summary,
       coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "dueDate" NULLS LAST, "purchaseId") FROM page), '[]') AS orders`,
   [actor.companyId, actor.branchId, itemSku, asOf, through, window ?? null]);
+  let coverage;
+  if (demand !== undefined) {
+    const inHorizon = BigInt(report.summary.find(row => row.status === 'IN_HORIZON')?.remainingQuantity ?? '0');
+    const uncovered = BigInt(demand) - inHorizon;
+    coverage = { demandQuantity: demand, inHorizonQuantity: String(inHorizon), uncoveredQuantity: String(uncovered > 0n ? uncovered : 0n),
+      status: uncovered <= 0n ? 'COVERED' : inHorizon > 0n ? 'PARTIAL' : 'NO_PURCHASE_RECEIPTS' };
+  }
   return { sku: itemSku, asOf, through, ...(window === undefined ? {} : { window }),
-    summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100 };
+    summary: report.summary, orders: report.orders.slice(0, 100), truncated: report.orders.length > 100,
+    ...(coverage && { coverage }) };
 }
 
 async function loadMaterialInputs(client, actor, scenario) {

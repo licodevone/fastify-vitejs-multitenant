@@ -7,6 +7,7 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
   filters.append(field('status', 'Ciência', { choices: [['PENDING', 'Pendente'], ['ACKNOWLEDGED', 'Registrada'], ['ALL', 'Todas']] }),
     field('ownership', 'Responsabilidade', { choices: [['BRANCH', 'Toda a filial'], ['MINE', 'Registrei ou dei ciência']] }),
     field('ticketId', 'UUID do chamado', { optional: true, maxLength: 36 }),
+    field('cycleStatus', 'Ciclo do atendimento', { optional: true, choices: [['', 'Todos'], ['CURRENT', 'Atual'], ['PREVIOUS', 'Anteriores']] }),
     field('evidenceReference', 'Trecho da referência da evidência', { optional: true, maxLength: 160 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
@@ -34,7 +35,7 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
           ? button('Registrar ciência', () => openOperationalForm('Registrar ciência do escalonamento',
             `${base}/${encodeURIComponent(row.ticketId)}/escalations/${encodeURIComponent(row.id)}/acknowledge`,
             [{ name: 'note', label: 'Parecer', options: { maxLength: 400 } }])) : '—';
-        return [row.subject, ticketLabels[row.ticketStatus], row.cycleVersion, activityDate(row.dueAt),
+        return [row.subject, ticketLabels[row.ticketStatus], `${row.cycleVersion} · ${row.cycleStatus === 'PREVIOUS' ? 'Anterior' : 'Atual'}`, activityDate(row.dueAt),
           `${row.createdBy} · ${activityDate(row.createdAt)}`, details, acknowledgment, action];
       });
       const summary = element('details');

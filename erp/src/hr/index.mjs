@@ -174,6 +174,46 @@ export async function exportHrStaffingSummary(db, actor, { teamId, asOf } = {}) 
   return { schemaVersion: 1, ...report, filters: { teamId: teamId?.toLowerCase() ?? null } };
 }
 
+export async function listHrStaffingHistory(db, actor, { from, to, teamId } = {}) {
+  authorize(actor);
+  const start = requiredDate(from);
+  const end = requiredDate(to);
+  const monthIndex = value => Number(value.slice(0, 4)) * 12 + Number(value.slice(5, 7));
+  if (start > end || monthIndex(end) - monthIndex(start) >= 24) {
+    fail(400, 'Informe um intervalo de até 24 competências, com a data inicial anterior ou igual à final.', 'INVALID_HR_STAFFING_HISTORY_RANGE');
+  }
+  if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
+    fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
+  }
+
+  const { rows } = await db.query(`WITH teams AS (
+    SELECT id, name FROM erp_hr_team
+    WHERE company_id = $1 AND branch_id = $2 AND ($5::uuid IS NULL OR id = $5)
+  ), positions AS (
+    SELECT position.id
+    FROM erp_hr_position position JOIN teams ON teams.id = position.team_id
+    WHERE position.company_id = $1 AND position.branch_id = $2
+  ), months AS (
+    SELECT least((point + interval '1 month' - interval '1 day')::date, $4::date) AS as_of
+    FROM generate_series(date_trunc('month', $3::date::timestamp), date_trunc('month', $4::date::timestamp),
+      interval '1 month') AS series(point)
+  )
+  SELECT to_char(months.as_of, 'YYYY-MM-DD') AS "asOf",
+    count(DISTINCT position.id)::text AS "positionCount",
+    count(DISTINCT assignment.position_id)::text AS "positionsWithAssignment",
+    (count(DISTINCT position.id) - count(DISTINCT assignment.position_id))::text AS "positionsWithoutAssignment",
+    count(DISTINCT assignment.collaborator_id)::text AS "assignedCollaborators"
+  FROM months
+  LEFT JOIN positions position ON true
+  LEFT JOIN erp_hr_assignment assignment ON assignment.company_id = $1 AND assignment.branch_id = $2
+    AND assignment.position_id = position.id AND assignment.starts_on <= months.as_of
+    AND (assignment.ends_on IS NULL OR assignment.ends_on > months.as_of)
+  WHERE $5::uuid IS NULL OR EXISTS (SELECT 1 FROM teams)
+  GROUP BY months.as_of ORDER BY months.as_of`, [actor.companyId, actor.branchId, start, end, teamId ?? null]);
+  if (!rows.length) fail(404, 'Equipe não encontrada nesta filial.', 'HR_STAFFING_TEAM_NOT_FOUND');
+  return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null }, months: rows };
+}
+
 export async function listHrStaffingMovements(db, actor, { from, to, teamId } = {}) {
   authorize(actor);
   const start = requiredDate(from);

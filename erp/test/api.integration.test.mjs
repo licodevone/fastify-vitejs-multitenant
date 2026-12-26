@@ -1126,6 +1126,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     window: 'IN_HORIZON', summary: [], orders: [], truncated: false });
   assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}`, planner),
     { schemaVersion: 1, ...purchaseReceipts });
+  const demandReceiptsPath = `${purchaseReceiptsPath}${purchaseReceiptsQuery}&demandQuantity=4`;
+  const demandReceipts = await get(demandReceiptsPath, planner);
+  assert.deepEqual(demandReceipts.coverage,
+    { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
+  assert.deepEqual(await get(`${purchaseReceiptsPath}/export${purchaseReceiptsQuery}&demandQuantity=4`, planner),
+    { schemaVersion: 1, ...demandReceipts });
   const comparisonPath = '/api/planning/materials/compare';
   const comparisonInput = { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
     alternativePolicies: [{ sku: 'KIT', safetyStock: 0, leadTimeDays: 10 }] };
@@ -2771,6 +2777,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementsDownload.statusCode, 200, movementsDownload.payload);
   assert.equal(movementsDownload.headers['content-disposition'], 'attachment; filename="movimentacoes-lotacao.json"');
   assert.deepEqual(movementsDownload.json(), staffingMovements);
+  const staffingHistoryPath = `${hr}/staffing-history?from=2026-11-01&to=2026-12-19&teamId=${teamId}`;
+  await get(staffingHistoryPath, controller, 403);
+  const staffingHistory = await get(staffingHistoryPath, hrReader);
+  assert.deepEqual(staffingHistory.months.map(row => [row.asOf, row.assignedCollaborators]),
+    [['2026-11-30', '0'], ['2026-12-19', '1']]);
+  const staffingHistoryDownload = await app.inject({ url: `${staffingHistoryPath}&download=1`, headers: { cookie: hrReader } });
+  assert.equal(staffingHistoryDownload.headers['content-disposition'], 'attachment; filename="historico-lotacao.json"');
+  assert.deepEqual(staffingHistoryDownload.json(), staffingHistory);
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
   const filteredHrRegistry = await get(`${hr}/registry?code=piloto-01&name=Pessoa`, hrReader);
@@ -3117,6 +3131,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(controlDownload.headers['content-disposition'], 'attachment; filename="fila-verificacoes-controle.json"');
   assert.equal(controlDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(controlDownload.json(), { schemaVersion: 1, ...approvedChecks });
+  const ineffectiveQueue = await get(`${controlQueuePath}&status=ALL&outcome=INEFFECTIVE`, controller);
+  assert.ok(ineffectiveQueue.checks.some(row => row.id === checkDraft.json().check.id && row.status === 'APPROVED'));
+  assert.ok(BigInt(ineffectiveQueue.summary.approvedIneffective) >= 1n);
+  assert.deepEqual(await get('/api/governance/control-check-queue/export?period=2026-12&status=ALL&outcome=INEFFECTIVE', controller),
+    { schemaVersion: 1, ...ineffectiveQueue });
   assert.equal(closedRisk.statusCode, 200, closedRisk.payload);
   assert.equal(closedRisk.json().risk.status, 'CLOSED');
 
@@ -6194,6 +6213,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(escalationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(escalationDownload.json(), { schemaVersion: 1, ...escalationQueue,
     owners: escalationSummary.owners, totals: escalationSummary.totals });
+  const currentEscalationFilter = { cycleStatus: 'CURRENT' };
+  assert.deepEqual(await get(`${escalationExportPath}&cycleStatus=CURRENT`, crmAgent), {
+    ...escalationDownload.json(), filters: currentEscalationFilter,
+  });
+  assert.equal((await get(`${escalationQueuePath}?cycleStatus=INVALID`, crmManager, 400)).code, 'CRM_ESCALATION_INVALID_CYCLE_STATUS');
   const escalationSearch = { ticketId: ticket.id, evidenceReference: 'atendimento-01' };
   const escalationSearchQuery = new URLSearchParams(escalationSearch);
   assert.deepEqual(await get(`${escalationQueuePath}?ownership=MINE&${escalationSearchQuery}`, crmAgent), {

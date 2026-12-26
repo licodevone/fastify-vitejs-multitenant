@@ -165,6 +165,31 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual((await exportControlCheckQueue(db, { ...reviewer, companyId: 'b' }, filters)).checks, []);
     await assert.rejects(exportControlCheckQueue(null, { ...reviewer, role: 'warehouse' }, filters), { code: 'CONTROL_CHECK_ACCESS_DENIED' });
     await assert.rejects(exportControlCheckQueue(null, reviewer, { ...filters, status: 'MISSING' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_STATUS' });
+    await assert.rejects(listControlCheckQueue(null, reviewer, { outcome: 'MISSING' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_OUTCOME' });
+    await assert.rejects(listControlCheckQueue(null, reviewer, { controlCode: 'PRAZO%' }), { code: 'CONTROL_CHECK_INVALID_QUEUE_CODE' });
+    await review(reviewer, otherMonth.id, 'approve');
+    const followUp = { status: 'ALL', outcome: 'INEFFECTIVE', controlCode: 'prazo-01' };
+    const ineffective = await listControlCheckQueue(db, reviewer, followUp);
+    assert.equal(ineffective.controlCode, 'PRAZO-01');
+    assert.deepEqual(ineffective.summary, { total: '1', effective: '0', ineffective: '1', approvedIneffective: '1', failedSamples: '1' });
+    assert.deepEqual(ineffective.checks.map(row => row.id), [otherMonth.id]);
+    assert.deepEqual(await exportControlCheckQueue(db, reviewer, followUp), { schemaVersion: 1, ...ineffective });
+    assert.deepEqual((await listControlCheckQueue(db, reviewer, { ...followUp, status: 'OPEN' })).checks, []);
+    const rollback = new Error('Descartar amostra da fila');
+    await assert.rejects(transaction(db, async client => {
+      await client.query(`INSERT INTO erp_control_check (id, company_id, branch_id, risk_id, control_code, period,
+        revision, sample_count, passed_count, method, evidence_reference, created_by)
+        SELECT gen_random_uuid(), $1, $2, $3, 'COB-' || counter, '2027-01-01', 1, 1, 1, 'Amostra', 'EVID', $4
+        FROM generate_series(1, 101) AS counter`, [owner.companyId, owner.branchId, risk.id, owner.id]);
+      const all = await listControlCheckQueue(client, reviewer, { status: 'ALL' });
+      assert.equal(all.truncated, true);
+      assert.equal(all.summary.total, '103');
+      assert.equal(all.summary.approvedIneffective, '1');
+      assert.ok(!all.checks.some(row => row.id === otherMonth.id));
+      const scopedFollowUp = await listControlCheckQueue(client, reviewer, { status: 'ALL', outcome: 'INEFFECTIVE' });
+      assert.deepEqual(scopedFollowUp.checks.map(row => row.id), [otherMonth.id]);
+      throw rollback;
+    }), error => error === rollback);
     const { checks, truncated } = await listControlChecks(db, { ...owner, role: 'controller' }, risk.id, { period: '2026-11' });
     assert.equal(truncated, false);
     assert.deepEqual(checks.map(row => [row.revision, row.outcome, row.status, row.evidenceReference]), [

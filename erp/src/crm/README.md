@@ -86,6 +86,8 @@ A fila, o resumo e a exportação aceitam `ticketId` com o UUID exato do chamado
 
 `GET /api/crm/service-tickets/escalation-queue/export` baixa a fila em JSON versionado, com as mesmas permissões, filtros e limites da consulta. A lista e o resumo usam o mesmo recorte e a mesma visão do banco. O arquivo inclui a situação de ciência, a responsabilidade e a indicação de truncamento. O painel usa os filtros da última consulta exibida e obtém os dados vigentes no momento do download.
 
+Lista, resumo e JSON aceitam `cycleStatus=CURRENT|PREVIOUS`. Um escalonamento passa a pertencer a um ciclo anterior quando o chamado é reaberto, mesmo que o ciclo anterior ainda aguarde ciência. O painel identifica o ciclo em cada linha.
+
 ### Portal de acompanhamento
 
 O portal usa a identidade sintética dedicada de cada filial. A gerência comercial vincula a identidade a um cliente ativo do cadastro da empresa e pode remover o vínculo. A versão esperada e a justificativa são registradas em uma trilha de alterações imutável. O portal resolve a concessão no servidor a cada consulta, inclusive em sessões já abertas.

@@ -7,6 +7,7 @@ const identifierPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const limit = 100;
 const queueStatuses = new Set(['PENDING', 'ACKNOWLEDGED', 'ALL']);
 const queueScopes = new Set(['BRANCH', 'MINE']);
+const cycleStatuses = new Set(['CURRENT', 'PREVIOUS']);
 const recordFields = `escalation.id, escalation.ticket_id AS "ticketId", escalation.cycle_version AS "cycleVersion",
     escalation.ticket_version AS "ticketVersion", to_json(escalation.due_at) AS "dueAt", escalation.reason,
     escalation.evidence_reference AS "evidenceReference", escalation.created_by AS "createdBy", escalation.created_at AS "createdAt",
@@ -18,11 +19,19 @@ const records = `SELECT ${recordFields} FROM ${recordTables}
 const queueSelection = `FROM ${recordTables}
   JOIN erp_crm_service_ticket ticket ON ticket.company_id = escalation.company_id
     AND ticket.branch_id = escalation.branch_id AND ticket.id = escalation.ticket_id
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN EXISTS (
+      SELECT 1 FROM erp_crm_service_ticket_event event
+      WHERE event.company_id = escalation.company_id AND event.branch_id = escalation.branch_id
+        AND event.ticket_id = escalation.ticket_id AND event.version > escalation.cycle_version AND event.action = 'reopen'
+    ) THEN 'PREVIOUS' ELSE 'CURRENT' END AS status
+  ) cycle
   WHERE escalation.company_id = $1 AND escalation.branch_id = $2
     AND ($3 = 'ALL' OR (ack.escalation_id IS NULL) = ($3 = 'PENDING'))
     AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)
     AND ($6::uuid IS NULL OR escalation.ticket_id = $6)
-    AND ($7::text IS NULL OR strpos(lower(escalation.evidence_reference), lower($7)) > 0)`;
+    AND ($7::text IS NULL OR strpos(lower(escalation.evidence_reference), lower($7)) > 0)
+    AND ($8::text IS NULL OR cycle.status = $8)`;
 
 function identifier(value) {
   if (typeof value !== 'string' || !identifierPattern.test(value)) {
@@ -91,7 +100,7 @@ export async function exportServiceTicketDossier(client, actor, id) {
     history, historyTruncated, escalations, escalationsTruncated };
 }
 
-function queueParameters(actor, status, ownership, ticketId, evidenceReference) {
+function queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus) {
   const branch = branchScope(actor);
   if (!queueStatuses.has(status) || !queueScopes.has(ownership)) {
     fail(400, 'Informe filtros válidos de ciência e responsabilidade.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
@@ -99,24 +108,28 @@ function queueParameters(actor, status, ownership, ticketId, evidenceReference) 
   if (ticketId !== undefined && (typeof ticketId !== 'string' || ticketId.length !== 36 || !identifierPattern.test(ticketId))) {
     fail(400, 'Informe o UUID completo do chamado.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
   }
+  if (cycleStatus !== undefined && !cycleStatuses.has(cycleStatus)) {
+    fail(400, 'Selecione o ciclo atual ou os ciclos anteriores.', 'CRM_ESCALATION_INVALID_CYCLE_STATUS');
+  }
   const id = ticketId?.toLowerCase();
   const reference = evidenceReference === undefined ? undefined : requiredText(evidenceReference, 'um trecho da referência da evidência', 160);
-  const filters = { ...(id === undefined ? {} : { ticketId: id }), ...(reference === undefined ? {} : { evidenceReference: reference }) };
-  return { params: [...branch, status, ownership, actor.id, id ?? null, reference ?? null],
+  const filters = { ...(id === undefined ? {} : { ticketId: id }), ...(reference === undefined ? {} : { evidenceReference: reference }),
+    ...(cycleStatus === undefined ? {} : { cycleStatus }) };
+  return { params: [...branch, status, ownership, actor.id, id ?? null, reference ?? null, cycleStatus ?? null],
     applied: Object.keys(filters).length ? { filters } : {} };
 }
 
-export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH', ticketId, evidenceReference } = {}) {
-  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference);
-  const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus"
+export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH', ticketId, evidenceReference, cycleStatus } = {}) {
+  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus);
+  const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus", cycle.status AS "cycleStatus"
     ${queueSelection}
-    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $8`,
+    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $9`,
   [...params, limit + 1]);
   return { status, ownership, ...applied, escalations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH', ticketId, evidenceReference } = {}) {
-  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference);
+export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH', ticketId, evidenceReference, cycleStatus } = {}) {
+  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference, cycleStatus);
   const { rows: [totalRow, ...owners] } = await db.query(`SELECT escalation.created_by AS "createdBy",
     (count(*) FILTER (WHERE ack.escalation_id IS NULL))::text AS pending,
     (count(ack.escalation_id))::text AS acknowledged,

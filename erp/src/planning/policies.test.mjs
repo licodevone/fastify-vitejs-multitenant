@@ -721,12 +721,23 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       { status: 'OVERDUE', orderCount: '1', remainingQuantity: '7' },
       { status: 'UNDATED', orderCount: '1', remainingQuantity: '7' },
     ]);
-    const single = await listMaterialPurchaseReceipts(pool, planner, { ...scope, window: 'OVERDUE' });
+    assert.equal(result.coverage, undefined);
+    const inHorizon = 101n * BigInt(limit) + 7n;
+    const single = await listMaterialPurchaseReceipts(pool, planner, { ...scope, window: 'OVERDUE', demandQuantity: String(inHorizon + 2n) });
     assert.equal(single.truncated, false);
     assert.equal(single.orders[0].receivedQuantity, '5');
     assert.equal(single.orders[0].remainingQuantity, '7');
     assert.deepEqual(single.summary, result.summary);
-    const isolated = await listMaterialPurchaseReceipts(pool, { ...planner, branchId: 'horizonte-mg' }, scope);
+    assert.deepEqual(single.coverage, { demandQuantity: String(inHorizon + 2n), inHorizonQuantity: String(inHorizon),
+      uncoveredQuantity: '2', status: 'PARTIAL' });
+    const isolated = await listMaterialPurchaseReceipts(pool, { ...planner, branchId: 'horizonte-mg' }, { ...scope, demandQuantity: '6' });
     assert.deepEqual(isolated.summary, [{ status: 'IN_HORIZON', orderCount: '1', remainingQuantity: '7' }]);
+    assert.deepEqual(isolated.coverage, { demandQuantity: '6', inHorizonQuantity: '7', uncoveredQuantity: '0', status: 'COVERED' });
+    const noPurchases = await listMaterialPurchaseReceipts(pool, planner, { ...scope, sku: 'SEM-COMPRA', demandQuantity: 4 });
+    assert.deepEqual(noPurchases.coverage, { demandQuantity: '4', inHorizonQuantity: '0', uncoveredQuantity: '4', status: 'NO_PURCHASE_RECEIPTS' });
+    for (const demandQuantity of ['0', '1.5', '1\n', [], 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      await assert.rejects(listMaterialPurchaseReceipts(null, planner, { ...scope, demandQuantity }),
+        { code: 'INVALID_MATERIAL_RECEIPT_DEMAND' });
+    }
   });
 });

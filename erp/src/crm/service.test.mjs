@@ -284,6 +284,15 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
     const allEscalations = await listServiceEscalationQueue(db, manager, { status: 'ALL' });
     assert.deepEqual(allEscalations.escalations.map(row => [row.id, row.status]),
       [[secondEscalation.id, 'PENDING'], [firstEscalation.id, 'ACKNOWLEDGED']]);
+    const previousCycleSelection = { status: 'ALL', cycleStatus: 'PREVIOUS', ticketId: lateId };
+    const previousCycle = await exportServiceEscalationQueue(db, manager, previousCycleSelection);
+    assert.deepEqual(previousCycle.escalations.map(row => [row.id, row.cycleStatus]), [[firstEscalation.id, 'PREVIOUS']]);
+    assert.deepEqual(previousCycle.totals, { pending: '0', acknowledged: '1', pendingClosed: '0' });
+    assert.equal(previousCycle.filters.cycleStatus, 'PREVIOUS');
+    const currentCycle = await exportServiceEscalationQueue(db, manager, { ...previousCycleSelection, cycleStatus: 'CURRENT' });
+    assert.deepEqual(currentCycle.escalations.map(row => [row.id, row.cycleStatus]), [[secondEscalation.id, 'CURRENT']]);
+    assert.deepEqual(currentCycle.totals, { pending: '1', acknowledged: '0', pendingClosed: '0' });
+    await assert.rejects(listServiceEscalationQueue(db, manager, { cycleStatus: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_CYCLE_STATUS' });
     assert.deepEqual((await summarizeServiceEscalationQueue(db, manager)).totals,
       { pending: '1', acknowledged: '1', pendingClosed: '0' });
     assert.deepEqual((await summarizeServiceEscalationQueue(db, manager, { status: 'ACKNOWLEDGED', ownership: 'MINE' })).owners,
