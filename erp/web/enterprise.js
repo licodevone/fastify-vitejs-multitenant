@@ -537,9 +537,13 @@ function renderControlChecks(risk, path, { actor, api, element, field, button, m
         ], "Use os itens da mesma amostra e competência.")));
       const rows = checks.map(check => {
         const actions = element("div", undefined, "filter");
+        const checkPath = `${path}/${encodeURIComponent(check.id)}`;
+        const dossier = element("a", "Baixar dossiê da revisão", "secondary");
+        dossier.href = `${checkPath}/export`;
+        actions.append(dossier);
         if (actor.role === "risk_reviewer" && actor.id === risk.reviewerId && check.createdBy !== actor.id && check.status === "PENDING") {
           for (const [decision, label] of [["approve", "Aprovar teste"], ["changes_requested", "Solicitar ajustes"]]) actions.append(button(label,
-            () => openOperationalForm(label, `${path}/${encodeURIComponent(check.id)}/review`,
+            () => openOperationalForm(label, `${checkPath}/review`,
               [{ name: "note", label: "Parecer", options: { maxLength: 800 } }], "", { decision })));
         }
         return [check.controlCode, check.period, check.revision, `${check.passedCount} / ${check.sampleCount}`, outcomes[check.outcome],

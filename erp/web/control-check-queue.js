@@ -22,10 +22,13 @@ export function renderControlCheckQueue({ actor, api, element, button, field, ma
         const evidence = element('details');
         evidence.append(element('summary', check.evidenceReference), element('p', check.method));
         const actions = element('div', undefined, 'filter');
+        const checkPath = `/api/governance/risks/${encodeURIComponent(check.riskId)}/control-checks/${encodeURIComponent(check.id)}`;
+        const dossier = element('a', 'Baixar dossiê da revisão', 'secondary');
+        dossier.href = `${checkPath}/export`;
+        actions.append(dossier);
         if (actor.role === 'risk_reviewer' && actor.id === check.reviewerId && actor.id !== check.createdBy && check.status === 'PENDING') {
-          const path = `/api/governance/risks/${encodeURIComponent(check.riskId)}/control-checks/${encodeURIComponent(check.id)}/review`;
           for (const [decision, label] of [['approve', 'Aprovar teste'], ['changes_requested', 'Solicitar ajustes']]) {
-            actions.append(button(label, () => openOperationalForm(label, path,
+            actions.append(button(label, () => openOperationalForm(label, `${checkPath}/review`,
               [{ name: 'note', label: 'Parecer', options: { maxLength: 800 } }], '', { decision })));
           }
         }

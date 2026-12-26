@@ -48,6 +48,8 @@ O agente inicia o atendimento e registra a resolução. A gerência encerra apó
 
 `GET /api/crm/service-tickets/:id/history/export` baixa o histórico interno em JSON versionado com identificação do chamado, situação, eventos e indicador de truncamento. A consulta exporta até os 100 eventos mais recentes em ordem decrescente de versão e exige as mesmas permissões e o mesmo escopo de empresa e filial do detalhe. O arquivo inclui as justificativas dos eventos e limita os campos do chamado ao identificador e à situação.
 
+`GET /api/crm/service-tickets/:id/dossier/export` baixa o dossiê interno em JSON versionado para agentes e gerentes da filial. O arquivo reúne a versão e a situação do chamado, as referências ao cliente e ao pedido, a meta de prazo fixada na abertura, o histórico de decisões, os escalonamentos com referência de evidência e a ciência da gerência. A consulta usa a mesma visão do banco para todos os registros e limita o histórico e os escalonamentos aos 100 registros mais recentes de cada tipo, com indicadores de truncamento separados. O botão fica em **Descrição e histórico** no painel de atendimento.
+
 ### Nível de serviço
 
 A gerência publica uma meta de resolução por filial, em minutos corridos, com justificativa e versão esperada. A próxima abertura guarda a revisão vigente e calcula seu prazo a partir do horário registrado no banco. Fins de semana e feriados contam como tempo corrido. O cálculo usa instantes absolutos, e o fuso usado para mostrar a data pode ser escolhido pela interface.

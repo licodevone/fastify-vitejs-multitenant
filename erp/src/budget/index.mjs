@@ -5,6 +5,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const periodPattern = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const codeFormat = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const readRoles = ['budget_manager', 'budget_approver', 'controller', 'requester', 'approver'];
+const usageRoles = ['budget_manager', 'budget_approver', 'controller'];
 const releaseActions = new Set(['reject', 'amend', 'cancel']);
 
 function authorize(actor, roles) {
@@ -100,10 +101,9 @@ export async function exportBudgetRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
-export async function getBudgetUsage(db, actor, budgetId) {
-  authorize(actor, ['budget_manager', 'budget_approver', 'controller']);
-  const id = validId(budgetId, 'BUDGET_NOT_FOUND');
-  const { rows: [report] } = await db.query(`
+function budgetUsageCtes(forRevision = false) {
+  const selection = forRevision ? 'AND allocation.purchase_id = $4 AND allocation.revision = $5' : '';
+  return `
     WITH budget AS (
       SELECT lim.*, center.code AS center_code, center.name AS center_name
       FROM erp_budget_limit lim
@@ -112,6 +112,8 @@ export async function getBudgetUsage(db, actor, budgetId) {
       WHERE lim.company_id = $1 AND lim.branch_id = $2 AND lim.id = $3
     ), links AS (
       SELECT allocation.purchase_id, allocation.revision, allocation.status, allocation.amount_minor, purchase.snapshot,
+        allocation.reserved_by, allocation.reserved_at, allocation.committed_by, allocation.committed_at,
+        allocation.released_by, allocation.released_at, allocation.release_action,
         CASE WHEN allocation.status <> 'RELEASED' THEN COALESCE(
           (purchase.snapshot->>'revision') = allocation.revision::text
           AND purchase.snapshot->>'currency' = budget.currency
@@ -124,9 +126,11 @@ export async function getBudgetUsage(db, actor, budgetId) {
         = (budget.company_id, budget.branch_id, budget.id)
       LEFT JOIN erp_purchase purchase ON (purchase.company_id, purchase.branch_id, purchase.id)
         = (allocation.company_id, allocation.branch_id, allocation.purchase_id)
-      WHERE budget.status = 'APPROVED'
+      WHERE budget.status = 'APPROVED' ${selection}
     ), usage AS (
       SELECT link.purchase_id, link.revision, link.status, link.amount_minor, link.source_matches,
+        link.reserved_by, link.reserved_at, link.committed_by, link.committed_at,
+        link.released_by, link.released_at, link.release_action,
         invoices.invoiced, invoices.blocked, payments.paid,
         invoices.invoiced - payments.paid AS open_payable,
         CASE WHEN link.status = 'COMMITTED' AND link.source_matches THEN invoices.invoiced - link.amount_minor
@@ -148,7 +152,27 @@ export async function getBudgetUsage(db, actor, budgetId) {
           WHERE invoice->>'id' = payment->>'invoiceId' AND invoice->>'journalId' IS NOT NULL
             AND invoice->>'status' IN ('OPEN', 'PARTIALLY_PAID', 'PAID'))
       ) payments
-    ), totals AS (
+    )`;
+}
+
+const usageBudget = `jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,
+  'costCenterName', budget.center_name, 'period', to_char(budget.period, 'YYYY-MM'),
+  'currency', budget.currency, 'amountMinor', budget.amount_minor::text)`;
+
+const usageDetail = `jsonb_build_object('purchaseId', detail.purchase_id, 'revision', detail.revision,
+  'status', detail.status, 'amountMinor', detail.amount_minor::text, 'sourceMatches', detail.source_matches,
+  'invoicedMinor', detail.invoiced::text, 'paidMinor', detail.paid::text, 'openPayableMinor', detail.open_payable::text,
+  'blockedInvoiceMinor', detail.blocked::text, 'varianceMinor', detail.variance::text)`;
+
+function assertApprovedBudget(report) {
+  if (!report) fail(404, 'Orçamento não encontrado na filial.', 'BUDGET_NOT_FOUND');
+  if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
+}
+
+export async function getBudgetUsage(db, actor, budgetId) {
+  authorize(actor, usageRoles);
+  const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  const { rows: [report] } = await db.query(`${budgetUsageCtes()}, totals AS (
       SELECT coalesce(sum(amount_minor) FILTER (WHERE status = 'RESERVED'), 0) AS reserved,
         coalesce(sum(amount_minor) FILTER (WHERE status = 'COMMITTED'), 0) AS committed,
         coalesce(sum(amount_minor) FILTER (WHERE status = 'RELEASED'), 0) AS released,
@@ -159,24 +183,18 @@ export async function getBudgetUsage(db, actor, budgetId) {
       FROM usage
     )
     SELECT budget.status,
-      jsonb_build_object('id', budget.id, 'costCenterId', budget.cost_center_id, 'costCenterCode', budget.center_code,
-        'costCenterName', budget.center_name, 'period', to_char(budget.period, 'YYYY-MM'),
-        'currency', budget.currency, 'amountMinor', budget.amount_minor::text) AS budget,
+      ${usageBudget} AS budget,
       jsonb_build_object('reservedMinor', totals.reserved::text, 'committedMinor', totals.committed::text,
         'releasedMinor', totals.released::text, 'availableMinor', (budget.amount_minor - totals.reserved - totals.committed)::text,
         'invoicedMinor', totals.invoiced::text, 'paidMinor', totals.paid::text, 'openPayableMinor', totals.open_payable::text,
         'blockedInvoiceMinor', totals.blocked::text, 'varianceMinor', totals.variance::text,
         'allocationCount', totals.allocation_count, 'mismatchCount', totals.mismatch_count) AS totals,
-      coalesce((SELECT jsonb_agg(jsonb_build_object('purchaseId', detail.purchase_id, 'revision', detail.revision,
-        'status', detail.status, 'amountMinor', detail.amount_minor::text, 'sourceMatches', detail.source_matches,
-        'invoicedMinor', detail.invoiced::text, 'paidMinor', detail.paid::text, 'openPayableMinor', detail.open_payable::text,
-        'blockedInvoiceMinor', detail.blocked::text, 'varianceMinor', detail.variance::text)
+      coalesce((SELECT jsonb_agg(${usageDetail}
         ORDER BY detail.purchase_id, detail.revision DESC)
         FROM (SELECT * FROM usage ORDER BY purchase_id, revision DESC LIMIT 100) detail), '[]'::jsonb) AS allocations,
       totals.allocation_count > 100 AS truncated
     FROM budget CROSS JOIN totals`, [actor.companyId, actor.branchId, id]);
-  if (!report) fail(404, 'Orçamento não encontrado na filial.', 'BUDGET_NOT_FOUND');
-  if (report.status !== 'APPROVED') fail(409, 'A conferência exige um orçamento aprovado.', 'BUDGET_NOT_APPROVED');
+  assertApprovedBudget(report);
   const { budget, totals, allocations, truncated } = report;
   return { budget, totals, allocations, truncated };
 }
@@ -184,6 +202,31 @@ export async function getBudgetUsage(db, actor, budgetId) {
 export async function exportBudgetUsage(db, actor, budgetId) {
   const usage = await getBudgetUsage(db, actor, budgetId);
   return { schemaVersion: 1, ...usage };
+}
+
+export async function getBudgetAllocationDossier(db, actor, budgetId, purchaseId, revision) {
+  authorize(actor, usageRoles);
+  const id = validId(budgetId, 'BUDGET_NOT_FOUND');
+  const purchase = validId(purchaseId, 'BUDGET_ALLOCATION_NOT_FOUND');
+  const revisionNumber = Number(revision);
+  if (!Number.isInteger(revisionNumber) || revisionNumber < 1 || revisionNumber > 2147483647 || String(revisionNumber) !== String(revision)) {
+    fail(400, 'Informe uma revisão inteira positiva.', 'INVALID_BUDGET_ALLOCATION_REVISION');
+  }
+  const { rows: [report] } = await db.query(`${budgetUsageCtes(true)}
+    SELECT budget.status, ${usageBudget} AS budget,
+      CASE WHEN detail.purchase_id IS NOT NULL THEN ${usageDetail} || jsonb_build_object(
+        'reservedBy', detail.reserved_by, 'reservedAt', detail.reserved_at,
+        'committedBy', detail.committed_by, 'committedAt', detail.committed_at,
+        'releasedBy', detail.released_by, 'releasedAt', detail.released_at, 'releaseAction', detail.release_action
+      ) END AS allocation
+    FROM budget LEFT JOIN usage detail ON true`, [actor.companyId, actor.branchId, id, purchase, revisionNumber]);
+  assertApprovedBudget(report);
+  if (!report.allocation) fail(404, 'Alocação de compra não encontrada nesta dotação.', 'BUDGET_ALLOCATION_NOT_FOUND');
+  return { budget: report.budget, allocation: report.allocation };
+}
+
+export async function exportBudgetAllocationDossier(db, actor, budgetId, purchaseId, revision) {
+  return { schemaVersion: 1, ...await getBudgetAllocationDossier(db, actor, budgetId, purchaseId, revision) };
 }
 
 export async function createCostCenter(client, actor, { code, name }) {

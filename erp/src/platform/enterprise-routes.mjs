@@ -1,4 +1,4 @@
-import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
+import { createControlCheck, exportControlCheckDossier, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
 import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
@@ -149,6 +149,13 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get(controlPath, async request => listControlChecks(pool, requireActor(request), request.params.id, {
     period: request.query.period, status: request.query.status,
   }));
+  app.get(`${controlPath}/:checkId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, checkId } = request.params;
+    const dossier = await transaction(pool, client => exportControlCheckDossier(client, actor, id, checkId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-teste-controle.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
+  });
   app.post(controlPath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket,
   listEligibleServiceSales, listServiceSlaQueue, listServiceTickets } from './service.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from './service-levels.mjs';
-import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
+import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from './service-escalations.mjs';
 
 const agent = { id: 'crm-agent', role: 'crm_agent', companyId: 'co', branchId: 'main' };
@@ -31,6 +31,8 @@ test('valida perfil, escopo e entrada de atendimento antes de persistir', async 
   await assert.rejects(exportServiceSlaQueue(noDatabase, manager, { soonMinutes: 10081 }), { code: 'CRM_SERVICE_INVALID_SLA_HORIZON' });
   await assert.rejects(exportServiceTicketHistory(noDatabase, { ...agent, role: 'customer_portal' }, randomUUID()), { code: 'CRM_SERVICE_ACCESS_DENIED' });
   await assert.rejects(exportServiceTicketHistory(noDatabase, manager, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
+  await assert.rejects(exportServiceTicketDossier(noDatabase, { ...agent, role: 'customer_portal' }, randomUUID()), { code: 'CRM_SERVICE_ACCESS_DENIED' });
+  await assert.rejects(exportServiceTicketDossier(noDatabase, manager, 'invalid'), { code: 'CRM_SERVICE_INVALID_ID' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, { ...agent, role: 'customer_portal' }), { code: 'CRM_ESCALATION_ACCESS_DENIED' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { status: 'OPEN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
   await assert.rejects(listServiceEscalationQueue(noDatabase, manager, { ownership: 'UNKNOWN' }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
@@ -273,7 +275,22 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }]);
     assert.deepEqual((await listServiceEscalations(db, agent, lateId)).escalations.map(record => [record.cycleVersion, record.status]),
       [[5, 'PENDING'], [1, 'ACKNOWLEDGED']]);
-    assert.equal((await getServiceTicket(db, manager, lateId)).version, 5);
+    const dossier = await transaction(db, client => exportServiceTicketDossier(client, manager, lateId), { consistentSnapshot: true });
+    assert.equal(dossier.schemaVersion, 1);
+    assert.equal(dossier.companyId, manager.companyId);
+    assert.equal(dossier.branchId, manager.branchId);
+    assert.equal(dossier.ticket.id, lateId);
+    assert.equal(dossier.ticket.version, 5);
+    assert.equal(dossier.ticket.serviceLevel.dueAt, firstEscalation.dueAt);
+    assert.equal(dossier.ticket.description, undefined);
+    assert.deepEqual(dossier.history.map(event => event.action), ['reopen', 'close', 'resolve', 'start', 'create']);
+    assert.deepEqual(dossier.escalations.map(row => [row.id, row.evidenceReference, row.acknowledgedBy]),
+      [[secondEscalation.id, escalationInput.evidenceReference, null], [firstEscalation.id, escalationInput.evidenceReference, manager.id]]);
+    assert.equal(dossier.escalations[1].note, 'Ciência registrada depois do encerramento');
+    assert.equal(dossier.historyTruncated, false);
+    assert.equal(dossier.escalationsTruncated, false);
+    await assert.rejects(exportServiceTicketDossier(db, { ...manager, branchId: 'other' }, lateId), { code: 'CRM_SERVICE_NOT_FOUND' });
+    await assert.rejects(exportServiceTicketDossier(db, { ...manager, companyId: 'external' }, lateId), { code: 'CRM_SERVICE_NOT_FOUND' });
     await db.query(`WITH tickets AS (
       INSERT INTO erp_crm_service_ticket
         (id, company_id, branch_id, partner_id, partner_name, subject, description, created_by, created_at)

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, exportRisk, exportRisks, getRisk, listRisks } from './index.mjs';
-import { createControlCheck, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
+import { createControlCheck, exportControlCheckDossier, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
 import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
@@ -137,6 +137,18 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const revised = await record(owner, { ...checkInput, passedCount: 4, evidenceReference: 'EVID-002' });
     assert.equal(revised.revision, 2);
     assert.equal((await review(reviewer, revised.id, 'approve')).status, 'APPROVED');
+    const dossier = await exportControlCheckDossier(db, { ...owner, role: 'controller' }, risk.id, revised.id);
+    assert.deepEqual([dossier.schemaVersion, dossier.companyId, dossier.branchId], [1, owner.companyId, owner.branchId]);
+    assert.deepEqual([dossier.check, dossier.previousRevision].map(row =>
+      [row.id, row.passedCount, row.evidenceReference, row.createdBy, row.reviewedBy, row.status]), [
+      [revised.id, 4, 'EVID-002', owner.id, reviewer.id, 'APPROVED'],
+      [check.id, 3, 'EVID-001', owner.id, reviewer.id, 'CHANGES_REQUESTED'],
+    ]);
+    assert.equal((await exportControlCheckDossier(db, owner, risk.id, check.id)).previousRevision, null);
+    await assert.rejects(exportControlCheckDossier(db, outsider, risk.id, revised.id), { code: 'RISK_NOT_FOUND' });
+    await assert.rejects(exportControlCheckDossier(db, { ...reviewer, companyId: 'b' }, risk.id, revised.id), { code: 'RISK_NOT_FOUND' });
+    await assert.rejects(exportControlCheckDossier(null, { ...reviewer, role: 'warehouse' }, risk.id, revised.id), { code: 'CONTROL_CHECK_ACCESS_DENIED' });
+    await assert.rejects(exportControlCheckDossier(db, reviewer, risk.id, randomUUID()), { code: 'CONTROL_CHECK_NOT_FOUND' });
     const otherMonth = await record(owner, { ...checkInput, period: '2026-12' });
     assert.equal(otherMonth.revision, 1);
     assert.deepEqual((await listControlCheckQueue(db, reviewer, { period: '2026-11' })).checks, []);

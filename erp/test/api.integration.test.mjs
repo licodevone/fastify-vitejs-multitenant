@@ -1682,6 +1682,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const chargedPiece = (await get(maintenanceCostPath, maintenancePlanner)).rows.find(row => row.sku === 'CAIXA');
   assert.equal(chargedPiece.netQuantity, '1');
   assert.equal(chargedPiece.status, 'NO_COST_BASIS');
+  const movementTracePath = `${maintenanceCostPath}/movements`;
+  const movementTrace = await get(`${movementTracePath}?sku=CAIXA`, technician);
+  assert.deepEqual(movementTrace.operations.map(row => [row.sourceId, row.status]), [[consumedPart.json().part.id, 'MATCHED']]);
+  const movementTraceExport = `${movementTracePath}/export?sku=CAIXA`;
+  await get(movementTraceExport, requester, 403);
+  const movementTraceFile = await app.inject({ url: movementTraceExport, headers: { cookie: technician } });
+  assert.equal(movementTraceFile.statusCode, 200, movementTraceFile.payload);
+  assert.equal(movementTraceFile.headers['content-disposition'], 'attachment; filename="rastreio-movimentos-pecas.json"');
+  assert.equal(movementTraceFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(movementTraceFile.json(), { schemaVersion: 1, cursor: null, ...movementTrace });
   const postingPreviewPath = `${workOrder}/part-posting-preview`;
   assert.equal((await get(postingPreviewPath, technician)).accountingPeriod.status, 'ORDER_NOT_COMPLETED');
   const finished = await post(technician, `${workOrder}/actions/finish`, { reason: 'Ferramenta liberada após inspeção' });
@@ -2720,6 +2730,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await get(`${controlChecksPath}?period=2026-12`, controller)).checks[0].status, 'APPROVED');
   const approvedRiskChecks = await get(`${controlChecksPath}?period=2026-12&status=APPROVED`, controller);
   assert.deepEqual(approvedRiskChecks.checks.map(row => row.id), [checkDraft.json().check.id]);
+  const checkDossierPath = `${controlChecksPath}/${checkDraft.json().check.id}/export`;
+  await get(checkDossierPath, requester, 403);
+  const checkDossier = await app.inject({ url: checkDossierPath, headers: { cookie: controller } });
+  assert.equal(checkDossier.statusCode, 200, checkDossier.payload);
+  assert.equal(checkDossier.headers['content-disposition'], 'attachment; filename="dossie-teste-controle.json"');
+  assert.equal(checkDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(checkDossier.json().check, approvedRiskChecks.checks[0]);
+  assert.equal(checkDossier.json().previousRevision, null);
   assert.deepEqual((await get(`${controlChecksPath}?period=2026-12&status=PENDING`, controller)).checks, []);
   assert.equal((await get(`${controlChecksPath}?status=INVALID`, controller, 400)).code, 'CONTROL_CHECK_INVALID_STATUS');
   assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
@@ -2791,6 +2809,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(budgetUsageDownload.headers['content-disposition'], 'attachment; filename="execucao-orcamentaria.json"');
   assert.equal(budgetUsageDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(budgetUsageDownload.json(), { schemaVersion: 1, ...budgetUsage });
+  const [budgetAllocation] = budgetUsage.allocations;
+  const budgetDossierPath = `${budgetUsagePath}/purchases/${budgetAllocation.purchaseId}/revisions/${budgetAllocation.revision}`;
+  await get(budgetDossierPath, requester, 403);
+  assert.equal((await get(`${budgetDossierPath}/export`, requester, 403)).code, 'BUDGET_ACCESS_DENIED');
+  const budgetDossier = await get(budgetDossierPath, budgetManager);
+  assert.equal(budgetDossier.allocation.committedBy, 'horizonte-sp-approver');
+  const budgetDossierDownload = await app.inject({ url: `${budgetDossierPath}/export`, headers: { cookie: budgetApprover } });
+  assert.equal(budgetDossierDownload.statusCode, 200, budgetDossierDownload.payload);
+  assert.equal(budgetDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-alocacao-orcamentaria.json"');
+  assert.equal(budgetDossierDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(budgetDossierDownload.json(), { schemaVersion: 1, ...budgetDossier });
 
   const acquired = await post(registrar, '/api/assets', {
     assetTag: 'EQ-019', name: 'Equipamento de teste', acquisitionDate: '2026-10-01', acquisitionAmountMinor: 10001,
@@ -5218,6 +5247,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(ticketHistoryDownload.json(), { schemaVersion: 1, ticketId: ticket.id, status: detailedTicket.ticket.status,
     history: detailedTicket.ticket.history, historyTruncated: detailedTicket.ticket.historyTruncated,
   });
+  const ticketDossierPath = `${ticketPath}/dossier/export`;
+  await get(ticketDossierPath, portal, 403);
+  const ticketDossierDownload = await app.inject({ url: ticketDossierPath, headers: { cookie: crmAgent } });
+  assert.equal(ticketDossierDownload.statusCode, 200, ticketDossierDownload.payload);
+  assert.equal(ticketDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-atendimento.json"');
+  assert.equal(ticketDossierDownload.headers['cache-control'], 'private, no-store');
+  const ticketDossier = ticketDossierDownload.json();
+  assert.equal(ticketDossier.schemaVersion, 1);
+  assert.deepEqual(ticketDossier.ticket, { id: ticket.id, partnerId: customerId, salesOrderId: saleForLoad.id,
+    status: 'CLOSED', version: ticket.version, serviceLevel: ticket.serviceLevel });
+  assert.deepEqual(ticketDossier.history, detailedTicket.ticket.history);
+  assert.deepEqual(ticketDossier.escalations, []);
+  assert.equal(ticketDossier.historyTruncated, false);
+  assert.equal(ticketDossier.escalationsTruncated, false);
   const grantUrl = '/api/crm/customer-portal/grant';
   assert.equal((await get('/api/customer-portal', portal)).customer, null);
   await get('/api/sales', portal, 403);

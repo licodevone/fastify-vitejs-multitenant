@@ -17,3 +17,9 @@ Somente os pedidos com compromisso ativo e vínculo confirmado com a revisão at
 A conferência acompanha os documentos de compras ligados ao orçamento, inclusive quando os pagamentos ocorrem em outra competência. Os pagamentos representam saídas registradas e a verificação da despesa por competência segue a apuração do razão. Alteração de limite, rateio e consolidação de despesas realizadas por conta contábil seguem pendentes.
 
 O painel permite baixar a execução do orçamento em `GET /api/budget/allocations/:id/usage/export`. O JSON com `schemaVersion: 1` usa a mesma consulta, com as permissões da filial, os valores exatos em texto e o indicador de truncamento. O arquivo reflete a execução vigente no momento do download.
+
+## Dossiê da alocação por revisão da compra
+
+Em **Conferir uso**, cada revisão permite abrir o histórico de reserva, compromisso e liberação. O histórico mostra os autores e as datas registrados e a ação de compra que motivou a liberação. A API consulta a revisão em `GET /api/budget/allocations/:id/usage/purchases/:purchaseId/revisions/:revision`, inclusive quando ela estiver além das primeiras 100 linhas do painel. Use `/export` ao final do caminho para baixar o dossiê em JSON com `schemaVersion: 1`.
+
+O dossiê exige uma dotação aprovada da mesma empresa e filial e mantém os perfis da conferência de uso. A resposta inclui os mesmos valores financeiros e a mesma conferência do vínculo da linha correspondente. `sourceMatches` é `null` nas revisões liberadas, cuja origem atual deixou de participar da conferência. As etapas ainda não registradas têm autor e data nulos.

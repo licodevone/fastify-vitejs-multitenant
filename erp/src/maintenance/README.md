@@ -78,6 +78,10 @@ A consulta por ordem e SKU apresenta o consumo de peças, os estornos aprovados 
 
 Consumos líquidos com movimentos conferidos aparecem como pendentes de base de custo. A consulta é somente leitura e preserva as quantidades e lançamentos existentes.
 
+Na conferência, **Movimentos de SKU** abre os vínculos individuais de consumo e estorno aprovado. `GET /api/maintenance/orders/:id/part-cost-evidence/movements?sku=<codigo>` exige o SKU completo e lista até 100 operações. Cada operação informa a origem, o identificador da reserva, as variações esperadas no saldo físico e na reserva e os movimentos registrados. A situação identifica ausência, multiplicidade, divergência de SKU ou quantidade e conferência bem-sucedida. Mais de 20 movimentos vinculados à mesma operação aparecem com a contagem total e indicação de truncamento.
+
+Use `nextCursor` como `cursor` para consultar a próxima página. A rota correspondente em `/movements/export` baixa a página em JSON com versão de esquema, SKU e cursor consultados, IDs de movimentos e quantidades exatas em texto. Os dados vêm da mesma consulta e seguem as permissões da conferência e o escopo da empresa e da filial.
+
 ## Base interna de custo de peças
 
 Após concluir a ordem, o planejador pode propor uma base de custo unitário documentada para um SKU com consumo líquido positivo e conciliado. A proposta congela a quantidade e calcula o valor exato em unidades monetárias mínimas. A controladoria revisa a proposta de forma independente; a aprovação revalida o consumo antes de registrar a decisão.

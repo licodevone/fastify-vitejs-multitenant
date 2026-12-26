@@ -9,7 +9,7 @@ import { actOnContact, createContact, exportContactRegistry, getContact, listCon
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
 import { actOnServiceTicket, createServiceTicket, exportServiceSlaQueue, exportServiceTicketHistory, exportServiceTicketRegistry, getServiceTicket, listEligibleServiceSales,
   listServiceSlaQueue, listServiceTickets } from '../crm/service.mjs';
-import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, listServiceEscalationQueue, listServiceEscalations,
+import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEscalationQueue, exportServiceTicketDossier, listServiceEscalationQueue, listServiceEscalations,
   summarizeServiceEscalationQueue } from '../crm/service-escalations.mjs';
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from '../crm/service-levels.mjs';
@@ -42,7 +42,7 @@ import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLot
 import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
-import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
+import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace } from '../maintenance/part-cost-evidence.mjs';
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
   reviewMaintenancePartCostBasis } from '../maintenance/part-cost-basis.mjs';
 import { getMaintenancePartPostingPreview } from '../maintenance/part-posting-preview.mjs';
@@ -883,6 +883,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Content-Disposition', 'attachment; filename="historico-atendimento.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
+  app.get('/api/crm/service-tickets/:id/dossier/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportServiceTicketDossier(client, actor, request.params.id), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-atendimento.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/crm/service-tickets', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -1148,6 +1154,17 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/maintenance/orders/:id/part-cost-evidence', async request => getMaintenancePartCostEvidence(pool, requireActor(request), request.params.id));
+  const movementTracePath = '/api/maintenance/orders/:id/part-cost-evidence/movements';
+  app.get(movementTracePath, async (request, reply) => {
+    const report = await getMaintenancePartMovementTrace(pool, requireActor(request), request.params.id, request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${movementTracePath}/export`, async (request, reply) => {
+    const report = await getMaintenancePartMovementTrace(pool, requireActor(request), request.params.id, request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="rastreio-movimentos-pecas.json"')
+      .header('Cache-Control', 'private, no-store')
+      .send({ schemaVersion: 1, cursor: request.query.cursor ?? null, ...report });
+  });
   app.get('/api/maintenance/orders/:id/part-posting-preview', async request => {
     const actor = requireActor(request);
     const preview = await transaction(pool, client => getMaintenancePartPostingPreview(client, actor, request.params.id), { consistentSnapshot: true });

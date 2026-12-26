@@ -317,7 +317,11 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
         if (current.historyTruncated) history.append(element("p", "Exibindo os eventos mais recentes."));
         const download = element("a", "Baixar histórico do atendimento em JSON", "secondary");
         download.href = `${path}/history/export`;
-        history.append(download);
+        const dossier = element("a", "Baixar dossiê do chamado em JSON", "secondary");
+        dossier.href = `${path}/dossier/export`;
+        const downloads = element("div", undefined, "filter");
+        downloads.append(download, dossier);
+        history.append(downloads);
         detail.dataset.loaded = "true";
       } catch (error) { history.textContent = error.message; }
       finally { delete detail.dataset.loading; }

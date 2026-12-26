@@ -23,6 +23,8 @@ Cada controle e competência pode ter uma revisão pendente por risco. Novas rev
 
 O histórico de testes por risco em `GET /api/governance/risks/:id/control-checks` permite combinar `period` com `status` (`PENDING`, `CHANGES_REQUESTED` ou `APPROVED`). A consulta filtra pela situação de cada revisão histórica antes do limite de 100 registros e preserva o acesso da filial.
 
+O histórico e a fila oferecem o dossiê JSON da revisão escolhida em `GET /api/governance/risks/:id/control-checks/:checkId/export`. O arquivo identifica empresa e filial e reúne a amostra, a evidência, a autoria e o parecer da revisão escolhida e da imediatamente anterior para o mesmo controle e competência. A revisão anterior é nula no primeiro registro. A consulta reaplica o escopo da filial e a autorização dos perfis de governança e controle.
+
 `GET /api/governance/control-check-queue/export` baixa a fila em JSON com `schemaVersion: 1`, a competência, a situação, as verificações e a indicação de truncamento. A exportação consulta os dados vigentes no momento do download e reaplica os filtros, a ordenação, o limite de 100 verificações e as permissões da fila. O painel usa os filtros da última consulta bem-sucedida.
 ## Programação de testes
 

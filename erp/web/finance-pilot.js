@@ -1,4 +1,4 @@
-export function renderBudgets(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm }) {
+export function renderBudgets(container, { data, actor, api, element, field, button, makeTable, accountingMoney, openOperationalForm, activityDate }) {
   const base = "/api/budget";
   const heading = element("div", undefined, "panel-head");
   heading.append(element("h2", "Orçamentos da filial"));
@@ -27,7 +27,7 @@ export function renderBudgets(container, { data, actor, api, element, field, but
       try {
         const path = `${base}/allocations/${encodeURIComponent(budget.id)}/usage`;
         const usage = await api(path);
-        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { element, makeTable, accountingMoney }, path);
+        if (version === usageVersion) renderBudgetUsage(usageOutput, usage, { api, element, button, makeTable, accountingMoney, activityDate }, path);
       } catch (error) { if (version === usageVersion) usageOutput.textContent = error.message; }
     });
     return [center?.name ?? "—", budget.period, budget.status === "APPROVED" ? "Aprovado" : "Em aprovação",
@@ -85,18 +85,40 @@ export function renderBudgets(container, { data, actor, api, element, field, but
   }
 }
 
-function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { element, makeTable, accountingMoney }, path) {
+function renderBudgetUsage(output, { budget, totals, allocations, truncated }, { api, element, button, makeTable, accountingMoney, activityDate }, path) {
   const display = value => accountingMoney(value, budget.currency);
   const columns = [["Reservado", "reservedMinor"], ["Comprometido", "committedMinor"], ["Faturado", "invoicedMinor"], ["Pago", "paidMinor"],
     ["Em aberto", "openPayableMinor"], ["Fatura bloqueada", "blockedInvoiceMinor"], ["Diferença faturado − comprometido", "varianceMinor"]];
   const states = { RESERVED: "Reservada", COMMITTED: "Comprometida", RELEASED: "Liberada" };
+  const releaseReasons = { amend: "Revisão da compra", reject: "Rejeição da compra", cancel: "Cancelamento da compra" };
+  const sourceLabel = match => match == null ? "Não se aplica" : match ? "Sim" : "Divergente";
+  const dossier = element("div");
+  let selected = 0;
+  const dossierButton = row => button("Ver histórico", async () => {
+    const revision = ++selected;
+    const dossierPath = `${path}/purchases/${encodeURIComponent(row.purchaseId)}/revisions/${row.revision}`;
+    dossier.textContent = "Consultando histórico de alocação…";
+    try {
+      const { allocation } = await api(dossierPath);
+      if (revision !== selected) return;
+      const history = [["Reserva", allocation.reservedBy, activityDate(allocation.reservedAt), "—"]];
+      if (allocation.committedAt) history.push(["Compromisso", allocation.committedBy, activityDate(allocation.committedAt), "—"]);
+      if (allocation.releasedAt) history.push(["Liberação", allocation.releasedBy, activityDate(allocation.releasedAt), releaseReasons[allocation.releaseAction]]);
+      const download = element("a", "Baixar dossiê da alocação em JSON", "secondary");
+      download.href = `${dossierPath}/export`;
+      dossier.replaceChildren(element("h4", `Compra ${allocation.purchaseId} · revisão ${allocation.revision}`),
+        makeTable(["Etapa", "Autor", "Registrada em", "Motivo da liberação"], history), download);
+    } catch (error) {
+      if (revision === selected) dossier.textContent = error.message;
+    }
+  });
   output.replaceChildren(element("h3", `${budget.costCenterCode} · ${budget.period}`),
     makeTable(["Limite", "Disponível", "Liberado", ...columns.map(([label]) => label)], [[display(budget.amountMinor), display(totals.availableMinor),
       display(totals.releasedMinor), ...columns.map(([, key]) => display(totals[key]))]]));
   if (totals.mismatchCount) output.append(element("p", `${totals.mismatchCount} vínculo(s) exigem conferência de origem.`));
-  if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido"],
+  if (allocations.length) output.append(makeTable(["Compra", "Revisão", "Situação", "Alocação", ...columns.slice(2).map(([label]) => label), "Vínculo conferido", "Ações"],
     allocations.map(row => [row.purchaseId, row.revision, states[row.status] ?? row.status, display(row.amountMinor),
-      ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), row.sourceMatches ? "Sim" : "Não"])));
+      ...columns.slice(2).map(([, key]) => row[key] == null ? "—" : display(row[key])), sourceLabel(row.sourceMatches), dossierButton(row)])), dossier);
   if (truncated) output.append(element("p", "Os totais incluem todas as alocações. A tabela detalha as primeiras 100."));
   const download = element("a", "Baixar execução orçamentária em JSON", "secondary");
   download.href = `${path}/export`;

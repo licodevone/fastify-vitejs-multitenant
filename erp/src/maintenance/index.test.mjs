@@ -11,7 +11,7 @@ import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePla
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
-import { getMaintenancePartCostEvidence } from './part-cost-evidence.mjs';
+import { getMaintenancePartCostEvidence, getMaintenancePartMovementTrace } from './part-cost-evidence.mjs';
 import { getMaintenancePartPostingPreview } from './part-posting-preview.mjs';
 import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappings, listMaintenancePartAccountMappings, reviewMaintenancePartAccountMapping } from './part-account-mapping.mjs';
 import { createMaintenancePartCostBasis, exportMaintenancePartCostBasisQueue, listMaintenancePartCostBasis, listMaintenancePartCostBasisQueue,
@@ -379,6 +379,15 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(db.query("UPDATE erp_maintenance_part SET reserve_reason = 'Alteração' WHERE id = $1", [part.id]), /cannot be rewritten/);
     const controller = { ...planner, id: 'control', role: 'controller' };
     const costEvidence = async () => (await getMaintenancePartCostEvidence(db, controller, active.id)).rows[0];
+    const trace = (connection = db, options = {}) => getMaintenancePartMovementTrace(connection, controller, active.id,
+      { sku: item.sku, ...options });
+    await assert.rejects(getMaintenancePartMovementTrace(db, { ...controller, branchId: 'mg' }, active.id, { sku: item.sku }),
+      { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
+    await assert.rejects(getMaintenancePartMovementTrace(db, { ...controller, role: 'requester' }, active.id, { sku: item.sku }),
+      { code: 'MAINTENANCE_PART_COST_ACCESS_DENIED' });
+    await assert.rejects(trace(db, { sku: '' }), { code: 'INVALID_MAINTENANCE_PART_TRACE_SKU' });
+    await assert.rejects(trace(db, { cursor: 'bad' }), { code: 'INVALID_MAINTENANCE_PART_TRACE_CURSOR' });
+    assert.deepEqual((await trace(db, { sku: 'OUTRO' })).operations, []);
     await assert.rejects(getMaintenancePartCostEvidence(db, { ...controller, branchId: 'mg' }, active.id), { code: 'MAINTENANCE_ORDER_NOT_FOUND' });
     await assert.rejects(getMaintenancePartCostEvidence(db, { ...controller, role: 'requester' }, active.id), { code: 'MAINTENANCE_PART_COST_ACCESS_DENIED' });
     assert.deepEqual((await getMaintenancePartCostEvidence(db, tech, waiting.id)).rows, []);
@@ -395,6 +404,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(attempts.find(result => result.status === 'rejected').reason.code, 'MAINTENANCE_PART_REVERSAL_PENDING');
     assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '0', netQuantity: '3',
       consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_COST_BASIS' });
+    const consumptionTrace = await trace();
+    const [consumption] = consumptionTrace.operations;
+    assert.equal(consumptionTrace.operations.length, 1);
+    assert.equal(consumption.sourceId, part.id);
+    assert.equal(consumption.partId, part.id);
+    assert.equal(consumption.status, 'MATCHED');
+    assert.deepEqual([consumption.expectedOnHandDelta, consumption.expectedReservedDelta], ['-3', '-3']);
+    assert.deepEqual(consumption.movements.map(movement => [movement.sku, movement.onHandDelta, movement.reservedDelta]),
+      [[item.sku, '-3', '-3']]);
+    assert.match(consumption.movements[0].id, /^\d+$/);
     const costInput = { sku: item.sku, currency: 'BRL', unitCostMinor: '9007199254740993',
       evidenceReference: 'FONTE-INTERNA-01', reason: 'Valor unitário documentado' };
     const propose = () => transaction(db, client => createMaintenancePartCostBasis(client, planner, active.id, costInput));
@@ -674,6 +693,10 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal((await listMaintenanceParts(db, planner, active.id)).parts.find(row => row.id === part.id).status, 'CONSUMED');
     assert.deepEqual(await costEvidence(), { sku: item.sku, consumedQuantity: '3', reversedQuantity: '3', netQuantity: '0',
       consumptionMismatches: '0', reversalMismatches: '0', status: 'NO_NET_CONSUMPTION' });
+    const movementTrace = await trace();
+    assert.deepEqual(new Set(movementTrace.operations.map(row => row.sourceId)), new Set([part.id, reversal.id, last.id]));
+    assert.ok(movementTrace.operations.every(row => row.partId === part.id && row.status === 'MATCHED'));
+    assert.equal(movementTrace.nextCursor, null);
     const probe = await db.connect();
     try {
       await probe.query('BEGIN');
@@ -707,13 +730,35 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
       await assert.rejects(listMaintenancePartReversals(probe, controller, undefined, { status: '' }),
         { code: 'INVALID_MAINTENANCE_PART_REVERSAL_STATUS', statusCode: 400 });
       await probe.query(`INSERT INTO erp_stock_movement (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta)
-        VALUES ('a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0)`, [item.sku, last.id]);
+        SELECT 'a', 'sp', $1, 'maintenance_part_reversal', $2, 1, 0 FROM generate_series(1, 20)`, [item.sku, last.id]);
       const { rows: [divergent] } = await getMaintenancePartCostEvidence(probe, controller, active.id);
       assert.equal(divergent.status, 'DIVERGENT');
       assert.equal(divergent.reversalMismatches, '1');
       const { rows: [divergentPreview] } = await getMaintenancePartPostingPreview(probe, controller, active.id);
       assert.equal(divergentPreview.status, 'DIVERGENT');
       assert.deepEqual(divergentPreview.candidateLines, []);
+      const duplicate = (await trace(probe)).operations.find(row => row.sourceId === last.id);
+      assert.equal(duplicate.status, 'MULTIPLE');
+      assert.equal(duplicate.movementCount, '21');
+      assert.equal(duplicate.movementsTruncated, true);
+      assert.equal(duplicate.movements.length, 20);
+      await probe.query(`UPDATE erp_stock_movement SET reserved_delta = 1
+        WHERE source_type = 'maintenance_part_reversal' AND source_id = $1`, [reversal.id]);
+      await probe.query(`INSERT INTO erp_maintenance_part
+        (id, company_id, branch_id, order_id, sku, quantity, status, reserved_by, reserve_reason, decided_by, decided_at, decision_reason)
+        SELECT id, 'a', 'sp', $1, $2, 1, 'CONSUMED', $3, 'Reserva de teste', $3, clock_timestamp(), 'Consumo de teste'
+        FROM unnest($4::uuid[]) AS ids(id)`, [active.id, item.sku, planner.id, Array.from({ length: 101 }, () => randomUUID())]);
+      const firstTracePage = await trace(probe);
+      assert.equal(firstTracePage.operations.length, 100);
+      assert.ok(firstTracePage.nextCursor);
+      const secondTracePage = await trace(probe, { cursor: firstTracePage.nextCursor });
+      const allOperations = [...firstTracePage.operations, ...secondTracePage.operations];
+      assert.equal(secondTracePage.nextCursor, null);
+      assert.equal(new Set(allOperations.map(row => row.sourceId)).size, 104);
+      assert.equal(allOperations.filter(row => row.status === 'MISSING').length, 101);
+      const mismatched = allOperations.find(row => row.sourceId === reversal.id);
+      assert.equal(mismatched.status, 'MISMATCH');
+      assert.equal(mismatched.movements[0].reservedDelta, '1');
     } finally {
       await probe.query('ROLLBACK');
       probe.release();

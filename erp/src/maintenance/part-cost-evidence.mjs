@@ -2,33 +2,41 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['maintenance_planner', 'maintenance_technician', 'controller']);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
+const cursorFormat = /^(maintenance_part_consume|maintenance_part_reversal):([a-f0-9-]+)$/;
 
-export async function getMaintenancePartCostEvidence(db, actor, orderId) {
+function scope(actor, orderId) {
   if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
     fail(403, 'Perfil sem permissão para consultar a conferência de peças de manutenção.', 'MAINTENANCE_PART_COST_ACCESS_DENIED');
   }
   if (typeof orderId !== 'string' || !uuid.test(orderId)) {
     fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   }
-  const { rows: [report] } = await db.query(`WITH consumed AS (
+  return [actor.companyId, actor.branchId, orderId];
+}
+
+const reconciliation = (skuFilter = '') => `WITH consumed AS (
       SELECT id, sku, quantity FROM erp_maintenance_part
-      WHERE company_id = $1 AND branch_id = $2 AND order_id = $3 AND status = 'CONSUMED'
+      WHERE company_id = $1 AND branch_id = $2 AND order_id = $3 AND status = 'CONSUMED' ${skuFilter}
     ), reversals AS (
       SELECT request.id, request.part_id, part.sku, request.quantity
       FROM erp_maintenance_part_reversal request JOIN consumed part ON part.id = request.part_id
       JOIN erp_maintenance_part_reversal_review review ON review.reversal_id = request.id AND review.status = 'APPROVED'
     ), expected AS (
-      SELECT id, sku, 'maintenance_part_consume' AS source_type, -quantity AS on_hand, -quantity AS reserved FROM consumed
+      SELECT id, id AS part_id, sku, 'maintenance_part_consume' AS source_type, -quantity AS on_hand, -quantity AS reserved FROM consumed
       UNION ALL
-      SELECT id, sku, 'maintenance_part_reversal', quantity, 0 FROM reversals
+      SELECT id, part_id, sku, 'maintenance_part_reversal', quantity, 0 FROM reversals
     ), checked AS (
-      SELECT expected.sku, expected.source_type, expected.id,
+      SELECT expected.*, count(movement.id) AS movement_count,
         count(movement.id) = 1 AND bool_and((movement.sku, movement.on_hand_delta, movement.reserved_delta) =
           (expected.sku, expected.on_hand, expected.reserved)) AS matches
       FROM expected LEFT JOIN erp_stock_movement movement ON movement.company_id = $1 AND movement.branch_id = $2
         AND movement.source_type = expected.source_type AND movement.source_id = expected.id
-      GROUP BY expected.sku, expected.source_type, expected.id
-    ), reversed AS (
+      GROUP BY expected.sku, expected.source_type, expected.id, expected.part_id, expected.on_hand, expected.reserved
+    )`;
+
+export async function getMaintenancePartCostEvidence(db, actor, orderId) {
+  const { rows: [report] } = await db.query(`${reconciliation()}, reversed AS (
       SELECT part_id, sum(quantity) AS quantity FROM reversals GROUP BY part_id
     ), quantities AS (
       SELECT consumed.sku, sum(consumed.quantity) AS gross, coalesce(sum(reversed.quantity), 0) AS returned,
@@ -48,7 +56,52 @@ export async function getMaintenancePartCostEvidence(db, actor, orderId) {
     )
     SELECT work.id AS "orderId", coalesce((SELECT jsonb_agg(to_jsonb(report_rows) ORDER BY sku) FROM report_rows), '[]') AS rows
     FROM erp_maintenance_order work WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3`,
-  [actor.companyId, actor.branchId, orderId]);
+  scope(actor, orderId));
   if (!report) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
   return report;
+}
+
+export async function getMaintenancePartMovementTrace(db, actor, orderId, { sku, cursor } = {}) {
+  const key = scope(actor, orderId);
+  if (typeof sku !== 'string' || !skuFormat.test(sku)) {
+    fail(400, 'Informe o código completo do SKU para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_SKU');
+  }
+  const position = typeof cursor === 'string' ? cursorFormat.exec(cursor) : null;
+  if (cursor !== undefined && (!position || !uuid.test(position[2]))) {
+    fail(400, 'Cursor inválido para rastrear os movimentos.', 'INVALID_MAINTENANCE_PART_TRACE_CURSOR');
+  }
+  const { rows: [order] } = await db.query(`${reconciliation('AND sku = $4')}, page AS (
+    SELECT * FROM checked
+    WHERE $5::text IS NULL OR (source_type, id) > ($5, $6::uuid)
+    ORDER BY source_type, id LIMIT 101
+  ), details AS (
+    SELECT page.source_type AS "sourceType", page.id AS "sourceId", page.part_id AS "partId",
+      page.on_hand::text AS "expectedOnHandDelta", page.reserved::text AS "expectedReservedDelta",
+      CASE WHEN page.movement_count = 0 THEN 'MISSING'
+           WHEN page.movement_count > 1 THEN 'MULTIPLE'
+           WHEN page.matches THEN 'MATCHED' ELSE 'MISMATCH' END AS status,
+      page.movement_count::text AS "movementCount", page.movement_count > 20 AS "movementsTruncated",
+      coalesce(movements.entries, '[]') AS movements
+    FROM page LEFT JOIN LATERAL (
+      SELECT jsonb_agg(to_jsonb(entry) ORDER BY entry.id::bigint) AS entries FROM (
+        SELECT movement.id::text AS id, movement.sku,
+          movement.on_hand_delta::text AS "onHandDelta", movement.reserved_delta::text AS "reservedDelta",
+          movement.occurred_at AS "occurredAt"
+        FROM erp_stock_movement movement
+        WHERE movement.company_id = $1 AND movement.branch_id = $2
+          AND movement.source_type = page.source_type AND movement.source_id = page.id
+        ORDER BY movement.id LIMIT 20
+      ) entry
+    ) movements ON true
+  )
+  SELECT work.id AS "orderId", coalesce(
+    (SELECT jsonb_agg(to_jsonb(details) ORDER BY "sourceType", "sourceId") FROM details), '[]'
+  ) AS operations
+  FROM erp_maintenance_order work WHERE work.company_id = $1 AND work.branch_id = $2 AND work.id = $3`,
+  [...key, sku, position?.[1] ?? null, position?.[2] ?? null]);
+  if (!order) fail(404, 'Ordem de manutenção não encontrada.', 'MAINTENANCE_ORDER_NOT_FOUND');
+  const operations = order.operations.slice(0, 100);
+  const last = operations.at(-1);
+  const nextCursor = order.operations.length > 100 ? `${last.sourceType}:${last.sourceId}` : null;
+  return { orderId: order.orderId, sku, operations, nextCursor };
 }

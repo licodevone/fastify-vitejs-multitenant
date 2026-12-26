@@ -4,7 +4,10 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from './index.mjs';
+import {
+  applyPurchaseBudget, approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier,
+  exportBudgetRegistry, exportBudgetUsage, getBudgetAllocationDossier, getBudgetUsage, listBudgetRegistry,
+} from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('orçamento mantém a reserva e o compromisso por revisão e serializa concorrência pelo saldo', { skip: !url }, async t => {
@@ -79,6 +82,19 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   const winner = [first, second][winningIndex];
   const other = [first, second][1 - winningIndex];
   assert.equal((await balance()).reservedMinor, winner.totalMinor);
+  const dossier = (actor = manager, revision = '1') => getBudgetAllocationDossier(db, actor, draft.id, winner.id, revision);
+  const reserved = await dossier();
+  assert.equal(reserved.allocation.status, 'RESERVED');
+  assert.equal(reserved.allocation.reservedBy, requester.id);
+  assert.ok(Number.isFinite(Date.parse(reserved.allocation.reservedAt)));
+  assert.equal(reserved.allocation.committedAt, null);
+  assert.equal(reserved.allocation.releasedAt, null);
+  await assert.rejects(dossier(requester), { code: 'BUDGET_ACCESS_DENIED' });
+  await assert.rejects(dossier(remote), { code: 'BUDGET_NOT_FOUND' });
+  await assert.rejects(dossier(external), { code: 'BUDGET_NOT_FOUND' });
+  await assert.rejects(dossier(manager, '0'), { code: 'INVALID_BUDGET_ALLOCATION_REVISION' });
+  await assert.rejects(dossier(manager, '2147483648'), { code: 'INVALID_BUDGET_ALLOCATION_REVISION' });
+  await assert.rejects(dossier(manager, '2'), { code: 'BUDGET_ALLOCATION_NOT_FOUND' });
   await guard(winner, 'approve');
   await guard(winner, 'receive');
   await guard(winner, 'invoice');
@@ -105,6 +121,15 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
     paidMinor: '15', blockedInvoiceMinor: '30', openPayableMinor: '25',
     varianceMinor: String(40 - winner.totalMinor), allocationCount: 1, mismatchCount: 0 });
   assert.equal(usage.allocations[0].sourceMatches, true);
+  const approvedDossier = await dossier({ ...manager, role: 'controller' });
+  assert.deepEqual(approvedDossier, {
+    budget: usage.budget,
+    allocation: { ...usage.allocations[0], reservedBy: requester.id, reservedAt: reserved.allocation.reservedAt,
+      committedBy: requester.id, committedAt: approvedDossier.allocation.committedAt,
+      releasedBy: null, releasedAt: null, releaseAction: null },
+  });
+  assert.ok(Date.parse(approvedDossier.allocation.committedAt) >= Date.parse(reserved.allocation.reservedAt));
+  assert.deepEqual(await exportBudgetAllocationDossier(db, approver, draft.id, winner.id, 1), { schemaVersion: 1, ...approvedDossier });
   assert.deepEqual(JSON.parse(JSON.stringify(await exportBudgetUsage(db, approver, draft.id))),
     JSON.parse(JSON.stringify({ schemaVersion: 1, ...usage })));
   await db.query('UPDATE erp_purchase SET snapshot = $2 WHERE id = $1', [winner.id, { ...billedSnapshot, revision: 2 }]);
@@ -112,6 +137,9 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(mismatch.totals.mismatchCount, 1);
   assert.equal(mismatch.allocations[0].sourceMatches, false);
   assert.equal(mismatch.totals.invoicedMinor, '0');
+  const mismatchedDossier = await dossier();
+  assert.equal(mismatchedDossier.allocation.sourceMatches, false);
+  assert.equal(mismatchedDossier.allocation.invoicedMinor, '0');
 
   const amendment = { ...winner, revision: 2, totalMinor: 30 };
   await guard(amendment, 'amend', winner);
@@ -132,6 +160,13 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(released.totals.mismatchCount, 0);
   assert.equal(released.totals.releasedMinor, '160');
   assert.equal(released.totals.invoicedMinor, '0');
+  const releasedDossier = await dossier();
+  assert.equal(releasedDossier.allocation.sourceMatches, null);
+  assert.equal(releasedDossier.allocation.committedBy, requester.id);
+  assert.equal(releasedDossier.allocation.releasedBy, requester.id);
+  assert.equal(releasedDossier.allocation.releaseAction, 'amend');
+  assert.ok(Date.parse(releasedDossier.allocation.releasedAt) >= Date.parse(releasedDossier.allocation.committedAt));
+  assert.equal((await dossier(manager, 2)).allocation.releaseAction, 'reject');
 
   const large = Number.MAX_SAFE_INTEGER;
   const largeBudget = await limit(manager, { ...budgetRef, period: '2026-11', amountMinor: large });
@@ -147,6 +182,11 @@ test('orçamento mantém a reserva e o compromisso por revisão e serializa conc
   assert.equal(paged.totals.allocationCount, 101);
   assert.equal(paged.allocations.length, 100);
   assert.equal(paged.truncated, true);
+  assert.ok(paged.allocations.every(row => row.revision !== 1));
+  const olderRevision = await getBudgetAllocationDossier(db, manager, largeBudget.id, largePurchase.id, '1');
+  assert.equal(olderRevision.allocation.amountMinor, String(large));
+  assert.equal(olderRevision.allocation.revision, 1);
+  await assert.rejects(getBudgetAllocationDossier(db, manager, draft.id, largePurchase.id, '1'), { code: 'BUDGET_ALLOCATION_NOT_FOUND' });
   const exported = await exportBudgetUsage(db, manager, largeBudget.id);
   assert.deepEqual(JSON.parse(JSON.stringify(exported)), JSON.parse(JSON.stringify({ schemaVersion: 1, ...paged })));
   const registry = await exportBudgetRegistry(db, approver);

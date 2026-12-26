@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { getServiceTicket } from './service.mjs';
 
 const roles = ['crm_agent', 'crm_manager'];
 const identifierPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -67,13 +68,27 @@ async function getEscalation(db, params, escalationId) {
   return record;
 }
 
+async function readServiceEscalations(db, params) {
+  const { rows } = await db.query(`${records} ORDER BY escalation.cycle_version DESC LIMIT $4`, [...params, limit + 1]);
+  return { escalations: rows.slice(0, limit), truncated: rows.length > limit };
+}
+
 export async function listServiceEscalations(db, actor, ticketId) {
   const params = scope(actor, ticketId);
   const ticket = await loadTicket(db, params);
   const currentCycle = await cycleVersion(db, params);
-  const { rows } = await db.query(`${records} ORDER BY escalation.cycle_version DESC LIMIT $4`, [...params, limit + 1]);
-  const eligible = actor.role === 'crm_agent' && ticket.overdue && rows[0]?.cycleVersion !== currentCycle;
-  return { escalations: rows.slice(0, limit), truncated: rows.length > limit, eligible };
+  const { escalations, truncated } = await readServiceEscalations(db, params);
+  const eligible = actor.role === 'crm_agent' && ticket.overdue && escalations[0]?.cycleVersion !== currentCycle;
+  return { escalations, truncated, eligible };
+}
+
+export async function exportServiceTicketDossier(client, actor, id) {
+  const { id: ticketId, partnerId, salesOrderId, status, version, serviceLevel, history, historyTruncated } =
+    await getServiceTicket(client, actor, id);
+  const { escalations, truncated: escalationsTruncated } = await readServiceEscalations(client, scope(actor, ticketId));
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId,
+    ticket: { id: ticketId, partnerId, salesOrderId, status, version, serviceLevel },
+    history, historyTruncated, escalations, escalationsTruncated };
 }
 
 function queueParameters(actor, status, ownership, ticketId, evidenceReference) {

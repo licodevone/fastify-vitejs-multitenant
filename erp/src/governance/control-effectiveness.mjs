@@ -56,6 +56,16 @@ async function findCheck(db, keys, id) {
   return check;
 }
 
+export async function exportControlCheckDossier(db, actor, riskId, checkId) {
+  const keys = scoped(actor, riskId);
+  if (typeof checkId !== 'string' || !uuid.test(checkId)) fail(404, 'Verificação de controle não encontrada.', 'CONTROL_CHECK_NOT_FOUND');
+  await findRisk(db, keys);
+  const check = await findCheck(db, keys, checkId);
+  const { rows: [previousRevision] } = await db.query(`${projection} AND item.control_code = $4 AND item.period = $5 AND item.revision = $6`,
+    [...keys, check.controlCode, periodDate(check.period), check.revision - 1]);
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, check, previousRevision: previousRevision ?? null };
+}
+
 export async function listControlChecks(db, actor, riskId, { period, status } = {}) {
   const keys = scoped(actor, riskId);
   const date = period === undefined ? null : periodDate(period);

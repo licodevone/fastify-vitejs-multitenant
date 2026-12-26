@@ -4,7 +4,10 @@ import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAsse
 import { createAssetDepreciation, exportAssetDepreciation, exportAssetDepreciationPosting, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
 import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
-import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
+import {
+  approveBudget, createBudget, createCostCenter, exportBudgetAllocationDossier, exportBudgetRegistry,
+  exportBudgetUsage, getBudgetAllocationDossier, getBudgetUsage, listBudgetRegistry,
+} from '../budget/index.mjs';
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
 } from '../consolidation/index.mjs';
@@ -179,6 +182,18 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     const report = await exportBudgetUsage(pool, requireActor(request), request.params.id);
     return reply.header('Content-Disposition', 'attachment; filename="execucao-orcamentaria.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const budgetDossierPath = '/api/budget/allocations/:id/usage/purchases/:purchaseId/revisions/:revision';
+  app.get(budgetDossierPath, async (request, reply) => {
+    const { id, purchaseId, revision } = request.params;
+    const dossier = await getBudgetAllocationDossier(pool, requireActor(request), id, purchaseId, revision);
+    return reply.header('Cache-Control', 'private, no-store').send(dossier);
+  });
+  app.get(`${budgetDossierPath}/export`, async (request, reply) => {
+    const { id, purchaseId, revision } = request.params;
+    const dossier = await exportBudgetAllocationDossier(pool, requireActor(request), id, purchaseId, revision);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-alocacao-orcamentaria.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
   });
   for (const [path, key, create] of [['/api/budget/centers', 'center', createCostCenter], ['/api/budget/allocations', 'budget', createBudget]]) {
     app.post(path, async (request, reply) => {
