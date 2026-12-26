@@ -54,6 +54,35 @@ test('confronta vínculos da fatura com o extrato vigente e preserva totais exat
   assert.deepEqual(report.summary.find(row => row.status === 'UNMATCHED'), {
     kind: 'RECEIPT', status: 'UNMATCHED', count: 2, amountMinor: '18014398509481982',
   });
+  const filters = { recordStatus: 'DIVERGENT', kind: 'RECEIPT', limit: '1' };
+  const first = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', filters);
+  assert.deepEqual(first.records.map(row => row.id), ['REC-2']);
+  assert.deepEqual(first.summary, report.summary);
+  assert.equal(first.filteredCount, 2);
+  assert.deepEqual(first.issueSummary.filter(row => row.count > 0), [
+    { issue: 'STATEMENT_MISSING', count: 1 }, { issue: 'LINK_MISMATCH', count: 1 },
+    { issue: 'AMOUNT_MISMATCH', count: 1 }, { issue: 'CURRENCY_MISMATCH', count: 1 },
+  ]);
+  assert.deepEqual(first.records[0].statement, { id: divergentId, amountMinor: '99', currency: 'USD', direction: 'CREDIT', postedOn: '2026-12-20' });
+  const next = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...filters, cursor: first.nextCursor });
+  assert.deepEqual(next.records.map(row => row.id), ['REC-3']);
+  assert.equal(next.nextCursor, null);
+  assert.equal(next.filteredCount, first.filteredCount);
+  assert.deepEqual(next.issueSummary, first.issueSummary);
+  assert.deepEqual(next.filters, { ...filters, issue: null, cursor: first.nextCursor, limit: 1 });
+  const amounts = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { ...filters, issue: 'AMOUNT_MISMATCH' });
+  assert.deepEqual(amounts.records.map(row => row.id), ['REC-2']);
+  assert.equal(amounts.filteredCount, 1);
+  const empty = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1', { kind: 'REFUND', issue: 'CURRENCY_MISMATCH' });
+  assert.deepEqual(empty.records, []);
+  assert.equal(empty.filteredCount, 0);
+  assert.deepEqual(empty.summary, report.summary);
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-2', { cursor: first.nextCursor }),
+    { code: 'INVALID_SALES_INVOICE_BANK_CURSOR' });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { issue: 'INVALID' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_FILTER' });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, actor, order, 'FAT-1', { limit: '101' }),
+    { code: 'INVALID_SALES_INVOICE_BANK_LIMIT' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, branchId: 'mg' }, order, 'FAT-1'), { code: 'SALES_ORDER_NOT_FOUND' });
   await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, role: 'billing' }, order, 'FAT-1'), { code: 'SALES_INVOICE_BANK_ACCESS_DENIED' });
 });

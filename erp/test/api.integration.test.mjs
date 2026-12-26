@@ -678,6 +678,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importCutoverFile.statusCode, 200, importCutoverFile.payload);
   assert.match(importCutoverFile.headers['content-disposition'], /ocorrencias-corte-cadastral\.json/);
   assert.deepEqual(importCutoverFile.json(), importCutover);
+  const cutoverDate = new Date(importAudit.batch.createdAt).toISOString().slice(0, 10);
+  const datedCutover = `${importCutoverPath}&cutoffDate=${cutoverDate}`;
+  const historicalCutover = await get(datedCutover, controller);
+  assert.equal(historicalCutover.filters.cutoffDate, cutoverDate);
+  assert.deepEqual(await get(`${datedCutover}&download=1`, masterData), historicalCutover);
+  await get(`${importCutoverPath}&cutoffDate=2000-01-01`, controller, 409);
+  assert.equal((await get(`${importCutoverPath}&cutoffDate=2026-02-30`, controller, 400)).code, 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -2174,6 +2181,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     [[valuationReconciliationId, 'APPROVED', []]]);
   const reconciledPostingPreview = await get(inventoryPostingPreviewPath, controller);
   assert.equal(reconciledPostingPreview.adjustment.postingReadiness.valuationReconciliation.id, valuationReconciliationId);
+  assert.deepEqual(reconciledPostingPreview.adjustment.postingReadiness.ledgerAmount,
+    { status: 'WITHIN_LIMIT', amountMinor: '2500', maxLineAmountMinor: '9007199254740991' });
   assert.equal(reconciledPostingPreview.status, 'BLOCKED');
   const adjustmentStepQuery = new URLSearchParams({ countId: count.id, reviewStep: 'AWAIT_OFFICIAL_VALUATION', limit: '1' });
   const adjustmentStep = await get(`/api/stock/inventory-adjustments?${adjustmentStepQuery}`, controller);
@@ -4165,6 +4174,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceBankCoverageFile = await app.inject({ url: `${invoiceBankCoveragePath}?download=1`, headers: { cookie: treasury } });
   assert.equal(invoiceBankCoverageFile.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-fatura.json"');
   assert.deepEqual(invoiceBankCoverageFile.json(), invoiceBankCoverage);
+  const receiptBankCoverage = await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1`, treasury);
+  assert.deepEqual(receiptBankCoverage.records.map(row => row.id), ['RC-1']);
+  assert.deepEqual(await get(`${invoiceBankCoveragePath}?kind=RECEIPT&limit=1&download=1`, treasury), receiptBankCoverage);
+  assert.equal((await get(`${invoiceBankCoveragePath}?issue=INVALID`, treasury, 400)).code, 'INVALID_SALES_INVOICE_BANK_FILTER');
   const commercialInvoiceFile = await app.inject({ url: commercialInvoicePath, headers: { cookie: treasury } });
   assert.equal(commercialInvoiceFile.statusCode, 200, commercialInvoiceFile.payload);
   assert.equal(commercialInvoiceFile.headers['content-disposition'], 'attachment; filename="dossie-fatura-comercial.json"');
@@ -5603,6 +5616,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(financialPosition.currency, 'BRL');
   assert.ok(financialPosition.currencies[0].accounts.some(row => row.account === 'INVENTORY' && row.type === 'ASSET'));
   assert.deepEqual(await get(`${financialPositionPath}/export?${incomeStatementQuery}`, controller), financialPosition);
+  const equityMovementsPath = `/api/accounting/equity-movements?${incomeStatementQuery}`;
+  await get(equityMovementsPath, warehouse, 403);
+  const equityMovements = await get(equityMovementsPath, controller);
+  assert.equal(equityMovements.period, '2027-01');
+  assert.equal(equityMovements.currency, 'BRL');
+  assert.equal(equityMovements.currencies[0]?.totals.closingMinor ?? '0', financialPosition.currencies[0].equityMinor);
+  const equityMovementsFile = await app.inject({ url: `${equityMovementsPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(equityMovementsFile.headers['content-disposition'], 'attachment; filename="mutacoes-patrimonio-liquido.json"');
+  assert.deepEqual(equityMovementsFile.json(), equityMovements);
   const positionComparisonPath = `${financialPositionPath}/comparison?from=2026-12&to=2027-01&currency=BRL`;
   await get(positionComparisonPath, warehouse, 403);
   const positionComparison = await get(positionComparisonPath, controller);

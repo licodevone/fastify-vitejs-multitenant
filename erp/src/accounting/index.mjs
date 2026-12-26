@@ -7,7 +7,7 @@ const entryModules = new Set(['purchase', 'sales', 'opening_balance', 'correctio
   'asset_disposal', 'result_closing', 'project_indirect_cost']);
 const ledgerEntryKinds = new Set(['UNREVERSED', 'REVERSED', 'REVERSAL']);
 const documentIdFormat = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
+export const maxLedgerAmount = BigInt(Number.MAX_SAFE_INTEGER);
 
 function periodDate(period) {
   if (typeof period !== 'string' || period.length !== 7 || !periodFormat.test(period)) {
@@ -500,6 +500,37 @@ export async function compareFinancialPositions(db, actor, { from, to, currency 
     return { currency: code, from: before, to: after, variation };
   });
   return { schemaVersion: 1, from, to, currency: currency ?? null, currencies };
+}
+
+export async function readEquityMovements(db, actor, { period, currency } = {}) {
+  requireRead(actor);
+  const date = periodDate(period);
+  if (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || currency.length !== 3)) {
+    fail(400, 'Informe a moeda com três letras maiúsculas.', 'INVALID_EQUITY_MOVEMENT_CURRENCY');
+  }
+  const { rows } = await db.query(`WITH equity AS (
+    SELECT entry.currency, line.account, chart.active, entry.period, entry.module, entry.reversal_of,
+      line.credit_minor - line.debit_minor AS amount
+    FROM erp_ledger_entry entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+    JOIN erp_chart_account chart ON chart.company_id = entry.company_id AND chart.code = line.account
+    WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= $3
+      AND chart.type = 'EQUITY' AND ($4::text IS NULL OR entry.currency = $4)
+  )
+  SELECT currency, account, active,
+    coalesce(sum(amount) FILTER (WHERE period < $3), 0)::text AS "previousMinor",
+    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'opening_balance'), 0)::text AS "openingAdjustmentMinor",
+    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NULL), 0)::text AS "resultTransferMinor",
+    coalesce(sum(amount) FILTER (WHERE period = $3 AND module = 'result_closing' AND reversal_of IS NOT NULL), 0)::text AS "resultReversalMinor",
+    coalesce(sum(amount) FILTER (WHERE period = $3 AND module NOT IN ('opening_balance', 'result_closing')), 0)::text AS "otherMovementsMinor",
+    sum(amount)::text AS "closingMinor"
+  FROM equity GROUP BY GROUPING SETS ((currency), (currency, account, active))
+  ORDER BY currency, account NULLS FIRST`, [actor.companyId, actor.branchId, date, currency ?? null]);
+  const groups = new Map();
+  for (const { currency: code, account, active, ...amounts } of rows) {
+    if (account === null) groups.set(code, { currency: code, totals: amounts, accounts: [] });
+    else groups.get(code).accounts.push({ account, active, ...amounts });
+  }
+  return { schemaVersion: 1, period, currency: currency ?? null, currencies: [...groups.values()] };
 }
 
 export async function readAssetAccountMovements(db, actor, { period, accounts, currency } = {}) {

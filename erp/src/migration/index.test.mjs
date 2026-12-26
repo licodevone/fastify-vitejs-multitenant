@@ -156,6 +156,48 @@ test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dado
   await assert.rejects(readMasterImportCutover(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
 });
 
+test('reconstitui as ocorrências e a situação da revisão no fim da data de corte UTC', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  await db.query(`ALTER TABLE erp_master_import_batch ALTER COLUMN created_at SET DEFAULT '2026-04-09 20:00:00+00'::timestamptz;
+    ALTER TABLE erp_master_import_review ALTER COLUMN reviewed_at SET DEFAULT '2026-04-11 00:00:00+00'::timestamptz`);
+  const sku = 'MOTOR-CORTE';
+  const { batchId } = await withTransaction(db, client => applyMasterImport(client, actor, { products: [product(sku)] }));
+  await withTransaction(db, client => reviseProduct(client, actor, sku, { version: 1, active: false }));
+  await withTransaction(db, client => reviseProduct(client, actor, sku, { version: 2, active: true }));
+  const { rows: events } = await db.query(`UPDATE erp_master_change SET occurred_at = (CASE version
+    WHEN 1 THEN '2026-04-09 19:59:59.999999+00'
+    WHEN 2 THEN '2026-04-10 23:59:59.999999+00'
+    ELSE '2026-04-11 00:00:00+00' END)::timestamptz
+    WHERE company_id = 'a' AND entity = 'product' AND entity_id = $1 RETURNING id::text, version`, [sku]);
+  const eventId = version => events.find(event => event.version === version).id;
+  await withTransaction(db, client => reviewMasterImportBatch(client, reviewer, batchId, {
+    decision: 'approve', reason: 'Conferido depois do corte', evidenceReference: 'EVID-CORTE',
+  }));
+  const filters = { cutoffDate: '2026-04-10', issue: 'RECORD_INACTIVE', collection: 'products' };
+  const historical = await readMasterImportCutover(db, reviewer, batchId, filters);
+  assert.equal(historical.batchStatus, 'PENDING');
+  assert.deepEqual(historical.filters, filters);
+  assert.equal(historical.summary.distinctAuditMatches, 1);
+  assert.deepEqual(historical.lines, [{ collection: 'products', row: 1, entityId: sku, recordVersion: 1,
+    cutoffVersion: 2, cutoffEventId: eventId(2), auditEventId: eventId(1), issues: ['RECORD_INACTIVE', 'RECORD_REVISED'] }]);
+  const earlier = await readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-09' });
+  assert.equal(earlier.summary.affected, 0);
+  assert.equal(earlier.batchStatus, 'PENDING');
+  const later = await readMasterImportCutover(db, actor, batchId, { cutoffDate: '2026-04-11' });
+  assert.equal(later.batchStatus, 'APPROVED');
+  assert.equal(later.lines[0].cutoffVersion, 3);
+  assert.equal(later.lines[0].cutoffEventId, eventId(3));
+  assert.deepEqual(later.lines[0].issues, ['RECORD_REVISED']);
+  assert.equal((await readMasterImportCutover(db, reviewer, batchId)).lines[0].currentVersion, 3);
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-04-08' }),
+    { statusCode: 409, code: 'MASTER_IMPORT_BATCH_AFTER_CUTOFF' });
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { cutoffDate: '2026-02-30' }),
+    { statusCode: 400, code: 'INVALID_MASTER_IMPORT_CUTOFF_DATE' });
+  await assert.rejects(readMasterImportCutover(db, { ...reviewer, branchId: 'mg' }, batchId, filters),
+    { statusCode: 404, code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+});
+
 test('concilia o lote pela trilha original, preserva o escopo e exige uma decisão independente', { skip: !testUrl }, async t => {
   const db = await fixtures(t);
   const reviewer = { ...actor, id: 'controller-1', role: 'controller' };

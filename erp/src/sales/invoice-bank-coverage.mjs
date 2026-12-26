@@ -2,6 +2,10 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = ['treasury', 'controller', 'accounting_manager'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const statuses = new Set(['MATCHED', 'UNMATCHED', 'DIVERGENT']);
+const kinds = new Set(['RECEIPT', 'REFUND']);
+const issueCodes = ['STATEMENT_MISSING', 'LINK_MISMATCH', 'AMOUNT_MISMATCH', 'CURRENCY_MISMATCH', 'DIRECTION_MISMATCH'];
+const pageSize = 100;
 
 export function requireInvoiceBankCoverageReader(actor) {
   if (!readers.includes(actor?.role)) {
@@ -15,17 +19,31 @@ function readDocument(kind, record) {
     expectedDirection: kind === 'RECEIPT' ? 'CREDIT' : 'DEBIT', statementEntryId };
 }
 
-export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId) {
+export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId, { recordStatus, kind, issue, limit, cursor } = {}) {
   requireInvoiceBankCoverageReader(actor);
   if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
     fail(404, 'Pedido de venda não encontrado.', 'SALES_ORDER_NOT_FOUND');
   }
   const invoice = (order.invoices ?? []).find(row => row.id === invoiceId);
   if (!invoice) fail(404, 'Fatura não encontrada.', 'SALES_INVOICE_NOT_FOUND');
+  if ((recordStatus !== undefined && !statuses.has(recordStatus)) || (kind !== undefined && !kinds.has(kind))
+    || (issue !== undefined && !issueCodes.includes(issue))) {
+    fail(400, 'Informe uma situação, um tipo e uma causa de divergência válidos.', 'INVALID_SALES_INVOICE_BANK_FILTER');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 registros.', 'INVALID_SALES_INVOICE_BANK_LIMIT');
+  }
+  const paged = [recordStatus, kind, issue, limit, cursor].some(value => value !== undefined);
   const documents = [
     ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
     ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
   ];
+  const cursorFor = record => Buffer.from(JSON.stringify([order.id, invoice.id, record.kind, record.id])).toString('base64url');
+  const offset = cursor === undefined ? -1 : documents.findIndex(record => cursorFor(record) === cursor);
+  if (cursor !== undefined && offset < 0) {
+    fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_BANK_CURSOR');
+  }
   const referencedIds = documents.map(row => row.statementEntryId)
     .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
   const { rows: statements } = await db.query(`SELECT id, currency, direction, amount_minor::text AS "amountMinor",
@@ -69,5 +87,23 @@ export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceI
         direction: observed.direction, postedOn: observed.postedOn } : null };
   });
   const summary = [...groups.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) }));
-  return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, currency: order.currency, summary, records };
+  const report = { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, currency: order.currency, summary };
+  if (!paged) return { ...report, records };
+
+  const issueCounts = new Map();
+  const page = [];
+  let filteredCount = 0;
+  let hasMore = false;
+  for (const [position, record] of records.entries()) {
+    for (const code of record.issues) issueCounts.set(code, (issueCounts.get(code) ?? 0) + 1);
+    if ((recordStatus !== undefined && record.status !== recordStatus) || (kind !== undefined && record.kind !== kind)
+      || (issue !== undefined && !record.issues.includes(issue))) continue;
+    filteredCount += 1;
+    if (position <= offset) continue;
+    if (page.length < size) page.push(record);
+    else hasMore = true;
+  }
+  return { ...report, records: page, filteredCount, nextCursor: hasMore ? cursorFor(page.at(-1)) : null,
+    issueSummary: issueCodes.map(code => ({ issue: code, count: issueCounts.get(code) ?? 0 })),
+    filters: { recordStatus: recordStatus ?? null, kind: kind ?? null, issue: issue ?? null, cursor: cursor ?? null, limit: size } };
 }

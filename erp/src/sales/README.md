@@ -74,3 +74,5 @@ Informe `limit` de 1 a 100 para receber `filteredCount` e `nextCursor`. O total 
 ## Conferência bancária por fatura
 
 `GET /api/sales/:id/invoices/:invoiceId/bank-coverage` compara recebimentos e reembolsos da fatura com os vínculos vigentes no extrato bancário da filial. Tesouraria, controladoria e gestão contábil podem consultar a situação e baixar o mesmo relatório com `download=1`. O relatório distingue registros conferidos, pendentes e divergentes e totaliza os valores exatos por tipo de documento e situação. A conferência usa o extrato interno disponível.
+
+Use `recordStatus` (`MATCHED`, `UNMATCHED`, `DIVERGENT`), `kind` (`RECEIPT`, `REFUND`) ou `issue` (`STATEMENT_MISSING`, `LINK_MISMATCH`, `AMOUNT_MISMATCH`, `CURRENCY_MISMATCH`, `DIRECTION_MISMATCH`) para recortar os registros. Os filtros podem ser combinados. A consulta paginada aceita `limit` de 1 a 100 e devolve `nextCursor` para avançar com os mesmos filtros. `filteredCount` conta todos os registros do recorte. Os totais monetários e a contagem por causa de divergência cobrem a fatura inteira. Um documento pode ter mais de uma causa. O download mantém a página e os filtros aplicados.

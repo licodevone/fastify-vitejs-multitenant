@@ -101,6 +101,12 @@ O relatório usa o tipo atual da conta e conserva saldos de contas inativas. Apr
 
 A comparação em `GET /api/accounting/monthly-income-statement/comparison` usa `from` e `to` como duas competências em ordem cronológica, além do filtro opcional `currency`. A API consulta uma visão consistente do razão e do plano de contas. Mostra as duas bases e as variações de receita, despesa e resultado por moeda, com detalhe por conta. Uma conta ausente em uma das bases tem valor zero naquele mês. O relatório distingue mês sem movimentos de mês com contas sem classificação. A consulta é mensal, sem somar as competências intermediárias, e mantém a exclusão de abertura e encerramento. O painel e a API baixam o mesmo JSON por `?download=1`.
 
+## Mutações internas do patrimônio líquido
+
+`GET /api/accounting/equity-movements` consulta a filial autenticada para `period` no formato AAAA-MM. `currency` limita a consulta a uma moeda e `download=1` baixa o mesmo JSON versionado. O relatório usa as contas classificadas como patrimônio líquido no plano atual, incluindo as inativas com partidas.
+
+Os valores em natureza credora são textos em unidades monetárias mínimas. Por moeda e conta, o relatório recompõe o saldo final a partir do saldo anterior e dos movimentos da competência separados em ajuste de abertura, transferência de resultado, estorno de encerramento e outros movimentos. A posição patrimonial mostra separadamente o resultado acumulado a encerrar.
+
 ## Movimentos de contas do ativo
 
 `GET /api/accounting/asset-account-movements` consulta a filial autenticada com `period` no formato AAAA-MM e `accounts` com até 20 códigos distintos de contas lançáveis do ativo, separados por vírgula. O filtro opcional `currency` restringe a moeda. Contas inativas continuam disponíveis para conferência histórica quando permanecem lançáveis no cadastro.

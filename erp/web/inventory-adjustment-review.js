@@ -21,6 +21,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
   const periods = { OPEN: 'Aberta', CLOSED: 'Encerrada', PERIOD_MISSING: 'Sem cadastro', POLICY_MISSING: 'Sem política contábil' };
   const steps = { VERIFY_MOVEMENT: 'Conferir o movimento físico', REVIEW_CALENDAR: 'Verificar o calendário contábil',
     REVIEW_POSTING_RULE: 'Preparar ou revisar a regra de lançamento', REVIEW_VALUATION_BASIS: 'Preparar ou revisar a base documental',
+    REVIEW_POSTING_AMOUNT: 'Conferir o valor por partida',
     RECONCILE_VALUATION: 'Conferir a declaração de valoração', AWAIT_OFFICIAL_VALUATION: 'Aguardar a valoração oficial',
     NO_ADJUSTMENT: 'Sem ajuste a preparar' };
   form.append(field('from', 'Data inicial', { type: 'date', optional: true }),
@@ -39,6 +40,7 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
     ACCOUNTING_PERIOD_CLOSED: 'Competência contábil encerrada',
     STOCK_VALUATION_REQUIRED: 'Valoração de estoque pendente',
     POSTING_RULE_REQUIRED: 'Regra de contabilização pendente',
+    LEDGER_AMOUNT_OUT_OF_RANGE: 'Valor superior ao limite por partida do razão',
   };
 
   function valuationScenario(countId) {
@@ -81,8 +83,12 @@ export function renderInventoryAdjustmentReview({ actor, api, element, field, bu
       result.textContent = 'Consultando prévia…';
       try {
         const report = await api(`${path}/${encodeURIComponent(countId)}/posting-preview`);
-        result.replaceChildren(element('p', `${report.period} · ${report.currency} · Valoração oficial pendente`),
-          report.lines.length ? makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
+        const { status, maxLineAmountMinor } = report.adjustment.postingReadiness.ledgerAmount;
+        result.replaceChildren(element('p', `${report.period} · ${report.currency} · Valoração oficial pendente`));
+        if (status === 'OUT_OF_RANGE') {
+          result.append(element('p', `O valor de ${report.amountMinor} excede o limite de ${maxLineAmountMinor} unidades monetárias mínimas por partida do razão.`));
+        }
+        result.append(report.lines.length ? makeTable(['Conta', 'Débito em unidades mínimas', 'Crédito em unidades mínimas'],
             report.lines.map(line => [line.account, line.debitMinor, line.creditMinor]))
             : element('p', 'A base aprovada resulta em valor zero.'),
           button('Baixar prévia em JSON', () => downloadJson(element, report, 'previa-partidas-ajuste.json')));

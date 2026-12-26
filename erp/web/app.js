@@ -3450,7 +3450,38 @@ function renderFinancialPosition(month) {
   });
   section.append(element("summary", "Posição patrimonial interna"),
     element("p", "Os saldos acumulados da filial são separados por moeda e classificados pelo plano de contas atual."), output,
-    renderFinancialPositionComparison(path, month, statuses));
+    renderEquityMovements(month), renderFinancialPositionComparison(path, month, statuses));
+  return section;
+}
+
+function renderEquityMovements(month) {
+  const path = `/api/accounting/equity-movements?${new URLSearchParams({ period: month })}`;
+  const section = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  let loading = false;
+  section.append(element("summary", "Mutações internas do patrimônio líquido"), output);
+  section.addEventListener("toggle", async () => {
+    if (!section.open || loading) return;
+    loading = true;
+    output.textContent = "Consultando mutações…";
+    try {
+      const report = await api(path);
+      const fields = ["previousMinor", "openingAdjustmentMinor", "resultTransferMinor", "resultReversalMinor", "otherMovementsMinor", "closingMinor"];
+      const amounts = (row, currency) => fields.map(key => accountingMoney(row[key], currency));
+      const headings = ["Saldo anterior", "Ajuste de abertura", "Transferência de resultado", "Estorno de encerramento", "Outros movimentos", "Saldo final"];
+      output.replaceChildren(report.currencies.length ? makeTable(["Moeda", ...headings],
+        report.currencies.map(group => [group.currency, ...amounts(group.totals, group.currency)]))
+        : element("p", "Nenhuma partida de patrimônio líquido neste recorte."));
+      const accounts = report.currencies.flatMap(group => group.accounts.map(row => [row.account, group.currency,
+        row.active ? "Ativa" : "Inativa", ...amounts(row, group.currency)]));
+      if (accounts.length) output.append(makeTable(["Conta", "Moeda", "Situação no plano", ...headings], accounts));
+      const download = element("a", "Baixar mutações do patrimônio líquido em JSON", "secondary");
+      download.href = `${path}&download=1`;
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
   return section;
 }
 
@@ -4334,12 +4365,13 @@ function renderMasterImportCutover(path) {
   const form = element("form", undefined, "filter");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  const labels = { AUDIT_MISSING: "Evento de origem ausente", RECORD_MISSING: "Cadastro atual ausente",
+  const labels = { AUDIT_MISSING: "Evento de origem ausente", RECORD_MISSING: "Cadastro ausente",
     RECORD_INACTIVE: "Cadastro inativo", RECORD_REVISED: "Cadastro revisado" };
   const submit = element("button", "Consultar ocorrências", "secondary");
   submit.type = "submit";
   form.append(field("issue", "Ocorrência no corte", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }), submit);
+    field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }),
+    field("cutoffDate", "Data de corte em UTC", { type: "date", optional: true }), submit);
   details.append(element("summary", "Ocorrências de corte"), form, output);
   async function load() {
     if (submit.disabled) return;
@@ -4347,12 +4379,19 @@ function renderMasterImportCutover(path) {
     submit.disabled = true;
     output.textContent = "Consultando ocorrências do lote…";
     try {
-      const { summary, lines } = await api(`${path}?${params}`);
+      const { summary, lines, filters, batchStatus } = await api(`${path}?${params}`);
+      const cutoffDate = filters.cutoffDate;
       output.replaceChildren(element("p", `${summary.affected} de ${summary.total} linhas do lote com ocorrências · ${summary.distinctAuditMatches} eventos de origem distintos`),
         makeTable(Object.values(labels), [Object.keys(labels).map(code => summary.byIssue[code])]));
-      output.append(lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", "Versão atual", "Evento de origem", "Ocorrências"],
+      if (cutoffDate) {
+        const statuses = { PENDING: "Em conferência", APPROVED: "Conferido", REJECTED: "Rejeitado" };
+        output.prepend(element("p", `Trilha até o fim de ${cutoffDate} em UTC · ${statuses[batchStatus]}`));
+      }
+      const versionColumns = cutoffDate ? ["Versão no corte", "Evento no corte"] : ["Versão atual"];
+      output.append(lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", ...versionColumns, "Evento de origem", "Ocorrências"],
         lines.map(line => [catalogTypes[line.collection]?.label ?? line.collection, line.row, line.entityId, line.recordVersion,
-          line.currentVersion ?? "—", line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · ")]))
+          ...(cutoffDate ? [line.cutoffVersion ?? "—", line.cutoffEventId ?? "—"] : [line.currentVersion ?? "—"]),
+          line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · ")]))
         : element("p", "Nenhuma ocorrência neste recorte."));
       const download = element("a", "Baixar ocorrências de corte em JSON", "secondary");
       params.set("download", "1");
@@ -4655,31 +4694,71 @@ function renderInvoiceBankCoverage(path) {
   const panel = element("details");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), output);
   const kinds = { RECEIPT: "Recebimento", REFUND: "Reembolso" };
   const statuses = { MATCHED: "Conferido", UNMATCHED: "Pendente de conciliação", DIVERGENT: "Divergente" };
   const issues = { STATEMENT_MISSING: "Lançamento ausente na filial", LINK_MISMATCH: "Vínculo divergente",
     AMOUNT_MISMATCH: "Valor divergente", CURRENCY_MISMATCH: "Moeda divergente", DIRECTION_MISMATCH: "Direção divergente" };
-  let loading = false;
-  panel.addEventListener("toggle", async () => {
-    if (!panel.open || loading) return;
-    loading = true;
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar extrato", "secondary");
+  submit.type = "submit";
+  form.append(field("recordStatus", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ...Object.entries(kinds)] }),
+    field("issue", "Causa da divergência", { optional: true, choices: [["", "Todas"], ...Object.entries(issues)] }), submit);
+  panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), form, output);
+  function selection() {
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    query.set("limit", "50");
+    return query;
+  }
+  async function load(query = selection()) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Conferindo registros no extrato…";
     try {
-      const { currency, summary, records } = await api(path);
+      const { currency, summary, records, filteredCount, issueSummary, nextCursor } = await api(`${path}?${query}`);
       const download = element("a", "Baixar conferência bancária em JSON", "secondary");
-      download.href = `${path}?download=1`;
-      output.replaceChildren();
-      if (records.length) output.append(makeTable(["Tipo", "Situação", "Registros", "Valor"],
-        summary.map(row => [kinds[row.kind], statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])),
-      makeTable(["Tipo", "Registro", "Valor", "Situação", "Lançamento no extrato", "Diferenças"],
-        records.map(row => [kinds[row.kind], row.id, accountingMoney(row.amountMinor, currency), statuses[row.status],
-          row.statement?.id ?? "—", row.issues.map(code => issues[code]).join(", ") || "—"])));
-      else output.append(element("p", "Nenhum recebimento ou reembolso nesta fatura."));
+      download.href = `${path}?${query}&download=1`;
+      output.replaceChildren(element("p", `${filteredCount} registro(s) no recorte.`));
+      if (summary.length) output.append(element("p", "Totais da fatura"), makeTable(["Tipo", "Situação", "Registros", "Valor"],
+        summary.map(row => [kinds[row.kind], statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])));
+      const foundIssues = issueSummary.filter(row => row.count > 0);
+      if (foundIssues.length) output.append(makeTable(["Causa na fatura", "Registros"], foundIssues.map(row => [issues[row.issue], row.count])));
+      if (records.length) output.append(makeTable(["Tipo", "Registro", "Valor", "Situação", "Lançamento no extrato", "Diferenças"],
+        records.map(row => {
+          const evidence = element("div");
+          if (row.statement) {
+            const statement = row.statement;
+            const direction = statement.direction === "CREDIT" ? "Crédito" : "Débito";
+            evidence.append(element("p", `${direction} · ${accountingMoney(statement.amountMinor, statement.currency)} · ${statement.postedOn}`),
+              element("p", `Extrato consultado · ${statement.id}`));
+          }
+          if (row.statementEntryId !== row.linkedStatementId) {
+            evidence.append(element("p", `Vínculo no documento · ${row.statementEntryId ?? "—"}`),
+              element("p", `Vínculo no extrato · ${row.linkedStatementId ?? "—"}`));
+          }
+          return [kinds[row.kind], row.id, accountingMoney(row.amountMinor, currency), statuses[row.status],
+            evidence.childElementCount ? evidence : "—", row.issues.map(code => issues[code]).join(", ") || "—"];
+        })));
+      else output.append(element("p", "Nenhum recebimento ou reembolso neste recorte."));
       output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(query);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
+  panel.addEventListener("toggle", () => { if (panel.open) void load(); });
   return panel;
 }
 

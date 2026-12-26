@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances,
-  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
+  listPeriods, postJournalDelta, previewResultClosing, readAssetAccountMovements, readEquityMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition,
   summarizePeriodBalancesByType } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -439,11 +439,12 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     const closeEntry = { ...post('CLOSE-TEST', 'BRL', 21, '2026-06-30T12:00:00Z'), sourceType: 'result_closing',
       lines: [{ account: 'TEST_REVENUE', debitMinor: 21, creditMinor: 0 },
         { account: 'TEST_EQUITY', debitMinor: 0, creditMinor: 21 }] };
+    const closingDocumentId = randomUUID();
     await withTransaction(pool, async client => {
       for (const migration of ['./135-result-closing-proposals.sql', './136-result-closing-postings.sql']) {
         await client.query(await readFile(new URL(migration, import.meta.url), 'utf8'));
       }
-      await postJournalDelta(client, actor, { module: 'result_closing', documentId: randomUUID(), entries: [closeEntry] });
+      await postJournalDelta(client, actor, { module: 'result_closing', documentId: closingDocumentId, entries: [closeEntry] });
     });
     assert.deepEqual(await readMonthlyIncomeStatement(pool, actor, { period }), income);
     assert.deepEqual(await compareMonthlyIncomeStatements(pool, actor, { from: '2026-05', to: period, currency: 'BRL' }), comparison);
@@ -452,6 +453,38 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     assert.equal(afterClosing.unclosedResultMinor, String(BigInt(realPosition.unclosedResultMinor) - 21n));
     assert.equal(afterClosing.equityWithResultMinor, realPosition.equityWithResultMinor);
     assert.equal(afterClosing.differenceMinor, realPosition.differenceMinor);
+    const equity = (id, currency, amount, occurredAt, account = 'TEST_EQUITY') => {
+      const entry = post(id, currency, amount, occurredAt);
+      entry.lines[1].account = account;
+      return entry;
+    };
+    await withTransaction(pool, async client => {
+      await postJournalDelta(client, actor, { module: 'opening_balance', documentId: randomUUID(), entries: [
+        equity('OPEN-EQUITY', 'BRL', 7, '2026-06-01T12:00:00Z'),
+      ] });
+      await postJournalDelta(client, actor, { module: 'correction', documentId: randomUUID(), entries: [
+        equity('EQUITY-PREVIOUS', 'BRL', Number.MAX_SAFE_INTEGER, '2026-05-01T12:00:00Z'),
+        equity('EQUITY-CURRENT', 'BRL', 10, '2026-06-03T12:00:00Z', 'TEST_INACTIVE'),
+        equity('EQUITY-USD', 'USD', 18, '2026-06-03T12:00:00Z'),
+        equity('EQUITY-FUTURE', 'BRL', 99, '2026-07-03T12:00:00Z'),
+      ] });
+      await postJournalDelta(client, actor, { module: 'result_closing', documentId: closingDocumentId, entries: [{
+        ...closeEntry, id: 'CLOSE-TEST-REV', reversalOf: closeEntry.id, sourceType: 'result_closing_reversal',
+        lines: closeEntry.lines.map(line => ({ ...line, debitMinor: line.creditMinor, creditMinor: line.debitMinor })),
+      }] });
+    });
+    const movements = await readEquityMovements(pool, actor, { period });
+    const [brl, usd] = movements.currencies;
+    assert.deepEqual(brl.totals, { previousMinor: '9007199254740991', openingAdjustmentMinor: '7',
+      resultTransferMinor: '21', resultReversalMinor: '-21', otherMovementsMinor: '10', closingMinor: '9007199254741008' });
+    assert.deepEqual(brl.accounts.map(row => [row.account, row.active, row.closingMinor]),
+      [['TEST_EQUITY', true, '9007199254740998'], ['TEST_INACTIVE', false, '10']]);
+    assert.equal(usd.totals.closingMinor, '18');
+    assert.deepEqual((await readEquityMovements(pool, actor, { period, currency: 'USD' })).currencies, [usd]);
+    assert.deepEqual((await readEquityMovements(pool, { ...actor, branchId: 'mg' }, { period })).currencies, []);
+    const [currentPosition] = (await readPeriodFinancialPosition(pool, actor, { period })).currencies;
+    assert.equal(brl.totals.closingMinor, currentPosition.equityMinor);
+    await assert.rejects(readEquityMovements(null, actor, { period, currency: 'brl' }), { code: 'INVALID_EQUITY_MOVEMENT_CURRENCY' });
     await assert.rejects(readMonthlyIncomeStatement(null, actor, { period, currency: 'brl' }), { code: 'INVALID_INCOME_STATEMENT_CURRENCY' });
   });
   await t.test('filtra originais e estornos por documento sem antecipar competências futuras', async () => {

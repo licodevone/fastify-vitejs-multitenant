@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import Fastify from 'fastify';
 import { changePeriod, compareFinancialPositions, compareMonthlyIncomeStatements, comparePeriodBalances, exportAccountingPeriods, exportLedger, exportPeriodBalanceComparison, exportPeriodBalancesByType, listLedger, listPeriodBalances, listPeriods, previewResultClosing,
-  readAssetAccountMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
+  readAssetAccountMovements, readEquityMovements, readMonthlyIncomeStatement, readPeriodFinancialPosition, summarizePeriodBalancesByType } from './accounting/index.mjs';
 import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, reviseAccount } from './accounting/chart.mjs';
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
@@ -822,8 +822,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   app.get(`${masterImportBatchPath}/:id/cutover`, async (request, reply) => {
     const actor = requireActor(request);
-    const { issue, collection, download } = request.query;
-    const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, { issue, collection }),
+    const { issue, collection, cutoffDate, download } = request.query;
+    const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, { issue, collection, cutoffDate }),
       { consistentSnapshot: true });
     if (download === '1') reply.header('Content-Disposition', 'attachment; filename="ocorrencias-corte-cadastral.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
@@ -1054,7 +1054,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     requireInvoiceBankCoverageReader(actor);
     const report = await transaction(pool, async client => {
       const order = await sales.get(actor, purchaseId(request), client);
-      return inspectSalesInvoiceBankCoverage(client, actor, order, request.params.invoiceId);
+      return inspectSalesInvoiceBankCoverage(client, actor, order, request.params.invoiceId, request.query);
     }, { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="conferencia-bancaria-fatura.json"');
@@ -1219,6 +1219,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => compareFinancialPositions(client, actor, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-posicao-patrimonial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/equity-movements', async (request, reply) => {
+    const report = await readEquityMovements(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="mutacoes-patrimonio-liquido.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/asset-account-movements', async (request, reply) => {

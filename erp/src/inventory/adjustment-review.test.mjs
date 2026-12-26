@@ -612,7 +612,11 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       { code: 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN' });
     await db.query(`UPDATE erp_chart_account SET active = true WHERE company_id = 'test' AND code = 'LOSS2'`);
     const posting = await previewInventoryAdjustmentPosting(db, reviewer, trace);
-    assert.equal(posting.adjustment.reviewStep, 'AWAIT_OFFICIAL_VALUATION');
+    assert.equal(posting.adjustment.reviewStep, 'REVIEW_POSTING_AMOUNT');
+    assert.deepEqual(posting.adjustment.postingReadiness.ledgerAmount, {
+      status: 'OUT_OF_RANGE', amountMinor: '18014398509481986', maxLineAmountMinor: '9007199254740991',
+    });
+    assert.ok(posting.adjustment.postingReadiness.blockers.includes('LEDGER_AMOUNT_OUT_OF_RANGE'));
     assert.deepEqual(posting, {
       schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', period: '2026-12', currency: 'BRL',
       amountMinor: '18014398509481986',
@@ -630,6 +634,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     const zeroPosting = await previewInventoryAdjustmentPosting(db, manager, surplusTrace);
     assert.equal(zeroPosting.adjustment.reviewStep, 'RECONCILE_VALUATION');
     assert.equal(zeroPosting.amountMinor, '0');
+    assert.equal(zeroPosting.adjustment.postingReadiness.ledgerAmount.status, 'ZERO_VALUE');
     assert.deepEqual(zeroPosting.lines, []);
     assert.equal(zeroPosting.status, 'BLOCKED');
     const surplusDeclaration = await transaction(db, client => createInventoryAdjustmentValuationReconciliation(client, manager,
@@ -648,6 +653,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     assert.equal(surplus.truncated, false);
     assert.equal(surplus.filters.direction, 'SURPLUS');
     assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, surplusFilters), { schemaVersion: 1, ...surplus });
+    const atLimit = await count('2026-12-22T11:00:00Z', 9, [['9007199254741001', -1]]);
+    const limitBasis = await transaction(db, client => createInventoryAdjustmentValuationBasis(client, manager, atLimit,
+      { ...input, unitCostMinor: '9007199254740991' }));
+    await transaction(db, client => reviewInventoryAdjustmentValuationBasis(client, reviewer, atLimit, limitBasis.id, approve));
+    const atLimitPosting = await previewInventoryAdjustmentPosting(db, reviewer, atLimit);
+    assert.deepEqual(atLimitPosting.adjustment.postingReadiness.ledgerAmount, {
+      status: 'WITHIN_LIMIT', amountMinor: '9007199254740991', maxLineAmountMinor: '9007199254740991',
+    });
+    assert.equal(atLimitPosting.adjustment.reviewStep, 'RECONCILE_VALUATION');
+    const overflowFilters = { period: '2026-12', reviewStep: 'REVIEW_POSTING_AMOUNT', limit: 1 };
+    const overflows = await listInventoryAdjustmentReview(db, reviewer, overflowFilters);
+    assert.deepEqual(overflows.adjustments.map(entry => entry.countId), [trace]);
+    assert.deepEqual(overflows.workflow.filter(step => step.reviewStep === overflowFilters.reviewStep),
+      [{ reviewStep: 'REVIEW_POSTING_AMOUNT', count: '1' }]);
+    assert.deepEqual(await exportInventoryAdjustmentReview(db, reviewer, overflowFilters), { schemaVersion: 1, ...overflows });
     await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_valuation_basis WHERE id = $1', [proposed.id]), { code: '55000' });
     await db.query(`INSERT INTO erp_stock_movement
       (company_id, branch_id, sku, source_id, source_type, occurred_at, on_hand_delta, reserved_delta)

@@ -1,3 +1,4 @@
+import { maxLedgerAmount } from '../accounting/index.mjs';
 import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
@@ -5,7 +6,7 @@ const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
 const periodStatuses = new Set(['OPEN', 'CLOSED', 'PERIOD_MISSING', 'POLICY_MISSING']);
 const reviewSteps = new Set(['NO_ADJUSTMENT', 'VERIFY_MOVEMENT', 'REVIEW_CALENDAR', 'REVIEW_POSTING_RULE',
-  'REVIEW_VALUATION_BASIS', 'RECONCILE_VALUATION', 'AWAIT_OFFICIAL_VALUATION']);
+  'REVIEW_VALUATION_BASIS', 'REVIEW_POSTING_AMOUNT', 'RECONCILE_VALUATION', 'AWAIT_OFFICIAL_VALUATION']);
 const validPeriod = /^(?!0000)[0-9]{4}-(?:0[1-9]|1[0-2])$/;
 const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9].[0-9]{6}Z$/;
@@ -35,6 +36,7 @@ export const inventoryAdjustmentTraceJoin = `CROSS JOIN LATERAL (
 
 function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, valuationBasis, valuationReconciliation, ...adjustment }) {
   const blockers = [];
+  let ledgerAmount;
   if (adjustment.status !== 'ZERO_DIFFERENCE') {
     if (adjustment.status !== 'TRACE_CONFIRMED') blockers.push('PHYSICAL_TRACE_UNCONFIRMED');
     if (calendarBlockers[accountingPeriodStatus]) blockers.push(calendarBlockers[accountingPeriodStatus]);
@@ -43,9 +45,17 @@ function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postin
       if (!postingRule) blockers.push('POSTING_RULE_REQUIRED');
     }
   }
+  if (valuationBasis) {
+    const value = BigInt(valuationBasis.valueDeltaMinor);
+    const amount = value < 0n ? -value : value;
+    const status = amount > maxLedgerAmount ? 'OUT_OF_RANGE' : amount === 0n ? 'ZERO_VALUE' : 'WITHIN_LIMIT';
+    if (status === 'OUT_OF_RANGE') blockers.push('LEDGER_AMOUNT_OUT_OF_RANGE');
+    ledgerAmount = { status, amountMinor: amount.toString(), maxLineAmountMinor: maxLedgerAmount.toString() };
+  }
   return { ...adjustment, valuationStatus: valuationBasis ? 'DOCUMENTED_COST_BASIS' : adjustment.valuationStatus, postingReadiness: {
     status: blockers.length ? 'BLOCKED' : 'NOT_REQUIRED',
     period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule, valuationBasis, valuationReconciliation,
+    ...(ledgerAmount ? { ledgerAmount } : {}),
   } };
 }
 
@@ -149,6 +159,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
                   WHEN candidate."accountingPeriodStatus" <> 'OPEN' THEN 'REVIEW_CALENDAR'
                   WHEN rule.id IS NULL THEN 'REVIEW_POSTING_RULE'
                   WHEN basis.id IS NULL THEN 'REVIEW_VALUATION_BASIS'
+                  WHEN abs(basis.value_delta_minor) > $14::numeric THEN 'REVIEW_POSTING_AMOUNT'
                   WHEN NOT EXISTS (SELECT 1 FROM erp_inventory_adjustment_valuation_reconciliation record
                     WHERE record.company_id = $1 AND record.branch_id = $2 AND record.count_id = candidate."countId"
                       AND record.basis_id = basis.id AND record.status = 'APPROVED') THEN 'RECONCILE_VALUATION'
@@ -217,7 +228,7 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
            coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
     FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1,
     status ?? null, countId ?? null, position[0] ?? null, position[1] ?? null, periodStatus ?? null, period === undefined ? null : `${period}-01`,
-    reviewStep ?? null]);
+    reviewStep ?? null, maxLedgerAmount.toString()]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (countId === undefined && report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...reportScope } = report;
@@ -278,7 +289,7 @@ export async function previewInventoryAdjustmentValuation(db, actor, countId, in
 
 export async function previewInventoryAdjustmentPosting(db, actor, countId) {
   const adjustment = await readTracedAdjustment(db, actor, countId);
-  const { period, periodStatus, rule, valuationBasis } = adjustment.postingReadiness;
+  const { period, periodStatus, rule, valuationBasis, ledgerAmount } = adjustment.postingReadiness;
   if (periodStatus !== 'OPEN') {
     fail(409, 'A prévia contábil exige uma competência existente e aberta.', 'INVENTORY_ADJUSTMENT_POSTING_PERIOD_NOT_OPEN');
   }
@@ -290,8 +301,8 @@ export async function previewInventoryAdjustmentPosting(db, actor, countId) {
       'INVENTORY_ADJUSTMENT_POSTING_BASIS_REQUIRED');
   }
 
-  const { currency, valueDeltaMinor } = valuationBasis;
-  const amountMinor = valueDeltaMinor.startsWith('-') ? valueDeltaMinor.slice(1) : valueDeltaMinor;
+  const { currency } = valuationBasis;
+  const { amountMinor } = ledgerAmount;
   const lines = amountMinor === '0' ? [] : [
     { account: rule.debitAccount, debitMinor: amountMinor, creditMinor: '0' },
     { account: rule.creditAccount, debitMinor: '0', creditMinor: amountMinor },

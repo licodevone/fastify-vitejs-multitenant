@@ -39,4 +39,6 @@ A fila no painel, na API e no JSON aceita `limit` de 1 a 100 e `cursor` com o UU
 
 **Ocorrências de corte** cruza a trilha de origem com o cadastro atual dos lotes da filial. `GET /api/catalog/imports/batches/:id/cutover` admite os filtros combináveis `collection=partners|products` e `issue=AUDIT_MISSING|RECORD_MISSING|RECORD_INACTIVE|RECORD_REVISED`. O resumo cobre todo o lote, e os filtros restringem as linhas do relatório. Cada linha pode ter mais de uma ocorrência. O relatório identifica a coleção, a linha, o cadastro, as versões, o evento de origem e os tipos de ocorrência. A opção `download=1` baixa o mesmo recorte em JSON com `schemaVersion: 1`.
 
+Com `cutoffDate=AAAA-MM-DD`, a conferência usa o último evento de cada cadastro registrado até o fim da data em UTC. As ocorrências mostram `cutoffVersion` e `cutoffEventId`, e a situação do lote considera só decisões registradas até o corte. Se o lote tiver sido importado depois da data, a consulta retorna `409 MASTER_IMPORT_BATCH_AFTER_CUTOFF`. A conferência histórica usa os eventos disponíveis na trilha de auditoria do ERP.
+
 O serviço de aplicação precisa ser chamado dentro da transação aberta pelo módulo consumidor. Configurações de parceiros de outros países, saldos de abertura, estoque em mãos, documentos históricos e outras entidades permanecem no roteiro de migração.

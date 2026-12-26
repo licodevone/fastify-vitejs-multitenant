@@ -108,13 +108,14 @@ export async function exportMasterImportRegistry(db, actor, selection) {
   return { schemaVersion: 1, ...await readMasterImportRegistry(db, actor, selection, registryColumns) };
 }
 
-async function auditBatchLines(db, companyId, batch) {
+async function auditBatchLines(db, companyId, batch, cutoffDate = null) {
   const { rows } = await db.query(`SELECT line.data AS row, source.id::text AS "auditEventId", source.occurred_at AS "occurredAt"
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
     LEFT JOIN erp_master_change source ON source.company_id = $1 AND source.entity_id = line.data->>'entityId'
       AND source.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
       AND line.data->>'recordVersion' = '1' AND source.version = 1 AND source.before_snapshot IS NULL AND source.actor_id = $3
-    ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), batch.createdBy]);
+      AND ($4::date IS NULL OR source.occurred_at < (($4::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), batch.createdBy, cutoffDate]);
   const matches = new Set(rows.filter(row => row.auditEventId !== null).map(row => row.auditEventId));
   return { matched: matches.size, total: batch.total, complete: matches.size === batch.total,
     lines: rows.map(({ row, ...evidence }) => ({ ...row, ...evidence })) };
@@ -157,7 +158,21 @@ export async function compareMasterImportBatch(db, actor, id) {
   return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, ...await compareBatchLines(db, keys[0], batch) };
 }
 
-export async function readMasterImportCutover(db, actor, id, { issue, collection } = {}) {
+async function readBatchLinesAtCutoff(db, companyId, batch, cutoffDate) {
+  const { rows } = await db.query(`SELECT line.data AS row, historical.id::text AS "cutoffEventId",
+    historical.version AS "cutoffVersion", (historical.after_snapshot->'active') = 'true'::jsonb AS active
+    FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
+    LEFT JOIN LATERAL (
+      SELECT event.id, event.version, event.after_snapshot FROM erp_master_change event
+      WHERE event.company_id = $1 AND event.entity_id = line.data->>'entityId'
+        AND event.entity = CASE line.data->>'collection' WHEN 'partners' THEN 'partner' WHEN 'products' THEN 'product' END
+        AND event.occurred_at < (($3::date + 1)::timestamp AT TIME ZONE 'UTC')
+      ORDER BY event.version DESC LIMIT 1
+    ) historical ON TRUE ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), cutoffDate]);
+  return rows.map(({ row, ...evidence }) => ({ ...row, ...evidence }));
+}
+
+export async function readMasterImportCutover(db, actor, id, { issue, collection, cutoffDate } = {}) {
   const keys = scope(actor);
   if (issue !== undefined && !cutoverIssues.includes(issue)) {
     fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
@@ -165,25 +180,35 @@ export async function readMasterImportCutover(db, actor, id, { issue, collection
   if (collection !== undefined && !['partners', 'products'].includes(collection)) {
     fail(400, 'Informe uma coleção válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION');
   }
+  if (cutoffDate !== undefined && !isBusinessDate(cutoffDate)) {
+    fail(400, 'Informe uma data de corte válida no formato AAAA-MM-DD.', 'INVALID_MASTER_IMPORT_CUTOFF_DATE');
+  }
   const batch = await readBatch(db, keys, id);
-  const audit = await auditBatchLines(db, keys[0], batch);
-  const current = await compareBatchLines(db, keys[0], batch);
+  if (cutoffDate && batch.createdAt.toISOString().slice(0, 10) > cutoffDate) {
+    fail(409, 'O lote foi importado depois da data de corte selecionada.', 'MASTER_IMPORT_BATCH_AFTER_CUTOFF');
+  }
+  const audit = await auditBatchLines(db, keys[0], batch, cutoffDate);
+  const evidenceLines = cutoffDate ? await readBatchLinesAtCutoff(db, keys[0], batch, cutoffDate)
+    : (await compareBatchLines(db, keys[0], batch)).lines;
   const byIssue = Object.fromEntries(cutoverIssues.map(code => [code, 0]));
   const affected = [];
-  for (const [index, line] of current.lines.entries()) {
+  for (const [index, line] of evidenceLines.entries()) {
     const { auditEventId } = audit.lines[index];
+    const version = cutoffDate ? line.cutoffVersion : line.currentVersion;
     const issues = [];
     if (auditEventId === null) issues.push('AUDIT_MISSING');
-    if (line.status === 'MISSING') issues.push('RECORD_MISSING');
+    if (version === null) issues.push('RECORD_MISSING');
     if (line.active === false) issues.push('RECORD_INACTIVE');
-    if (line.status === 'REVISED') issues.push('RECORD_REVISED');
+    if (version !== null && version !== line.recordVersion) issues.push('RECORD_REVISED');
     if (!issues.length) continue;
     for (const code of issues) byIssue[code]++;
     affected.push({ collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
-      currentVersion: line.currentVersion, auditEventId, issues });
+      ...(cutoffDate ? { cutoffVersion: version, cutoffEventId: line.cutoffEventId } : { currentVersion: version }), auditEventId, issues });
   }
   const lines = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection));
-  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, filters: { issue: issue ?? null, collection: collection ?? null },
+  const batchStatus = cutoffDate && batch.reviewedAt?.toISOString().slice(0, 10) > cutoffDate ? 'PENDING' : batch.status;
+  return { schemaVersion: 1, batchId: batch.id, batchStatus,
+    filters: { issue: issue ?? null, collection: collection ?? null, ...(cutoffDate ? { cutoffDate } : {}) },
     summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue }, lines };
 }
 
