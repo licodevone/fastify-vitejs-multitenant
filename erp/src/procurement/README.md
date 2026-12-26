@@ -8,6 +8,8 @@ A fila aceita filtros combináveis por `supplierId`, `status`, UUID do pedido (`
 
 `GET /api/procurement/supplier-delivery/worklist/export` baixa a fila vigente em JSON com `schemaVersion: 1` e os filtros efetivos em `filters`. O painel usa os filtros da última consulta. O arquivo preserva a ordenação, as quantidades exatas e o indicador de truncamento e reflete as pendências no momento do download.
 
+Quando há mais pedidos, `nextCursor` identifica o último pedido da página pela data prevista e UUID. Envie esse valor em `cursor` junto aos mesmos filtros para seguir a fila. Pedidos sem prazo permanecem no fim. O painel mantém o recorte ao navegar e baixar uma página e permite filtrar pelo UUID do fornecedor.
+
 `GET /api/purchases/:id/receipt-review` apresenta a quantidade pedida, recebida vigente, estornada e pendente de cada SKU. O cálculo usa os recebimentos do próprio pedido e mantém as quantidades em texto para preservar a precisão dos totais. O histórico inclui as linhas, o estado e as datas disponíveis de cada recebimento. A consulta usa o acesso e o recorte por empresa e filial do detalhe da compra.
 
 O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`), bloqueadas e estornadas. O recorte por SKU apresenta as quantidades de cada grupo e as diferenças entre o pedido, os recebimentos vigentes e o faturamento vigente. As diferenças mantêm o sinal da subtração. O histórico das notas preserva as linhas e as datas disponíveis de registro e estorno.

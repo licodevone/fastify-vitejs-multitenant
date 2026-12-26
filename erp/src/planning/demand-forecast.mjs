@@ -169,3 +169,34 @@ export async function exportDemandForecastBacktest(db, actor, input) {
   const backtest = await backtestDemandForecast(db, actor, input);
   return { schemaVersion: 1, backtest };
 }
+
+export async function compareDemandForecastBacktests(db, actor, { sku, throughMonth, evaluationMonths, months, years } = {}) {
+  const selection = { sku, throughMonth, evaluationMonths };
+  const rolling = await backtestDemandForecast(db, actor, { ...selection, months });
+  const seasonal = await backtestDemandForecast(db, actor, { ...selection, method: seasonalMethod, years });
+  const comparisons = new Map(seasonal.rows.map(row => [row.month, row]));
+  let rollingError = 0n;
+  let seasonalError = 0n;
+  let comparedMonths = 0;
+  const methodResult = ({ forecastQuantity, absoluteErrorQuantity, signedErrorQuantity, status }) =>
+    ({ forecastQuantity, absoluteErrorQuantity, signedErrorQuantity, status });
+  const rows = rolling.rows.map(row => {
+    const { month, actualQuantity } = row;
+    const recent = methodResult(row);
+    const historical = methodResult(comparisons.get(month));
+    const comparable = recent.status === 'COMPARED' && historical.status === 'COMPARED';
+    if (comparable) {
+      rollingError += BigInt(recent.absoluteErrorQuantity);
+      seasonalError += BigInt(historical.absoluteErrorQuantity);
+      comparedMonths++;
+    }
+    return { month, actualQuantity, comparable, rolling: recent, seasonal: historical };
+  });
+  const decision = comparedMonths === 0 ? 'NO_COMMON_MONTHS' : rollingError === seasonalError ? 'TIE' : 'PREFERRED';
+  const preferredMethod = decision === 'PREFERRED' ? (rollingError < seasonalError ? rollingMethod : seasonalMethod) : null;
+  return { sku: rolling.sku, unit: rolling.unit, timeZone: rolling.timeZone, throughMonth: rolling.throughMonth,
+    evaluationMonths: rolling.evaluationMonths, months: rolling.months, years: seasonal.years,
+    rows, summary: { comparedMonths, excludedMonths: rolling.evaluationMonths - comparedMonths, decision, preferredMethod,
+      rollingAbsoluteErrorQuantity: comparedMonths ? rollingError.toString() : null,
+      seasonalAbsoluteErrorQuantity: comparedMonths ? seasonalError.toString() : null } };
+}

@@ -97,6 +97,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDeliveryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(supplierDeliveryDownload.json(), { schemaVersion: 1, ...supplierWorklist,
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 } });
+  const supplierAfter = `${pendingDelivery.deliveryDueDate}/${id}`;
+  const supplierAfterQuery = `&orderId=${id}&cursor=${encodeURIComponent(supplierAfter)}`;
+  const supplierNextPage = await get(`${supplierWorklistPath}${supplierAfterQuery}`, controller);
+  assert.deepEqual(supplierNextPage.orders, []);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}${supplierAfterQuery}`, controller), {
+    schemaVersion: 1, ...supplierNextPage, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, cursor: supplierAfter },
+  });
   const selectedDeliveryFilters = new URLSearchParams({ orderId: id.toUpperCase(), sku: 'CAIXA' });
   const selectedDeliveryQueue = await get(`${supplierWorklistPath}&${selectedDeliveryFilters}`, controller);
   assert.deepEqual(selectedDeliveryQueue.orders, [pendingDelivery]);
@@ -265,7 +272,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDueToday.deadline, 'DUE_TODAY');
   const assignedToday = await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=${supplierOperatorId}`, receivingQualityManager);
   assert.ok(assignedToday.actions.some(row => row.id === supplierActionId));
-  const supplierActionFilters = { deadline: 'DUE_TODAY', assigneeId: supplierOperatorId, sku: 'CAIXA', sampleId: recordedSample.json().sample.id };
+  const supplierActionFilters = { deadline: 'DUE_TODAY', assigneeId: supplierOperatorId, sku: 'CAIXA', sampleId: recordedSample.json().sample.id,
+    status: 'ASSIGNED', purchaseId: id };
   const supplierActionQuery = new URLSearchParams(supplierActionFilters);
   const scopedSupplierActions = await get(`${supplierActionsPath}?${supplierActionQuery}`, supplierOperator);
   assert.deepEqual(scopedSupplierActions.actions.map(row => row.id), [supplierActionId]);
@@ -274,6 +282,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(correctiveQueueDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(correctiveQueueDownload.json(), { schemaVersion: 1, filters: supplierActionFilters, actions: scopedSupplierActions.actions,
     businessDate: scopedSupplierActions.businessDate, truncated: false });
+  assert.deepEqual((await get(`${supplierActionsPath}?status=PENDING_REVIEW&purchaseId=${id}`, supplierOperator)).actions, []);
   await get(`${supplierActionsPath}/export`, requester, 403);
   assert.deepEqual((await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=horizonte-mg-quality_operator`, receivingQualityManager)).actions, []);
   assert.deepEqual((await get(`${supplierActionsPath}?assigneeId=horizonte-sp-quality_manager`, supplierOperator)).actions, []);
@@ -1474,6 +1483,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(detailedBacktest.rows[1].training, { usablePeriods: 2, totalShippedQuantity: '0',
     history: [{ month: '2025-09', shippedQuantity: '0' }, { month: '2025-10', shippedQuantity: '0' }] });
   assert.deepEqual(await get(`${backtestExportPath}&includeTraining=true`, planner), { schemaVersion: 1, backtest: detailedBacktest });
+  const forecastComparisonPath = '/api/planning/demand-forecast/backtest/comparison';
+  const forecastComparisonQuery = `${backtestQuery}&years=2`;
+  await get(`${forecastComparisonPath}${forecastComparisonQuery}`, warehouse, 403);
+  const { comparison: forecastComparison } = await get(`${forecastComparisonPath}${forecastComparisonQuery}`, planner);
+  assert.equal(forecastComparison.summary.decision, 'NO_COMMON_MONTHS');
+  assert.deepEqual(await get(`${forecastComparisonPath}/export${forecastComparisonQuery}`, planner), {
+    schemaVersion: 1, comparison: forecastComparison,
+  });
   assert.equal((await post(operator, executionUrl, executionInput)).statusCode, 409);
   assert.deepEqual(await stock(), { sku: 'CAIXA', onHand: 103, reserved: 0 });
   const partialReport = await post(operator, `${productionAction}/report`, {
@@ -4927,6 +4944,26 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(reconciledInvoiceWorklist.lines, []);
   assert.deepEqual(await get(`${bankExportPath}${refundWorklistQuery}`, controller), {
     schemaVersion: 1, ...reconciledInvoiceWorklist, filters: { ...bankWorklistDownload.json().filters, documentId: refunded.id },
+  });
+  const paginationAccount = 'TES-PAGINA';
+  const paginationImport = await post(treasury, bankUrl, { accountCode: paginationAccount, accountLabel: 'Teste de paginação',
+    entries: ['PAGINA-A', 'PAGINA-B'].map(reference => ({
+      reference, currency: 'BRL', amountMinor: 50, direction: 'DEBIT', postedOn: '2026-12-19',
+    })),
+  }, randomUUID());
+  assert.equal(paginationImport.statusCode, 201, paginationImport.payload);
+  const paginationQuery = `&accountCode=${paginationAccount}&limit=1`;
+  const bankPage = await get(`${worklistUrl}${paginationQuery}`, controller);
+  assert.equal(bankPage.lines[0].reference, 'PAGINA-A');
+  assert.ok(bankPage.nextCursor);
+  const bankCursorQuery = `${paginationQuery}&cursor=${encodeURIComponent(bankPage.nextCursor)}`;
+  const nextBankPage = await get(`${worklistUrl}${bankCursorQuery}`, controller);
+  assert.deepEqual(nextBankPage.lines.map(line => line.reference), ['PAGINA-B']);
+  assert.deepEqual(nextBankPage.summary, bankPage.summary);
+  assert.deepEqual(nextBankPage.agingBuckets, bankPage.agingBuckets);
+  assert.deepEqual(await get(`${worklistUrl.replace('/reconciliation-worklist?', '/reconciliation-worklist/export?')}${bankCursorQuery}`, controller), {
+    schemaVersion: 1, ...nextBankPage, filters: { asOf: '2026-12-21', currency: 'BRL', direction: 'DEBIT',
+      source: null, accountCode: paginationAccount, ageBucket: null, limit: 1, cursor: bankPage.nextCursor },
   });
 
   const [crmWriter, crmReviewer, accessRequester, accessReviewer] = await Promise.all(

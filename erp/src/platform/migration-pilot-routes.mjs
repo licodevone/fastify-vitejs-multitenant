@@ -57,7 +57,8 @@ import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPa
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, exportMaterialPolicyRevision,
   listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
-import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
+import { backtestDemandForecast, compareDemandForecastBacktests, exportDemandForecast, exportDemandForecastBacktest,
+  previewDemandForecast } from '../planning/demand-forecast.mjs';
 import { cancelProductionSlot, createProductionResource, exportProductionCalendar, exportProductionResources, exportProductionSchedule, exportProductionWeeklyCalendar, listProductionCalendar, listProductionResources, listProductionSchedule,
   listProductionWeeklyCalendar, scheduleProductionStep, setProductionCalendarDay, setProductionCalendarWeekday,
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
@@ -546,6 +547,19 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const evidence = await exportDemandForecastBacktest(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="avaliacao-previsao-demanda.json"')
       .header('Cache-Control', 'private, no-store').send(evidence);
+  });
+  const compareForecastBacktests = request => {
+    const actor = requireActor(request);
+    return transaction(pool, client => compareDemandForecastBacktests(client, actor, request.query), { consistentSnapshot: true });
+  };
+  app.get('/api/planning/demand-forecast/backtest/comparison', async (request, reply) => {
+    const comparison = await compareForecastBacktests(request);
+    return reply.header('Cache-Control', 'private, no-store').send({ comparison });
+  });
+  app.get('/api/planning/demand-forecast/backtest/comparison/export', async (request, reply) => {
+    const comparison = await compareForecastBacktests(request);
+    return reply.header('Content-Disposition', 'attachment; filename="comparacao-previsao-demanda.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, comparison });
   });
   app.get('/api/crm/customer-portal/grant', async request => getCustomerPortalGrant(pool, requireActor(request)));
   app.post('/api/crm/customer-portal/grant', async request => {

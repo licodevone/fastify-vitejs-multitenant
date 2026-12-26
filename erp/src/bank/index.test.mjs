@@ -597,6 +597,10 @@ test('fila de conciliação valida autorização, data e filtros antes da consul
     await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', ...filters }),
       { code: 'INVALID_BANK_WORKLIST_FILTER' });
   }
+  for (const cursor of ['', '%', ['eA'], 'eA', Buffer.from(JSON.stringify(['2026-12-20', 'ALL', 'REF', randomUUID()])).toString('base64url')]) {
+    await assert.rejects(listBankReconciliationWorklist(db, actor, { asOf: '2026-12-20', cursor }),
+      { code: 'INVALID_BANK_WORKLIST_CURSOR' });
+  }
 });
 
 test('fila confronta fontes atuais por moeda e idade local com totais exatos e escopo de filial', { skip: !url }, async t => {
@@ -646,6 +650,25 @@ test('fila confronta fontes atuais por moeda e idade local com totais exatos e e
     { currency: 'USD', direction: 'CREDIT', source: 'STATEMENT', count: '1', amountMinor: '500' },
   ]);
   assert.deepEqual(agingBuckets, summary.map(row => ({ ...row, bucket: 'DAYS_0_7' })));
+  const whole = await listBankReconciliationWorklist(db, treasury, { asOf });
+  const collected = [];
+  let cursor;
+  for (let page = 0; page < whole.lines.length; page++) {
+    const selection = { asOf, limit: '1', cursor };
+    const report = await listBankReconciliationWorklist(db, treasury, selection);
+    assert.deepEqual(report.summary, summary);
+    assert.deepEqual(report.agingBuckets, agingBuckets);
+    assert.equal(report.lines.length, 1);
+    collected.push(...report.lines);
+    if (cursor) {
+      const exported = await exportBankReconciliationWorklist(db, treasury, selection);
+      assert.deepEqual(exported, { schemaVersion: 1, ...report, filters: { asOf, currency: null, direction: null, source: null,
+        accountCode: null, ageBucket: null, limit: 1, cursor } });
+    }
+    cursor = report.nextCursor;
+  }
+  assert.equal(cursor, undefined);
+  assert.deepEqual(collected, whole.lines);
   const credits = await listBankReconciliationWorklist(db, controller, { asOf, currency: 'USD', direction: 'CREDIT' });
   assert.equal(credits.truncated, false);
   assert.deepEqual(credits.lines.map(({ reference, recordedOn, ageDays }) => [reference, recordedOn, ageDays]),
@@ -763,6 +786,15 @@ test('as faixas da conciliação cobrem seus dias limite sem depender da página
   assert.deepEqual(empty.lines, []);
   assert.deepEqual(empty.summary, []);
   assert.deepEqual(empty.agingBuckets.map(({ bucket }) => bucket), ['DAYS_0_7']);
+
+  await transaction(db, client => importBankStatement(client, treasury, { accountCode: 'B02', accountLabel: 'Segunda conta',
+    entries: [entries[0]] }));
+  const page1 = await listBankReconciliationWorklist(db, treasury, { asOf, reference: 'A-0', limit: 1 });
+  const page2 = await listBankReconciliationWorklist(db, treasury, { asOf, reference: 'A-0', limit: 1, cursor: page1.nextCursor });
+  assert.equal(page1.lines[0].reference, page2.lines[0].reference);
+  assert.notEqual(page1.lines[0].statementEntryId, page2.lines[0].statementEntryId);
+  assert.deepEqual(page1.summary, page2.summary);
+  assert.equal(page2.truncated, false);
 });
 
 test('prévia do extrato confere referências, totaliza exatamente e preserva a filial sem gravar', { skip: !url }, async t => {

@@ -5,6 +5,7 @@ import { personas } from '../platform/organization.mjs';
 
 const roles = ['quality_inspector', 'quality_manager', 'quality_operator', 'controller'];
 const deadlines = ['OVERDUE', 'DUE_TODAY', 'UPCOMING', 'NO_DEADLINE', 'CLOSED'];
+const statuses = ['ASSIGNED', 'PENDING_REVIEW', 'REWORK', 'CLOSED'];
 const pageSize = 100;
 const historySize = 20;
 const dossierHistorySize = 100;
@@ -76,24 +77,30 @@ async function lockAction(client, keys, id) {
   return getAction(client, keys, id);
 }
 
-async function readSupplierCorrectiveActions(db, actor, { deadline = 'ALL', assigneeId, sku, sampleId } = {}) {
+async function readSupplierCorrectiveActions(db, actor, { deadline = 'ALL', assigneeId, sku, sampleId, status, purchaseId } = {}) {
   const keys = scope(actor);
   if (deadline !== 'ALL' && !deadlines.includes(deadline)) fail(400, 'Informe um filtro de prazo válido.', 'SUPPLIER_CORRECTIVE_INVALID_DEADLINE');
+  if (status !== undefined && !statuses.includes(status)) {
+    fail(400, 'Informe uma situação de ação corretiva válida.', 'SUPPLIER_CORRECTIVE_INVALID_STATUS');
+  }
   if (assigneeId !== undefined && (typeof assigneeId !== 'string' || !assigneeId.trim() || assigneeId.length > 160 || assigneeId.includes('\0'))) {
     fail(400, 'Informe um identificador de responsável com até 160 caracteres.', 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE');
   }
   const product = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120).toUpperCase();
   const sample = sampleId === undefined ? undefined : identifier(sampleId).toLowerCase();
+  const purchase = purchaseId === undefined ? undefined : identifier(purchaseId).toLowerCase();
   const { rows } = await db.query(`SELECT * FROM (${backlogRows(
     `($3::text IS NULL OR action.assignee_id = $3) AND ($4::text IS NULL OR action.assignee_id = $4)
-      AND ($8::text IS NULL OR hold.sku = $8) AND ($9::uuid IS NULL OR sample.id = $9)`,
+      AND ($8::text IS NULL OR hold.sku = $8) AND ($9::uuid IS NULL OR sample.id = $9)
+      AND ($10::uuid IS NULL OR hold.purchase_id = $10)`,
   )}) backlog
-    WHERE $5 = 'ALL' OR backlog.deadline = $5
+    WHERE ($5 = 'ALL' OR backlog.deadline = $5) AND ($11::text IS NULL OR backlog.status = $11)
     ORDER BY array_position($6::text[], backlog.deadline), "dueOn" ASC NULLS LAST, "createdAt" DESC, id DESC
     LIMIT $7`, [...keys, actor.role === 'quality_operator' ? actor.id : null, assigneeId?.trim() ?? null, deadline, deadlines,
-    pageSize + 1, product ?? null, sample ?? null]);
+    pageSize + 1, product ?? null, sample ?? null, purchase ?? null, status ?? null]);
   const { rows: [{ businessDate }] } = await db.query(`SELECT to_char(erp_lot_business_date($1, $2), 'YYYY-MM-DD') AS "businessDate"`, keys);
-  const filters = { deadline, ...Object.fromEntries(Object.entries({ assigneeId: assigneeId?.trim(), sku: product, sampleId: sample })
+  const filters = { deadline, ...Object.fromEntries(Object.entries({ assigneeId: assigneeId?.trim(), sku: product, sampleId: sample,
+    status, purchaseId: purchase })
     .filter(([, value]) => value !== undefined)) };
   return { filters, actions: rows.slice(0, pageSize).map(action => expose(action)), businessDate, truncated: rows.length > pageSize };
 }

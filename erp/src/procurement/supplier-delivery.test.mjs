@@ -115,6 +115,23 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
   const bounded = await listSupplierDeliveryWorklist(db, actor, { supplierId: supplierId.toUpperCase(), limit: '1' });
   assert.deepEqual(bounded.orders, [worklist.orders[0]]);
   assert.equal(bounded.truncated, true);
+  const pagedIds = [];
+  let cursor;
+  do {
+    const page = await listSupplierDeliveryWorklist(db, actor, { cursor, limit: 1 });
+    pagedIds.push(...page.orders.map(order => order.id));
+    cursor = page.nextCursor;
+  } while (cursor && pagedIds.length <= worklist.orders.length);
+  assert.deepEqual(pagedIds, [incomplete, today, tomorrow, undated]);
+  const afterUndated = { cursor: `none/${undated}` };
+  const lastPage = await listSupplierDeliveryWorklist(db, actor, afterUndated);
+  assert.deepEqual(lastPage.orders, []);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, afterUndated), {
+    schemaVersion: 1, ...lastPage, filters: { supplierId: null, status: null, limit: 100, ...afterUndated },
+  });
+  await assert.rejects(listSupplierDeliveryWorklist(null, actor, { cursor: `2026-02-30/${incomplete}` }), {
+    code: 'INVALID_SUPPLIER_DELIVERY_WORKLIST_CURSOR',
+  });
   const dueToday = await listSupplierDeliveryWorklist(db, actor, { status: 'DUE_TODAY' });
   assert.deepEqual(dueToday.orders, [worklist.orders[1]]);
   assert.equal(dueToday.truncated, false);

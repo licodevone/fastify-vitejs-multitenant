@@ -74,6 +74,8 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   ) details
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
     AND ($7::text IS NULL OR details.matches_sku)
+    AND ($8::uuid IS NULL OR (order_row."deliveryDueDate" IS NULL, coalesce(order_row."deliveryDueDate", ''), order_row.id)
+      > ($9::text IS NULL, coalesce($9::text, ''), $8))
   ORDER BY order_row."deliveryDueDate" NULLS LAST, order_row.id LIMIT $5
 )
 SELECT zone AS "timeZone", day AS "asOf",
@@ -145,7 +147,7 @@ export async function exportSupplierDeliveryPerformance(db, actor, { from, to, s
   } };
 }
 
-async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, limit = pageSize } = {}) {
+async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, limit = pageSize, cursor } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
   if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
@@ -154,6 +156,11 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
   if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
     fail(400, 'Informe o SKU completo do item pendente.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_SKU');
   }
+  const position = typeof cursor === 'string' ? cursor.split('/') : [];
+  const [afterDue, afterId] = position;
+  if (cursor !== undefined && (position.length !== 2 || !(afterDue === 'none' || isBusinessDate(afterDue)) || !uuid.test(afterId))) {
+    fail(400, 'Informe um cursor válido para a fila de entregas.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_CURSOR');
+  }
   const normalizedOrder = orderId?.toLowerCase();
   const product = sku?.trim();
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
@@ -161,12 +168,18 @@ async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, ord
     fail(400, 'Informe uma situação de prazo e um limite entre 1 e 100 válidos.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER');
   }
   const { rows: [report] } = await db.query(worklistQuery,
-    [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null, product ?? null]);
+    [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null,
+      product ?? null, afterId ?? null, afterDue === 'none' ? null : afterDue ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, ...scope } = report;
   const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
-    ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }) };
-  return { filters, report: { ...scope, orders: orders.slice(0, size), truncated: orders.length > size } };
+    ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }),
+    ...(cursor === undefined ? {} : { cursor: cursor.toLowerCase() }) };
+  const page = orders.slice(0, size);
+  const truncated = orders.length > size;
+  const last = page.at(-1);
+  return { filters, report: { ...scope, orders: page, truncated,
+    ...(truncated ? { nextCursor: `${last.deliveryDueDate ?? 'none'}/${last.id}` } : {}) } };
 }
 
 export async function listSupplierDeliveryWorklist(db, actor, selection) {

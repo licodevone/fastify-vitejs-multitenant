@@ -158,4 +158,6 @@ A diferença de cada comparação é a previsão menos a quantidade expedida. O 
 
 Com `includeTraining=true`, cada linha inclui `training` com as competências anteriores consultadas, as quantidades, o total e a quantidade de competências usadas. Na média móvel, um mês sem expedição entra com zero. No método sazonal, uma competência sem dados aparece com quantidade nula e fica fora da média. O painel permite abrir essas evidências por mês e usa o mesmo parâmetro no JSON.
 
+A opção **Comparar os dois métodos** consulta `GET /api/planning/demand-forecast/backtest/comparison` com `sku`, `throughMonth`, `evaluationMonths`, `months` e `years`. As duas avaliações usam a mesma fotografia das expedições. A soma dos erros absolutos considera somente os meses com expedição observada e previsão pelos dois métodos. O relatório indica menor erro, empate ou ausência de meses comparáveis e lista as competências incluídas. A rota `/comparison/export` baixa o mesmo cálculo em JSON versionado.
+
 `GET /api/planning/demand-forecast/backtest/export` recalcula a avaliação com os mesmos parâmetros e permissões da consulta e baixa o JSON com `schemaVersion` e `backtest`. A tela usa os parâmetros da última avaliação concluída. As quantidades, as lacunas e os totais preservam os formatos da consulta.

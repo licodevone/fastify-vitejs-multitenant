@@ -83,8 +83,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(dossier);
   });
   const bankWorklistFilters =
-    ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, limit } }) =>
-      ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, limit });
+    ({ query: { asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, cursor, limit } }) =>
+      ({ asOf, from, to, currency, direction, source, accountCode, reference, receiptId, documentId, ageBucket, cursor, limit });
   app.get('/api/bank/reconciliation-worklist', async request =>
     listBankReconciliationWorklist(pool, requireActor(request), bankWorklistFilters(request)));
   app.get('/api/bank/reconciliation-worklist/export', async (request, reply) => {

@@ -104,17 +104,22 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.ok(overdueActions.actions[0].daysUntilDue < 0);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { deadline: 'NO_DEADLINE' })).actions, []);
   const byAssignee = await listSupplierCorrectiveActions(pool, manager, { assigneeId: operator.id, deadline: 'OVERDUE' });
-  const queueFilters = { deadline: 'OVERDUE', assigneeId: operator.id, sku: corrective.sku.toLowerCase(), sampleId: firstSample.id.toUpperCase() };
+  const queueFilters = { deadline: 'OVERDUE', assigneeId: operator.id, sku: corrective.sku.toLowerCase(), sampleId: firstSample.id.toUpperCase(),
+    status: 'ASSIGNED', purchaseId: id.toUpperCase() };
   const scopedQueue = await listSupplierCorrectiveActions(pool, manager, queueFilters);
   assert.deepEqual(scopedQueue.actions.map(row => row.id), [corrective.id]);
   assert.deepEqual(await exportSupplierCorrectiveActions(pool, manager, queueFilters), {
-    schemaVersion: 1, filters: { ...queueFilters, sku: corrective.sku, sampleId: firstSample.id },
+    schemaVersion: 1, filters: { ...queueFilters, sku: corrective.sku, sampleId: firstSample.id, purchaseId: id },
     actions: scopedQueue.actions, businessDate: scopedQueue.businessDate, truncated: false,
   });
   assert.deepEqual((await exportSupplierCorrectiveActions(pool, outsider, queueFilters)).actions, []);
   assert.deepEqual((await exportSupplierCorrectiveActions(pool, actor('quality_operator'), queueFilters)).actions, []);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, operator, { ...queueFilters, sku: 'INEXISTENTE' })).actions, []);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, operator, { ...queueFilters, status: 'PENDING_REVIEW' })).actions, []);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, operator, { ...queueFilters, purchaseId: randomUUID() })).actions, []);
   await assert.rejects(listSupplierCorrectiveActions(null, manager, { sampleId: `${firstSample.id}\n` }), { code: 'SUPPLIER_CORRECTIVE_INVALID_ID' });
+  await assert.rejects(exportSupplierCorrectiveActions(null, manager, { status: 'ALL' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_STATUS' });
+  await assert.rejects(exportSupplierCorrectiveActions(null, manager, { purchaseId: 'COMPRA' }), { code: 'SUPPLIER_CORRECTIVE_INVALID_ID' });
   assert.deepEqual(byAssignee.actions.map(action => action.id), [corrective.id]);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { assigneeId: 'horizonte-mg-quality_operator' })).actions, []);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, outsider, { assigneeId: operator.id })).actions, []);
@@ -135,6 +140,8 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   }));
   await assert.rejects(treat('ACAO-01', actor('quality_operator')), { code: 'SUPPLIER_CORRECTIVE_ASSIGNMENT_REQUIRED' });
   assert.equal((await treat('ACAO-01')).status, 'PENDING_REVIEW');
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, operator, { ...queueFilters, status: 'PENDING_REVIEW' })).actions.map(row => row.id),
+    [corrective.id]);
   await assert.rejects(decide('approve', { ...manager, id: operator.id }), { code: 'SUPPLIER_CORRECTIVE_SEGREGATION' });
   assert.equal((await decide('rework')).status, 'REWORK');
   assert.equal((await listSupplierCorrectiveActions(pool, operator, { deadline: 'OVERDUE' })).actions[0].status, 'REWORK');

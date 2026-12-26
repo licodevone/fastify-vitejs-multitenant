@@ -423,10 +423,7 @@ function renderBankWorklist(context) {
     }, context)];
   }
   let queryVersion = 0;
-  async function load() {
-    const version = ++queryVersion;
-    submit.disabled = true;
-    output.textContent = "Consultando pendências…";
+  function worklistParams() {
     const fields = new FormData(form);
     const params = new URLSearchParams({ asOf: fields.get("asOf") });
     if (fields.get("from")) params.set("from", fields.get("from"));
@@ -444,27 +441,46 @@ function renderBankWorklist(context) {
     if (fields.get("direction")) params.set("direction", fields.get("direction"));
     if (fields.get("source")) params.set("source", fields.get("source"));
     if (fields.get("ageBucket")) params.set("ageBucket", fields.get("ageBucket"));
+    return params;
+  }
+  async function load(params = worklistParams()) {
+    const version = ++queryVersion;
+    submit.disabled = true;
+    output.textContent = "Consultando pendências…";
     try {
       const data = await api(`${path}?${params}`);
       if (version !== queryVersion) return;
-      const download = element("a", "Baixar pendências em JSON", "secondary");
+      const download = element("a", "Baixar página das pendências em JSON", "secondary");
       download.href = `${path}/export?${params}`;
       download.download = "fila-conciliacao-bancaria.json";
-      output.replaceChildren(download);
+      const pagination = element("div", undefined, "filter");
+      pagination.append(download);
+      if (params.has("cursor")) pagination.append(button("Primeira página", () => {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        void load(first);
+      }, "secondary"));
+      if (data.nextCursor) pagination.append(button("Próximas pendências", () => {
+        const next = new URLSearchParams(params);
+        next.set("cursor", data.nextCursor);
+        void load(next);
+      }, "secondary"));
+      output.replaceChildren(pagination);
       if (data.agingBuckets.length) {
         output.append(element("h4", "Pendências em todas as faixas de idade"),
           makeTable(["Origem", "Direção", "Moeda", "Faixa de idade", "Quantidade", "Valor"],
             data.agingBuckets.map(row => [labels[row.source], direction(row.direction), row.currency, ageLabels[row.bucket], row.count,
               accountingMoney(row.amountMinor, row.currency)])));
       }
-      if (!data.lines.length) {
-        output.append(element("p", "Nenhuma pendência no recorte escolhido."));
-        return;
+      if (data.summary.length) {
+        output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
+          data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])));
       }
-      output.append(element("h4", "Totais no recorte"), makeTable(["Origem", "Direção", "Moeda", "Quantidade", "Valor"],
-        data.summary.map(row => [labels[row.source], direction(row.direction), row.currency, row.count, accountingMoney(row.amountMinor, row.currency)])),
-        element("h4", "Pendências mais antigas"), makeTable(columns, data.lines.map(worklistRow)));
-      if (data.truncated) output.append(element("p", `Exibindo os ${data.lines.length} registros mais antigos. Os totais cobrem todo o recorte.`));
+      if (data.lines.length) {
+        output.append(element("h4", "Pendências da página"), makeTable(columns, data.lines.map(worklistRow)));
+      } else {
+        output.append(element("p", "Nenhuma pendência nesta página."));
+      }
     } catch (error) {
       if (version === queryVersion) output.textContent = error.message;
     } finally {

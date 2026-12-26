@@ -7,6 +7,29 @@ const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const defaultLimit = 50;
 
+function readCursor(cursor) {
+  if (cursor === undefined) return null;
+  const invalid = () => fail(400, 'Informe um cursor válido para a fila de conciliação.', 'INVALID_BANK_WORKLIST_CURSOR');
+  if (typeof cursor !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/.test(cursor)) invalid();
+  let fields;
+  try {
+    const decoded = Buffer.from(cursor, 'base64url');
+    if (decoded.toString('base64url') !== cursor) invalid();
+    fields = JSON.parse(decoded.toString('utf8'));
+  } catch {
+    invalid();
+  }
+  if (!Array.isArray(fields) || fields.length !== 4) invalid();
+  const [date, source, reference, id] = fields;
+  if (!isBusinessDate(date) || !sources.has(source) || typeof reference !== 'string'
+    || reference.length > 120 || reference.includes('\0') || typeof id !== 'string' || !uuid.test(id)) invalid();
+  return [date, source, reference, id.toLowerCase()];
+}
+
+function writeCursor(fields) {
+  return Buffer.from(JSON.stringify(fields)).toString('base64url');
+}
+
 const worklist = `
 WITH receipt_scope AS (
   SELECT account_id, line_evidence FROM erp_bank_statement_import_receipt
@@ -82,20 +105,23 @@ WITH receipt_scope AS (
 ), lines AS (
   SELECT source, direction, currency, amount::text AS "amountMinor", to_char(recorded_on, 'YYYY-MM-DD') AS "recordedOn",
          age_days AS "ageDays", reference, statement_entry_id AS "statementEntryId",
-         account_code AS "accountCode", document_id AS "documentId"
+         account_code AS "accountCode", document_id AS "documentId",
+         COALESCE(statement_entry_id, document_id) AS cursor_id
   FROM filtered
-  ORDER BY recorded_on, source, reference, statement_entry_id, document_id
+  WHERE $15::date IS NULL OR (recorded_on, source, reference, COALESCE(statement_entry_id, document_id))
+    > ($15::date, $16::text, $17::text, $18::uuid)
+  ORDER BY recorded_on, source, reference, cursor_id
   LIMIT $9::integer
 )
 SELECT EXISTS (SELECT 1 FROM receipt_scope) AS "receiptFound",
        EXISTS (SELECT 1 FROM receipt_scope WHERE line_evidence IS NOT NULL) AS "receiptEvidenceRecorded",
        coalesce((SELECT jsonb_agg(to_jsonb(summary) ORDER BY currency, direction, source) FROM summary), '[]') AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(aging) - 'youngest' ORDER BY currency, direction, source, youngest) FROM aging), '[]') AS "agingBuckets",
-       coalesce((SELECT jsonb_agg(to_jsonb(lines) ORDER BY "recordedOn", source, reference, "statementEntryId", "documentId") FROM lines), '[]') AS lines
+       coalesce((SELECT jsonb_agg(to_jsonb(lines) - 'cursor_id' ORDER BY "recordedOn", source, reference, cursor_id) FROM lines), '[]') AS lines
 `;
 
 async function readBankReconciliationWorklist(db, actor, {
-  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, limit = defaultLimit,
+  asOf, from, to, currency, direction, source, accountCode, reference, ageBucket, receiptId, documentId, cursor, limit = defaultLimit,
 } = {}) {
   if (!['treasury', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso às pendências de conciliação.', 'BANK_WORKLIST_ACCESS_DENIED');
@@ -116,24 +142,31 @@ async function readBankReconciliationWorklist(db, actor, {
     fail(400, 'Informe filtros válidos e limite entre 1 e 100 linhas.', 'INVALID_BANK_WORKLIST_FILTER');
   }
   const pageSize = Number(limitText);
+  const position = readCursor(cursor);
   const normalizedReceiptId = receiptId?.toLowerCase() ?? null;
   const normalizedDocumentId = documentId?.toLowerCase() ?? null;
   const { rows: [{ receiptFound, receiptEvidenceRecorded, summary, agingBuckets, lines }] } = await db.query(worklist,
     [actor.companyId, actor.branchId, asOf, currency ?? null, direction ?? null, source ?? null, accountCode ?? null,
-      ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null]);
+      ageBucket ?? null, pageSize + 1, referenceTerm || null, normalizedReceiptId, from ?? null, normalizedDocumentId, to ?? null,
+      ...(position ?? [null, null, null, null])]);
   if (normalizedReceiptId && !receiptFound) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
   if (normalizedReceiptId && !receiptEvidenceRecorded) {
     fail(409, 'O recibo de importação não tem evidência das linhas do lote.', 'BANK_STATEMENT_IMPORT_RECEIPT_EVIDENCE_UNAVAILABLE');
   }
+  const page = lines.slice(0, pageSize);
+  const truncated = lines.length > pageSize;
+  const last = page.at(-1);
   return {
-    report: { asOf, summary, agingBuckets, lines: lines.slice(0, pageSize), truncated: lines.length > pageSize },
+    report: { asOf, summary, agingBuckets, lines: page, truncated,
+      ...(truncated ? { nextCursor: writeCursor([last.recordedOn, last.source, last.reference, last.statementEntryId ?? last.documentId]) } : {}) },
     filters: { asOf, currency: currency ?? null, direction: direction ?? null, source: source ?? null,
       accountCode: accountCode ?? null, ageBucket: ageBucket ?? null, limit: pageSize,
       ...(from ? { from } : {}),
       ...(to ? { to } : {}),
       ...(normalizedDocumentId ? { documentId: normalizedDocumentId } : {}),
+      ...(position ? { cursor: writeCursor(position) } : {}),
       ...(referenceTerm ? { reference: referenceTerm } : {}),
       ...(normalizedReceiptId ? { receiptId: normalizedReceiptId } : {}) },
   };

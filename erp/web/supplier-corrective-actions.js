@@ -11,11 +11,13 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
   const people = new Map(personas.map(person => [person.id, person.name]));
   const actors = personas.filter(person => person.companyId === actor.companyId && person.branchId === actor.branchId
     && person.role === 'quality_operator').map(person => [person.id, person.name]);
-  filters.append(field('deadline', 'Situação do prazo', { choices: [['ALL', 'Todas'], ...Object.entries(deadlines)] }));
+  filters.append(field('deadline', 'Situação do prazo', { choices: [['ALL', 'Todas'], ...Object.entries(deadlines)] }),
+    field('status', 'Situação da tratativa', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }));
   if (actor.role !== 'quality_operator' && actors.length) {
     filters.append(field('assigneeId', 'Responsável', { choices: [['', 'Todos'], ...actors], optional: true }));
   }
   filters.append(field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
+    field('purchaseId', 'UUID da compra', { optional: true, maxLength: 36 }),
     field('sampleId', 'UUID da amostra', { optional: true, maxLength: 36 }), submit);
   panel.append(element('summary', 'Ações corretivas de fornecedores'), filters, result);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
@@ -58,6 +60,7 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
             download.href = `${dossierPath}?download=1`;
             dossierBody.replaceChildren(
               element('p', dossier.action.reason),
+              element('p', `UUID da compra: ${retention.purchaseId}`),
               element('p', `UUID da amostra: ${sample.id}`),
               makeTable(['Registro', 'Evidência', 'Situação'], [
                 [`Amostra ${sample.revision}`, sample.evidenceReference, 'Rejeitada na revisão'],

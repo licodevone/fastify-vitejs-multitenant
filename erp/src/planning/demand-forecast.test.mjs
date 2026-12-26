@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from './demand-forecast.mjs';
+import { backtestDemandForecast, compareDemandForecastBacktests, exportDemandForecast, exportDemandForecastBacktest,
+  previewDemandForecast } from './demand-forecast.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 const planner = { companyId: 'co', branchId: 'main', role: 'manufacturing_planner' };
@@ -128,6 +129,15 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
     const seasonal = await backtestDemandForecast(db, planner, seasonalInput);
     assert.equal(seasonal.rows[0].forecastQuantity, '9007199254740993');
     assert.equal(seasonal.summary.absoluteErrorQuantity, '9007199254740893');
+    const compare = { ...input, years: 3 };
+    const comparison = await compareDemandForecastBacktests(db, planner, compare);
+    assert.deepEqual(comparison.rows.map(row => [row.month, row.comparable]), [['2025-02', false], ['2025-03', false], ['2025-04', true]]);
+    assert.deepEqual(comparison.summary, { comparedMonths: 1, excludedMonths: 2, decision: 'PREFERRED',
+      preferredMethod: 'MEAN_MONTHLY_SHIPMENTS', rollingAbsoluteErrorQuantity: '99', seasonalAbsoluteErrorQuantity: '9007199254740893' });
+    assert.deepEqual((await compareDemandForecastBacktests(db, { ...planner, branchId: 'other' }, compare)).summary, {
+      comparedMonths: 0, excludedMonths: 3, decision: 'NO_COMMON_MONTHS', preferredMethod: null,
+      rollingAbsoluteErrorQuantity: null, seasonalAbsoluteErrorQuantity: null,
+    });
     const branch = await backtestDemandForecast(db, { ...planner, branchId: 'other' }, seasonalInput);
     assert.equal(branch.rows[0].status, 'INSUFFICIENT_HISTORY');
     assert.equal(branch.summary.absoluteErrorQuantity, null);
@@ -141,5 +151,15 @@ test('previsão inclui meses sem expedição e soma quantidades exatas no fuso e
       { schemaVersion: 1, backtest: branch });
     await assert.rejects(exportDemandForecastBacktest(db, planner, { ...input, evaluationMonths: 13 }),
       { code: 'INVALID_DEMAND_BACKTEST_HORIZON' });
+    await db.query(`INSERT INTO erp_stock_movement
+      (company_id, branch_id, sku, source_type, source_id, on_hand_delta, reserved_delta, occurred_at)
+      SELECT 'co', 'other', 'AC-01', 'sales', $1, -54, -54, sample
+      FROM unnest($2::timestamptz[]) sample`,
+    [sourceId, ['2023-03-01 03:00:00+00', '2024-03-01 03:00:00+00', '2025-02-01 03:00:00+00']]);
+    const tied = await compareDemandForecastBacktests(db, { ...planner, branchId: 'other' }, {
+      ...selection, months: 1, years: 2, evaluationMonths: 1,
+    });
+    assert.deepEqual(tied.summary, { comparedMonths: 1, excludedMonths: 0, decision: 'TIE', preferredMethod: null,
+      rollingAbsoluteErrorQuantity: '0', seasonalAbsoluteErrorQuantity: '0' });
   });
 });
