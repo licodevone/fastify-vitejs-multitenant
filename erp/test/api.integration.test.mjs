@@ -794,6 +794,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(materialComparison.json().preferred, 'BASE');
   assert.deepEqual(materialComparison.json().base.suggestions, suggestions);
   assert.ok(materialComparison.json().alternative.metrics.lateSuggestions > materialComparison.json().base.metrics.lateSuggestions);
+  const materialSelectionPath = '/api/planning/materials/select';
+  const selectedMaterial = await post(planner, materialSelectionPath, { ...materialScenario, objective: 'FEWEST_LATE_SUGGESTIONS',
+    maxLateSuggestions: 0, candidates: [{ id: 'LONG', policies: comparisonInput.alternativePolicies }] });
+  assert.equal(selectedMaterial.statusCode, 200, selectedMaterial.payload);
+  assert.equal(selectedMaterial.json().selectedId, 'BASE');
+  assert.deepEqual(selectedMaterial.json().candidates.map(row => [row.id, row.feasible]), [['BASE', true], ['LONG', false]]);
   const policyUrl = '/api/planning/policies';
   const policyInput = { sku: 'CAIXA', version: 0, effectiveFrom: '2026-12-20', safetyStock: 10, leadTimeDays: 2, reason: 'Estoque mínimo do piloto' };
   assert.equal((await post(planner, policyUrl, policyInput)).statusCode, 403);
@@ -1298,6 +1304,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const maintenanceExpense = await post(localAccountingManager, accountsUrl, { code: 'MAINTENANCE_EXPENSE', name: 'Despesa de manutenção',
     type: 'EXPENSE', postable: true, reason: 'Conta interna para a prévia de peças' });
   assert.equal(maintenanceExpense.statusCode, 201, maintenanceExpense.payload);
+  const adjustmentRulesPath = '/api/stock/inventory-adjustment-rules';
+  await get(adjustmentRulesPath, warehouse, 403);
+  const proposedAdjustmentRule = await post(localAccountingManager, adjustmentRulesPath, {
+    direction: 'SHORTAGE', debitAccount: 'MAINTENANCE_EXPENSE', creditAccount: 'INVENTORY', reason: 'Contas da falta no piloto',
+  });
+  assert.equal(proposedAdjustmentRule.statusCode, 201, proposedAdjustmentRule.payload);
+  const adjustmentRuleId = proposedAdjustmentRule.json().rule.id;
+  const adjustmentRuleReview = await post(controller, `${adjustmentRulesPath}/${adjustmentRuleId}/review`, {
+    decision: 'approve', reason: 'Contas da falta conferidas',
+  });
+  assert.equal(adjustmentRuleReview.statusCode, 200, adjustmentRuleReview.payload);
+  assert.deepEqual((await get(`${adjustmentRulesPath}?direction=SHORTAGE&status=APPROVED`, controller)).rules.map(row => row.id),
+    [adjustmentRuleId]);
+  const configuredAdjustment = (await get(adjustmentReviewPath, controller)).adjustments.find(row => row.countId === count.id);
+  assert.equal(configuredAdjustment.postingReadiness.rule.id, adjustmentRuleId);
+  assert.ok(!configuredAdjustment.postingReadiness.blockers.includes('POSTING_RULE_REQUIRED'));
+  assert.ok(configuredAdjustment.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
   const mappingPath = '/api/maintenance/part-account-mappings';
   await get(mappingPath, warehouse, 403);
   const proposedMapping = await post(localAccountingManager, mappingPath, { currency: 'BRL', debitAccount: 'MAINTENANCE_EXPENSE',
@@ -1505,10 +1528,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual((await get('/api/catalog/customers?search=CRM', projectManager)).customers,
     [{ id: customerId, name: 'Cliente de teste para CRM' }]);
   const createdProjectContract = await post(projectManager, projectContractPath, {
-    reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação', customerId,
+    reference: 'ACORDO-PILOTO-01', agreedMinor: '20000', reason: 'Valor do contrato de implantação',
   });
   assert.equal(createdProjectContract.statusCode, 201, createdProjectContract.payload);
-  assert.equal(createdProjectContract.json().contract.customer.id, customerId);
+  assert.equal(createdProjectContract.json().contract.customer, null);
+  const linkCustomerPath = `${projectContractPath}/customer`;
+  const linkCustomerInput = { customerId, reason: 'Tomador confirmado para o contrato interno' };
+  assert.equal((await post(controller, linkCustomerPath, linkCustomerInput)).statusCode, 403);
+  const linkedProjectCustomer = await post(projectManager, linkCustomerPath, linkCustomerInput);
+  assert.equal(linkedProjectCustomer.statusCode, 200, linkedProjectCustomer.payload);
+  assert.equal(linkedProjectCustomer.json().contract.customer.id, customerId);
+  assert.equal(linkedProjectCustomer.json().contract.customerAmendment.reason, linkCustomerInput.reason);
+  assert.equal((await post(projectManager, linkCustomerPath, linkCustomerInput)).statusCode, 409);
   const projectMeasurementPath = `${projectContractPath}/measurements`;
   const requestedMeasurement = await post(projectManager, projectMeasurementPath, {
     milestoneId: milestone.json().milestone.id, reference: 'MED-PILOTO-01', measuredOn: '2026-12-20', amountMinor: '12500',
@@ -1602,6 +1633,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const billingReadiness = await get(billingReadinessPath, controller);
   assert.equal(billingReadiness.measurement.amountMinor, '12500');
   assert.equal(billingReadiness.contract.customer.id, customerId);
+  assert.equal(billingReadiness.contract.customerAmendment.reason, linkCustomerInput.reason);
   assert.deepEqual(billingReadiness.readiness.fiscal.blockers.map(row => row.code),
     ['FISCAL_OPERATION_NOT_LINKED']);
   const readinessDownload = await app.inject({ url: `${billingReadinessPath}/export`, headers: { cookie: controller } });

@@ -20,7 +20,7 @@ test('aceite formal segrega revisão, preserva histórico e vincula somente medi
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql',
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql',
     './106-project-billing.sql', './114-project-milestone-acceptance.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }

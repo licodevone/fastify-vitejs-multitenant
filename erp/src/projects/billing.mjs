@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { contractCustomerAmendmentFields, contractCustomerAmendmentJoin, contractCustomerFields } from './contracts.mjs';
 
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
 const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
@@ -76,10 +77,8 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
   const { rows: [{ contract, measurement, customerActive }] } = await db.query(
     `SELECT json_build_object(
        'id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
-       'agreedMinor', contract.agreed_minor::text, 'customer',
-       CASE WHEN contract.customer_id IS NOT NULL THEN json_build_object(
-         'id', contract.customer_id, 'name', contract.customer_name, 'version', contract.customer_version
-       ) END
+       'agreedMinor', contract.agreed_minor::text, 'customer', ${contractCustomerFields},
+       'customerAmendment', ${contractCustomerAmendmentFields}
      ) AS contract, json_build_object(
        'id', measurement.id, 'reference', measurement.reference, 'milestoneId', measurement.milestone_id,
        'measuredOn', measurement.measured_on::text, 'amountMinor', measurement.amount_minor::text,
@@ -92,7 +91,9 @@ export async function getProjectBillingReadiness(db, actor, projectId, billingId
      JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
        AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
        AND contract.id = measurement.contract_id
-     LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id AND customer.id = contract.customer_id
+     ${contractCustomerAmendmentJoin}
+     LEFT JOIN erp_partner customer ON customer.company_id = contract.company_id
+       AND customer.id = coalesce(contract.customer_id, amendment.customer_id)
      WHERE measurement.company_id = $1 AND measurement.branch_id = $2
        AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId],
   );

@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, reviewProjectBilling } from './billing.mjs';
-import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
+import { createProjectContract, createProjectMeasurement, exportProjectContract, linkProjectContractCustomer, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -20,7 +20,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './106-project-billing.sql']) {
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql', './106-project-billing.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -141,4 +141,58 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   await assert.rejects(exportProjectBilling(db, reviewer, project.id, { period: '2027-10-30' }), { code: 'PROJECT_BILLING_INVALID_PERIOD' });
   await assert.rejects(db.query('UPDATE erp_project_billing SET reference = $1 WHERE id = $2', ['OUTRA', replacement.id]), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_billing WHERE id = $1', [pending.id]), { code: '55000' });
+
+  await t.test('aditamento único conserva o contrato legado e atualiza o dossiê da preparação já aprovada', async () => {
+    const legacy = await transaction(db, client => createProject(client, manager,
+      { name: 'Projeto legado', budgetMinor: 100, currency: 'EUR', dueDate: '2027-12-31' }));
+    const legacyMilestone = await transaction(db, client => addProjectMilestone(client, manager, legacy.id,
+      { name: 'Marco legado', dueDate: '2027-10-31' }));
+    const legacyContract = await transaction(db, client => createProjectContract(client, manager, legacy.id,
+      { reference: 'CONTRATO-LEGADO', agreedMinor: '100', reason: 'Valor original' }));
+    const legacyMeasurement = await transaction(db, client => createProjectMeasurement(client, manager, legacy.id, {
+      milestoneId: legacyMilestone.id, reference: 'MED-LEGADA', measuredOn: '2027-10-30', amountMinor: '100',
+      evidenceReference: 'ACEITE-LEGADO', reason: 'Entrega indicada',
+    }));
+    await transaction(db, client => reviewProjectMeasurement(client, reviewer, legacy.id, legacyMeasurement.id,
+      { decision: 'approve', reason: 'Aceite conferido' }));
+    const legacyDraft = await transaction(db, client => createProjectBilling(client, manager, legacy.id,
+      { measurementId: legacyMeasurement.id, reference: 'COBRANCA-LEGADA', reason: 'Preparação interna' }));
+    await transaction(db, client => reviewProjectBilling(client, reviewer, legacy.id, legacyDraft.id,
+      { decision: 'approve', reason: 'Valor conferido' }));
+    const before = await getProjectBillingReadiness(db, manager, legacy.id, legacyDraft.id);
+    assert.equal(before.contract.customer, null);
+    assert.deepEqual(before.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+
+    const link = (id, actor = manager, projectId = legacy.id) => transaction(db, client =>
+      linkProjectContractCustomer(client, actor, projectId, { customerId: id, reason: 'Tomador confirmado no instrumento' }));
+    await assert.rejects(link(outsideId), { code: 'CUSTOMER_NOT_FOUND' });
+    await assert.rejects(link(customerId), { code: 'INVALID_CUSTOMER' });
+    await assert.rejects(link(customerId, reviewer), { code: 'PROJECT_CONTRACT_ACCESS_DENIED' });
+    await assert.rejects(link(customerId, { ...manager, branchId: 'other' }), { code: 'PROJECT_NOT_FOUND' });
+    await assert.rejects(link(customerId, manager, project.id), { code: 'PROJECT_CONTRACT_CUSTOMER_ALREADY_LINKED' });
+    await db.query("UPDATE erp_partner SET active = true, version = 9 WHERE id = $1", [customerId]);
+
+    const links = await Promise.allSettled([link(customerId), link(customerId)]);
+    const amended = links.find(result => result.status === 'fulfilled').value;
+    assert.equal(links.find(result => result.status === 'rejected').reason.code, 'PROJECT_CONTRACT_CUSTOMER_ALREADY_LINKED');
+    assert.equal(amended.id, legacyContract.id);
+    assert.equal(amended.reference, legacyContract.reference);
+    assert.equal(amended.agreedMinor, legacyContract.agreedMinor);
+    assert.deepEqual(amended.customer, { id: customerId, name: 'Tomador revisado', version: 9 });
+    assert.equal(amended.customerAmendment.createdBy, manager.id);
+    assert.match(amended.customerAmendment.createdAt, /^\d{4}-\d\d-\d\dT/);
+    assert.equal(amended.customerAmendment.reason, 'Tomador confirmado no instrumento');
+    assert.deepEqual((await exportProjectContract(db, reviewer, legacy.id)).contract, amended);
+    const after = await getProjectBillingReadiness(db, reviewer, legacy.id, legacyDraft.id);
+    assert.deepEqual(after.contract.customerAmendment, amended.customerAmendment);
+    assert.deepEqual(after.contract.customer, amended.customer);
+    assert.deepEqual(after.draft, before.draft);
+    assert.deepEqual(after.readiness.fiscal.blockers.map(row => row.code), ['FISCAL_OPERATION_NOT_LINKED']);
+    const { rows: [original] } = await db.query('SELECT customer_id FROM erp_project_contract WHERE id = $1', [legacyContract.id]);
+    assert.equal(original.customer_id, null);
+    await assert.rejects(db.query("UPDATE erp_project_contract_customer_amendment SET reason = 'Alteração' WHERE contract_id = $1",
+      [legacyContract.id]), { code: '55000' });
+    await assert.rejects(db.query('DELETE FROM erp_project_contract_customer_amendment WHERE contract_id = $1',
+      [legacyContract.id]), { code: '55000' });
+  });
 });

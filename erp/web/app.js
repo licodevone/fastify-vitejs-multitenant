@@ -19,7 +19,7 @@ import { renderSupplierCorrectiveActions } from './supplier-corrective-actions.j
 import { renderSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.js';
 import { renderPurchaseQuarantineSampling } from './purchase-quarantine-sampling.js';
 import { renderPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.js';
-import { renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
+import { renderInventoryAdjustmentPostingRules, renderInventoryAdjustmentReview } from './inventory-adjustment-review.js';
 import { renderProductionLotStockQueue } from './production-lot-stock-queue.js';
 import { renderProductionRouteWorklist } from './production-route-worklist.js';
 import { renderStockLocationCoverage } from './stock-location-coverage.js';
@@ -724,7 +724,7 @@ function renderMaterialsPlanning() {
         finally { download.disabled = false; }
       });
       result.append(download);
-      result.append(renderMaterialPlanComparison(scenario));
+      result.append(renderMaterialPlanComparison(scenario), renderMaterialPolicySelection(scenario));
       if (plan.suggestions.length && state.actor.role === "manufacturing_planner") result.append(button("Enviar proposta para revisão",
         () => openOperationalForm("Registrar proposta de reposição", "/api/planning/proposals",
           [{ name: "reference", label: "Referência" }, { name: "reason", label: "Justificativa" }],
@@ -738,6 +738,10 @@ function renderMaterialsPlanning() {
   return section;
 }
 
+const materialObjectives = [
+  ["FEWEST_LATE_SUGGESTIONS", "Menos sugestões em atraso"], ["FEWEST_PURCHASE_SUGGESTIONS", "Menos sugestões de compra"],
+];
+
 function renderMaterialPlanComparison(scenario) {
   const details = element("details");
   const form = element("form", undefined, "filter");
@@ -748,9 +752,7 @@ function renderMaterialPlanComparison(scenario) {
   form.append(field("sku", "SKU da política alternativa", { value: scenario.demands[0].sku }),
     field("safetyStock", "Estoque de segurança alternativo", { type: "number", min: 0, value: 0 }),
     field("leadTimeDays", "Prazo alternativo em dias", { type: "number", min: 0, value: 0 }),
-    field("objective", "Objetivo da comparação", { choices: [
-      ["FEWEST_LATE_SUGGESTIONS", "Menos sugestões em atraso"], ["FEWEST_PURCHASE_SUGGESTIONS", "Menos sugestões de compra"],
-    ] }), submit);
+    field("objective", "Objetivo da comparação", { choices: materialObjectives }), submit);
   details.append(element("summary", "Comparar política alternativa"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -769,6 +771,57 @@ function renderMaterialPlanComparison(scenario) {
           [["Base", report.base.metrics], ["Alternativo", report.alternative.metrics]].map(([label, metrics]) =>
             [label, metrics.suggestions, metrics.lateSuggestions, metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
         download);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  return details;
+}
+
+function renderMaterialPolicySelection(scenario) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const submit = element("button", "Avaliar cenários", "secondary");
+  submit.type = "submit";
+  const ids = ["A", "B"];
+  const labels = { BASE: "Base", A: "Alternativa A", B: "Alternativa B" };
+  for (const id of ids) {
+    const candidate = element("fieldset");
+    candidate.append(element("legend", labels[id]),
+      field(`sku${id}`, "SKU", { value: scenario.demands[0].sku }),
+      field(`stock${id}`, "Estoque de segurança", { type: "number", min: 0, value: 0 }),
+      field(`lead${id}`, "Prazo em dias", { type: "number", min: 0, value: 0 }));
+    form.append(candidate);
+  }
+  form.append(field("objective", "Objetivo da seleção", { choices: materialObjectives }),
+    field("maxLate", "Máximo de sugestões em atraso", { type: "number", min: 0, max: 50000, value: 0 }), submit);
+  details.append(element("summary", "Selecionar política com limite de atraso"), form, output);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Avaliando cenários…";
+    const data = new FormData(form);
+    try {
+      const candidates = ids.map(id => ({ id, policies: [{
+        sku: data.get(`sku${id}`).trim(),
+        safetyStock: Number(data.get(`stock${id}`)),
+        leadTimeDays: Number(data.get(`lead${id}`)),
+      }] }));
+      const report = await api("/api/planning/materials/select", {
+        ...scenario, objective: data.get("objective"), maxLateSuggestions: Number(data.get("maxLate")), candidates,
+      });
+      const outcome = {
+        INFEASIBLE: "Nenhum cenário atende ao limite de atraso.",
+        SELECTED: `Cenário selecionado: ${labels[report.selectedId] ?? report.selectedId}.`,
+        TIE: `Empate entre ${report.bestIds.map(id => labels[id] ?? id).join(", ")}.`,
+      };
+      output.replaceChildren(element("p", outcome[report.status]),
+        makeTable(["Cenário", "Situação", "Em atraso", "Compras", "Fabricação"], report.candidates.map(({ id, feasible, metrics }) =>
+          [labels[id] ?? id, feasible ? "Dentro do limite" : "Acima do limite", metrics.lateSuggestions,
+            metrics.purchaseSuggestions, metrics.manufactureSuggestions])),
+        button("Baixar seleção em JSON", () => downloadJson(element, report, "selecao-politica-reposicao.json")));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });
@@ -1492,6 +1545,12 @@ function renderProjectContract(project) {
           ...[contract.agreedMinor, contract.pendingMinor, contract.approvedMinor, contract.availableMinor].map(amount),
         ]]));
         if (contract.customer) output.prepend(element("p", `Tomador do contrato · ${contract.customer.name}`));
+        if (contract.customerAmendment) {
+          const amendment = contract.customerAmendment;
+          output.append(element("p", `Vínculo registrado por ${amendment.createdBy} · ${activityDate(amendment.createdAt)} · ${amendment.reason}`));
+        }
+        if (!contract.customer && actor.role === "project_manager") output.append(button("Vincular tomador", () =>
+          openOperationalForm("Vincular tomador ao contrato", `${path}/customer`, [{ name: "customerId", customer: true }, reason])));
         if (actor.role === "project_manager" && BigInt(contract.availableMinor) > 0n && project.milestones.length) output.append(button("Registrar medição",
           () => openOperationalForm("Registrar medição de entrega", `${path}/measurements`, [
             { name: "milestoneId", label: "Marco", options: { choices: project.milestones.map(row => [row.id, row.name]) } },
@@ -2642,6 +2701,7 @@ function renderAccounting(container) {
   if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
+  container.append(renderInventoryAdjustmentPostingRules({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
     actor: state.actor, month, api, element, field, button, makeTable, accountingMoney, openOperationalForm,
   }));

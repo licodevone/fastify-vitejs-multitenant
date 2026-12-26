@@ -9,14 +9,23 @@ const measurementColumns = `id, contract_id AS "contractId", project_id AS "proj
   reference, to_char(measured_on, 'YYYY-MM-DD') AS "measuredOn", amount_minor::text AS "amountMinor",
   evidence_reference AS "evidenceReference", reason, status, created_by AS "createdBy", created_at AS "createdAt",
   reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
+export const contractCustomerAmendmentJoin = `LEFT JOIN erp_project_contract_customer_amendment amendment
+    ON amendment.contract_id = contract.id`;
+export const contractCustomerFields = `CASE WHEN coalesce(contract.customer_id, amendment.customer_id) IS NOT NULL THEN json_build_object(
+      'id', coalesce(contract.customer_id, amendment.customer_id),
+      'name', coalesce(contract.customer_name, amendment.customer_name),
+      'version', coalesce(contract.customer_version, amendment.customer_version)
+    ) END`;
+export const contractCustomerAmendmentFields = `CASE WHEN amendment.contract_id IS NOT NULL THEN json_build_object(
+      'createdBy', amendment.created_by, 'createdAt', amendment.created_at, 'reason', amendment.reason
+    ) END`;
 const contractQuery = `SELECT contract.id, contract.project_id AS "projectId", contract.currency, contract.reference,
-    CASE WHEN contract.customer_id IS NOT NULL THEN json_build_object(
-      'id', contract.customer_id, 'name', contract.customer_name, 'version', contract.customer_version
-    ) END AS customer,
+    ${contractCustomerFields} AS customer, ${contractCustomerAmendmentFields} AS "customerAmendment",
     contract.agreed_minor::text AS "agreedMinor", balance.pending::text AS "pendingMinor",
     balance.approved::text AS "approvedMinor", (contract.agreed_minor - balance.pending - balance.approved)::text AS "availableMinor",
     contract.reason, contract.created_by AS "createdBy", contract.created_at AS "createdAt"
   FROM erp_project_contract contract
+  ${contractCustomerAmendmentJoin}
   CROSS JOIN LATERAL (SELECT
     COALESCE(sum(amount_minor) FILTER (WHERE status = 'PENDING'), 0) AS pending,
     COALESCE(sum(amount_minor) FILTER (WHERE status = 'APPROVED'), 0) AS approved
@@ -88,6 +97,26 @@ export async function createProjectContract(client, actor, projectId, { referenc
   [...keys, randomUUID(), currency, document, agreed, justification, actor.id,
     customer?.id ?? null, customer?.name ?? null, customer?.version ?? null]);
   if (!rowCount) fail(409, 'Já existe contrato para este projeto ou com a referência informada.', 'PROJECT_CONTRACT_CONFLICT');
+  return getContract(client, keys);
+}
+
+export async function linkProjectContractCustomer(client, actor, projectId, { customerId, reason } = {}) {
+  const keys = scope(actor, projectId, ['project_manager']);
+  const justification = requiredText(reason, 'a justificativa do aditamento', 400);
+  await findProject(client, keys);
+  const { rows: [contract] } = await client.query(`SELECT contract.id,
+    coalesce(contract.customer_id, amendment.customer_id) AS "customerId"
+    FROM erp_project_contract contract ${contractCustomerAmendmentJoin}
+    WHERE contract.company_id = $1 AND contract.branch_id = $2 AND contract.project_id = $3`, keys);
+  if (!contract) fail(409, 'Registre o contrato antes de vincular o tomador.', 'PROJECT_CONTRACT_REQUIRED');
+  const alreadyLinked = () => fail(409, 'O contrato já tem um tomador vinculado.', 'PROJECT_CONTRACT_CUSTOMER_ALREADY_LINKED');
+  if (contract.customerId) alreadyLinked();
+  const customer = await findActiveCustomer(client, actor, customerId);
+  const { rowCount } = await client.query(`INSERT INTO erp_project_contract_customer_amendment
+    (company_id, branch_id, project_id, contract_id, customer_id, customer_name, customer_version, reason, created_by)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (contract_id) DO NOTHING`,
+  [...keys, contract.id, customer.id, customer.name, customer.version, justification, actor.id]);
+  if (!rowCount) alreadyLinked();
   return getContract(client, keys);
 }
 

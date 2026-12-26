@@ -8,6 +8,8 @@ const comparisonObjectives = new Map([
   ['FEWEST_LATE_SUGGESTIONS', 'lateSuggestions'],
   ['FEWEST_PURCHASE_SUGGESTIONS', 'purchaseSuggestions'],
 ]);
+const maxPolicyCandidates = 8;
+const maxPoliciesPerCandidate = 8;
 
 function authorize(actor) {
   if (!['manufacturing_planner', 'manufacturing_manager'].includes(actor?.role)) {
@@ -58,51 +60,108 @@ function datedRows(rows) {
   }));
 }
 
-export async function compareMaterialPlans(client, actor, scenario) {
-  authorize(actor);
-  const { objective, alternativePolicies } = scenario;
-  const metric = comparisonObjectives.get(objective);
-  if (!metric || !Array.isArray(alternativePolicies) || alternativePolicies.length < 1 || alternativePolicies.length > 1000) {
-    fail(400, 'Informe um objetivo de comparação e de uma a 1.000 políticas alternativas.', 'INVALID_MATERIAL_COMPARISON');
-  }
+function readAlternativePolicies(alternativePolicies, errorCode) {
   const alternatives = new Map();
   for (const row of alternativePolicies) {
     const sku = typeof row?.sku === 'string' ? row.sku.trim() : '';
     if (!sku || sku.length > 120 || alternatives.has(sku)) {
-      fail(400, 'Informe SKUs válidos e distintos nas políticas alternativas.', 'INVALID_MATERIAL_COMPARISON');
+      fail(400, 'Informe SKUs válidos e distintos nas políticas alternativas.', errorCode);
     }
     alternatives.set(sku, displayPolicy(row));
   }
+  return alternatives;
+}
 
+async function loadMaterialComparison(client, actor, scenario, candidates, errorCode) {
   const { skus, ...inputs } = await loadMaterialInputs(client, actor, scenario);
   const relevant = new Set(skus);
-  if ([...alternatives.keys()].some(sku => !relevant.has(sku))) {
-    fail(400, 'As políticas alternativas devem usar SKUs do cenário base.', 'INVALID_MATERIAL_COMPARISON');
+  if (candidates.some(policies => [...policies.keys()].some(sku => !relevant.has(sku)))) {
+    fail(400, 'As políticas alternativas devem usar SKUs do cenário base.', errorCode);
   }
   const resolved = await resolveMaterialPolicies(client, actor, { asOf: inputs.asOf, skus, policies: scenario.policies });
+  return { inputs, resolved };
+}
 
-  function summarize(policies, policyVersions) {
-    const { suggestions } = planMaterialRequirements({ ...inputs, policies });
-    const purchaseSuggestions = suggestions.filter(row => row.action === 'PURCHASE').length;
-    return { policies: policies.map(displayPolicy), policyVersions, suggestions, metrics: {
-      suggestions: suggestions.length, lateSuggestions: suggestions.filter(row => row.late).length,
-      purchaseSuggestions, manufactureSuggestions: suggestions.length - purchaseSuggestions,
-    } };
+function summarizePlan(inputs, { policies, policyVersions }) {
+  const { suggestions } = planMaterialRequirements({ ...inputs, policies });
+  const purchaseSuggestions = suggestions.filter(row => row.action === 'PURCHASE').length;
+  return { policies: policies.map(displayPolicy), policyVersions, suggestions, metrics: {
+    suggestions: suggestions.length, lateSuggestions: suggestions.filter(row => row.late).length,
+    purchaseSuggestions, manufactureSuggestions: suggestions.length - purchaseSuggestions,
+  } };
+}
+
+function applyAlternativePolicies(base, alternatives) {
+  return {
+    policies: [...base.policies.filter(row => !alternatives.has(row.sku)), ...alternatives.values()],
+    policyVersions: base.policyVersions.filter(row => !alternatives.has(row.sku)),
+  };
+}
+
+function comparisonScenario(inputs) {
+  return {
+    demands: datedRows(inputs.demands), scheduledReceipts: datedRows(inputs.scheduledReceipts ?? []),
+    stock: inputs.stock, boms: inputs.boms,
+  };
+}
+
+export async function compareMaterialPlans(client, actor, scenario) {
+  authorize(actor);
+  const { objective, alternativePolicies } = scenario;
+  const metric = comparisonObjectives.get(objective);
+  const errorCode = 'INVALID_MATERIAL_COMPARISON';
+  if (!metric || !Array.isArray(alternativePolicies) || alternativePolicies.length < 1 || alternativePolicies.length > 1000) {
+    fail(400, 'Informe um objetivo de comparação e de uma a 1.000 políticas alternativas.', errorCode);
   }
-
-  const base = summarize(resolved.policies, resolved.policyVersions);
-  const alternative = summarize(
-    [...base.policies.filter(row => !alternatives.has(row.sku)), ...alternatives.values()],
-    resolved.policyVersions.filter(row => !alternatives.has(row.sku)),
-  );
+  const alternatives = readAlternativePolicies(alternativePolicies, errorCode);
+  const { inputs, resolved } = await loadMaterialComparison(client, actor, scenario, [alternatives], errorCode);
+  const base = summarizePlan(inputs, resolved);
+  const alternative = summarizePlan(inputs, applyAlternativePolicies(base, alternatives));
   const scoreDifference = base.metrics[metric] - alternative.metrics[metric];
   return {
-    schemaVersion: 1, asOf: inputs.asOf, objective,
-    scenario: {
-      demands: datedRows(inputs.demands), scheduledReceipts: datedRows(inputs.scheduledReceipts ?? []),
-      stock: inputs.stock, boms: inputs.boms,
-    },
+    schemaVersion: 1, asOf: inputs.asOf, objective, scenario: comparisonScenario(inputs),
     base, alternative, preferred: scoreDifference === 0 ? 'TIE' : scoreDifference < 0 ? 'BASE' : 'ALTERNATIVE',
+  };
+}
+
+export async function selectMaterialPolicyCandidate(client, actor, scenario) {
+  authorize(actor);
+  const { objective, maxLateSuggestions, candidates } = scenario;
+  const metric = comparisonObjectives.get(objective);
+  const errorCode = 'INVALID_MATERIAL_SELECTION';
+  if (!metric || !Number.isSafeInteger(maxLateSuggestions) || maxLateSuggestions < 0 || maxLateSuggestions > 50_000
+    || !Array.isArray(candidates) || candidates.length < 1 || candidates.length > maxPolicyCandidates) {
+    fail(400, 'Informe o objetivo, o limite de atrasos entre 0 e 50.000 e de um a oito candidatos.', errorCode);
+  }
+
+  const alternatives = new Map();
+  for (const candidate of candidates) {
+    const { id, policies } = candidate ?? {};
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(id) || id.toUpperCase() === 'BASE' || alternatives.has(id)
+      || !Array.isArray(policies) || policies.length < 1 || policies.length > maxPoliciesPerCandidate) {
+      fail(400, 'Informe identificadores únicos e de uma a oito políticas por candidato.', errorCode);
+    }
+    alternatives.set(id, readAlternativePolicies(policies, errorCode));
+  }
+
+  const { inputs, resolved } = await loadMaterialComparison(client, actor, scenario, [...alternatives.values()], errorCode);
+  const candidateReports = [];
+  function evaluate(id, planPolicies) {
+    const { policies, policyVersions, metrics } = summarizePlan(inputs, planPolicies);
+    candidateReports.push({ id, feasible: metrics.lateSuggestions <= maxLateSuggestions, policies, policyVersions, metrics });
+  }
+
+  evaluate('BASE', resolved);
+  for (const [id, alternative] of alternatives) evaluate(id, applyAlternativePolicies(resolved, alternative));
+
+  const feasible = candidateReports.filter(candidate => candidate.feasible);
+  const bestScore = Math.min(...feasible.map(candidate => candidate.metrics[metric]));
+  const bestIds = feasible.filter(candidate => candidate.metrics[metric] === bestScore).map(candidate => candidate.id);
+  const selectedId = bestIds.length === 1 ? bestIds[0] : null;
+  return {
+    schemaVersion: 1, asOf: inputs.asOf, objective, maxLateSuggestions, scenario: comparisonScenario(inputs),
+    status: selectedId ? 'SELECTED' : bestIds.length ? 'TIE' : 'INFEASIBLE',
+    selectedId, bestIds, candidates: candidateReports,
   };
 }
 

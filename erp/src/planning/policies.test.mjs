@@ -4,7 +4,7 @@ import test from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { planMaterialRequirements } from './index.mjs';
-import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan } from './materials.mjs';
+import { calculateMaterialPlan, compareMaterialPlans, exportMaterialPlan, selectMaterialPolicyCandidate } from './materials.mjs';
 import {
   compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison,
   listMaterialPolicies, resolveMaterialPolicies, saveMaterialPolicy,
@@ -32,6 +32,22 @@ test('políticas de materiais validam perfil e indicadores antes da persistênci
   await assert.rejects(compareMaterialPolicy(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(exportMaterialPolicyComparison(null, { ...planner, role: 'warehouse' }), { statusCode: 403 });
   await assert.rejects(compareMaterialPlans(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  await assert.rejects(selectMaterialPolicyCandidate(null, { ...planner, role: 'warehouse' }, {}), { code: 'PLANNING_ACCESS_DENIED' });
+  const candidate = { id: 'fast', policies: [{ sku: 'CX-01', leadTimeDays: 0 }] };
+  const selection = { objective: 'FEWEST_LATE_SUGGESTIONS', maxLateSuggestions: 0, candidates: [candidate] };
+  for (const invalid of [
+    { ...selection, maxLateSuggestions: -1 },
+    { ...selection, maxLateSuggestions: 50_001 },
+    { ...selection, objective: 'UNKNOWN' },
+    { ...selection, candidates: [] },
+    { ...selection, candidates: Array(9).fill(candidate) },
+    { ...selection, candidates: [candidate, candidate] },
+    { ...selection, candidates: [{ ...candidate, id: 'BASE' }] },
+    { ...selection, candidates: [{ ...candidate, policies: Array(9).fill({ sku: 'CX-01' }) }] },
+    { ...selection, candidates: [{ ...candidate, policies: [{ sku: 'CX-01' }, { sku: ' CX-01 ' }] }] },
+  ]) {
+    await assert.rejects(selectMaterialPolicyCandidate(null, planner, invalid), { code: 'INVALID_MATERIAL_SELECTION' });
+  }
   await assert.rejects(compareMaterialPlans(null, planner, { objective: 'INVALID', alternativePolicies: [{ sku: 'CX-01' }] }),
     { code: 'INVALID_MATERIAL_COMPARISON' });
   await assert.rejects(compareMaterialPlans(null, planner, {
@@ -188,6 +204,36 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     { code: 'INVALID_MATERIAL_COMPARISON' });
   await assert.rejects(compare({ ...planner, companyId: 'vertice', branchId: 'vertice-pr' }, comparisonScenario),
     { code: 'PLANNING_PRODUCT_UNAVAILABLE' });
+  const fast = { id: 'FAST', policies: override };
+  const slow = { id: 'SLOW', policies: comparisonScenario.alternativePolicies };
+  const selectionScenario = {
+    asOf, demands, objective: 'FEWEST_PURCHASE_SUGGESTIONS', maxLateSuggestions: 0, candidates: [slow, fast],
+  };
+  const select = (actor, input) => transaction(pool, async client => {
+    await client.query('SET TRANSACTION READ ONLY');
+    return selectMaterialPolicyCandidate(client, actor, input);
+  }, { consistentSnapshot: true });
+  const selected = await select(planner, selectionScenario);
+  assert.equal(selected.status, 'SELECTED');
+  assert.equal(selected.selectedId, 'FAST');
+  assert.deepEqual(selected.bestIds, ['FAST']);
+  assert.deepEqual(selected.candidates.map(({ id, feasible, metrics }) => [id, feasible, metrics.lateSuggestions]),
+    [['BASE', false, 1], ['SLOW', false, 1], ['FAST', true, 0]]);
+  assert.deepEqual(selected.candidates[0].policyVersions, baseline.plan.policyVersions);
+  assert.deepEqual(selected.candidates[2].policyVersions, []);
+  assert.deepEqual(selected.scenario, compared.scenario);
+  assert.deepEqual(await select(planner, selectionScenario), selected);
+
+  const tied = await select(planner, { ...selectionScenario, maxLateSuggestions: 1 });
+  assert.equal(tied.status, 'TIE');
+  assert.equal(tied.selectedId, null);
+  assert.deepEqual(tied.bestIds, ['SLOW', 'FAST']);
+  const infeasible = await select(planner, { ...selectionScenario, candidates: [slow] });
+  assert.equal(infeasible.status, 'INFEASIBLE');
+  assert.equal(infeasible.selectedId, null);
+  assert.deepEqual(infeasible.bestIds, []);
+  await assert.rejects(select(planner, { ...selectionScenario, candidates: [{ id: 'OTHER', policies: [{ sku: 'CX-02' }] }] }),
+    { code: 'INVALID_MATERIAL_SELECTION' });
   const largeDemand = { sku: 'CX-01', quantity: Number.MAX_SAFE_INTEGER, dueDate: '2026-12-15' };
   const receipt = { sku: 'CX-01', quantity: 5, dueDate: '2026-12-15', reference: ' REC-01 ' };
   const scenario = { asOf, demands: [{ ...largeDemand, sku: ' CX-01 ', ignored: 'sem efeito' }], policies: override,

@@ -27,6 +27,8 @@ Cada projeto admite um contrato interno com referência, valor acordado e moeda 
 
 Ao cadastrar o contrato, a gestão pode informar `customerId` de um cliente ativo da mesma empresa. A consulta e o dossiê do contrato preservam o identificador, o nome e a versão do tomador no momento do vínculo. Contratos cadastrados sem tomador retornam `customer: null`.
 
+A gestão pode aditar um contrato que ainda esteja sem tomador por `POST /api/projects/:id/contract/customer`, informando `customerId` e `reason`. O vínculo único preserva as condições originais do contrato. A consulta e os dossiês de contrato e de cobrança apresentam o tomador efetivo em `customer` e registram autoria, data e justificativa do aditamento em `customerAmendment`.
+
 Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição libera o valor e preserva a referência já utilizada. Solicitações concorrentes são serializadas por contrato. A consulta mostra valores acordado, em revisão, aprovado e disponível e os registros de medição. O fluxo registra o aceite interno da entrega. Faturamento e contabilização são etapas futuras.
 
 `GET /api/projects/:id/contract/export` baixa o dossiê JSON versionado do projeto para gestão e controladoria da filial. O arquivo preserva as condições do contrato, os valores exatos e até as 100 medições mais recentes com suas referências, evidências e pareceres. O indicador de truncamento informa quando há outros registros. O saldo acumulado considera todas as medições do contrato.

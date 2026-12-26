@@ -11,18 +11,19 @@ const calendarBlockers = {
   CLOSED: 'ACCOUNTING_PERIOD_CLOSED',
 };
 
-function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, ...adjustment }) {
+function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, ...adjustment }) {
   const blockers = [];
   if (adjustment.status !== 'ZERO_DIFFERENCE') {
     if (adjustment.status !== 'TRACE_CONFIRMED') blockers.push('PHYSICAL_TRACE_UNCONFIRMED');
     if (calendarBlockers[accountingPeriodStatus]) blockers.push(calendarBlockers[accountingPeriodStatus]);
     if (adjustment.valuationStatus === 'PENDING_COST_BASIS') {
-      blockers.push('STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED');
+      blockers.push('STOCK_VALUATION_REQUIRED');
+      if (!postingRule) blockers.push('POSTING_RULE_REQUIRED');
     }
   }
   return { ...adjustment, postingReadiness: {
     status: blockers.length ? 'BLOCKED' : 'NOT_REQUIRED',
-    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers,
+    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers, rule: postingRule,
   } };
 }
 
@@ -94,12 +95,29 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
     ), details AS (
       SELECT page.*, evidence.movements, to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
              CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
-                  ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus"
+                  ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus",
+             rule.evidence AS "postingRule"
       FROM page CROSS JOIN bounds
       CROSS JOIN LATERAL (
         SELECT date_trunc('month', page."approvedAt" AT TIME ZONE bounds.accounting_zone)::date AS period
       ) calendar
       LEFT JOIN erp_accounting_period accounting ON accounting.company_id = $1 AND accounting.period = calendar.period
+      LEFT JOIN LATERAL (
+        SELECT jsonb_build_object('id', approved.id, 'direction', approved.direction, 'debitAccount', approved.debit_account,
+          'creditAccount', approved.credit_account, 'reviewedBy', approved.reviewed_by, 'reviewedAt', approved.reviewed_at) AS evidence
+        FROM (
+          SELECT * FROM erp_inventory_adjustment_posting_rule
+          WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+            AND direction = CASE WHEN page."expectedDelta"::bigint > 0 THEN 'SURPLUS'
+                                 WHEN page."expectedDelta"::bigint < 0 THEN 'SHORTAGE' END
+          ORDER BY sequence DESC LIMIT 1
+        ) approved
+        JOIN erp_chart_account debit ON debit.company_id = approved.company_id AND debit.code = approved.debit_account
+        JOIN erp_chart_account credit ON credit.company_id = approved.company_id AND credit.code = approved.credit_account
+        WHERE debit.active AND debit.postable AND credit.active AND credit.postable
+          AND ((approved.direction = 'SURPLUS' AND debit.type = 'ASSET' AND credit.type = 'REVENUE')
+            OR (approved.direction = 'SHORTAGE' AND debit.type = 'EXPENSE' AND credit.type = 'ASSET'))
+      ) rule ON true
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(to_jsonb(movement) ORDER BY movement.id::bigint), '[]') AS movements
         FROM (SELECT mov.id::text, mov.sku, mov.occurred_at AS "occurredAt",

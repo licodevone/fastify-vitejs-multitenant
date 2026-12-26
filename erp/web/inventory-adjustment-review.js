@@ -71,7 +71,8 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
         if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId));
-        const { period, blockers } = row.postingReadiness;
+        const { period, blockers, rule } = row.postingReadiness;
+        if (rule) details.append(element('p', `Regra aprovada · Débito ${rule.debitAccount} · Crédito ${rule.creditAccount} · Revisão por ${rule.reviewedBy}`));
         const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
           : 'Sem lançamento a preparar';
         return [row.sku, row.approvedOn, row.expectedQuantity, row.countedQuantity, row.expectedDelta,
@@ -96,4 +97,53 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
   section.append(element('h3', 'Conferência de ajustes de inventário'), form, output);
   void load();
   return section;
+}
+
+export function renderInventoryAdjustmentPostingRules({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const path = '/api/stock/inventory-adjustment-rules';
+  const directions = { SURPLUS: 'Sobra', SHORTAGE: 'Falta' };
+  const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  const details = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const output = element('div');
+  output.setAttribute('aria-live', 'polite');
+  const submit = element('button', 'Consultar regras', 'secondary');
+  submit.type = 'submit';
+  form.append(field('direction', 'Direção', { choices: [['', 'Todas'], ...Object.entries(directions)], optional: true }),
+    field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true }), submit);
+  if (actor.role === 'accounting_manager') form.append(button('Propor regra', () => openOperationalForm('Propor regra de ajuste', path, [
+    { name: 'direction', label: 'Direção', options: { choices: Object.entries(directions) } },
+    { name: 'debitAccount', label: 'Código da conta de débito' },
+    { name: 'creditAccount', label: 'Código da conta de crédito' }, reason,
+  ], 'Sobra: débito em ativo e crédito em receita. Falta: débito em despesa e crédito em ativo.')));
+  let loaded = false;
+  async function load() {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = 'Consultando regras…';
+    try {
+      const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+      const { rules, truncated } = await api(`${path}?${query}`);
+      const rows = rules.map(rule => {
+        const controls = element('div', undefined, 'filter');
+        if (actor.role === 'controller' && rule.status === 'PENDING' && actor.id !== rule.createdBy) {
+          for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) controls.append(button(label,
+            () => openOperationalForm(`${label} regra de ajuste`, `${path}/${encodeURIComponent(rule.id)}/review`, [reason], '', { decision })));
+        }
+        return [directions[rule.direction], rule.debitAccount, rule.creditAccount, statuses[rule.status],
+          `${rule.createdBy} · ${activityDate(rule.createdAt)} · ${rule.reason}`,
+          rule.reviewedBy ? `${rule.reviewedBy} · ${activityDate(rule.reviewedAt)} · ${rule.reviewReason}` : '—', controls];
+      });
+      output.replaceChildren(rows.length ? makeTable(['Direção', 'Débito', 'Crédito', 'Situação', 'Proposta', 'Revisão', 'Ações'], rows)
+        : element('p', 'Nenhuma regra neste recorte.'));
+      if (truncated) output.append(element('p', 'Há mais regras no recorte. Refine os filtros.'));
+      loaded = true;
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
+  details.addEventListener('toggle', () => { if (details.open && !loaded) void load(); });
+  details.append(element('summary', 'Regras contábeis para ajustes de inventário'), form, output);
+  return details;
 }

@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
+import { transaction } from '../platform/store.mjs';
+import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules,
+  reviewInventoryAdjustmentPostingRule } from './adjustment-posting-rules.mjs';
 import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
@@ -44,7 +47,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    './007-inventory-counts.sql', './112-inventory-adjustment-review.sql']) {
+    '../accounting/009-chart-of-accounts.sql', './007-inventory-counts.sql', './112-inventory-adjustment-review.sql',
+    './179-inventory-adjustment-posting-rules.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
@@ -85,7 +89,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(report.adjustments.at(-1).movements.map(row => [row.id, row.onHandDelta]), [['9007199254740996', '-2']]);
   assert.equal(report.adjustments.at(-1).movementCount, '1');
   assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
-    status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+    status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null,
   });
   const assumptions = { currency: ' brl ', unitCostMinor: '9007199254740993' };
   assert.deepEqual(await previewInventoryAdjustmentValuation(db, actor, trace, assumptions), {
@@ -101,7 +105,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     await assert.rejects(previewInventoryAdjustmentValuation(db, actor, id, assumptions), { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
   }
   assert.deepEqual(report.adjustments.find(row => row.countId === noDifference).postingReadiness, {
-    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [],
+    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [], rule: null,
   });
   for (const row of report.adjustments.filter(row => [missing, diverging].includes(row.countId))) {
     assert.deepEqual(row.postingReadiness.blockers, ['PHYSICAL_TRACE_UNCONFIRMED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED']);
@@ -131,7 +135,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(closed.approvedOn, '2026-12-01');
   assert.deepEqual(closed.postingReadiness, {
     status: 'BLOCKED', period: '2026-11', periodStatus: 'CLOSED',
-    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'], rule: null,
   });
   const pastPreview = await previewInventoryAdjustmentValuation(db, lisbon, closed.countId, { currency: 'EUR', unitCostMinor: '199' });
   assert.equal(pastPreview.valueDeltaMinor, '597');
@@ -147,4 +151,53 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.equal(withoutPolicy.postingReadiness.period, null);
   assert.equal(withoutPolicy.postingReadiness.periodStatus, 'POLICY_MISSING');
   assert.ok(withoutPolicy.postingReadiness.blockers.includes('ACCOUNTING_POLICY_MISSING'));
+
+  await t.test('regras independentes por direção só habilitam contas vigentes da filial', async () => {
+    await db.query(`INSERT INTO erp_chart_account (company_id, code, name, type, postable) VALUES
+      ('test', 'STOCK', 'Estoque', 'ASSET', true), ('test', 'LOSS', 'Perdas', 'EXPENSE', true),
+      ('test', 'LOSS2', 'Perdas revisadas', 'EXPENSE', true), ('test', 'GAIN', 'Sobras', 'REVENUE', true),
+      ('foreign', 'FOREIGN', 'Despesa externa', 'EXPENSE', true)`);
+    const manager = { ...actor, id: 'manager', role: 'accounting_manager' };
+    const reviewer = { ...actor, id: 'reviewer' };
+    const shortage = { direction: 'SHORTAGE', debitAccount: 'LOSS', creditAccount: 'STOCK', reason: 'Ajuste físico aprovado' };
+    const approve = { decision: 'approve', reason: 'Contas conferidas' };
+    const create = (input, by = manager) => transaction(db, client => createInventoryAdjustmentPostingRule(client, by, input));
+    const review = (id, input = approve, by = reviewer) =>
+      transaction(db, client => reviewInventoryAdjustmentPostingRule(client, by, id, input));
+    const diagnostic = async () => (await listInventoryAdjustmentReview(db, actor, { ...filters, status: 'TRACE_CONFIRMED' }))
+      .adjustments.find(row => row.countId === trace).postingReadiness;
+    await assert.rejects(create(shortage, reviewer), { code: 'INVENTORY_ADJUSTMENT_RULE_DENIED' });
+    for (const debitAccount of ['GAIN', 'FOREIGN']) {
+      await assert.rejects(create({ ...shortage, debitAccount }), { code: 'INVENTORY_ADJUSTMENT_RULE_INVALID_ACCOUNTS' });
+    }
+    const surplus = await create({ ...shortage, direction: 'SURPLUS', debitAccount: 'STOCK', creditAccount: 'GAIN' });
+    await review(surplus.id);
+    const first = await create(shortage);
+    assert.equal(first.status, 'PENDING');
+    assert.equal((await diagnostic()).rule, null);
+    await assert.rejects(create(shortage), { code: 'INVENTORY_ADJUSTMENT_RULE_PENDING' });
+    await assert.rejects(review(first.id, approve, { ...reviewer, id: manager.id }), { code: 'INVENTORY_ADJUSTMENT_RULE_SEGREGATION' });
+    await assert.rejects(review(first.id, approve, { ...reviewer, branchId: 'other' }), { code: 'INVENTORY_ADJUSTMENT_RULE_NOT_FOUND' });
+    const results = await Promise.allSettled([review(first.id), review(first.id)]);
+    assert.equal(results.filter(row => row.status === 'fulfilled').length, 1);
+    assert.equal(results.find(row => row.status === 'rejected').reason.code, 'INVENTORY_ADJUSTMENT_RULE_REVIEWED');
+    const { rule, blockers } = await diagnostic();
+    assert.equal(rule.id, first.id);
+    assert.equal(rule.reviewedBy, reviewer.id);
+    assert.deepEqual(blockers, ['STOCK_VALUATION_REQUIRED']);
+    const rejected = await create({ ...shortage, debitAccount: 'LOSS2' });
+    await review(rejected.id, { decision: 'reject', reason: 'Conta incorreta para a operação' });
+    assert.equal((await diagnostic()).rule.id, first.id);
+    const revised = await create({ ...shortage, debitAccount: 'LOSS2' });
+    await review(revised.id);
+    assert.equal((await diagnostic()).rule.debitAccount, 'LOSS2');
+    const { rules, truncated } = await listInventoryAdjustmentPostingRules(db, reviewer, { direction: 'SHORTAGE', status: 'APPROVED' });
+    assert.deepEqual(rules.map(row => row.id), [revised.id, first.id]);
+    assert.equal(truncated, false);
+    assert.deepEqual(await listInventoryAdjustmentPostingRules(db, { ...reviewer, branchId: 'other' }), { rules: [], truncated: false });
+    await db.query(`UPDATE erp_chart_account SET active = false WHERE company_id = 'test' AND code = 'LOSS2'`);
+    assert.equal((await diagnostic()).rule, null);
+    assert.ok((await diagnostic()).blockers.includes('POSTING_RULE_REQUIRED'));
+    await assert.rejects(db.query('DELETE FROM erp_inventory_adjustment_posting_rule WHERE id = $1', [first.id]), { code: '55000' });
+  });
 });
