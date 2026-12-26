@@ -14,20 +14,25 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
       ['NOT_REVERSED', 'Sem estorno']] }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
+  output.tabIndex = -1;
   let loaded = false;
 
-  async function load() {
+  function selection() {
+    const params = new URLSearchParams();
+    for (const [name, value] of new FormData(form)) {
+      const filter = value.trim();
+      if (filter) params.set(name, filter);
+    }
+    return params;
+  }
+
+  async function load(params = selection()) {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Consultando lotes da filial…';
     try {
-      const params = new URLSearchParams();
-      for (const [name, value] of new FormData(form)) {
-        const filter = value.trim();
-        if (filter) params.set(name, filter);
-      }
       const query = params.size ? `?${params}` : '';
-      const { lots, truncated } = await api(`${path}${query}`);
+      const { lots, nextCursor } = await api(`${path}${query}`);
       output.replaceChildren(lots.length ? makeTable([
         'SKU', 'Lote', 'Quantidade produzida', 'Conferência', 'Saldo atribuído', 'Reservado', 'Estorno da produção',
       ], lots.map(row => {
@@ -37,16 +42,32 @@ export function renderProductionLotStockQueue({ api, element, field, makeTable }
           row.outputReversal ? 'Estornado' : '—'];
       }))
         : element('p', 'Nenhum lote no recorte consultado.'));
-      if (truncated) output.append(element('p', 'Exibindo os primeiros 100 lotes. Use os filtros para refinar a consulta.'));
-      const download = element('a', 'Baixar este recorte em JSON', 'secondary');
+      const controls = element('div', undefined, 'filter');
+      const download = element('a', 'Baixar esta página de lotes em JSON', 'secondary');
       download.href = `${path}/export${query}`;
-      output.append(download);
+      controls.append(download);
+      if (params.has('cursor')) controls.append(pageButton('Primeira página', params));
+      if (nextCursor) controls.append(pageButton('Próxima página', params, nextCursor));
+      output.append(controls);
       loaded = true;
     } catch (error) {
       output.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+
+  function pageButton(label, params, cursor) {
+    const button = element('button', label, 'secondary');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      const page = new URLSearchParams(params);
+      if (cursor) page.set('cursor', cursor);
+      else page.delete('cursor');
+      await load(page);
+      output.focus();
+    });
+    return button;
   }
 
   form.addEventListener('submit', event => { event.preventDefault(); void load(); });

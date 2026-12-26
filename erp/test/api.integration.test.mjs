@@ -657,6 +657,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(importComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-importacao-cadastral.json"');
   assert.equal(importComparisonFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(importComparisonFile.json(), importComparison);
+  const importCutoverPath = `${importBatchPath}/cutover?issue=RECORD_INACTIVE`;
+  const importCutover = await get(importCutoverPath, controller);
+  assert.equal(importCutover.batchId, importedBatch.id);
+  assert.equal(importCutover.summary.distinctAuditMatches, importedBatch.total);
+  assert.equal(importCutover.summary.affected, 0);
+  assert.deepEqual(importCutover.lines, []);
+  await get(importCutoverPath, requester, 403);
+  const importCutoverFile = await app.inject({ url: `${importCutoverPath}&download=1`, headers: { cookie: masterData } });
+  assert.equal(importCutoverFile.statusCode, 200, importCutoverFile.payload);
+  assert.match(importCutoverFile.headers['content-disposition'], /ocorrencias-corte-cadastral\.json/);
+  assert.deepEqual(importCutoverFile.json(), importCutover);
   assert.equal((await post(requester, `${importUrl}/preview`, cleanImport)).statusCode, 403);
   assert.equal((await post(otherCompany, '/api/purchases', { ...input, supplierId: partner.id })).statusCode, 404);
   const linkedPurchase = await expectPurchase(post(requester, '/api/purchases', { items: input.items, supplierId: partner.id }), 201);
@@ -3855,6 +3866,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
+  const matchedPurchasePayment = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO');
+  const purchaseBankQuery = new URLSearchParams({ invoiceId: matchedPurchasePayment.invoiceId });
+  const purchaseBankPath = `/api/purchases/${linkedPurchase.id}/invoices/bank-coverage?${purchaseBankQuery}`;
+  const purchaseBankCoverage = await get(purchaseBankPath, controller);
+  const matchedBankRow = purchaseBankCoverage.records.find(row => row.paymentId === matchedPurchasePayment.id);
+  assert.equal(matchedBankRow.status, 'MATCHED');
+  assert.equal(matchedBankRow.statement.id, correctEntry.id);
+  assert.deepEqual(matchedBankRow.issues, []);
+  await get(purchaseBankPath, requester, 403);
+  const purchaseBankFile = await app.inject({ url: `${purchaseBankPath}&download=1`, headers: { cookie: controller } });
+  assert.equal(purchaseBankFile.statusCode, 200, purchaseBankFile.payload);
+  assert.match(purchaseBankFile.headers['content-disposition'], /conferencia-bancaria-nota-compra\.json/);
+  assert.deepEqual(purchaseBankFile.json(), purchaseBankCoverage);
   const pendingImportReceipts = await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=UNMATCHED`, controller);
   assert.equal(pendingImportReceipts.receipts[0].unmatchedLineCount, String(submittedStatement.entries.length - 1));
   assert.deepEqual((await get(`${receiptHistoryPath}${receiptHistoryQuery}&reconciliationStatus=MATCHED`, controller)).receipts, []);
@@ -5573,6 +5597,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(ledgerAccountReconciliation.filters, { status: 'MISSING', account: 'CONTA-INEXISTENTE', currency: 'BRL' });
   assert.deepEqual(await get(`${branchReconciliationPath}/export${ledgerAccountQuery}`, localAccountingManager),
     { schemaVersion: 1, ...ledgerAccountReconciliation });
+  const moduleQuery = `${branchFilter}&module=INEXISTENTE`;
+  const moduleReconciliation = await get(`${branchReconciliationPath}${moduleQuery}`, localAccountingManager);
+  assert.deepEqual(moduleReconciliation.summary, branchReconciliation.summary);
+  assert.deepEqual(moduleReconciliation.filters, { status: 'MISSING', module: 'inexistente' });
+  assert.deepEqual(moduleReconciliation.moduleSummary, []);
+  assert.equal(moduleReconciliation.filteredCount, 0);
+  assert.deepEqual(await get(`${branchReconciliationPath}/export${moduleQuery}`, localAccountingManager),
+    { schemaVersion: 1, ...moduleReconciliation });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });
@@ -6673,6 +6705,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${lotStockBase}/queue/export?${exactLotQueueQuery}`, warehouse), {
     schemaVersion: 1, filters: { ...exactLotQueueFilters, lotCode: lotSelection.lotCode, reversalStatus: null, limit: 100 }, ...exactLotQueue,
   });
+  const afterTrackedLot = encodeURIComponent(`1/${exactLotQueue.lots[0].reportId}`);
+  const laterLotPage = await get(`${lotStockBase}/queue?${exactLotQueueQuery}&cursor=${afterTrackedLot}`, warehouse);
+  assert.deepEqual(laterLotPage, { lots: [], truncated: false, nextCursor: null });
   const lotPosition = (await get('/api/stock', warehouse)).positions.find(position => position.sku === 'KIT');
   assert.equal(lotPosition.lotTracked, 1);
   const lotSale = await post(seller, '/api/sales', { customerId, items: [{ sku: 'KIT', quantity: 1, unitPriceMinor: 2000 }] });

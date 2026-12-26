@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { buildApp } from '../src/app.mjs';
+import { migrate } from '../src/platform/store.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+
+test('a conferência bancária da nota cruza os pagamentos com o extrato atual da filial', { skip: !testUrl }, async t => {
+  const schema = `erp_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  const pool = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  const app = buildApp({ pool });
+  t.after(async () => {
+    await app.close();
+    await pool.end();
+    await admin.query(`DROP SCHEMA ${schema} CASCADE`);
+    await admin.end();
+  });
+  await migrate(pool);
+
+  async function login(personaId) {
+    const response = await app.inject({ method: 'POST', url: '/api/session', payload: { personaId } });
+    assert.equal(response.statusCode, 200, response.payload);
+    return response.headers['set-cookie'].split(';')[0];
+  }
+
+  async function post(cookie, url, payload, statusCode = 200) {
+    const response = await app.inject({ method: 'POST', url, payload, headers: { cookie, 'idempotency-key': randomUUID() } });
+    assert.equal(response.statusCode, statusCode, response.payload);
+    return response.json();
+  }
+
+  const [requester, approver, warehouse, accounts, treasury, controller, otherBranch, otherCompany] = await Promise.all(
+    ['horizonte-sp-requester', 'horizonte-sp-approver', 'horizonte-sp-warehouse', 'horizonte-sp-accounts',
+      'horizonte-sp-treasury', 'horizonte-sp-controller', 'horizonte-mg-controller', 'vertice-pr-controller'].map(login),
+  );
+  const items = [{ sku: 'CAIXA', quantity: 3, unitPriceMinor: 1000 }];
+  const { purchase } = await post(requester, '/api/purchases', { supplier: 'Fornecedor de teste', items }, 201);
+  const purchasePath = `/api/purchases/${purchase.id}`;
+  const invoiceId = 'NF-EXTRATO';
+  const path = `${purchasePath}/invoices/bank-coverage?invoiceId=${invoiceId}`;
+  const action = (actor, name, payload = {}) => post(actor, `${purchasePath}/actions/${name}`, payload);
+  const get = (cookie, url = path) => app.inject({ url, headers: { cookie } });
+  async function report(cookie = controller) {
+    const response = await get(cookie);
+    assert.equal(response.statusCode, 200, response.payload);
+    return response.json();
+  }
+
+  assert.equal((await app.inject(path)).statusCode, 401);
+  assert.equal((await get(requester)).statusCode, 403);
+  for (const cookie of [otherBranch, otherCompany]) assert.equal((await get(cookie)).statusCode, 404);
+  assert.equal((await get(controller)).statusCode, 404);
+  await action(requester, 'submit');
+  await action(approver, 'approve');
+  await action(warehouse, 'receive', { receiptId: 'RC-EXTRATO', items: [{ sku: 'CAIXA', quantity: 3 }] });
+  await action(accounts, 'invoice', { invoiceId, items });
+  assert.deepEqual((await report()).records, []);
+  for (const paymentId of ['P-INTERNO', 'P-REFERENCIA', 'P-PENDENTE']) {
+    await action(treasury, 'pay', { paymentId, invoiceId, amountMinor: 1000 });
+  }
+  await action(controller, 'reconcile', { paymentId: 'P-REFERENCIA', reference: 'REFERENCIA-EXTERNA' });
+  const { imported } = await post(treasury, '/api/bank/statements', { accountCode: 'TES-01', accountLabel: 'Conta de teste',
+    entries: [{ reference: 'P-INTERNO', currency: 'BRL', amountMinor: 1000, direction: 'DEBIT', postedOn: '2026-12-20' }] }, 201);
+  const [{ id: statementEntryId }] = imported.entries;
+  await action(controller, 'reconcile', { paymentId: 'P-INTERNO', statementEntryId });
+
+  const verified = await report(treasury);
+  assert.deepEqual(verified.summary, ['MATCHED', 'REFERENCE_ONLY', 'UNMATCHED'].map(status =>
+    ({ status, count: 1, amountMinor: '1000' })));
+  assert.deepEqual(verified.records[0], { paymentId: 'P-INTERNO', paymentStatus: 'RECONCILED', amountMinor: '1000',
+    status: 'MATCHED', issues: [], statementEntryId, linkedStatementId: statementEntryId,
+    statement: { id: statementEntryId, amountMinor: '1000', currency: 'BRL', direction: 'DEBIT', postedOn: '2026-12-20' } });
+  const download = await get(controller, `${path}&download=1`);
+  assert.equal(download.headers['cache-control'], 'private, no-store');
+  assert.equal(download.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-nota-compra.json"');
+  assert.deepEqual(download.json(), verified);
+
+  await pool.query('UPDATE erp_bank_statement_entry SET amount_minor = 999 WHERE id = $1', [statementEntryId]);
+  const divergent = (await report()).records[0];
+  assert.equal(divergent.status, 'DIVERGENT');
+  assert.deepEqual(divergent.issues, ['AMOUNT_MISMATCH']);
+  await pool.query('UPDATE erp_bank_statement_entry SET amount_minor = 1000 WHERE id = $1', [statementEntryId]);
+  const setReference = id => pool.query(`UPDATE erp_purchase
+    SET snapshot = jsonb_set(snapshot, '{payments,0,reconciliation,bankStatement,id}', to_jsonb($2::text)) WHERE id = $1`,
+  [purchase.id, id]);
+  for (const wrongId of [randomUUID(), `${statementEntryId}\n`]) {
+    await setReference(wrongId);
+    assert.deepEqual((await report()).records[0].issues, ['STATEMENT_MISSING', 'LINK_MISMATCH']);
+  }
+  await setReference(statementEntryId);
+
+  await action(controller, 'unreconcile', { paymentId: 'P-INTERNO', statementEntryId, version: 1, reason: 'Revisão documental' });
+  const reopened = (await report()).records[0];
+  assert.equal(reopened.status, 'UNMATCHED');
+  assert.equal(reopened.statement, null);
+  await action(controller, 'reconcile', { paymentId: 'P-INTERNO', statementEntryId });
+  await action(controller, 'reverse', { type: 'payment', id: 'P-INTERNO', reason: 'Pagamento estornado', reference: 'CONTRALANCAMENTO-EXTERNO' });
+  const reversed = (await report()).records[0];
+  assert.equal(reversed.status, 'REVERSED');
+  assert.equal(reversed.statement.id, statementEntryId);
+  assert.deepEqual(reversed.issues, []);
+});

@@ -112,6 +112,18 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(exported.differences.length, 100);
   assert.equal(exported.summary.missing, 102);
   assert.equal(exported.truncated, true);
+  const purchaseMissing = await reconcileLedger(db, actor,
+    { period: '2026-04', module: ' PURCHASE ', status: 'MISSING', offset: 100, includeModuleSummary: true });
+  assert.deepEqual(purchaseMissing.summary, limited.summary);
+  assert.equal(purchaseMissing.filteredCount, 102);
+  assert.equal(purchaseMissing.differences.length, 2);
+  assert.ok(purchaseMissing.differences.every(item => item.module === 'purchase' && item.status === 'MISSING'));
+  assert.deepEqual(purchaseMissing.moduleSummary, [{ module: 'purchase', missing: 102, extra: 0, mismatched: 0 }]);
+  const emptyModule = await reconcileLedger(db, actor, { period: '2026-04', module: 'none', includeModuleSummary: true });
+  assert.equal(emptyModule.filteredCount, 0);
+  assert.deepEqual(emptyModule.moduleSummary, []);
+  await assert.rejects(reconcileLedger(null, actor, { period: '2026-04', module: 'x%' }),
+    { code: 'INVALID_LEDGER_DIFFERENCE_MODULE' });
   const mismatches = await reconcileLedger(db, actor, { period: '2026-04', status: 'MISMATCH' });
   assert.deepEqual(mismatches.summary, limited.summary);
   assert.equal(mismatches.filteredCount, 2);

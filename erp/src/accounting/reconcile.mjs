@@ -5,6 +5,7 @@ const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 const documentIdFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const accountFormat = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const currencyFormat = /^[A-Z]{3}$/;
+const moduleFormat = /^[a-z][a-z0-9_]{0,39}$/;
 const detailLimit = 100;
 const differenceStatuses = new Set(['MISSING', 'EXTRA', 'MISMATCH']);
 
@@ -126,6 +127,7 @@ WITH bounds AS (
   SELECT * FROM differences
   WHERE ($6::text IS NULL OR status = $6) AND ($7::uuid IS NULL OR "documentId" = $7)
     AND ($8::text IS NULL OR "sourceEntryId" = $8)
+    AND ($11::text IS NULL OR module = $11)
     AND (($9::text IS NULL AND $10::text IS NULL)
       OR (($9 IS NULL OR source_lines @> jsonb_build_array(jsonb_build_object('account', $9)))
         AND ($10 IS NULL OR source_metadata->>'currency' = $10))
@@ -134,10 +136,19 @@ WITH bounds AS (
 ), details AS (
   SELECT * FROM filtered ORDER BY module, "documentId", "sourceEntryId"
   LIMIT $4 OFFSET $5
+), module_totals AS (
+  SELECT module, count(*) FILTER (WHERE status = 'MISSING')::int AS missing,
+         count(*) FILTER (WHERE status = 'EXTRA')::int AS extra,
+         count(*) FILTER (WHERE status = 'MISMATCH')::int AS mismatched
+  FROM filtered WHERE $12::boolean GROUP BY module
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
-       CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $8::text IS NOT NULL OR $9::text IS NOT NULL OR $10::text IS NOT NULL
+       CASE WHEN $6::text IS NOT NULL OR $7::uuid IS NOT NULL OR $8::text IS NOT NULL OR $9::text IS NOT NULL
+                 OR $10::text IS NOT NULL OR $11::text IS NOT NULL
             THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
+       CASE WHEN $12::boolean THEN
+         coalesce((SELECT jsonb_agg(to_jsonb(module_totals) ORDER BY module) FROM module_totals), '[]')
+       END AS "moduleSummary",
        coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
 `;
 
@@ -164,7 +175,8 @@ function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
   return differences.sort((a, b) => a.number - b.number);
 }
 
-export async function reconcileLedger(db, actor, { period, offset = 0, status, documentId, sourceEntryId, account, currency } = {}) {
+export async function reconcileLedger(db, actor,
+  { period, offset = 0, status, documentId, sourceEntryId, account, currency, module, includeModuleSummary = false } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
@@ -188,8 +200,13 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status, d
   if ((account !== undefined && !accountFormat.test(accountCode)) || (currency !== undefined && !currencyFormat.test(currencyCode))) {
     fail(400, 'Informe um código completo de conta ou de moeda válido.', 'INVALID_LEDGER_DIFFERENCE_ACCOUNT_FILTER');
   }
+  const moduleCode = typeof module === 'string' ? module.trim().toLowerCase() : '';
+  if (module !== undefined && !moduleFormat.test(moduleCode)) {
+    fail(400, 'Informe um código de módulo de origem válido.', 'INVALID_LEDGER_DIFFERENCE_MODULE');
+  }
   const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`,
-    detailLimit, start, status ?? null, documentId ?? null, sourceEntryId?.trim() ?? null, accountCode || null, currencyCode || null]);
+    detailLimit, start, status ?? null, documentId ?? null, sourceEntryId?.trim() ?? null, accountCode || null, currencyCode || null,
+    moduleCode || null, includeModuleSummary]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -202,7 +219,8 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status, d
   }));
   const filteredCount = report.filteredCount ?? differenceCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,
-    ...(report.filteredCount == null ? {} : { filteredCount }) };
+    ...(report.filteredCount == null ? {} : { filteredCount }),
+    ...(includeModuleSummary ? { moduleSummary: report.moduleSummary } : {}) };
 }
 
 export async function exportLedgerReconciliation(db, actor, filter) {

@@ -3520,7 +3520,8 @@ function renderCompanyPeriodClosingReadiness(month) {
     submit.type = "submit";
     form.append(field("status", "Situação no razão", {
       choices: [["", "Todas"], ...Object.entries(differenceLabels)], optional: true,
-    }), field("documentId", "ID do documento", { maxLength: 36, optional: true }),
+    }), field("module", "Código do módulo de origem", { maxLength: 40, optional: true }),
+    field("documentId", "ID do documento", { maxLength: 36, optional: true }),
     field("sourceEntryId", "ID do lançamento de origem", { maxLength: 200, optional: true }),
     field("account", "Código completo da conta", { maxLength: 40, optional: true }),
     field("currency", "Código da moeda", { maxLength: 3, optional: true }), submit);
@@ -3533,7 +3534,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       notice.textContent = "Consultando divergências da filial.";
       try {
         const report = await api(`${branchPath}?${pageQuery(offset, filters)}`);
-        renderPage(report.differences, report.offset, report.nextOffset, report.filters);
+        renderPage(report.differences, report.offset, report.nextOffset, report.filters, report.moduleSummary);
         const branchTotal = report.summary.missing + report.summary.extra + report.summary.mismatched;
         notice.textContent = `${report.filteredCount} divergência(s) na seleção. ${branchTotal} na filial.`;
       } catch (error) {
@@ -3543,7 +3544,7 @@ function renderCompanyPeriodClosingReadiness(month) {
         control.disabled = false;
       }
     }
-    function renderPage(items, offset, nextOffset, filters = {}) {
+    function renderPage(items, offset, nextOffset, filters = {}, moduleSummary = []) {
       const download = element("a", "Baixar divergências da página em JSON", "secondary");
       download.href = `${branchPath}/export?${pageQuery(offset, filters)}`;
       const controls = element("div", undefined, "filter");
@@ -3561,6 +3562,13 @@ function renderCompanyPeriodClosingReadiness(month) {
           items.map(item => [item.module, item.documentId, item.sourceEntryId,
             differenceLabels[item.status] ?? item.status, renderEntryDifferences(item), renderLineDifferences(item.lineDifferences)]))
         : element("p", "Nenhuma divergência nesta página."), controls);
+      if (moduleSummary.length) {
+        const totals = makeTable(["Módulo de origem", "Ausentes", "Excedentes", "Divergentes"],
+          moduleSummary.map(item => [item.module, item.missing, item.extra, item.mismatched]));
+        const caption = element("caption", "Divergências por módulo em toda a seleção");
+        totals.firstElementChild.prepend(caption);
+        content.prepend(totals);
+      }
     }
     form.addEventListener("submit", event => {
       event.preventDefault();
@@ -4203,6 +4211,47 @@ function renderCatalogVersionComparison(type, record) {
   return details;
 }
 
+function renderMasterImportCutover(path) {
+  const details = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const labels = { AUDIT_MISSING: "Evento de origem ausente", RECORD_MISSING: "Cadastro atual ausente",
+    RECORD_INACTIVE: "Cadastro inativo", RECORD_REVISED: "Cadastro revisado" };
+  const submit = element("button", "Consultar ocorrências", "secondary");
+  submit.type = "submit";
+  form.append(field("issue", "Ocorrência no corte", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("collection", "Tipo de cadastro", { optional: true, choices: [["", "Todos"], ["partners", "Parceiros"], ["products", "Produtos"]] }), submit);
+  details.append(element("summary", "Ocorrências de corte"), form, output);
+  async function load() {
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    submit.disabled = true;
+    output.textContent = "Consultando ocorrências do lote…";
+    try {
+      const { summary, lines } = await api(`${path}?${params}`);
+      output.replaceChildren(element("p", `${summary.affected} de ${summary.total} linhas do lote com ocorrências · ${summary.distinctAuditMatches} eventos de origem distintos`),
+        makeTable(Object.values(labels), [Object.keys(labels).map(code => summary.byIssue[code])]));
+      output.append(lines.length ? makeTable(["Cadastro", "Linha", "Identificador", "Versão importada", "Versão atual", "Evento de origem", "Ocorrências"],
+        lines.map(line => [catalogTypes[line.collection]?.label ?? line.collection, line.row, line.entityId, line.recordVersion,
+          line.currentVersion ?? "—", line.auditEventId ?? "—", line.issues.map(code => labels[code]).join(" · ")]))
+        : element("p", "Nenhuma ocorrência neste recorte."));
+      const download = element("a", "Baixar ocorrências de corte em JSON", "secondary");
+      params.set("download", "1");
+      download.href = `${path}?${params}`;
+      output.append(download);
+      details.dataset.loaded = "true";
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
+  });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
+  return details;
+}
+
 function renderMasterImportBatches() {
   const path = "/api/catalog/imports/batches";
   const details = element("details", undefined, "accounting-section");
@@ -4271,7 +4320,7 @@ function renderMasterImportBatches() {
           finally { delete comparison.dataset.loading; }
         });
         const evidence = element("div");
-        evidence.append(audit, comparison);
+        evidence.append(audit, comparison, renderMasterImportCutover(`${batchPath}/cutover`));
         const controls = element("div", undefined, "filter");
         if (state.actor.role === "controller" && batch.status === "PENDING" && batch.createdBy !== state.actor.id) {
           for (const [decision, title] of [["approve", "Aprovar conferência"], ["reject", "Rejeitar conferência"]]) controls.append(button(title,
@@ -4926,6 +4975,9 @@ function appendOperationalRecords(section, purchase) {
         record.id, statusText(record.status), money(record.totalMinor),
         ["BLOCKED", "REVERSED"].includes(record.status) ? "—" : money(record.totalMinor - record.paidMinor),
       ])));
+    if (["treasury", "controller"].includes(state.actor?.role)) {
+      for (const invoice of purchase.invoices) section.append(renderPurchaseInvoiceBankCoverage(purchase.id, invoice.id));
+    }
     for (const record of purchase.invoices.filter(({ status }) => status === "BLOCKED")) {
       const issues = record.issues.map((issue) => {
         const format = issue.code === "PRICE" ? money : String;
@@ -4962,6 +5014,49 @@ function appendOperationalRecords(section, purchase) {
       ]))));
     section.append(journal);
   }
+}
+
+function renderPurchaseInvoiceBankCoverage(purchaseId, invoiceId) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  panel.append(element("summary", `Conferir pagamentos da nota ${invoiceId} no extrato`), output);
+  const params = new URLSearchParams({ invoiceId });
+  const path = `/api/purchases/${encodeURIComponent(purchaseId)}/invoices/bank-coverage`;
+  const statuses = { MATCHED: "Conferido", UNMATCHED: "Pendente de conciliação", DIVERGENT: "Divergente",
+    REFERENCE_ONLY: "Conciliado por referência externa", REVERSED: "Estornado" };
+  const issues = { STATEMENT_MISSING: "Lançamento ausente na filial", LINK_MISMATCH: "Vínculo divergente",
+    PAYMENT_STATUS_MISMATCH: "Situação do pagamento divergente", AMOUNT_MISMATCH: "Valor divergente",
+    CURRENCY_MISMATCH: "Moeda divergente", DIRECTION_MISMATCH: "Direção divergente" };
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Conferindo pagamentos no extrato…";
+    try {
+      const { currency, summary, records } = await api(`${path}?${params}`);
+      const download = element("a", "Baixar conferência bancária em JSON", "secondary");
+      download.href = `${path}?${new URLSearchParams({ invoiceId, download: "1" })}`;
+      output.replaceChildren();
+      if (records.length) {
+        output.append(makeTable(["Situação", "Pagamentos", "Valor"], summary.map(row =>
+          [statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])),
+        makeTable(["Pagamento", "Valor", "Situação", "Lançamento no extrato", "Valor no extrato", "Diferenças"], records.map(row => [
+          row.paymentId, accountingMoney(row.amountMinor, currency), statuses[row.status], row.statement?.id ?? "—",
+          row.statement ? accountingMoney(row.statement.amountMinor, row.statement.currency) : "—",
+          row.issues.map(code => issues[code]).join(", ") || "—",
+        ])));
+      } else {
+        output.append(element("p", "Nenhum pagamento nesta nota."));
+      }
+      output.append(download);
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      loading = false;
+    }
+  });
+  return panel;
 }
 
 function reversibleRecords(purchase) {

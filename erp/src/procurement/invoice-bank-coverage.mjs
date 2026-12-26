@@ -1,0 +1,61 @@
+import { fail } from '../platform/errors.mjs';
+import { purchaseInvoice } from './index.mjs';
+
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export function requirePurchaseInvoiceBankReader(actor) {
+  if (!['treasury', 'controller'].includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso à conferência bancária da nota de compra.', 'PURCHASE_INVOICE_BANK_ACCESS_DENIED');
+  }
+}
+
+export async function inspectPurchaseInvoiceBankCoverage(db, actor, purchase, invoiceId) {
+  requirePurchaseInvoiceBankReader(actor);
+  if (!purchase || purchase.companyId !== actor.companyId || purchase.branchId !== actor.branchId) {
+    fail(404, 'Compra não encontrada.', 'PURCHASE_NOT_FOUND');
+  }
+  const invoice = purchaseInvoice(purchase, invoiceId);
+  const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoice.id);
+  const referencedIds = payments.map(payment => payment.reconciliation?.bankStatement?.id)
+    .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
+  const { rows: statements } = await db.query(`SELECT id, currency, direction, amount_minor::text AS "amountMinor",
+    matched_purchase_id AS "purchaseId", matched_payment_id AS "paymentId", to_char(posted_on, 'YYYY-MM-DD') AS "postedOn"
+    FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2
+      AND (id = ANY($4::uuid[]) OR (matched_purchase_id = $3 AND matched_payment_id = ANY($5::text[])))`,
+  [actor.companyId, actor.branchId, purchase.id, referencedIds, payments.map(payment => payment.id)]);
+  const byId = new Map(statements.map(row => [row.id, row]));
+  const byPayment = new Map(statements.filter(row => row.purchaseId === purchase.id).map(row => [row.paymentId, row]));
+  const summary = new Map();
+  const records = payments.map(payment => {
+    const amountMinor = String(payment.amountMinor);
+    const statementEntryId = payment.reconciliation?.bankStatement?.id ?? null;
+    const statement = byId.get(typeof statementEntryId === 'string' ? statementEntryId.toLowerCase() : null);
+    const linked = byPayment.get(payment.id);
+    const observed = statement ?? linked;
+    const issues = [];
+    if (statementEntryId !== null && !statement) issues.push('STATEMENT_MISSING');
+    if (statement?.id !== linked?.id) issues.push('LINK_MISMATCH');
+    if (!['RECONCILED', 'REVERSED'].includes(payment.status) &&
+        (statementEntryId !== null || linked)) issues.push('PAYMENT_STATUS_MISMATCH');
+    if (observed) {
+      if (observed.amountMinor !== amountMinor) issues.push('AMOUNT_MISMATCH');
+      if (observed.currency !== purchase.currency) issues.push('CURRENCY_MISMATCH');
+      if (observed.direction !== 'DEBIT') issues.push('DIRECTION_MISMATCH');
+    }
+    let status = 'UNMATCHED';
+    if (issues.length) status = 'DIVERGENT';
+    else if (payment.status === 'REVERSED') status = 'REVERSED';
+    else if (statement) status = 'MATCHED';
+    else if (payment.status === 'RECONCILED') status = 'REFERENCE_ONLY';
+    const group = summary.get(status) ?? { status, count: 0, amountMinor: 0n };
+    group.count += 1;
+    group.amountMinor += BigInt(amountMinor);
+    summary.set(status, group);
+    return { paymentId: payment.id, paymentStatus: payment.status, amountMinor, status, issues,
+      statementEntryId, linkedStatementId: linked?.id ?? null,
+      statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
+        direction: observed.direction, postedOn: observed.postedOn } : null };
+  });
+  return { schemaVersion: 1, purchaseId: purchase.id, invoiceId: invoice.id, currency: purchase.currency,
+    summary: [...summary.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) })), records };
+}

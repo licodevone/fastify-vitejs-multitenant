@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { createProduct, reviseProduct } from '../master-data/index.mjs';
 import { applyMasterImport, previewMasterImport } from './index.mjs';
-import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
+import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
   reviewMasterImportBatch } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -119,6 +119,41 @@ test('um conflito concorrente reverte as linhas anteriores do mesmo lote', { ski
     await concurrent.query('ROLLBACK');
     concurrent.release();
   }
+});
+
+test('ocorrências de corte cruzam origem e versões atuais sem divulgar os dados cadastrais', { skip: !testUrl }, async t => {
+  const db = await fixtures(t);
+  const reviewer = { ...actor, id: 'controller-1', role: 'controller' };
+  const { batchId } = await withTransaction(db, client => applyMasterImport(client, actor, {
+    partners: [supplier], products: [product('INACTIVE'), product('MISSING')],
+  }));
+  const clean = await readMasterImportCutover(db, reviewer, batchId);
+  assert.deepEqual(clean.summary, { total: 3, distinctAuditMatches: 3, affected: 0,
+    byIssue: { AUDIT_MISSING: 0, RECORD_MISSING: 0, RECORD_INACTIVE: 0, RECORD_REVISED: 0 } });
+  assert.deepEqual(clean.lines, []);
+  await withTransaction(db, client => reviseProduct(client, actor, 'INACTIVE', { version: 1, active: false }));
+  await withTransaction(db, client => createProduct(client, { ...actor, companyId: 'b' }, product('MISSING')));
+  await db.query("DELETE FROM erp_product WHERE company_id = 'a' AND sku = 'MISSING'");
+  await db.query("DELETE FROM erp_master_change WHERE company_id = 'a' AND entity = 'partner'");
+  const report = await readMasterImportCutover(db, reviewer, batchId);
+  assert.deepEqual(report.summary, { total: 3, distinctAuditMatches: 2, affected: 3,
+    byIssue: { AUDIT_MISSING: 1, RECORD_MISSING: 1, RECORD_INACTIVE: 1, RECORD_REVISED: 1 } });
+  assert.deepEqual(report.lines.map(line => [line.collection, line.row, line.currentVersion, line.issues]), [
+    ['partners', 1, 1, ['AUDIT_MISSING']], ['products', 1, 2, ['RECORD_INACTIVE', 'RECORD_REVISED']],
+    ['products', 2, null, ['RECORD_MISSING']],
+  ]);
+  assert.equal(report.lines[0].auditEventId, null);
+  assert.match(report.lines[2].auditEventId, /^\d+$/);
+  assert.deepEqual(Object.keys(report.lines[0]).sort(), ['auditEventId', 'collection', 'currentVersion', 'entityId', 'issues', 'recordVersion', 'row']);
+  const filters = { issue: 'RECORD_REVISED', collection: 'products' };
+  const filtered = await readMasterImportCutover(db, reviewer, batchId, filters);
+  assert.deepEqual(filtered, { ...report, filters, lines: [report.lines[1]] });
+  const empty = await readMasterImportCutover(db, reviewer, batchId, { ...filters, collection: 'partners' });
+  assert.deepEqual(empty.lines, []);
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { issue: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE' });
+  await assert.rejects(readMasterImportCutover(db, reviewer, batchId, { collection: 'unknown' }), { code: 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION' });
+  await assert.rejects(readMasterImportCutover(db, { ...reviewer, branchId: 'mg' }, batchId), { code: 'MASTER_IMPORT_BATCH_NOT_FOUND' });
+  await assert.rejects(readMasterImportCutover(db, { ...reviewer, role: 'warehouse' }, batchId), { code: 'MASTER_IMPORT_RECONCILIATION_DENIED' });
 });
 
 test('concilia o lote pela trilha original, preserva o escopo e exige uma decisão independente', { skip: !testUrl }, async t => {

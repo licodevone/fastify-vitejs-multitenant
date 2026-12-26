@@ -500,7 +500,7 @@ function summarizePaymentCoverage(invoice, payments) {
   };
 }
 
-function purchaseInvoice(purchase, id) {
+export function purchaseInvoice(purchase, id) {
   const invoiceId = label(id, 'Identificador da nota');
   const invoice = (purchase.invoices ?? []).find(candidate => candidate.id === invoiceId);
   requireThat(invoice, 'Nota não encontrada.', 404);

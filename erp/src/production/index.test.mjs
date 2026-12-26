@@ -728,6 +728,24 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(firstPage.truncated, true);
     assert.equal(firstPage.lots.length, 1);
     assert.ok(firstPage.lots.every(row => row.quantity === null && row.lotReserved === null));
+    const pageFilters = { sku: lot.sku, productionOrderId: unknown.productionOrderId, reversalStatus: 'NOT_REVERSED', limit: 1 };
+    const orderFirstPage = await queue(pageFilters);
+    assert.equal(orderFirstPage.lots[0].reportId, unknown.reportId);
+    assert.equal(orderFirstPage.nextCursor, `0/${unknown.reportId}`);
+    const nextSelection = { ...pageFilters, cursor: orderFirstPage.nextCursor };
+    const orderSecondPage = await queue(nextSelection);
+    assert.deepEqual(orderSecondPage.lots.map(row => row.lotCode), [second.lotCode.toUpperCase()]);
+    assert.equal(orderSecondPage.truncated, false);
+    assert.equal(orderSecondPage.nextCursor, null);
+    assert.deepEqual(await exportProductionLotStockQueue(db, warehouse, nextSelection), {
+      schemaVersion: 1, filters: { ...nextSelection, status: null }, ...orderSecondPage,
+    });
+    for (const actor of [{ ...warehouse, branchId: 'other' }, { ...warehouse, companyId: 'other' }]) {
+      await assert.rejects(queue(nextSelection, actor), { code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_CURSOR' });
+    }
+    await assert.rejects(queue({ ...pageFilters, cursor: `2/${unknown.reportId}` }), {
+      code: 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_CURSOR',
+    });
     const lotSelection = { sku: lot.sku, lotCode: ` ${second.lotCode} `, productionOrderId: unknown.productionOrderId.toUpperCase(),
       status: 'UNVERIFIED', limit: 1 };
     const selectedLot = await queue(lotSelection);
@@ -772,6 +790,10 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     await assert.rejects(apply(warehouse, 'initialize', 1), { code: 'PRODUCTION_LOT_STOCK_ACCESS_DENIED' });
     await assert.rejects(apply(controller, 'initialize', 2), { code: 'PRODUCTION_LOT_STOCK_LIMIT' });
     const tracked = await apply(controller, 'initialize', 1);
+    assert.deepEqual(await queue(nextSelection), orderSecondPage);
+    const movedAnchorPage = await queue(pageFilters);
+    assert.deepEqual(movedAnchorPage.lots.map(row => row.lotCode), [second.lotCode.toUpperCase()]);
+    assert.equal((await queue({ ...pageFilters, cursor: movedAnchorPage.nextCursor })).lots[0].reportId, unknown.reportId);
     const countedEvidence = await getProductionLotReversalEvidence(db, warehouse, lot);
     assert.equal(countedEvidence.status, 'REQUIRES_REVIEW');
     assert.equal(countedEvidence.unreservedQuantity, '1');

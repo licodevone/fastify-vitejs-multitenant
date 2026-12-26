@@ -76,9 +76,10 @@ import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getS
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
 import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline, readPurchaseInvoicePaymentCoverage,
   readPurchaseInvoiceReleaseReadiness } from './procurement/index.mjs';
+import { inspectPurchaseInvoiceBankCoverage, requirePurchaseInvoiceBankReader } from './procurement/invoice-bank-coverage.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
-import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
+import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches, readMasterImportCutover,
   reviewMasterImportBatch } from './migration/reconciliation.mjs';
 import { personas } from './platform/organization.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from './platform/store.mjs';
@@ -817,6 +818,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const actor = requireActor(request);
     const report = await transaction(pool, client => compareMasterImportBatch(client, actor, request.params.id), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-importacao-cadastral.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${masterImportBatchPath}/:id/cutover`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { issue, collection, download } = request.query;
+    const report = await transaction(pool, client => readMasterImportCutover(client, actor, request.params.id, { issue, collection }),
+      { consistentSnapshot: true });
+    if (download === '1') reply.header('Content-Disposition', 'attachment; filename="ocorrencias-corte-cadastral.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(`${masterImportBatchPath}/:id/review`, async request => {
@@ -1581,6 +1590,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     const report = readPurchaseInvoiceReleaseReadiness(purchase, request.query.invoiceId);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="conferencia-liberacao-nota-compra.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/purchases/:id/invoices/bank-coverage', async (request, reply) => {
+    const actor = requireActor(request);
+    requirePurchaseInvoiceBankReader(actor);
+    const report = await transaction(pool, async client => {
+      const purchase = await purchases.get(actor, purchaseId(request), client);
+      return inspectPurchaseInvoiceBankCoverage(client, actor, purchase, request.query.invoiceId);
+    }, { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="conferencia-bancaria-nota-compra.json"');
+    }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/purchases/:id/invoices/export', async (request, reply) => {

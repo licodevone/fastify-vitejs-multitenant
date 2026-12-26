@@ -269,8 +269,8 @@ export function createPurchaseStore(pool) {
       return rows.map(row => row.snapshot);
     },
 
-    async get(actor, id) {
-      const result = await pool.query(
+    async get(actor, id, db = pool) {
+      const result = await db.query(
         'SELECT snapshot FROM erp_purchase WHERE company_id = $1 AND branch_id = $2 AND id = $3',
         [actor.companyId, actor.branchId, id],
       );

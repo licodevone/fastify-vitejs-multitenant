@@ -131,7 +131,9 @@ export async function exportProductionLotReversalEvidence(db, actor, filter = {}
   return { schemaVersion: 1, ...evidence };
 }
 
-async function readProductionLotStockQueue(db, actor, { sku, lotCode, productionOrderId, status, reversalStatus, limit = pageSize } = {}) {
+async function readProductionLotStockQueue(db, actor, {
+  sku, lotCode, productionOrderId, status, reversalStatus, limit = pageSize, cursor,
+} = {}) {
   authorize(actor, readers);
   const product = typeof sku === 'string' ? sku.trim() : '';
   const lot = typeof lotCode === 'string' ? lotCode.trim().toUpperCase() : '';
@@ -143,10 +145,20 @@ async function readProductionLotStockQueue(db, actor, { sku, lotCode, production
     || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe filtros válidos de SKU, lote, ordem de produção, situação e limite de 1 a 100.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_FILTER');
   }
-  const { rows } = await db.query(`SELECT report.id AS "reportId", report.order_id AS "productionOrderId",
+  const position = typeof cursor === 'string' && cursor.length === 38 ? cursor.split('/') : [];
+  const [cursorGroup, cursorId] = position;
+  if (cursor !== undefined && (position.length !== 2 || !['0', '1'].includes(cursorGroup) || !uuid.test(cursorId))) {
+    fail(400, 'Informe um cursor válido para a fila de lotes.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_CURSOR');
+  }
+  const { rows: [{ lots: rows, cursorFound }] } = await db.query(`WITH anchor AS (
+    SELECT id, reported_at FROM erp_production_report
+    WHERE id = $9::uuid AND company_id = $1 AND lot_branch_id = $2 AND lot_code IS NOT NULL
+  ), page AS (
+    SELECT report.id AS "reportId", report.order_id AS "productionOrderId",
       report.lot_sku AS sku, report.lot_code AS "lotCode", report.quantity::text AS "producedQuantity",
       tag.quantity::text, tag.reserved::text AS "lotReserved", ${outputReversalEvidence} AS "outputReversal",
-      CASE WHEN tag.report_id IS NULL THEN 'UNVERIFIED' ELSE 'TRACKED' END AS status
+      CASE WHEN tag.report_id IS NULL THEN 'UNVERIFIED' ELSE 'TRACKED' END AS status,
+      (tag.report_id IS NOT NULL) AS tracked, report.reported_at
     FROM erp_production_report report
     LEFT JOIN erp_production_output_reversal output_reversal ON output_reversal.report_id = report.id
     LEFT JOIN erp_production_lot_stock tag ON tag.report_id = report.id
@@ -155,20 +167,34 @@ async function readProductionLotStockQueue(db, actor, { sku, lotCode, production
       AND ($4::text IS NULL OR (tag.report_id IS NULL AND $4 = 'UNVERIFIED') OR (tag.report_id IS NOT NULL AND $4 = 'TRACKED'))
       AND ($6::text IS NULL OR (output_reversal.id IS NOT NULL) = ($6 = 'REVERSED'))
       AND ($7::text IS NULL OR report.lot_code = $7) AND ($8::uuid IS NULL OR report.order_id = $8)
-    ORDER BY (tag.report_id IS NULL) DESC, report.reported_at, report.id LIMIT $5`,
-  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null, lot || null, productionOrderId ?? null]);
+      AND ($9::uuid IS NULL OR (report.id <> $9 AND
+        (tag.report_id IS NOT NULL, report.reported_at, report.id) >
+        (SELECT $10::boolean, reported_at, id FROM anchor)))
+    ORDER BY tracked, report.reported_at, report.id LIMIT $5
+  )
+  SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) - 'tracked' - 'reported_at' ORDER BY tracked, reported_at, "reportId")
+      FROM page), '[]') AS lots,
+    ($9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"`,
+  [actor.companyId, actor.branchId, product || null, status ?? null, size + 1, reversalStatus ?? null, lot || null,
+    productionOrderId ?? null, cursorId ?? null, cursorGroup === '1']);
+  if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRODUCTION_LOT_STOCK_QUEUE_CURSOR');
+  const lots = rows.slice(0, size);
+  const truncated = rows.length > size;
+  const last = lots.at(-1);
   return {
     filters: { sku: product || null, status: status ?? null, reversalStatus: reversalStatus ?? null, limit: size,
       ...(lotCode === undefined ? {} : { lotCode: lot }),
-      ...(productionOrderId === undefined ? {} : { productionOrderId: productionOrderId.toLowerCase() }) },
-    lots: rows.slice(0, size),
-    truncated: rows.length > size,
+      ...(productionOrderId === undefined ? {} : { productionOrderId: productionOrderId.toLowerCase() }),
+      ...(cursor === undefined ? {} : { cursor: `${cursorGroup}/${cursorId.toLowerCase()}` }) },
+    lots,
+    truncated,
+    ...(truncated || cursor !== undefined ? { nextCursor: truncated ? `${last.status === 'TRACKED' ? 1 : 0}/${last.reportId}` : null } : {}),
   };
 }
 
 export async function listProductionLotStockQueue(db, actor, selection) {
-  const { lots, truncated } = await readProductionLotStockQueue(db, actor, selection);
-  return { lots, truncated };
+  const { filters, ...result } = await readProductionLotStockQueue(db, actor, selection);
+  return result;
 }
 
 export async function exportProductionLotStockQueue(db, actor, selection) {

@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 const readers = ['master_data', 'controller'];
 const pageSize = 100;
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+const cutoverIssues = ['AUDIT_MISSING', 'RECORD_MISSING', 'RECORD_INACTIVE', 'RECORD_REVISED'];
 const reviewStatus = "CASE review.decision WHEN 'approve' THEN 'APPROVED' WHEN 'reject' THEN 'REJECTED' ELSE 'PENDING' END";
 const registryColumns = `batch.id, batch.partner_count AS "partnerCount", batch.product_count AS "productCount",
   (batch.partner_count + batch.product_count) AS total, batch.created_at AS "createdAt",
@@ -109,9 +110,7 @@ export async function exportMasterImportBatch(db, actor, id, options) {
   return { schemaVersion: 1, batch };
 }
 
-export async function compareMasterImportBatch(db, actor, id) {
-  const keys = scope(actor);
-  const batch = await readBatch(db, keys, id);
+async function compareBatchLines(db, companyId, batch) {
   const { rows } = await db.query(`SELECT line.data AS row, coalesce(partner.version, product.version) AS "currentVersion",
     coalesce(partner.active, product.active) AS active
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS line(data, position)
@@ -120,7 +119,7 @@ export async function compareMasterImportBatch(db, actor, id) {
       THEN (line.data->>'entityId')::uuid END
     LEFT JOIN erp_product product ON product.company_id = $1 AND line.data->>'collection' = 'products'
       AND product.sku = line.data->>'entityId'
-    ORDER BY line.position`, [keys[0], JSON.stringify(batch.rows), uuid.source]);
+    ORDER BY line.position`, [companyId, JSON.stringify(batch.rows), uuid.source]);
   const counts = { unchanged: 0, revised: 0, missing: 0 };
   const lines = rows.map(({ row, currentVersion, active }) => {
     const outcome = currentVersion === null ? 'missing' : currentVersion === row.recordVersion ? 'unchanged' : 'revised';
@@ -128,7 +127,43 @@ export async function compareMasterImportBatch(db, actor, id) {
     return { collection: row.collection, row: row.row, entityId: row.entityId, recordVersion: row.recordVersion,
       currentVersion, active, status: outcome.toUpperCase() };
   });
-  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, counts, lines };
+  return { counts, lines };
+}
+
+export async function compareMasterImportBatch(db, actor, id) {
+  const keys = scope(actor);
+  const batch = await readBatch(db, keys, id);
+  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, ...await compareBatchLines(db, keys[0], batch) };
+}
+
+export async function readMasterImportCutover(db, actor, id, { issue, collection } = {}) {
+  const keys = scope(actor);
+  if (issue !== undefined && !cutoverIssues.includes(issue)) {
+    fail(400, 'Informe uma ocorrência válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_ISSUE');
+  }
+  if (collection !== undefined && !['partners', 'products'].includes(collection)) {
+    fail(400, 'Informe uma coleção válida da conferência de corte.', 'INVALID_MASTER_IMPORT_CUTOVER_COLLECTION');
+  }
+  const batch = await readBatch(db, keys, id);
+  const audit = await auditBatchLines(db, keys[0], batch);
+  const current = await compareBatchLines(db, keys[0], batch);
+  const byIssue = Object.fromEntries(cutoverIssues.map(code => [code, 0]));
+  const affected = [];
+  for (const [index, line] of current.lines.entries()) {
+    const { auditEventId } = audit.lines[index];
+    const issues = [];
+    if (auditEventId === null) issues.push('AUDIT_MISSING');
+    if (line.status === 'MISSING') issues.push('RECORD_MISSING');
+    if (line.active === false) issues.push('RECORD_INACTIVE');
+    if (line.status === 'REVISED') issues.push('RECORD_REVISED');
+    if (!issues.length) continue;
+    for (const code of issues) byIssue[code]++;
+    affected.push({ collection: line.collection, row: line.row, entityId: line.entityId, recordVersion: line.recordVersion,
+      currentVersion: line.currentVersion, auditEventId, issues });
+  }
+  const lines = affected.filter(line => (!issue || line.issues.includes(issue)) && (!collection || line.collection === collection));
+  return { schemaVersion: 1, batchId: batch.id, batchStatus: batch.status, filters: { issue: issue ?? null, collection: collection ?? null },
+    summary: { total: batch.total, distinctAuditMatches: audit.matched, affected: affected.length, byIssue }, lines };
 }
 
 export async function reviewMasterImportBatch(client, actor, id, { decision, reason, evidenceReference } = {}) {
