@@ -5,7 +5,7 @@ import { createControlTestRecurrence, exportControlTestRecurrences, generateBran
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
   reviewControlTestRecurrence } from '../governance/control-test-recurrences.mjs';
 import { applyRiskAction, createRisk, exportRisk, exportRisks, getRisk, listRisks } from '../governance/index.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary,
+import { changeHrAssignment, compareHrStaffing, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary,
   getHrStaffingSummary, listHrPositions, listHrRegistry, listHrStaffingHistory, listHrStaffingMovements } from '../hr/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord, listEligibleShipments,
   listTransportCarriers, listTransportRecords } from '../transport/index.mjs';
@@ -44,6 +44,11 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
   app.get('/api/hr/staffing-history', async (request, reply) => {
     const report = await listHrStaffingHistory(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="historico-lotacao.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/hr/staffing-comparison', async (request, reply) => {
+    const report = await compareHrStaffing(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-lotacao-equipes.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   for (const [segment, field, create] of [

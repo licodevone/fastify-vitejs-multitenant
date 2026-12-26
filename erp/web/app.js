@@ -1,5 +1,5 @@
 import { renderGovernance, renderHr, renderTransport } from './enterprise.js';
-import { renderHrStaffingHistory, renderHrStaffingMovements, renderHrStaffingSummary } from './hr-staffing-summary.js';
+import { renderHrStaffingComparison, renderHrStaffingHistory, renderHrStaffingMovements, renderHrStaffingSummary } from './hr-staffing-summary.js';
 import { renderAccountingCorrections, renderBudgets, renderConsolidation, renderFixedAssets, renderLiquidityPlans } from './finance-pilot.js';
 import { renderBank, renderFx, renderRegulatory } from './review-pilot.js';
 import { renderFiscalOutbound, renderPrivacy, renderTaxRules } from './compliance.js';
@@ -482,7 +482,7 @@ function renderAlternate() {
     if (state.view === "rh") {
       renderHr(container, { ...options, data: state.hr });
       container.append(renderHrStaffingSummary(options), renderHrStaffingMovements(options, state.hr.teams),
-        renderHrStaffingHistory(options, state.hr.teams));
+        renderHrStaffingHistory(options, state.hr.teams), renderHrStaffingComparison(options, state.hr.teams));
       return;
     }
     if (state.view === "transporte") {
@@ -2612,7 +2612,7 @@ async function loadAccounting(version) {
   const month = state.accountingPeriod ?? currentAccountingMonth();
   const query = `?period=${encodeURIComponent(month)}`;
   const [ledger, { periods }, reconciliation, chart, { batches }, trialBalance] = await Promise.all([
-    api(`/api/accounting/ledger${query}`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
+    api(`/api/accounting/ledger${query}&limit=50`), api("/api/accounting/periods"), api(`/api/accounting/reconciliation${query}`),
     api("/api/accounting/accounts"), api("/api/accounting/opening-balances"), api(`/api/accounting/trial-balance${query}`),
   ]);
   if (version !== state.selectionVersion) return;
@@ -3608,7 +3608,7 @@ function renderCompanyPeriodClosingReadiness(month) {
   return section;
 }
 
-function renderLedgerEntries(month, entries) {
+function renderLedgerEntries(month, initialLedger) {
   const path = "/api/accounting/ledger";
   const modules = { purchase: "Compra", sales: "Venda", opening_balance: "Abertura", correction: "Retificação",
     depreciation: "Depreciação", result_closing: "Encerramento do resultado", asset_acquisition: "Capitalização por aporte",
@@ -3630,36 +3630,48 @@ function renderLedgerEntries(month, entries) {
         purchaseNumber({ id: entry.documentId }), line.account, accountingMoney(line.debitMinor, entry.currency),
         accountingMoney(line.creditMinor, entry.currency)]))) : element("p", "Nenhum lançamento neste recorte.", "empty");
   }
-  function appendDownload(query) {
-    const download = element("a", "Baixar razão em JSON", "secondary");
+  function show(ledger, query) {
+    const download = element("a", "Baixar página do razão em JSON", "secondary");
     download.href = `${path}/export?${query}`;
     download.download = "razao-contabil.json";
+    output.replaceChildren(element("p", `${ledger.total} lançamentos no recorte.`), renderEntries(ledger.entries));
+    if (["module", "sourceReference", "account", "currency"].some(filter => query.has(filter)) && ledger.balances.length) {
+      output.append(element("h4", "Totais dos lançamentos filtrados"),
+        makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
+          row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
+        ])));
+    }
     output.append(download);
+    if (query.has("cursor")) output.append(button("Primeira página", () => {
+      const first = new URLSearchParams(query);
+      first.delete("cursor");
+      void load(first);
+    }));
+    if (ledger.nextCursor) output.append(button("Próxima página", () => {
+      const next = new URLSearchParams(query);
+      next.set("cursor", ledger.nextCursor);
+      void load(next);
+    }));
   }
-  output.append(renderEntries(entries));
-  appendDownload(new URLSearchParams({ period: month }));
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(query) {
     if (submit.disabled) return;
-    const query = new URLSearchParams({ period: month });
+    submit.disabled = true;
+    output.textContent = "Consultando lançamentos.";
+    try {
+      show(await api(`${path}?${query}`), query);
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  const firstQuery = () => new URLSearchParams({ period: month, limit: "50" });
+  show(initialLedger, firstQuery());
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = firstQuery();
     for (const [key, value] of new FormData(form)) {
       const input = value.trim();
       if (input) query.set(key, key === "currency" ? input.toUpperCase() : input);
     }
-    submit.disabled = true;
-    output.textContent = "Consultando lançamentos.";
-    try {
-      const ledger = await api(`${path}?${query}`);
-      output.replaceChildren(renderEntries(ledger.entries));
-      if (query.size > 1 && ledger.balances.length) {
-        output.append(element("h4", "Totais dos lançamentos filtrados"),
-          makeTable(["Conta", "Moeda", "Débitos", "Créditos", "Movimento líquido"], ledger.balances.map(row => [
-            row.account, row.currency, ...[row.debitMinor, row.creditMinor, row.netMinor].map(value => accountingMoney(value, row.currency)),
-          ])));
-      }
-      appendDownload(query);
-    } catch (error) { output.textContent = error.message; }
-    finally { submit.disabled = false; }
+    void load(query);
   });
   section.append(element("h3", "Lançamentos"), form, output);
   return section;
@@ -3718,7 +3730,7 @@ function renderAccountingPeriods(periods) {
 }
 
 function renderAccounting(container) {
-  const { entries, periods, month, reconciliation, trialBalance } = state.accounting;
+  const { periods, month, reconciliation, trialBalance } = state.accounting;
   const closed = periods.some((period) => period.period === month && period.status === "CLOSED");
   const header = element("div", undefined, "panel-head");
   const title = element("h2", "Razão da filial");
@@ -3764,7 +3776,7 @@ function renderAccounting(container) {
         ...[row.previousMinor, row.openingAdjustmentMinor, row.openingMinor, row.debitMinor, row.creditMinor, row.closingMinor]
           .map(amount => accountingMoney(amount, row.currency))]))
       : element("p", "Nenhum lançamento até este período.", "empty"));
-  const entrySection = renderLedgerEntries(month, entries);
+  const entrySection = renderLedgerEntries(month, state.accounting);
   const check = element("section", undefined, "accounting-section");
   const { summary, differences } = reconciliation;
   check.append(element("h3", "Conferência com documentos de origem"), element("p", reconciliation.balanced
@@ -4432,6 +4444,38 @@ function renderInvoiceLedgerReview(path) {
   return details;
 }
 
+function renderInvoiceBankCoverage(path) {
+  const panel = element("details");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  panel.append(element("summary", "Conferir recebimentos e reembolsos no extrato"), output);
+  const kinds = { RECEIPT: "Recebimento", REFUND: "Reembolso" };
+  const statuses = { MATCHED: "Conferido", UNMATCHED: "Pendente de conciliação", DIVERGENT: "Divergente" };
+  const issues = { STATEMENT_MISSING: "Lançamento ausente na filial", LINK_MISMATCH: "Vínculo divergente",
+    AMOUNT_MISMATCH: "Valor divergente", CURRENCY_MISMATCH: "Moeda divergente", DIRECTION_MISMATCH: "Direção divergente" };
+  let loading = false;
+  panel.addEventListener("toggle", async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    output.textContent = "Conferindo registros no extrato…";
+    try {
+      const { currency, summary, records } = await api(path);
+      const download = element("a", "Baixar conferência bancária em JSON", "secondary");
+      download.href = `${path}?download=1`;
+      output.replaceChildren();
+      if (records.length) output.append(makeTable(["Tipo", "Situação", "Registros", "Valor"],
+        summary.map(row => [kinds[row.kind], statuses[row.status], row.count, accountingMoney(row.amountMinor, currency)])),
+      makeTable(["Tipo", "Registro", "Valor", "Situação", "Lançamento no extrato", "Diferenças"],
+        records.map(row => [kinds[row.kind], row.id, accountingMoney(row.amountMinor, currency), statuses[row.status],
+          row.statement?.id ?? "—", row.issues.map(code => issues[code]).join(", ") || "—"])));
+      else output.append(element("p", "Nenhum recebimento ou reembolso nesta fatura."));
+      output.append(download);
+    } catch (error) { output.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
+}
+
 function renderSale(focus = false) {
   const detail = select("detail");
   const order = state.selectedSale;
@@ -4461,9 +4505,10 @@ function renderSale(focus = false) {
         const documentPath = key === "invoices" ? "invoices" : `settlements/${key}`;
         const path = `/api/sales/${encodeURIComponent(order.id)}/${documentPath}/${encodeURIComponent(record.id)}`;
         dossier.href = `${path}/export`;
-        if (key === "invoices" && ["controller", "accounting_manager"].includes(state.actor.role)) {
+        if (key === "invoices" && ["treasury", "controller", "accounting_manager"].includes(state.actor.role)) {
           const controls = element("div");
-          controls.append(dossier, renderInvoiceLedgerReview(`${path}/ledger`));
+          controls.append(dossier, renderInvoiceBankCoverage(`${path}/bank-coverage`));
+          if (["controller", "accounting_manager"].includes(state.actor.role)) controls.append(renderInvoiceLedgerReview(`${path}/ledger`));
           row.push(controls);
         } else row.push(dossier);
       }

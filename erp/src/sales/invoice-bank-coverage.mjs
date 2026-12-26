@@ -1,0 +1,73 @@
+import { fail } from '../platform/errors.mjs';
+
+const readers = ['treasury', 'controller', 'accounting_manager'];
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+
+export function requireInvoiceBankCoverageReader(actor) {
+  if (!readers.includes(actor?.role)) {
+    fail(403, 'Perfil sem acesso à conferência bancária da fatura.', 'SALES_INVOICE_BANK_ACCESS_DENIED');
+  }
+}
+
+function readDocument(kind, record) {
+  const statementEntryId = record.reconciliation?.statementEntryId ?? null;
+  return { kind, id: record.id, amountMinor: String(record.amountMinor),
+    expectedDirection: kind === 'RECEIPT' ? 'CREDIT' : 'DEBIT', statementEntryId };
+}
+
+export async function inspectSalesInvoiceBankCoverage(db, actor, order, invoiceId) {
+  requireInvoiceBankCoverageReader(actor);
+  if (!order || order.companyId !== actor.companyId || order.branchId !== actor.branchId) {
+    fail(404, 'Pedido de venda não encontrado.', 'SALES_ORDER_NOT_FOUND');
+  }
+  const invoice = (order.invoices ?? []).find(row => row.id === invoiceId);
+  if (!invoice) fail(404, 'Fatura não encontrada.', 'SALES_INVOICE_NOT_FOUND');
+  const documents = [
+    ...(order.receipts ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('RECEIPT', row)),
+    ...(order.refunds ?? []).filter(row => row.invoiceId === invoice.id).map(row => readDocument('REFUND', row)),
+  ];
+  const referencedIds = documents.map(row => row.statementEntryId)
+    .filter(value => typeof value === 'string' && value.length === 36 && uuid.test(value));
+  const { rows: statements } = await db.query(`SELECT id, currency, direction, amount_minor::text AS "amountMinor",
+    matched_sale_id AS "saleId", matched_receipt_id AS "receiptId", matched_refund_id AS "refundId",
+    to_char(posted_on, 'YYYY-MM-DD') AS "postedOn"
+    FROM erp_bank_statement_entry WHERE company_id = $1 AND branch_id = $2 AND (
+      (matched_sale_id = $3 AND (matched_receipt_id = ANY($5::text[]) OR matched_refund_id = ANY($6::text[])))
+      OR id = ANY($4::uuid[])
+    )`, [actor.companyId, actor.branchId, order.id, referencedIds,
+    documents.filter(row => row.kind === 'RECEIPT').map(row => row.id),
+    documents.filter(row => row.kind === 'REFUND').map(row => row.id)]);
+  const byId = new Map(statements.map(row => [row.id, row]));
+  const linked = { RECEIPT: new Map(), REFUND: new Map() };
+  for (const row of statements) {
+    if (row.saleId !== order.id) continue;
+    if (row.receiptId !== null) linked.RECEIPT.set(row.receiptId, row);
+    if (row.refundId !== null) linked.REFUND.set(row.refundId, row);
+  }
+
+  const groups = new Map();
+  const records = documents.map(({ statementEntryId, ...document }) => {
+    const link = linked[document.kind].get(document.id);
+    const statement = byId.get(typeof statementEntryId === 'string' ? statementEntryId.toLowerCase() : null);
+    const observed = statement ?? link;
+    const issues = [];
+    if (statementEntryId && !statement) issues.push('STATEMENT_MISSING');
+    if ((link && link.id !== statement?.id) || (statement && link?.id !== statement.id)) issues.push('LINK_MISMATCH');
+    if (observed) {
+      if (observed.amountMinor !== document.amountMinor) issues.push('AMOUNT_MISMATCH');
+      if (observed.currency !== order.currency) issues.push('CURRENCY_MISMATCH');
+      if (observed.direction !== document.expectedDirection) issues.push('DIRECTION_MISMATCH');
+    }
+    const status = issues.length ? 'DIVERGENT' : statement ? 'MATCHED' : 'UNMATCHED';
+    const key = `${document.kind}/${status}`;
+    const group = groups.get(key) ?? { kind: document.kind, status, count: 0, amountMinor: 0n };
+    group.count += 1;
+    group.amountMinor += BigInt(document.amountMinor);
+    groups.set(key, group);
+    return { ...document, status, issues, statementEntryId, linkedStatementId: link?.id ?? null,
+      statement: observed ? { id: observed.id, amountMinor: observed.amountMinor, currency: observed.currency,
+        direction: observed.direction, postedOn: observed.postedOn } : null };
+  });
+  const summary = [...groups.values()].map(row => ({ ...row, amountMinor: String(row.amountMinor) }));
+  return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, currency: order.currency, summary, records };
+}

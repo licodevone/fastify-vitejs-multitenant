@@ -174,7 +174,7 @@ export async function exportAccountingPeriods(pool, actor, selection) {
   return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), periods: rows };
 }
 
-async function readLedger(pool, actor, { period, module, sourceReference, account, currency } = {}) {
+async function readLedger(pool, actor, { period, module, sourceReference, account, currency, cursor, limit } = {}) {
   requireRead(actor);
   const date = periodDate(period);
   if (module !== undefined && !entryModules.has(module)) {
@@ -191,6 +191,15 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
   if (currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency))) {
     fail(400, 'Informe uma moeda com três letras maiúsculas.', 'INVALID_ACCOUNTING_LEDGER_CURRENCY');
   }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor !== cursor.trim()
+    || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
+    fail(400, 'Informe um cursor válido do razão.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
+  }
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? 50;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite entre 1 e 100 lançamentos.', 'INVALID_ACCOUNTING_LEDGER_LIMIT');
+  }
+  const paged = cursor !== undefined || limit !== undefined;
   const { rows: [result] } = await pool.query(
     `WITH scoped AS (
        SELECT entry.* FROM erp_ledger_entry entry
@@ -200,6 +209,14 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
          AND ($6::text IS NULL OR EXISTS (SELECT 1 FROM erp_ledger_line candidate
            WHERE candidate.entry_id = entry.id AND candidate.account COLLATE "C" = $6))
          AND ($7::text IS NULL OR entry.currency = $7)
+     ), anchor AS (
+       SELECT id, occurred_at FROM erp_ledger_entry
+       WHERE company_id = $1 AND branch_id = $2 AND period = $3 AND id = $8::bigint
+     ), page AS (
+       SELECT entry.* FROM scoped entry
+       WHERE ($8::bigint IS NULL OR (entry.occurred_at, entry.id) > (SELECT occurred_at, id FROM anchor))
+         AND EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)
+       ORDER BY occurred_at, id LIMIT $9
      ), details AS (
        SELECT entry.id, entry.occurred_at, jsonb_build_object(
          'id', entry.id::text, 'module', entry.module, 'documentId', entry.document_id, 'sourceEntryId', entry.source_entry_id,
@@ -208,7 +225,7 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
          'lines', jsonb_agg(jsonb_build_object('account', line.account, 'debitMinor', line.debit_minor::text,
                    'creditMinor', line.credit_minor::text) ORDER BY line.line_number)
        ) AS data
-       FROM scoped entry JOIN erp_ledger_line line ON line.entry_id = entry.id
+       FROM page entry JOIN erp_ledger_line line ON line.entry_id = entry.id
        GROUP BY entry.id, entry.occurred_at, entry.module, entry.document_id, entry.source_entry_id, entry.source_type,
                 entry.source_reference, entry.reversal_of, entry.currency
      ), totals AS (
@@ -218,12 +235,20 @@ async function readLedger(pool, actor, { period, module, sourceReference, accoun
        GROUP BY entry.currency, line.account
      )
      SELECT coalesce((SELECT jsonb_agg(data ORDER BY occurred_at, id) FROM details), '[]') AS entries,
-            coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances`,
-    [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null],
+            coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, account) FROM totals), '[]') AS balances,
+            ($8::bigint IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+            CASE WHEN $9::integer IS NOT NULL THEN (SELECT count(*)::text FROM scoped entry
+              WHERE EXISTS (SELECT 1 FROM erp_ledger_line line WHERE line.entry_id = entry.id)) END AS total`,
+    [actor.companyId, actor.branchId, date, module ?? null, reference || null, accountCode || null, currency ?? null,
+      cursor ?? null, paged ? size + 1 : null],
   );
+  if (!result.cursorFound) fail(400, 'Informe um cursor da filial e competência consultadas.', 'INVALID_ACCOUNTING_LEDGER_CURSOR');
+  const entries = paged ? result.entries.slice(0, size) : result.entries;
+  const pagination = paged ? { total: result.total, nextCursor: result.entries.length > size ? entries.at(-1).id : null } : {};
   const filters = { period, module: module ?? null, sourceReference: reference || null,
-    ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }) };
-  return { result, filters };
+    ...(account === undefined ? {} : { account: accountCode }), ...(currency === undefined ? {} : { currency }),
+    ...(cursor === undefined ? {} : { cursor }), ...(limit === undefined ? {} : { limit: size }) };
+  return { result: { entries, balances: result.balances, ...pagination }, filters };
 }
 
 export async function listLedger(db, actor, selection) {

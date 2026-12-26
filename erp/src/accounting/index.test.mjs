@@ -176,6 +176,21 @@ test('migrates the original journal, scopes reports, preserves exact totals and 
     currency: 'BRL', account: 'INVENTORY', creditMinor: '0', debitMinor: '9007199254740993', netMinor: '9007199254740993',
   });
   assert.deepEqual(await listLedger(pool, actor, { period: '2026-04', module: 'purchase' }), report);
+  const ledgerSelection = { period: '2026-04', module: 'purchase', account: 'INVENTORY', currency: 'BRL', limit: '1' };
+  const firstPage = await listLedger(pool, actor, ledgerSelection);
+  assert.deepEqual(firstPage, { entries: [report.entries[0]], balances: report.balances, total: '2', nextCursor: report.entries[0].id });
+  const secondSelection = { ...ledgerSelection, cursor: firstPage.nextCursor };
+  const secondPage = await listLedger(pool, actor, secondSelection);
+  assert.deepEqual(secondPage, { entries: [report.entries[1]], balances: report.balances, total: '2', nextCursor: null });
+  assert.deepEqual(await exportLedger(pool, actor, secondSelection), {
+    schemaVersion: 1, ...secondPage, filters: { ...secondSelection, limit: 1, sourceReference: null },
+  });
+  assert.deepEqual(await listLedger(pool, actor, { ...secondSelection, cursor: report.entries[1].id }), {
+    entries: [], balances: report.balances, total: '2', nextCursor: null,
+  });
+  await assert.rejects(listLedger(pool, { ...actor, branchId: 'mg' }, secondSelection), { code: 'INVALID_ACCOUNTING_LEDGER_CURSOR' });
+  await assert.rejects(listLedger(null, actor, { ...ledgerSelection, cursor: '9223372036854775808' }), { code: 'INVALID_ACCOUNTING_LEDGER_CURSOR' });
+  await assert.rejects(listLedger(null, actor, { ...ledgerSelection, limit: '101' }), { code: 'INVALID_ACCOUNTING_LEDGER_LIMIT' });
   for (const scope of [actor, { ...actor, companyId: 'other', branchId: 'pr' }]) {
     assert.deepEqual(await listLedger(pool, scope, { period: '2026-04', module: 'sales' }), { entries: [], balances: [] });
   }

@@ -214,6 +214,46 @@ export async function listHrStaffingHistory(db, actor, { from, to, teamId } = {}
   return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null }, months: rows };
 }
 
+export async function compareHrStaffing(db, actor, { from, to, teamId } = {}) {
+  authorize(actor);
+  const start = requiredDate(from);
+  const end = requiredDate(to);
+  if (start > end) fail(400, 'Informe duas datas de lotação em ordem cronológica.', 'INVALID_HR_STAFFING_COMPARISON_RANGE');
+  if (teamId !== undefined && (typeof teamId !== 'string' || teamId.length !== 36 || !uuid.test(teamId))) {
+    fail(400, 'Informe um identificador de equipe válido.', 'INVALID_HR_STAFFING_TEAM');
+  }
+  const { rows } = await db.query(`WITH teams AS (
+    SELECT id, name FROM erp_hr_team WHERE company_id = $1 AND branch_id = $2 AND ($5::uuid IS NULL OR id = $5)
+  ), positions AS (
+    SELECT position.id, position.team_id,
+      count(DISTINCT assignment.collaborator_id) FILTER (WHERE assignment.starts_on <= $3::date
+        AND (assignment.ends_on IS NULL OR assignment.ends_on > $3::date)) AS before_count,
+      count(DISTINCT assignment.collaborator_id) FILTER (WHERE assignment.starts_on <= $4::date
+        AND (assignment.ends_on IS NULL OR assignment.ends_on > $4::date)) AS after_count
+    FROM erp_hr_position position JOIN teams ON teams.id = position.team_id
+    LEFT JOIN erp_hr_assignment assignment ON assignment.company_id = position.company_id AND assignment.branch_id = position.branch_id
+      AND assignment.position_id = position.id AND assignment.starts_on <= $4::date
+      AND (assignment.ends_on IS NULL OR assignment.ends_on > $3::date)
+    WHERE position.company_id = $1 AND position.branch_id = $2
+    GROUP BY position.id, position.team_id
+  )
+  SELECT team.id AS "teamId", team.name,
+    count(position.id)::text AS "positionCount",
+    count(*) FILTER (WHERE before_count > 0)::text AS "assignedBefore",
+    count(*) FILTER (WHERE after_count > 0)::text AS "assignedAfter",
+    count(*) FILTER (WHERE before_count = 0 AND after_count > 0)::text AS "gainedAssignments",
+    count(*) FILTER (WHERE before_count > 0 AND after_count = 0)::text AS "lostAssignments",
+    count(*) FILTER (WHERE before_count > 0 AND after_count > before_count)::text AS "increasedAssignments",
+    count(*) FILTER (WHERE after_count > 0 AND after_count < before_count)::text AS "decreasedAssignments",
+    count(*) FILTER (WHERE before_count = after_count)::text AS "unchangedCount"
+  FROM teams team LEFT JOIN positions position ON position.team_id = team.id
+  GROUP BY GROUPING SETS ((team.id, team.name), ())
+  ORDER BY lower(team.name) NULLS LAST, team.id`, [actor.companyId, actor.branchId, start, end, teamId ?? null]);
+  const { teamId: _, name, ...totals } = rows.pop();
+  if (teamId !== undefined && !rows.length) fail(404, 'Equipe não encontrada nesta filial.', 'HR_STAFFING_TEAM_NOT_FOUND');
+  return { schemaVersion: 1, filters: { from: start, to: end, teamId: teamId?.toLowerCase() ?? null }, teams: rows, totals };
+}
+
 export async function listHrStaffingMovements(db, actor, { from, to, teamId } = {}) {
   authorize(actor);
   const start = requiredDate(from);

@@ -731,6 +731,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ledger.statusCode, 200, ledger.payload);
   assert.ok(ledger.json().entries.some(row => row.module === 'purchase'));
   assert.ok(ledger.json().entries.some(row => row.module === 'sales'));
+  const ledgerFirstPage = await get(`${ledgerUrl}&limit=1`, controller);
+  assert.ok(ledgerFirstPage.nextCursor);
+  assert.deepEqual(ledgerFirstPage.balances, ledger.json().balances);
+  const ledgerSecondQuery = `period=${date}&limit=1&cursor=${ledgerFirstPage.nextCursor}`;
+  const ledgerSecondPage = await get(`/api/accounting/ledger?${ledgerSecondQuery}`, controller);
+  assert.notEqual(ledgerSecondPage.entries[0].id, ledgerFirstPage.entries[0].id);
+  assert.deepEqual(ledgerSecondPage.balances, ledgerFirstPage.balances);
+  assert.equal(ledgerSecondPage.total, ledgerFirstPage.total);
+  assert.deepEqual(await get(`/api/accounting/ledger/export?${ledgerSecondQuery}`, controller), {
+    schemaVersion: 1, ...ledgerSecondPage, filters: { period: date, module: null, sourceReference: null, limit: 1, cursor: ledgerFirstPage.nextCursor },
+  });
   const purchaseOnlyLedger = await get(`${ledgerUrl}&module=purchase`, controller);
   assert.deepEqual(purchaseOnlyLedger.entries, ledger.json().entries.filter(row => row.module === 'purchase'));
   assert.ok(purchaseOnlyLedger.balances.length);
@@ -932,6 +943,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityDayDownload.statusCode, 200, liquidityDayDownload.payload);
   assert.equal(liquidityDayDownload.headers['content-disposition'], 'attachment; filename="liquidez-documentos-do-dia.json"');
   assert.deepEqual(liquidityDayDownload.json(), { schemaVersion: 1, ...liquidityDay });
+  const overdueLiquidityPath = '?direction=OUTFLOW&timing=OVERDUE';
+  const overdueLiquidity = await get(`${liquidityDayPath}${overdueLiquidityPath}`, treasury);
+  assert.deepEqual(overdueLiquidity.day, liquidityDay.day);
+  assert.ok(overdueLiquidity.documents.length && overdueLiquidity.documents.every(row => row.carriedForward && row.direction === 'outflow'));
+  assert.deepEqual(await get(`${liquidityDayPath}/export${overdueLiquidityPath}`, treasury), { schemaVersion: 1, ...overdueLiquidity });
   await get(liquidityDayPath, requester, 403);
   const liquidityExclusionsPath = `${liquidityRecordPath}/exclusions`;
   const liquidityExclusionQuery = '?reason=BLOCKED&limit=1';
@@ -2864,6 +2880,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const staffingHistoryDownload = await app.inject({ url: `${staffingHistoryPath}&download=1`, headers: { cookie: hrReader } });
   assert.equal(staffingHistoryDownload.headers['content-disposition'], 'attachment; filename="historico-lotacao.json"');
   assert.deepEqual(staffingHistoryDownload.json(), staffingHistory);
+  const staffingComparisonPath = `${hr}/staffing-comparison?from=2026-12-18&to=2026-12-19&teamId=${teamId}`;
+  await get(staffingComparisonPath, controller, 403);
+  const staffingComparison = await get(staffingComparisonPath, hrReader);
+  assert.equal(staffingComparison.totals.gainedAssignments, '1');
+  assert.equal(staffingComparison.totals.lostAssignments, '1');
+  assert.equal(staffingComparison.totals.assignedBefore, staffingComparison.totals.assignedAfter);
+  const staffingComparisonFile = await app.inject({ url: `${staffingComparisonPath}&download=1`, headers: { cookie: hrReader } });
+  assert.equal(staffingComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-lotacao-equipes.json"');
+  assert.deepEqual(staffingComparisonFile.json(), staffingComparison);
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
   const filteredHrRegistry = await get(`${hr}/registry?code=piloto-01&name=Pessoa`, hrReader);
@@ -3983,6 +4008,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${bankActivityPath}&direction=DEBIT&download=1`, treasury), debitActivity);
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const commercialInvoicePath = `/api/sales/${refunded.id}/invoices/FAT-1/export`;
+  const invoiceBankCoveragePath = commercialInvoicePath.replace(/\/export$/, '/bank-coverage');
+  await get(invoiceBankCoveragePath, warehouse, 403);
+  const invoiceBankCoverage = await get(invoiceBankCoveragePath, treasury);
+  assert.deepEqual(invoiceBankCoverage.records.map(row => [row.kind, row.id, row.status]),
+    [['RECEIPT', 'RC-1', 'MATCHED'], ['REFUND', 'REEMB-1', 'UNMATCHED']]);
+  const invoiceBankCoverageFile = await app.inject({ url: `${invoiceBankCoveragePath}?download=1`, headers: { cookie: treasury } });
+  assert.equal(invoiceBankCoverageFile.headers['content-disposition'], 'attachment; filename="conferencia-bancaria-fatura.json"');
+  assert.deepEqual(invoiceBankCoverageFile.json(), invoiceBankCoverage);
   const commercialInvoiceFile = await app.inject({ url: commercialInvoicePath, headers: { cookie: treasury } });
   assert.equal(commercialInvoiceFile.statusCode, 200, commercialInvoiceFile.payload);
   assert.equal(commercialInvoiceFile.headers['content-disposition'], 'attachment; filename="dossie-fatura-comercial.json"');

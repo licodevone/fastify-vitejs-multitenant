@@ -69,6 +69,7 @@ import { exportMilestoneAcceptanceDossier, listMilestoneAcceptances, requestMile
 import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesInvoiceRefundWorklist,
   listSalesReturnsReview } from './sales/returns-review.mjs';
 import { exportSalesInvoiceDossier, exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
+import { inspectSalesInvoiceBankCoverage, requireInvoiceBankCoverageReader } from './sales/invoice-bank-coverage.mjs';
 import { inspectSalesInvoiceLedger, requireInvoiceLedgerReader } from './sales/invoice-ledger.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
@@ -1036,6 +1037,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     }, { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="conferencia-contabil-fatura.json"');
+    }
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/sales/:id/invoices/:invoiceId/bank-coverage', async (request, reply) => {
+    const actor = requireActor(request);
+    requireInvoiceBankCoverageReader(actor);
+    const report = await transaction(pool, async client => {
+      const order = await sales.get(actor, purchaseId(request), client);
+      return inspectSalesInvoiceBankCoverage(client, actor, order, request.params.invoiceId);
+    }, { consistentSnapshot: true });
+    if (request.query.download === '1') {
+      reply.header('Content-Disposition', 'attachment; filename="conferencia-bancaria-fatura.json"');
     }
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

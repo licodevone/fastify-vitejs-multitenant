@@ -294,17 +294,31 @@ function documentPage(documents, limit, offset) {
     nextOffset: end < documents.length ? end : null } };
 }
 
-export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, offset = 0 } = {}) {
+export async function getLiquidityPlanDay(db, actor, id, date, { limit = 50, offset = 0, direction, timing } = {}) {
   const plan = await approvedPlan(db, actor, id);
   if (!isBusinessDate(date) || date < plan.asOf || date > plan.through) {
     fail(400, 'Selecione uma data dentro do horizonte do plano aprovado.', 'INVALID_LIQUIDITY_DAY_DATE');
   }
   const size = dayPageInteger(limit, 100, 1);
   const start = dayPageInteger(offset, Number.MAX_SAFE_INTEGER, 0);
+  if ((direction !== undefined && !['INFLOW', 'OUTFLOW'].includes(direction))
+    || (timing !== undefined && !['OVERDUE', 'DUE_ON_DAY'].includes(timing))) {
+    fail(400, 'Informe uma direção ou situação de vencimento válida.', 'INVALID_LIQUIDITY_DAY_FILTER');
+  }
   const { selectedDocuments, ...flows } = await projectionFlows(db, actor, plan, { detailDate: date });
   const projection = projectDays(plan, flows);
+  const selectedDirection = direction?.toLowerCase();
+  const documents = selectedDocuments.filter(row => (!selectedDirection || row.direction === selectedDirection)
+    && (timing === undefined || row.carriedForward === (timing === 'OVERDUE')));
+  let selection = {};
+  if (direction !== undefined || timing !== undefined) {
+    const sums = flow();
+    for (const row of documents) sums[row.direction] += BigInt(row.amountMinor);
+    selection = { filters: { ...(direction === undefined ? {} : { direction }), ...(timing === undefined ? {} : { timing }) },
+      totals: { inflowMinor: String(sums.inflow), outflowMinor: String(sums.outflow) } };
+  }
   return { planId: plan.id, currency: plan.currency, basis: projection.basis, day: projection.days.find(row => row.date === date),
-    ...documentPage(selectedDocuments, size, start) };
+    ...selection, ...documentPage(documents, size, start) };
 }
 
 export async function exportLiquidityPlanDay(db, actor, id, date, selection) {

@@ -1202,10 +1202,12 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       const reasonLabels = { BLOCKED: "Bloqueados", UNDATED: "Sem vencimento", AFTER_HORIZON: "Após o horizonte" };
       async function loadDocuments(selection, offset = 0) {
         const request = ++evidenceVersion;
-        const { date, reason } = selection;
+        const { date, reason, direction, timing } = selection;
         const evidencePath = `${path}/${encodeURIComponent(id)}${reason ? "/exclusions" : `/days/${encodeURIComponent(date)}`}`;
         const query = new URLSearchParams({ limit: "50", offset: String(offset) });
         if (reason) query.set("reason", reason);
+        if (direction) query.set("direction", direction);
+        if (timing) query.set("timing", timing);
         evidence.textContent = "Consultando documentos…";
         try {
           const { day, totals = day, documents, pagination } = await api(`${evidencePath}?${query}`);
@@ -1219,6 +1221,21 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
             : element("p", "Nenhum documento nesta página.");
           evidence.replaceChildren(element("h5", reason ? `Fora da projeção · ${reasonLabels[reason]}` : `Documentos de ${date}`),
             element("p", `Carteira vigente · Entradas ${amount(totals.inflowMinor)} · Saídas ${amount(totals.outflowMinor)} · ${pagination.total} documentos`), breakdown, file);
+          if (!reason) {
+            const dayFilter = element("form", undefined, "filter");
+            const filterSubmit = element("button", "Filtrar documentos do dia", "secondary");
+            filterSubmit.type = "submit";
+            dayFilter.append(field("direction", "Direção", { optional: true, value: direction ?? "",
+              choices: [["", "Todas"], ["INFLOW", "Entradas"], ["OUTFLOW", "Saídas"]] }),
+            field("timing", "Vencimento", { optional: true, value: timing ?? "",
+              choices: [["", "Todos"], ["OVERDUE", "Vencidos na abertura"], ["DUE_ON_DAY", "Vencem no dia"]] }), filterSubmit);
+            dayFilter.addEventListener("submit", event => {
+              event.preventDefault();
+              const values = new FormData(dayFilter);
+              void loadDocuments({ date, direction: values.get("direction"), timing: values.get("timing") });
+            });
+            evidence.insertBefore(dayFilter, evidence.children[1]);
+          }
           if (offset) evidence.append(button("Página anterior de documentos", () => loadDocuments(selection, Math.max(0, offset - pagination.limit))));
           if (pagination.nextOffset !== null) evidence.append(button("Próxima página de documentos", () => loadDocuments(selection, pagination.nextOffset)));
         } catch (error) { if (version === current && request === evidenceVersion) evidence.textContent = error.message; }

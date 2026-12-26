@@ -129,3 +129,38 @@ export function renderHrStaffingHistory({ api, element, field, makeTable }, team
     element('p', 'O histórico usa as atribuições registradas e a estrutura atual. Cada linha mostra o último dia do mês ou a data final da consulta.'), form, status, result);
   return section;
 }
+
+export function renderHrStaffingComparison({ api, element, field, makeTable }, teams) {
+  const path = '/api/hr/staffing-comparison';
+  const section = element('details', undefined, 'accounting-section');
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Comparar lotação', 'secondary');
+  submit.type = 'submit';
+  form.append(field('from', 'Data inicial', { type: 'date' }), field('to', 'Data final', { type: 'date' }),
+    field('teamId', 'Equipe', { optional: true, choices: [['', 'Todas as equipes'], ...teams.map(team => [team.id, team.name])] }), submit);
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    submit.disabled = true;
+    result.textContent = 'Comparando a lotação nas duas datas…';
+    try {
+      const { filters, teams: results, totals } = await api(`${path}?${params}`);
+      const rows = [{ name: 'Total do recorte', ...totals }, ...results].map(row => [
+        row.name, row.positionCount, row.assignedBefore, row.assignedAfter, row.gainedAssignments,
+        row.lostAssignments, row.increasedAssignments, row.decreasedAssignments, row.unchangedCount,
+      ]);
+      const download = element('a', 'Baixar comparação em JSON', 'secondary');
+      download.href = `${path}?${params}&download=1`;
+      result.replaceChildren(makeTable(['Equipe', 'Posições cadastradas', `Com atribuição em ${filters.from}`,
+        `Com atribuição em ${filters.to}`, 'Passaram a ter atribuição', 'Deixaram de ter atribuição',
+        'Aumentaram a lotação', 'Reduziram a lotação', 'Mesma contagem'], rows), download);
+    } catch (error) { result.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  section.append(element('summary', 'Comparar lotação entre datas'),
+    element('p', 'Compara a quantidade de atribuições registradas por posição na estrutura atual. Trocas com a mesma contagem aparecem como contagem igual.'), form, result);
+  return section;
+}

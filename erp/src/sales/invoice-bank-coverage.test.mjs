@@ -1,0 +1,59 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import test from 'node:test';
+import pg from 'pg';
+import { inspectSalesInvoiceBankCoverage } from './invoice-bank-coverage.mjs';
+
+const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('confronta vínculos da fatura com o extrato vigente e preserva totais exatos', { skip: !url }, async t => {
+  const schema = `erp_sale_bank_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: url });
+  const db = new pg.Pool({ connectionString: url, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  for (const path of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql',
+    '../bank/022-bank-statement.sql', '../bank/034-sale-bank-reconciliation.sql', '../bank/109-sale-refund-bank-reconciliation.sql']) {
+    await db.query(await readFile(new URL(path, import.meta.url), 'utf8'));
+  }
+  await db.query(`INSERT INTO erp_company VALUES ('a','Empresa A');
+    INSERT INTO erp_branch VALUES ('a','sp','São Paulo','BR-SP'),('a','mg','Minas Gerais','BR-MG')`);
+  const actor = { companyId: 'a', branchId: 'sp', id: 'treasury', role: 'treasury' };
+  const [orderId, accountId, remoteAccountId, matchedId, divergentId, remoteId, bankOnlyId] = Array.from({ length: 7 }, () => randomUUID());
+  await db.query("INSERT INTO erp_sales_order (id,company_id,branch_id,snapshot) VALUES ($1,'a','sp','{}')", [orderId]);
+  await db.query(`INSERT INTO erp_bank_statement_account (id,company_id,branch_id,code,label,registered_by)
+    VALUES ($1,'a','sp','SP','Conta SP','treasury'),($2,'a','mg','MG','Conta MG','treasury')`, [accountId, remoteAccountId]);
+  await db.query(`INSERT INTO erp_bank_statement_entry
+    (id,company_id,branch_id,account_id,reference,posted_on,currency,direction,amount_minor,imported_by,matched_sale_id,
+      matched_receipt_id,matched_refund_id,sale_matched_by,sale_matched_at)
+    VALUES ($1,'a','sp',$5,'REC-1','2026-12-20','BRL','CREDIT',20,'treasury',$6,'REC-1',NULL,'treasury',now()),
+      ($2,'a','sp',$5,'REC-2','2026-12-20','USD','CREDIT',99,'treasury',$6,'REC-2',NULL,'treasury',now()),
+      ($3,'a','mg',$7,'REC-3','2026-12-20','BRL','CREDIT',20,'treasury',NULL,NULL,NULL,NULL,NULL),
+      ($4,'a','sp',$5,'REF-1','2026-12-20','BRL','DEBIT',15,'treasury',$6,NULL,'REF-1','treasury',now())`,
+  [matchedId, divergentId, remoteId, bankOnlyId, accountId, orderId, remoteAccountId]);
+  const receipt = (id, amountMinor, statementEntryId, invoiceId = 'FAT-1') => ({
+    id, invoiceId, amountMinor, ...(statementEntryId ? { reconciliation: { statementEntryId } } : {}),
+  });
+  const order = { id: orderId, companyId: 'a', branchId: 'sp', currency: 'BRL', invoices: [{ id: 'FAT-1' }, { id: 'FAT-2' }],
+    receipts: [receipt('REC-1', 20, matchedId), receipt('REC-2', 40, divergentId), receipt('REC-3', 20, remoteId),
+      receipt('REC-4', Number.MAX_SAFE_INTEGER), receipt('REC-5', Number.MAX_SAFE_INTEGER), receipt('OTHER', 20, null, 'FAT-2')],
+    refunds: [{ id: 'REF-1', invoiceId: 'FAT-1', amountMinor: 15 }] };
+  const report = await inspectSalesInvoiceBankCoverage(db, actor, order, 'FAT-1');
+  assert.deepEqual(report.records.map(row => [row.id, row.status, row.issues]), [
+    ['REC-1', 'MATCHED', []], ['REC-2', 'DIVERGENT', ['AMOUNT_MISMATCH', 'CURRENCY_MISMATCH']],
+    ['REC-3', 'DIVERGENT', ['STATEMENT_MISSING']], ['REC-4', 'UNMATCHED', []], ['REC-5', 'UNMATCHED', []],
+    ['REF-1', 'DIVERGENT', ['LINK_MISMATCH']],
+  ]);
+  assert.equal(report.records[2].statement, null);
+  assert.equal(report.records.at(-1).linkedStatementId, bankOnlyId);
+  assert.deepEqual(report.summary.find(row => row.status === 'UNMATCHED'), {
+    kind: 'RECEIPT', status: 'UNMATCHED', count: 2, amountMinor: '18014398509481982',
+  });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, branchId: 'mg' }, order, 'FAT-1'), { code: 'SALES_ORDER_NOT_FOUND' });
+  await assert.rejects(inspectSalesInvoiceBankCoverage(null, { ...actor, role: 'billing' }, order, 'FAT-1'), { code: 'SALES_INVOICE_BANK_ACCESS_DENIED' });
+});

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
+import { changeHrAssignment, compareHrStaffing, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
   listHrPositions, listHrRegistry, listHrStaffingHistory, listHrStaffingMovements } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -68,6 +68,17 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.deepEqual(history.totals, { starts: '1', ends: '1', transfersIn: '0', transfersOut: '0', internalTransfers: '1' });
   assert.deepEqual(history.teams, [{ teamId: operations.id, name: operations.name, ...history.totals }]);
   assert.ok(!JSON.stringify(history).includes(person.id));
+  const comparisonDates = { from: '2000-02-29', to: '2000-03-01' };
+  const comparisonSelection = { ...comparisonDates, teamId: operations.id.toUpperCase() };
+  const comparison = await compareHrStaffing(db, reader, comparisonSelection);
+  assert.deepEqual(comparison.filters, { ...comparisonDates, teamId: operations.id });
+  assert.deepEqual(comparison.totals, { positionCount: '3', assignedBefore: '1', assignedAfter: '1', gainedAssignments: '1',
+    lostAssignments: '1', increasedAssignments: '0', decreasedAssignments: '0', unchangedCount: '1' });
+  assert.deepEqual(comparison.teams, [{ teamId: operations.id, name: operations.name, ...comparison.totals }]);
+  assert.doesNotMatch(JSON.stringify(comparison), new RegExp(`${person.id}|OP-1|Colaboradora Teste|${assistant.id}`));
+  await assert.rejects(compareHrStaffing(db, remote, comparisonSelection), { code: 'HR_STAFFING_TEAM_NOT_FOUND' });
+  await assert.rejects(compareHrStaffing(null, reader, { from: comparisonDates.to, to: comparisonDates.from }), { code: 'INVALID_HR_STAFFING_COMPARISON_RANGE' });
+  await assert.rejects(compareHrStaffing(null, { ...reader, role: 'controller' }, comparisonDates), { code: 'HR_ACCESS_DENIED' });
   assert.deepEqual((await listHrStaffingMovements(db, remote, movementWindow)).teams, []);
   await assert.rejects(listHrStaffingMovements(null, { ...reader, role: 'controller' }, movementWindow), { code: 'HR_ACCESS_DENIED' });
   await assert.rejects(listHrStaffingMovements(null, reader, { from: movementWindow.to, to: movementWindow.from }), { code: 'INVALID_HR_MOVEMENT_RANGE' });
@@ -236,4 +247,21 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.deepEqual((await listHrRegistry(db, reader, { code: 'OP-1' })).collaborators, [ended]);
   assert.deepEqual((await listHrRegistry(db, reader, { assignmentStatus: 'ASSIGNED' })).collaborators.map(row => row.code), ['OP-3', 'OP-4']);
   assert.deepEqual((await listHrRegistry(db, reader, { teamId: operations.id })).collaborators.map(row => row.code), ['OP-3', 'OP-4']);
+  await t.test('distingue aumento e redução em posições com atribuição nas duas datas', async () => {
+    const dates = comparisonDates;
+    const sampleTeam = await team(manager, 'Equipe de comparação');
+    const growing = await position(manager, sampleTeam.id, 'Posição com aumento');
+    const shrinking = await position(manager, sampleTeam.id, 'Posição com redução');
+    const hire = (code, positionId, startsOn = dates.from) => create(manager, { code, name: code, positionId, startsOn });
+    await hire('COMPARA-1', growing.id);
+    await hire('COMPARA-2', growing.id, dates.to);
+    await hire('COMPARA-3', shrinking.id);
+    const leaving = await hire('COMPARA-4', shrinking.id);
+    await change(manager, leaving.id, 'end', { effectiveOn: dates.to, reason: 'Fim atribuído' });
+    const variation = await compareHrStaffing(db, reader, { ...dates, teamId: sampleTeam.id });
+    assert.deepEqual(variation.totals, { positionCount: '2', assignedBefore: '2', assignedAfter: '2', gainedAssignments: '0',
+      lostAssignments: '0', increasedAssignments: '1', decreasedAssignments: '1', unchangedCount: '0' });
+    const unchanged = await compareHrStaffing(db, reader, { from: dates.to, to: dates.to, teamId: sampleTeam.id });
+    assert.equal(unchanged.totals.unchangedCount, '2');
+  });
 });

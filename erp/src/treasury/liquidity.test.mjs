@@ -158,6 +158,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
       [{ invoiceId: 'VENCIDO', direction: 'outflow', carriedForward: true, amountMinor: '100' }]);
     assert.deepEqual(detail.pagination, { limit: 1, offset: 0, total: 1, nextOffset: null });
     assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, { limit: 1 }), { schemaVersion: 1, ...detail });
+    const pastDueSelection = { direction: 'OUTFLOW', timing: 'OVERDUE', offset: '1' };
+    const pastDueDetails = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, pastDueSelection);
+    assert.deepEqual(pastDueDetails.day, detail.day);
+    assert.deepEqual(pastDueDetails.filters, { direction: 'OUTFLOW', timing: 'OVERDUE' });
+    assert.deepEqual(pastDueDetails.totals, { inflowMinor: '0', outflowMinor: '100' });
+    assert.equal(pastDueDetails.pagination.total, 1);
+    assert.deepEqual(pastDueDetails.documents, []);
+    assert.deepEqual(await exportLiquidityPlanDay(pool, treasury, plan.id, plan.asOf, pastDueSelection), { schemaVersion: 1, ...pastDueDetails });
+    const dueOnDay = await getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { timing: 'DUE_ON_DAY' });
+    assert.deepEqual(dueOnDay.totals, { inflowMinor: '0', outflowMinor: '0' });
+    assert.deepEqual(dueOnDay.documents, []);
+    await assert.rejects(getLiquidityPlanDay(pool, controller, plan.id, plan.asOf, { direction: 'INVALID' }), { code: 'INVALID_LIQUIDITY_DAY_FILTER' });
     const refund = await getLiquidityPlanDay(pool, controller, plan.id, '2026-12-21');
     assert.deepEqual(refund.day, projection.days[1]);
     assert.equal(refund.documents[0].invoiceId, 'REEMBOLSO');
