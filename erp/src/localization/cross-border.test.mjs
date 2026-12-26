@@ -139,6 +139,17 @@ test('conferência BR e PT deriva os dois lados do documento no escopo da filial
     await assert.rejects(listCrossBorderEvidence(db, { ...reviewer, role: 'warehouse' }, { status: 'APPROVED' }),
       { code: 'CROSS_BORDER_EVIDENCE_ACCESS_DENIED' });
     const metadata = ({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt });
+    const sourceSelection = { sourceKind: payload.sourceKind, sourceId: payload.sourceId.toUpperCase(),
+      businessFrom: incomplete.snapshot.businessDate, businessTo: incomplete.snapshot.businessDate };
+    const matchingSource = await listCrossBorderEvidence(db, reviewer, sourceSelection);
+    assert.deepEqual(matchingSource, { records: [await getCrossBorderEvidence(db, reviewer, incomplete.id)], truncated: false });
+    assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, sourceSelection), {
+      schemaVersion: 1, filters: { status: null, ...sourceSelection, sourceId: payload.sourceId }, records: matchingSource.records.map(metadata), truncated: false,
+    });
+    assert.deepEqual(await listCrossBorderEvidence(db, { ...reviewer, branchId: 'other' }, sourceSelection), { records: [], truncated: false });
+    assert.deepEqual(await listCrossBorderEvidence(db, reviewer, { ...sourceSelection, sourceKind: 'purchase' }), { records: [], truncated: false });
+    await assert.rejects(listCrossBorderEvidence(db, reviewer, { businessFrom: '2027-01-01', businessTo: '2026-12-31' }),
+      { code: 'INVALID_CROSS_BORDER_EVIDENCE_DATE_RANGE' });
     assert.deepEqual(await exportCrossBorderEvidenceRegistry(db, reviewer, { status: 'APPROVED' }), {
       schemaVersion: 1, filters: { status: 'APPROVED' }, records: [metadata(exported.record)], truncated: false,
     });

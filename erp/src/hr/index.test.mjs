@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
+import { changeHrAssignment, createHrCollaborator, createHrPosition, createHrTeam, exportHrCollaborator, exportHrPositions, exportHrStaffingSummary, getHrStaffingSummary,
   listHrPositions, listHrRegistry } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -69,6 +69,15 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   const registry = await listHrRegistry(db, reader);
   assert.equal(registry.positions.find(row => row.id === assistant.id).supervisorPositionId, lead.id);
   assert.deepEqual(registry.collaborators.find(row => row.id === person.id), ended);
+  await assert.rejects(exportHrCollaborator(db, remote, person.id), { code: 'HR_COLLABORATOR_NOT_FOUND' });
+  await assert.rejects(exportHrCollaborator(db, external, person.id), { code: 'HR_COLLABORATOR_NOT_FOUND' });
+  await assert.rejects(exportHrCollaborator(db, { ...reader, role: 'controller' }, person.id), { code: 'HR_ACCESS_DENIED' });
+  assert.deepEqual(await exportHrCollaborator(db, reader, person.id), { schemaVersion: 1, asOf: registry.asOf, collaborator: ended });
+  const found = await listHrRegistry(db, reader, { code: ' op-1 ', name: 'colaboradora' });
+  assert.deepEqual(found, { ...registry, collaborators: [ended] });
+  assert.deepEqual((await listHrRegistry(db, reader, { name: '%' })).collaborators, []);
+  assert.deepEqual((await listHrRegistry(db, external, { code: 'OP-1' })).collaborators, []);
+  await assert.rejects(listHrRegistry(db, reader, { code: 'OP 1' }), { code: 'INVALID_HR_CODE' });
 
   await t.test('resume posições por equipe e conta as atribuições vigentes mesmo com mais de um colaborador na posição', async () => {
     const counts = (positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators) => ({
@@ -141,4 +150,9 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     await assert.rejects(exportHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });
     await assert.rejects(exportHrPositions(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
   });
+  await db.query(`INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
+    SELECT gen_random_uuid(), 'co', 'main', 'A-' || rank, 'Cadastro auxiliar', 'manager'
+    FROM generate_series(1, 101) AS rows(rank)`);
+  assert.ok(!(await listHrRegistry(db, reader)).collaborators.some(row => row.id === person.id));
+  assert.deepEqual((await listHrRegistry(db, reader, { code: 'OP-1' })).collaborators, [ended]);
 });

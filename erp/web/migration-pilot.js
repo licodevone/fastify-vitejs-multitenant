@@ -464,7 +464,11 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Consultar evidências', 'secondary');
   submit.type = 'submit';
-  form.append(field('status', 'Situação da evidência', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }), submit);
+  form.append(field('status', 'Situação da evidência', { optional: true, choices: [['', 'Todas'], ...Object.entries(status)] }),
+    field('sourceKind', 'Tipo de documento', { optional: true, choices: [['', 'Todos'], ['purchase', 'Compra'], ['sales', 'Venda']] }),
+    field('sourceId', 'UUID do documento', { optional: true, maxLength: 36 }),
+    field('businessFrom', 'Data de referência inicial', { optional: true, type: 'date' }),
+    field('businessTo', 'Data de referência final', { optional: true, type: 'date' }), submit);
   const output = element('div');
   const evidenceRow = record => {
     const controls = element('div', undefined, 'filter');
@@ -485,7 +489,9 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
       controls.append(download);
     }
     const snapshot = record.snapshot;
-    return [purchaseNumber(snapshot.source), snapshot.businessDate, activityDate(record.createdAt),
+    const document = element('details');
+    document.append(element('summary', purchaseNumber(snapshot.source)), element('p', `UUID do documento: ${snapshot.source.id}`));
+    return [document, snapshot.businessDate, activityDate(record.createdAt),
       snapshot.partner?.name ?? '—', status[record.status], snapshot.ready ? 'Consistente' : `${snapshot.issues.length} pendência(s)`,
       record.reviewReason ?? record.reason, controls];
   };
@@ -501,8 +507,8 @@ function renderCrossBorderEvidence(registry, { actor, api, element, field, butto
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const selected = new FormData(form).get('status');
-    const query = selected ? `?${new URLSearchParams({ status: selected })}` : '';
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     alerts.textContent = 'Consultando evidências…';
     try {

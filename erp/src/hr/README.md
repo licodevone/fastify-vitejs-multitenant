@@ -6,6 +6,10 @@ O colaborador tem nome profissional, código interno e histórico de lotações.
 
 O cadastro aceita somente os campos profissionais previstos. Vínculo trabalhista, folha, CPF, remuneração, dados pessoais adicionais, correção de vigências e atualização da hierarquia continuam fora deste recorte.
 
+`GET /api/hr/registry` aceita os filtros combináveis `code` (código interno completo) e `name` (trecho literal do nome profissional), sem distinção de maiúsculas. Eles se aplicam aos colaboradores antes do limite de 100 registros, com a estrutura de equipes e posições da filial disponível na mesma resposta.
+
+O histórico no painel oferece o dossiê individual em `GET /api/hr/collaborators/:id/export`. O JSON versionado registra a data de referência, o cadastro profissional e todas as atribuições com vigências, autoria e motivo de encerramento. O download mantém o escopo por filial dos perfis de gestão e leitura de RH.
+
 `GET /api/hr/positions` lista a estrutura de posições da filial para a gestão e a leitura de RH. O filtro opcional `teamId` seleciona a equipe por UUID. Um UUID inválido retorna 400. Uma equipe inexistente ou fora do escopo retorna uma lista vazia. A resposta contém os identificadores da posição, da equipe e da posição superior, além do título. O painel consulta esse recorte na seção de equipes e posições.
 
 `GET /api/hr/positions/export` exporta a mesma estrutura como JSON versionado, com `schemaVersion: 1`, `filters.teamId` e `positions`. O arquivo contém somente os campos organizacionais da listagem. O download no painel usa a equipe da última consulta bem-sucedida.

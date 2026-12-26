@@ -59,7 +59,7 @@ export function renderHr(container, { data, actor, api, element, field, button, 
   else container.append(element("p", "Nenhuma equipe cadastrada nesta filial.", "empty"));
   const section = element("section", undefined, "accounting-section");
   section.append(element("h2", "Colaboradores e atribuições"));
-  const rows = collaborators.map(collaborator => {
+  const collaboratorRow = collaborator => {
     const active = collaborator.assignments.find(assignment => assignment.endsOn == null);
     const actions = element("div", undefined, "filter");
     if (manager && active) {
@@ -75,10 +75,37 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     detail.append(element("summary", "Atribuições"), makeTable(["Posição", "Desde", "Até", "Motivo"], collaborator.assignments.map(item => [
       positions.find(position => position.id === item.positionId)?.title ?? "—", item.startsOn, item.endsOn ?? "Em aberto", item.endReason ?? "—",
     ])));
+    const dossier = element("a", `Baixar dossiê de ${collaborator.code} em JSON`);
+    dossier.href = `${base}/collaborators/${encodeURIComponent(collaborator.id)}/export`;
+    detail.append(dossier);
     return [collaborator.code, collaborator.name, positions.find(position => position.id === active?.positionId)?.title ?? "—", detail, actions];
+  };
+  const filters = element("form", undefined, "filter");
+  const search = element("button", "Consultar colaboradores", "secondary");
+  search.type = "submit";
+  filters.append(field("code", "Código interno exato", { optional: true, maxLength: 32 }),
+    field("name", "Trecho do nome profissional", { optional: true, maxLength: 160 }), search);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const records = element("div");
+  function showCollaborators(matches) {
+    records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Atribuição sem encerramento", "Histórico", "Ações"],
+      matches.map(collaboratorRow)) : element("p", "Nenhum colaborador no recorte desta filial.", "empty"));
+  }
+  filters.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (search.disabled) return;
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    search.disabled = true;
+    try {
+      const result = await api(`${base}/registry?${params}`);
+      showCollaborators(result.collaborators);
+      notice.textContent = `Colaboradores exibidos: ${result.collaborators.length}.`;
+    } catch (error) { notice.textContent = error.message; }
+    finally { search.disabled = false; }
   });
-  section.append(rows.length ? makeTable(["Código", "Nome profissional", "Atribuição sem encerramento", "Histórico", "Ações"], rows)
-    : element("p", "Nenhum colaborador nesta filial.", "empty"));
+  showCollaborators(collaborators);
+  section.append(filters, notice, records);
   container.append(section);
 }
 

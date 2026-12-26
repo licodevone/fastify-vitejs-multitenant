@@ -25,7 +25,7 @@ function label(value, max, field) {
 }
 
 function id(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro de RH não encontrado.', 'HR_RECORD_NOT_FOUND');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(404, 'Registro de RH não encontrado.', 'HR_RECORD_NOT_FOUND');
   return value;
 }
 
@@ -70,24 +70,39 @@ function collaboratorRow(row, assignments, asOf) {
 }
 
 const dates = `to_char(starts_on, 'YYYY-MM-DD') AS starts_text, to_char(ends_on, 'YYYY-MM-DD') AS ends_text`;
+const collaboratorAssignments = `ARRAY(SELECT to_jsonb(entry) FROM (
+  SELECT *, ${dates} FROM erp_hr_assignment assignment
+  WHERE assignment.company_id = collaborator.company_id AND assignment.branch_id = collaborator.branch_id
+    AND assignment.collaborator_id = collaborator.id ORDER BY starts_on DESC, id DESC
+) entry)`;
 const lists = `SELECT
   ARRAY(SELECT to_jsonb(team) FROM erp_hr_team team WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(name), id) AS teams,
   ARRAY(SELECT to_jsonb(position) FROM erp_hr_position position WHERE company_id = $1 AND branch_id = $2 ORDER BY lower(title), id) AS positions,
-  ARRAY(SELECT to_jsonb(collaborator) || jsonb_build_object('assignments', ARRAY(
-    SELECT to_jsonb(entry) FROM (
-      SELECT *, ${dates} FROM erp_hr_assignment assignment
-      WHERE assignment.company_id = collaborator.company_id AND assignment.branch_id = collaborator.branch_id
-         AND assignment.collaborator_id = collaborator.id ORDER BY starts_on DESC, id DESC
-    ) entry))
-    FROM erp_hr_collaborator collaborator WHERE company_id = $1 AND branch_id = $2 ORDER BY code, id LIMIT 100
+  ARRAY(SELECT to_jsonb(collaborator) || jsonb_build_object('assignments', ${collaboratorAssignments})
+    FROM erp_hr_collaborator collaborator WHERE company_id = $1 AND branch_id = $2
+      AND ($3::text IS NULL OR code = $3) AND ($4::text IS NULL OR strpos(lower(name), lower($4)) > 0)
+    ORDER BY code, id LIMIT 100
   ) AS collaborators`;
 
-export async function listHrRegistry(db, actor) {
+export async function listHrRegistry(db, actor, { code, name } = {}) {
   authorize(actor);
+  const selectedCode = code === undefined ? null : label(code, 32, 'o código interno').toUpperCase();
+  if (selectedCode !== null && !codeFormat.test(selectedCode)) fail(400, 'Informe um código interno válido.', 'INVALID_HR_CODE');
+  const selectedName = name === undefined ? null : label(name, 160, 'o trecho do nome profissional');
   const asOf = today();
-  const { rows: [result] } = await db.query(lists, [actor.companyId, actor.branchId]);
+  const { rows: [result] } = await db.query(lists, [actor.companyId, actor.branchId, selectedCode, selectedName]);
   return { asOf, teams: result.teams.map(teamRow), positions: result.positions.map(positionRow),
     collaborators: result.collaborators.map(row => collaboratorRow(row, row.assignments, asOf)) };
+}
+
+export async function exportHrCollaborator(db, actor, collaboratorId) {
+  authorize(actor);
+  const asOf = today();
+  const { rows: [record] } = await db.query(`SELECT collaborator.*, ${collaboratorAssignments} AS assignments
+    FROM erp_hr_collaborator collaborator WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
+  [actor.companyId, actor.branchId, id(collaboratorId)]);
+  if (!record) fail(404, 'Colaborador não encontrado na filial.', 'HR_COLLABORATOR_NOT_FOUND');
+  return { schemaVersion: 1, asOf, collaborator: collaboratorRow(record, record.assignments, asOf) };
 }
 
 export async function listHrPositions(db, actor, { teamId } = {}) {

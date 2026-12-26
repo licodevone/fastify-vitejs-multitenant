@@ -97,6 +97,17 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
   assert.deepEqual(await exportServiceTicketRegistry(db, manager, { ...closedSelection, partnerId: partnerId.toUpperCase() }), {
     schemaVersion: 1, filters: closedSelection, ...await listServiceTickets(db, manager, closedSelection),
   });
+  const ticketSelection = { ...closedSelection, ticketId: ticket.id, salesOrderId: sale, subject: 'entrega INCOMPLETA' };
+  const filteredTicketRegistry = await listServiceTickets(db, manager, ticketSelection);
+  assert.deepEqual(filteredTicketRegistry.tickets.map(row => row.id), [ticket.id]);
+  assert.deepEqual(await exportServiceTicketRegistry(db, manager, {
+    ...ticketSelection, ticketId: ticket.id.toUpperCase(), salesOrderId: sale.toUpperCase(), subject: ' entrega INCOMPLETA ',
+  }), { schemaVersion: 1, filters: ticketSelection, ...filteredTicketRegistry });
+  assert.deepEqual((await listServiceTickets(db, manager, { salesOrderId: sale })).tickets.map(row => row.id), [ticket.id]);
+  assert.deepEqual((await listServiceTickets(db, manager, { subject: '%' })).tickets, []);
+  assert.deepEqual((await listServiceTickets(db, manager, { ...ticketSelection, ticketId: noOrderTicket.id })).tickets, []);
+  assert.deepEqual((await listServiceTickets(db, { ...manager, branchId: 'other' }, ticketSelection)).tickets, []);
+  await assert.rejects(listServiceTickets(db, manager, { ticketId: `${ticket.id}\n` }), { code: 'CRM_SERVICE_INVALID_ID' });
   for (const actor of [{ ...agent, branchId: 'other' }, { ...manager, companyId: 'external' }]) {
     assert.deepEqual((await exportServiceTicketRegistry(db, actor, closedSelection)).tickets, []);
   }

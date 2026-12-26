@@ -24,7 +24,7 @@ const groupScope = (actor, groupId) => [actor.companyId, actor.branchId, actor.i
 const lineKey = ({ entryId, lineNumber }) => ({ entryId, lineNumber });
 
 function requireRecordId(id) {
-  if (typeof id !== 'string' || !idFormat.test(id)) {
+  if (typeof id !== 'string' || id.length !== 36 || !idFormat.test(id)) {
     fail(400, 'Informe o identificador da conciliação.', 'INVALID_RECONCILIATION_ID');
   }
 }
@@ -68,11 +68,18 @@ async function getRecord(client, groupId, id) {
   return record;
 }
 
-export async function listIntercompanyReconciliations(db, actor, { groupId, period, status } = {}) {
+async function readIntercompanyReconciliations(db, actor, { groupId, period, status, evidenceReference, recordId } = {}) {
   validateGroupPeriod(actor, groupId, period);
   if (status !== undefined && !reconciliationStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar as conciliações.', 'INVALID_INTERCOMPANY_RECONCILIATION_STATUS');
   }
+  if (evidenceReference !== undefined && (typeof evidenceReference !== 'string' || !evidenceReference.trim()
+      || evidenceReference.trim().length > 240 || evidenceReference.includes('\0'))) {
+    fail(400, 'Informe até 240 caracteres da referência da evidência.', 'INVALID_RECONCILIATION_EVIDENCE_SEARCH');
+  }
+  if (recordId !== undefined) requireRecordId(recordId);
+  const term = evidenceReference?.trim();
+  const id = recordId?.toLowerCase();
   const { rows } = await db.query(`
     WITH allowed AS (${authorizedGroups} AND groups.id = $4)
     SELECT records.*
@@ -82,14 +89,29 @@ export async function listIntercompanyReconciliations(db, actor, { groupId, peri
       ${fromRecords}
       WHERE record.group_id = allowed.id AND record.period = $5
         AND ($6::text IS NULL OR ${effectiveStatus} = $6)
+        AND ($8::text IS NULL OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(record.evidence) AS proof
+          WHERE strpos(lower(proof->>'reference'), lower($8)) > 0
+        )) AND ($9::uuid IS NULL OR record.id = $9)
       ORDER BY record.created_at DESC, record.id DESC
       LIMIT $7
     ) records ON true
     ORDER BY records."createdAt" DESC, records.id DESC
-  `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, listLimit + 1]);
+  `, [...groupScope(actor, groupId), `${period}-01`, status ?? null, listLimit + 1, term ?? null, id ?? null]);
   if (!rows.length) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   const records = rows[0].id ? rows : [];
-  return { records: records.slice(0, listLimit), truncated: records.length > listLimit };
+  const filters = { period, status: status ?? null,
+    ...(term === undefined ? {} : { evidenceReference: term }), ...(id === undefined ? {} : { recordId: id }) };
+  return { filters, report: { records: records.slice(0, listLimit), truncated: records.length > listLimit } };
+}
+
+export async function listIntercompanyReconciliations(db, actor, selection) {
+  return (await readIntercompanyReconciliations(db, actor, selection)).report;
+}
+
+export async function exportIntercompanyReconciliationRegistry(db, actor, selection) {
+  const { filters, report } = await readIntercompanyReconciliations(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function exportIntercompanyReconciliation(db, actor, { groupId, id } = {}) {

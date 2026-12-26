@@ -2300,6 +2300,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const registry = await app.inject({ url: `${hr}/registry`, headers: { cookie: hrReader } });
   assert.equal(registry.json().collaborators[0].assignments.length, 2);
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
+  const filteredHrRegistry = await get(`${hr}/registry?code=piloto-01&name=Pessoa`, hrReader);
+  assert.deepEqual(filteredHrRegistry.collaborators.map(row => row.id), [hire.json().collaborator.id]);
+  const collaboratorDossierUrl = `${hr}/collaborators/${hire.json().collaborator.id}/export`;
+  await get(collaboratorDossierUrl, controller, 403);
+  const collaboratorDossierFile = await app.inject({ url: collaboratorDossierUrl, headers: { cookie: hrReader } });
+  assert.equal(collaboratorDossierFile.statusCode, 200, collaboratorDossierFile.payload);
+  assert.equal(collaboratorDossierFile.headers['cache-control'], 'private, no-store');
+  assert.match(collaboratorDossierFile.headers['content-disposition'], /attachment; filename="dossie-atribuicoes-rh.json"/);
+  assert.deepEqual(collaboratorDossierFile.json(), {
+    schemaVersion: 1, asOf: filteredHrRegistry.asOf, collaborator: filteredHrRegistry.collaborators[0],
+  });
   const hrStaffingPath = `${hr}/staffing-summary`;
   await get(hrStaffingPath, controller, 403);
   const hrStaffingSummary = await get(hrStaffingPath, hrReader);
@@ -2842,6 +2853,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bilateralDownload.headers['content-disposition'], 'attachment; filename="dossie-conciliacao-intercompanhia.json"');
   assert.equal(bilateralDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(bilateralDownload.json(), { schemaVersion: 1, record: bilateralRecord });
+  const bilateralFilters = { period: date, status: 'DRAFT', evidenceReference: 'evid-02', recordId: bilateralRecordId };
+  const bilateralQuery = new URLSearchParams(bilateralFilters);
+  const bilateralScope = { records: [bilateralRecord], truncated: false };
+  assert.deepEqual(await get(`${bilateralPath}?${bilateralQuery}`, groupReviewer), bilateralScope);
+  assert.deepEqual(await get(`${bilateralPath}/export?${bilateralQuery}`, groupReviewer), {
+    schemaVersion: 1, filters: bilateralFilters, ...bilateralScope,
+  });
+  await get(`${bilateralPath}/export?${bilateralQuery}`, controller, 403);
 
   await expectPurchase(linkedCommand(treasury, 'pay', { invoiceId: 'NOTA-COM-VENCIMENTO', paymentId: 'P-EXTRATO', amountMinor: 2000 }));
   const bankUrl = '/api/bank/statements';
@@ -4682,6 +4701,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(ticketDownload.headers['cache-control'], 'private, no-store');
   assert.ok(tickets.tickets.some(row => row.id === ticket.id));
   assert.deepEqual(ticketDownload.json(), { schemaVersion: 1, filters: { status: ticket.status, partnerId: customerId }, ...tickets });
+  const exactTicketFilters = { status: ticket.status, partnerId: customerId, ticketId: ticket.id, salesOrderId: saleForLoad.id, subject: 'acompanhamento da' };
+  const exactTicketQuery = new URLSearchParams(exactTicketFilters);
+  const exactTicketRegistry = await get(`${ticketsUrl}?${exactTicketQuery}`, crmAgent);
+  assert.deepEqual(exactTicketRegistry.tickets.map(row => row.id), [ticket.id]);
+  assert.deepEqual(await get(`${ticketsUrl}/export?${exactTicketQuery}`, crmAgent), {
+    schemaVersion: 1, filters: exactTicketFilters, ...exactTicketRegistry,
+  });
   const frozenDueAt = ticket.serviceLevel.dueAt;
   const revisedServicePolicy = await post(crmManager, '/api/crm/service-levels', {
     version: servicePolicy.json().policy.version, targetMinutes: 240, reason: 'Nova meta para chamados futuros',
@@ -4839,6 +4865,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const exchangeMetadata = approvedExchange.records.map(({ id, status, createdAt, reviewedAt }) => ({ id, status, createdAt, reviewedAt }));
   assert.deepEqual(exchangeRegistry.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, records: exchangeMetadata,
     truncated: approvedExchange.truncated });
+  const exchangeFilters = { status: 'APPROVED', sourceKind: 'sales', sourceId: saleForLoad.id, businessFrom: corridorDate, businessTo: corridorDate };
+  const exchangeQuery = new URLSearchParams(exchangeFilters);
+  const scopedExchange = await get(`${evidenceBase}?${exchangeQuery}`, controller);
+  assert.deepEqual(scopedExchange.records.map(row => row.id), [capturedExchange.json().record.id]);
+  assert.deepEqual(await get(`${evidenceBase}/export?${exchangeQuery}`, controller), {
+    schemaVersion: 1, filters: exchangeFilters, records: exchangeMetadata.filter(row => row.id === capturedExchange.json().record.id), truncated: false,
+  });
   assert.ok(!(await get(`${evidenceBase}?status=DRAFT`, controller)).records.some(row => row.id === capturedExchange.json().record.id));
   assert.equal((await get(`${evidenceBase}?status=INVALID`, controller, 400)).code, 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
   await get(`${evidenceBase}?status=APPROVED`, requester, 403);

@@ -8,7 +8,7 @@ import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, ex
 import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
 } from '../consolidation/index.mjs';
-import { createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations,
+import { createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry, listIntercompanyReconciliations,
   reviewIntercompanyReconciliation } from '../consolidation/reconciliation.mjs';
 import { compareLiquidityPlanScenario, createLiquidityPlan, exportLiquidityPlanProjection, exportLiquidityPlanRegistry, exportLiquidityPlanScenario, listLiquidityPlans,
   projectLiquidityPlan, reviewLiquidityPlan } from '../treasury/liquidity.mjs';
@@ -113,9 +113,14 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { preview };
   });
   const reconciliationPath = '/api/consolidation/groups/:id/reconciliations';
-  app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), {
-    groupId: request.params.id, period: request.query.period, status: request.query.status,
-  }));
+  const reconciliationFilters = ({ params, query }) => ({ groupId: params.id, period: query.period, status: query.status,
+    evidenceReference: query.evidenceReference, recordId: query.recordId });
+  app.get(reconciliationPath, async request => listIntercompanyReconciliations(pool, requireActor(request, { group: true }), reconciliationFilters(request)));
+  app.get(`${reconciliationPath}/export`, async (request, reply) => {
+    const report = await exportIntercompanyReconciliationRegistry(pool, requireActor(request, { group: true }), reconciliationFilters(request));
+    return reply.header('Content-Disposition', 'attachment; filename="conciliacoes-intercompanhia.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${reconciliationPath}/:recordId/export`, async (request, reply) => {
     const actor = requireActor(request, { group: true });
     const report = await exportIntercompanyReconciliation(pool, actor, { groupId: request.params.id, id: request.params.recordId });

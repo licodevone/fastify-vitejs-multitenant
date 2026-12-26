@@ -27,7 +27,7 @@ function authorize(actor, role) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !identifierPattern.test(value)) fail(400, 'Informe um identificador válido.', 'CRM_SERVICE_INVALID_ID');
+  if (typeof value !== 'string' || value.length !== 36 || !identifierPattern.test(value)) fail(400, 'Informe um identificador válido.', 'CRM_SERVICE_INVALID_ID');
   return value;
 }
 
@@ -48,17 +48,28 @@ async function writeEvent(client, actor, ticket, action, reason = null) {
     [...scope(actor), ticket.id, ticket.version, action, ticket.status, actor.id, reason]);
 }
 
-async function readServiceTicketRegistry(db, actor, { status, partnerId } = {}) {
+async function readServiceTicketRegistry(db, actor, { status, partnerId, ticketId, salesOrderId, subject } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe um estado válido para filtrar os atendimentos.', 'CRM_SERVICE_INVALID_STATUS');
   }
   const partner = partnerId === undefined ? null : identifier(partnerId).toLowerCase();
+  const ticket = ticketId === undefined ? undefined : identifier(ticketId).toLowerCase();
+  const sale = salesOrderId === undefined ? undefined : identifier(salesOrderId).toLowerCase();
+  if (typeof subject === 'string' && subject.includes('\0')) {
+    fail(400, 'Informe um trecho válido do assunto.', 'CRM_SERVICE_INVALID_INPUT');
+  }
+  const term = subject === undefined ? undefined : text(subject, 'o trecho do assunto', 160);
   const { rows } = await db.query(`SELECT ${fields}
     FROM erp_crm_service_ticket WHERE company_id = $1 AND branch_id = $2
       AND ($3::text IS NULL OR status = $3) AND ($4::uuid IS NULL OR partner_id = $4)
-    ORDER BY updated_at DESC, id DESC LIMIT $5`, [...scope(actor), status ?? null, partner, pageSize + 1]);
-  return { filters: { status: status ?? null, partnerId: partner }, tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+      AND ($6::uuid IS NULL OR id = $6) AND ($7::uuid IS NULL OR sales_order_id = $7)
+      AND ($8::text IS NULL OR strpos(lower(subject), lower($8)) > 0)
+    ORDER BY updated_at DESC, id DESC LIMIT $5`,
+  [...scope(actor), status ?? null, partner, pageSize + 1, ticket ?? null, sale ?? null, term ?? null]);
+  const filters = { status: status ?? null, partnerId: partner,
+    ...Object.fromEntries(Object.entries({ ticketId: ticket, salesOrderId: sale, subject: term }).filter(([, value]) => value !== undefined)) };
+  return { filters, tickets: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 
 export async function listServiceTickets(db, actor, selection) {

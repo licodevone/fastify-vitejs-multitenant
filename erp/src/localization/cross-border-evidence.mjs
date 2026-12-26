@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { buildCrossBorderPreflight } from './cross-border.mjs';
 
@@ -41,27 +42,42 @@ async function getScopedRecord(db, keys) {
   return record;
 }
 
-async function readCrossBorderEvidenceRegistry(db, actor, status, fields) {
+async function readCrossBorderEvidenceRegistry(db, actor, { status, sourceKind, sourceId, businessFrom, businessTo } = {}, fields) {
   const keys = scope(actor);
   if (status !== undefined && !['DRAFT', 'APPROVED', 'RETURNED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_STATUS');
   }
+  if ((sourceKind !== undefined && !['purchase', 'sales'].includes(sourceKind))
+      || (sourceId !== undefined && (typeof sourceId !== 'string' || sourceId.length !== 36 || !uuid.test(sourceId)))) {
+    fail(400, 'Informe o tipo do documento ou um UUID válido para filtrar as evidências.', 'INVALID_CROSS_BORDER_EVIDENCE_SOURCE');
+  }
+  if ((businessFrom !== undefined && !isBusinessDate(businessFrom)) || (businessTo !== undefined && !isBusinessDate(businessTo))
+      || (businessFrom && businessTo && businessFrom > businessTo)) {
+    fail(400, 'Informe um intervalo válido de datas de referência da conferência.', 'INVALID_CROSS_BORDER_EVIDENCE_DATE_RANGE');
+  }
+  const id = sourceId?.toLowerCase();
   const { rows } = await db.query(
     `SELECT ${fields} ${scopedRecords}
      AND ($3::text IS NULL OR COALESCE(review.status, 'DRAFT') = $3)
+     AND ($4::text IS NULL OR evidence.snapshot #>> '{source,kind}' = $4)
+     AND ($5::text IS NULL OR evidence.snapshot #>> '{source,id}' = $5)
+     AND ($6::text IS NULL OR (evidence.snapshot->>'businessDate') COLLATE "C" >= $6)
+     AND ($7::text IS NULL OR (evidence.snapshot->>'businessDate') COLLATE "C" <= $7)
      ORDER BY (review.status IS NULL) DESC, evidence.created_at DESC, evidence.id DESC LIMIT 101`,
-    [...keys, status ?? null],
+    [...keys, status ?? null, sourceKind ?? null, id ?? null, businessFrom ?? null, businessTo ?? null],
   );
-  return { records: rows.slice(0, 100), truncated: rows.length > 100 };
+  const filters = { status: status ?? null,
+    ...Object.fromEntries(Object.entries({ sourceKind, sourceId: id, businessFrom, businessTo }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { records: rows.slice(0, 100), truncated: rows.length > 100 } };
 }
 
-export async function listCrossBorderEvidence(db, actor, { status } = {}) {
-  return readCrossBorderEvidenceRegistry(db, actor, status, evidenceFields);
+export async function listCrossBorderEvidence(db, actor, selection) {
+  return (await readCrossBorderEvidenceRegistry(db, actor, selection, evidenceFields)).report;
 }
 
-export async function exportCrossBorderEvidenceRegistry(db, actor, { status } = {}) {
-  const report = await readCrossBorderEvidenceRegistry(db, actor, status, registryFields);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...report };
+export async function exportCrossBorderEvidenceRegistry(db, actor, selection) {
+  const { filters, report } = await readCrossBorderEvidenceRegistry(db, actor, selection, registryFields);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function getCrossBorderEvidence(db, actor, id) {

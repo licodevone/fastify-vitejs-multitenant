@@ -216,11 +216,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.post('/api/localization/cross-border/preflight', async request => ({
     preflight: await buildCrossBorderPreflight(pool, requireActor(request), bodyObject(request)),
   }));
-  app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request), {
-    status: request.query.status,
-  }));
+  app.get('/api/localization/cross-border/evidence', async request => listCrossBorderEvidence(pool, requireActor(request), request.query));
   app.get('/api/localization/cross-border/evidence/export', async (request, reply) => {
-    const report = await exportCrossBorderEvidenceRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportCrossBorderEvidenceRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-evidencias-brasil-portugal.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -791,13 +789,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { estimate };
   });
 
-  app.get('/api/crm/service-tickets', async request => {
-    const { status, partnerId } = request.query;
-    return listServiceTickets(pool, requireActor(request), { status, partnerId });
-  });
+  app.get('/api/crm/service-tickets', async request => listServiceTickets(pool, requireActor(request), request.query));
   app.get('/api/crm/service-tickets/export', async (request, reply) => {
-    const { status, partnerId } = request.query;
-    const report = await exportServiceTicketRegistry(pool, requireActor(request), { status, partnerId });
+    const report = await exportServiceTicketRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="chamados-atendimento.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

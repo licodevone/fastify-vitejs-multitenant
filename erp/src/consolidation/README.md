@@ -20,4 +20,6 @@ A prévia devolve as duas linhas de origem e o par balanceado de ajustes propost
 
 A lista de conciliações aceita o filtro opcional `status` em `GET /api/consolidation/groups/:id/reconciliations?period=AAAA-MM`. Os valores são `DRAFT` (em revisão), `APPROVED` e `REJECTED`. O filtro é aplicado ao grupo e à competência consultados antes do limite de 100 registros.
 
+Os filtros `evidenceReference` (trecho literal em qualquer uma das evidências bilaterais, sem distinção de maiúsculas) e `recordId` (UUID completo da conciliação) podem ser combinados com `status`. A busca preserva as duas evidências da conciliação encontrada. O painel exporta o recorte em JSON versionado em `GET /api/consolidation/groups/:id/reconciliations/export`, com os mesmos filtros, permissões e indicador de truncamento da lista.
+
 O painel oferece um dossiê JSON versionado por conciliação em `GET /api/consolidation/groups/:id/reconciliations/:recordId/export`. O arquivo reúne a prévia preservada no registro, as referências de evidência de cada empresa, a justificativa, a autoria e o parecer disponível no momento do download. Os valores permanecem em texto. A consulta exige papel de controle ou revisão do grupo e concessão vigente para o usuário na empresa e filial.

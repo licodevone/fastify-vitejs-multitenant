@@ -10,7 +10,8 @@ import {
   exportConsolidatedTrialBalance, exportEliminationLines, getConsolidatedTrialBalance, listConsolidationGroups, listEliminationLines, previewElimination,
 } from './index.mjs';
 import {
-  createIntercompanyReconciliation, exportIntercompanyReconciliation, listIntercompanyReconciliations, reviewIntercompanyReconciliation,
+  createIntercompanyReconciliation, exportIntercompanyReconciliation, exportIntercompanyReconciliationRegistry,
+  listIntercompanyReconciliations, reviewIntercompanyReconciliation,
 } from './reconciliation.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -204,6 +205,18 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
         { code: 'P0001' });
       const history = await listIntercompanyReconciliations(db, controller, april);
       assert.deepEqual(history, { records: [approved, rejected], truncated: false });
+      const evidenceFilters = { ...april, status: 'APPROVED', evidenceReference: ' horizonte ', recordId: approved.id.toUpperCase() };
+      const evidenceScope = { records: [approved], truncated: false };
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, evidenceFilters), evidenceScope);
+      assert.deepEqual(await exportIntercompanyReconciliationRegistry(db, reviewer, evidenceFilters), {
+        schemaVersion: 1, filters: { period: april.period, status: 'APPROVED', evidenceReference: 'horizonte', recordId: approved.id }, ...evidenceScope,
+      });
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...evidenceFilters, evidenceReference: '%' }),
+        { records: [], truncated: false });
+      assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...evidenceFilters, recordId: rejected.id }),
+        { records: [], truncated: false });
+      await assert.rejects(exportIntercompanyReconciliationRegistry(db, { ...reviewer, branchId: 'horizonte-mg' }, evidenceFilters),
+        { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });
       for (const [status, records] of [['APPROVED', [approved]], ['REJECTED', [rejected]], ['DRAFT', []]]) {
         assert.deepEqual(await listIntercompanyReconciliations(db, reviewer, { ...april, status }),
           { records, truncated: false });

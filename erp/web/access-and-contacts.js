@@ -302,7 +302,9 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
     const path = `${base}/${encodeURIComponent(ticket.id)}`;
     const detail = element("details");
     const history = element("div");
-    detail.append(element("summary", "Descrição e histórico"), element("p", ticket.description), history);
+    detail.append(element("summary", "Descrição e histórico"), element("p", ticket.description), element("p", `UUID do chamado: ${ticket.id}`));
+    if (ticket.salesOrderId) detail.append(element("p", `UUID do pedido de venda: ${ticket.salesOrderId}`));
+    detail.append(history);
     detail.addEventListener("toggle", async () => {
       if (!detail.open || detail.dataset.loaded || detail.dataset.loading) return;
       detail.dataset.loading = "true";
@@ -335,7 +337,10 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar chamados", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação do chamado", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  form.append(field("status", "Situação do chamado", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("ticketId", "UUID do chamado", { optional: true, maxLength: 36 }),
+    field("salesOrderId", "UUID do pedido de venda", { optional: true, maxLength: 36 }),
+    field("subject", "Trecho do assunto", { optional: true, maxLength: 160 }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const results = element("div");
@@ -350,8 +355,8 @@ export function renderServiceTickets(registry, { actor, api, element, field, but
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(form).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando chamados…";
     try {
