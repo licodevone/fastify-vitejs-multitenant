@@ -42,12 +42,16 @@ export function renderBank(container, context) {
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
     field("from", "Lançamentos a partir de", { type: "date", optional: true }),
     field("to", "Lançamentos até", { type: "date", optional: true }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
+    field("amountMinor", "Valor exato em unidades mínimas (ex. centavos)", { optional: true, inputMode: "numeric", maxLength: 16 }),
     field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
   const output = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
   let current = new URLSearchParams();
   let cursor;
+  let requestVersion = 0;
   const next = button("Próxima página", () => {
     const params = new URLSearchParams(current);
     params.set("cursor", cursor);
@@ -70,27 +74,36 @@ export function renderBank(container, context) {
     next.hidden = !cursor;
   }
   async function loadPage(params) {
-    if (submit.disabled) return;
+    const version = ++requestVersion;
     submit.disabled = next.disabled = true;
     notice.textContent = "Consultando extratos…";
     try {
       const registry = await api(params.size ? `${base}?${params}` : base);
+      if (version !== requestVersion) return;
       show(registry, params);
       notice.textContent = `Linhas exibidas: ${registry.entries.length}.`;
     } catch (error) {
-      notice.textContent = error.message;
+      if (version === requestVersion) notice.textContent = error.message;
     } finally {
-      submit.disabled = next.disabled = false;
+      if (version === requestVersion) submit.disabled = next.disabled = false;
     }
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
     const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    if (params.has("accountCode")) params.set("accountCode", params.get("accountCode").toUpperCase());
+    for (const key of ["accountCode", "currency"]) {
+      if (params.has(key)) params.set(key, params.get(key).toUpperCase());
+    }
     void loadPage(params);
   });
   show(data.statementRegistry);
-  const worklist = renderBankWorklist(context);
+  const worklist = renderBankWorklist({ ...context, openMatchingStatements(row) {
+    form.reset();
+    const params = new URLSearchParams({ currency: row.currency, direction: row.direction, amountMinor: row.amountMinor, status: "UNMATCHED" });
+    for (const [name, value] of params) form.elements.namedItem(name).value = value;
+    form.elements.namedItem("amountMinor").focus();
+    void loadPage(params);
+  } });
   container.replaceChildren(header, form, notice, output, next,
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section);
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
@@ -299,7 +312,7 @@ function renderBankImportPreview(base, { api, element, field, button, makeTable,
 }
 
 function renderBankWorklist(context) {
-  const { actor, api, element, field, makeTable, accountingMoney } = context;
+  const { actor, api, element, field, button, makeTable, accountingMoney, openMatchingStatements } = context;
   const path = "/api/bank/reconciliation-worklist";
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
@@ -328,7 +341,7 @@ function renderBankWorklist(context) {
     const cells = [labels[row.source], row.accountCode ?? "—", row.reference, row.documentId ?? "—", row.recordedOn, row.ageDays,
       direction(row.direction), accountingMoney(row.amountMinor, row.currency)];
     if (!canMatch) return cells;
-    if (!row.statementEntryId) return [...cells, "—"];
+    if (!row.statementEntryId) return [...cells, button("Localizar no extrato", () => openMatchingStatements(row))];
     return [...cells, renderBankMatchCandidates({ id: row.statementEntryId, reference: row.reference }, context)];
   }
   let queryVersion = 0;

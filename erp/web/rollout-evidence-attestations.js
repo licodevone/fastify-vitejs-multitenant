@@ -70,6 +70,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
   const details = element('details');
   const title = element('summary', 'Comparar com o dossiê atual');
   const output = element('div');
+  const comparisonPath = `${path}/comparison`;
   output.setAttribute('aria-live', 'polite');
   details.append(title, output);
   let loading = false;
@@ -78,7 +79,7 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
     loading = true;
     output.textContent = 'Comparando o retrato com as evidências atuais…';
     try {
-      const { comparison } = await api(`${path}/comparison`);
+      const { comparison } = await api(comparisonPath);
       const label = { CURRENT: 'Retrato atualizado', OUTDATED: attestation.status === 'CONFIRMED' ? 'Conferência desatualizada' : 'Retrato desatualizado',
         INDETERMINATE: 'Comparação parcial' }[comparison.status];
       title.textContent = label;
@@ -89,6 +90,9 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
       if (comparison.partialSections.length) output.append(element('p',
         `Histórico paginado em ${comparison.partialSections.map(key => sectionLabels[key]).join(', ')}. A comparação cobre as páginas disponíveis.`));
       output.append(...(comparison.sectionChanges ?? []).map(section => renderSectionChanges(section, element)));
+      const download = element('a', 'Baixar comparação em JSON');
+      download.href = `${comparisonPath}/export`;
+      output.append(download);
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
   });

@@ -35,6 +35,8 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ mismatch: ['AMOUNT'] }, 'MISMATCH'], [{ mismatch: 'constructor' }, 'MISMATCH'], [{ trace: 'INVALID' }, 'TRACE'],
     [{ direction: ['SHORTAGE'] }, 'DIRECTION'], [{ direction: 'INVALID' }, 'DIRECTION'],
     [{ currency: ['BRL'] }, 'CURRENCY'], [{ currency: 'BR12' }, 'CURRENCY'],
+    [{ createdFrom: '2025-02-29' }, 'DATES'], [{ createdTo: ['2025-12-02'] }, 'DATES'],
+    [{ createdFrom: '2025-12-02', createdTo: '2025-12-01' }, 'DATES'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -274,12 +276,15 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       await assert.rejects(register(evidence, reviewer), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_DENIED' });
       await assert.rejects(register(evidence, { ...manager, branchId: 'other' }), { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
       await assert.rejects(register({ ...evidence, valueDeltaMinor: 1 }), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_INPUT' });
+      await db.query("ALTER TABLE erp_inventory_adjustment_valuation_reconciliation ALTER COLUMN created_at SET DEFAULT timestamptz '2025-12-02 02:59:59.999+00'");
       const divergent = await register({ ...evidence, valuationReference: 'VAL-EXTERNA-%_17', movementId: '1',
         currency: 'EUR', quantityDelta: '-3', valueDeltaMinor: '-1' });
       assert.deepEqual(divergent.mismatches, ['MOVEMENT', 'CURRENCY', 'QUANTITY', 'AMOUNT']);
       await assert.rejects(decide(divergent.id), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_MISMATCH' });
       await decide(divergent.id, { ...approve, decision: 'reject' });
+      await db.query("ALTER TABLE erp_inventory_adjustment_valuation_reconciliation ALTER COLUMN created_at SET DEFAULT timestamptz '2025-12-02 03:00:00+00'");
       const matching = await register(evidence);
+      await db.query('ALTER TABLE erp_inventory_adjustment_valuation_reconciliation ALTER COLUMN created_at SET DEFAULT clock_timestamp()');
       assert.equal(matching.valueDeltaMinor, '-18014398509481986');
       assert.deepEqual(matching.mismatches, []);
       await assert.rejects(register(evidence), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS' });
@@ -364,6 +369,21 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.equal(byReference.nextCursor, null);
       assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, referenceFilters),
         { schemaVersion: 1, ...byReference });
+      const firstDay = { createdFrom: '2025-12-01', createdTo: '2025-12-01', limit: 1 };
+      const inRange = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, firstDay);
+      assert.deepEqual(inRange.reconciliations, last.reconciliations);
+      assert.equal(inRange.summary.total, '1');
+      assert.equal(inRange.totalsByCurrency[0].reconciliationCount, '1');
+      assert.equal(inRange.nextCursor, null);
+      assert.equal(inRange.timeZone, 'America/Sao_Paulo');
+      assert.equal(inRange.filters.createdTo, firstDay.createdTo);
+      assert.deepEqual(await exportInventoryAdjustmentValuationReconciliationQueue(db, manager, firstDay),
+        { schemaVersion: 1, ...inRange });
+      const later = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { createdFrom: '2025-12-02' });
+      assert.deepEqual(later.reconciliations, queue.reconciliations);
+      const overseas = await listInventoryAdjustmentValuationReconciliationQueue(db, { ...reviewer, branchId: 'other' }, firstDay);
+      assert.equal(overseas.timeZone, 'Europe/Lisbon');
+      assert.deepEqual(overseas.reconciliations, []);
       for (const reference of ['', ' '.repeat(2), 'A'.repeat(161), ['EXTERNA'], 'EXT\x00ERNA']) {
         await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reference }),
           { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REFERENCE' });

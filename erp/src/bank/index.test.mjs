@@ -243,6 +243,17 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
     { currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '100', amountMinor: String(BigInt(base.amountMinor) * 100n) },
     { currency: 'EUR', direction: 'CREDIT', status: 'UNMATCHED', count: '1', amountMinor: '30' },
   ]);
+  const exact = { accountCode: 'B01', currency: 'EUR', direction: 'CREDIT', amountMinor: '30', status: 'UNMATCHED', limit: 1 };
+  const exactRegistry = await readBankStatementRegistry(db, controller, exact);
+  assert.deepEqual(exactRegistry.entries.map(row => row.reference), ['C-EUR']);
+  assert.deepEqual(exactRegistry.summary, [registry.summary[2]]);
+  assert.equal(exactRegistry.nextCursor, null);
+  assert.deepEqual(await exportBankStatementRegistry(db, controller, exact), {
+    schemaVersion: 1, filters: { ...exact, reference: null }, ...exactRegistry,
+  });
+  for (const selection of [{ amountMinor: '9007199254740992' }, { amountMinor: '030' }, { currency: ['EUR'] }, { direction: 'OUT' }]) {
+    await assert.rejects(readBankStatementRegistry(null, controller, selection), { code: 'INVALID_BANK_STATEMENT_AMOUNT_FILTER' });
+  }
   const last = registry.entries.at(-1);
   assert.equal(registry.nextCursor, `${last.postedOn}:${last.id}`);
   const oldest = await readBankStatementRegistry(db, controller, { accountCode: 'B01', cursor: registry.nextCursor });

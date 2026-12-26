@@ -46,4 +46,6 @@ Para refinar a busca, combine `reference`, trecho literal do identificador de pa
 
 A controladoria também pode abrir a busca de candidatos diretamente nas linhas de extrato exibidas na fila de pendências, inclusive no recorte de um recibo. A seleção e a confirmação usam o mesmo fluxo do registro de extratos.
 
+Para uma pendência de pagamento, recebimento ou reembolso, a ação **Localizar no extrato** consulta lançamentos ainda sem conciliação com a mesma moeda, direção e valor. A consulta do extrato e a exportação aceitam `currency`, `direction` e `amountMinor` como filtros combináveis. O valor exato é informado em unidades monetárias mínimas, como centavos, e o filtro vale para a página e seus totais.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

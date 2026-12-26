@@ -1506,6 +1506,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   await get(valuationQueuePath, warehouse, 403);
   const valuationQueue = await get(`${valuationQueuePath}${valuationQueueQuery}`, controller);
   assert.equal(valuationQueue.filters.reference, 'declarada-01');
+  const createdDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .format(new Date(proposedReconciliation.json().reconciliation.createdAt));
+  const queueByDate = await get(`${valuationQueuePath}${valuationQueueQuery}&createdFrom=${createdDay}&createdTo=${createdDay}`, controller);
+  assert.equal(queueByDate.filters.createdFrom, createdDay);
+  assert.equal(queueByDate.filters.createdTo, createdDay);
+  assert.equal(queueByDate.timeZone, 'America/Sao_Paulo');
+  assert.deepEqual(queueByDate.reconciliations, valuationQueue.reconciliations);
   assert.equal(valuationQueue.filters.direction, 'SHORTAGE');
   assert.equal(valuationQueue.filters.currency, 'BRL');
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
@@ -2715,6 +2722,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
+  const exactBankFilters = 'currency=BRL&direction=DEBIT&amountMinor=2000&status=UNMATCHED';
+  const byExactBankAmount = await get(`${bankUrl}?${exactBankFilters}`, controller);
+  assert.ok(byExactBankAmount.entries.some(row => row.id === correctEntry.id));
+  assert.ok(byExactBankAmount.entries.every(row => row.amountMinor === 2000 && row.direction === 'DEBIT' && row.currency === 'BRL'));
+  assert.deepEqual(await get(`${bankUrl}/export?${exactBankFilters}`, controller), {
+    schemaVersion: 1, filters: { accountCode: null, reference: null, status: 'UNMATCHED', currency: 'BRL', direction: 'DEBIT', amountMinor: '2000' },
+    ...byExactBankAmount,
+  });
   assert.deepEqual((await get(`${bankUrl}?reference=sem-essa-referencia`, controller)).entries, []);
   assert.equal((await get(`${bankUrl}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   await get(`${bankUrl}?reference=p-extrato`, requester, 403);
@@ -3357,6 +3372,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(comparison.changedSections.includes('SUPPORT'));
   assert.ok(comparison.resolvedGaps.includes('INTERRUPTION_IN_EFFECT'));
   assert.ok(comparison.resolvedGaps.includes('SEVERE_ISSUES_OPEN'));
+  const attestationComparisonExport = `${attestationComparisonPath}/export`;
+  await get(attestationComparisonExport, requester, 403);
+  const otherBranchRolloutPlanner = await login('horizonte-mg-rollout_planner');
+  await get(attestationComparisonExport, otherBranchRolloutPlanner, 404);
+  await get(`${attestationPath}/${randomUUID()}/comparison/export`, rolloutApprover, 404);
+  await get(`/api/rollout/waves/${randomUUID()}/evidence-attestations/${attestationId}/comparison/export`, rolloutPlanner, 404);
+  const comparisonDownload = await app.inject({ url: attestationComparisonExport, headers: { cookie: rolloutPlanner } });
+  assert.equal(comparisonDownload.statusCode, 200, comparisonDownload.payload);
+  assert.equal(comparisonDownload.headers['content-disposition'], `attachment; filename="comparacao-conferencia-corte-${attestationId}.json"`);
+  assert.equal(comparisonDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(comparisonDownload.json(), { schemaVersion: 1, comparison });
   const driftWorklistPath = '/api/rollout/evidence-attestation-worklist';
   await get(driftWorklistPath, requester, 403);
   const driftWorklist = await get(driftWorklistPath, rolloutPlanner);

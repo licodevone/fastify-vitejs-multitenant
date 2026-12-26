@@ -2804,7 +2804,27 @@ function renderCompanyPeriodClosingReadiness(month) {
     RESULT_CLOSING_RESIDUAL_BALANCES: "Rever saldos residuais de resultado" };
   const differenceLabels = { MISSING: "Ausente", EXTRA: "Sem origem", MISMATCH: "Divergente" };
   const fieldLabels = { period: "Competência", occurredAt: "Data", currency: "Moeda", sourceType: "Tipo de origem",
-    sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas" };
+    sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas",
+    account: "Conta", debitMinor: "Débito", creditMinor: "Crédito" };
+  const describeFields = fields => fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—";
+  function renderLineDifferences(lines) {
+    if (!lines?.length) return "—";
+    const amount = (minor, currency) => {
+      if (minor == null) return "—";
+      if (!/^[A-Z]{3}$/.test(currency ?? "") || !/^-?\d+$/.test(minor)) {
+        return `${minor} unidade(s) mínima(s)`;
+      }
+      return accountingMoney(minor, currency);
+    };
+    const showLine = line => [line?.account ?? "—", amount(line?.debitMinor, line?.currency), amount(line?.creditMinor, line?.currency)];
+    const details = element("details");
+    details.append(element("summary", `Comparar partidas (${lines.length})`),
+      makeTable(["Linha", "Situação", "Campos divergentes", "Conta na origem", "Débito na origem", "Crédito na origem",
+        "Conta no razão", "Débito no razão", "Crédito no razão"],
+      lines.map(line => [line.number, differenceLabels[line.status] ?? line.status, describeFields(line.fields),
+        ...showLine(line.source), ...showLine(line.ledger)])));
+    return details;
+  }
   function renderClosingLedgerDifferences(row) {
     if (!row.ledgerDifferences.length) return "—";
     const details = element("details");
@@ -2851,9 +2871,9 @@ function renderCompanyPeriodClosingReadiness(month) {
         controls.append(next);
       }
       content.replaceChildren(items.length
-        ? makeTable(["Origem", "Documento", "Referência da partida", "Situação", "Campos divergentes"],
+        ? makeTable(["Origem", "Documento", "Referência do lançamento", "Situação", "Campos divergentes", "Partidas"],
           items.map(item => [item.module, item.documentId, item.sourceEntryId,
-            differenceLabels[item.status] ?? item.status, item.fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—"]))
+            differenceLabels[item.status] ?? item.status, describeFields(item.fields), renderLineDifferences(item.lineDifferences)]))
         : element("p", "Nenhuma divergência nesta página."), controls);
     }
     form.addEventListener("submit", event => {

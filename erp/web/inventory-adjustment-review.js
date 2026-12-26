@@ -199,6 +199,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
   form.append(field('status', 'Situação', { choices: [['', 'Todas'], ...Object.entries(statuses)], optional: true, value: 'PENDING' }),
     field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('reference', 'Trecho da referência da valoração', { maxLength: 160, optional: true }),
+    field('createdFrom', 'Criada a partir de', { type: 'date', optional: true }),
+    field('createdTo', 'Criada até', { type: 'date', optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
     field('direction', 'Diferença física', { choices: [['', 'Todas'], ['SHORTAGE', 'Falta'], ['SURPLUS', 'Sobra']], optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
@@ -252,6 +254,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
       const breakdown = makeTable(['Campo divergente', 'Conferências no recorte'],
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
+      if (report.timeZone) output.prepend(element('p', `Datas de criação no fuso da filial (${report.timeZone}).`));
       if (report.totalsByCurrency.length) output.append(
         element('h4', 'Valores documentais por moeda'),
         makeTable(['Moeda', 'Conferências', 'Bases distintas', 'Valor das faltas', 'Valor das sobras'],

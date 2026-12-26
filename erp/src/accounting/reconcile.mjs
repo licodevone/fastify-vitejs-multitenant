@@ -86,7 +86,8 @@ WITH bounds AS (
            CASE WHEN source.source_reference IS DISTINCT FROM posted.source_reference THEN 'sourceReference' END,
            CASE WHEN source.reversal_of IS DISTINCT FROM posted.reversal_of THEN 'reversalOf' END,
            CASE WHEN source.lines IS DISTINCT FROM posted.lines THEN 'lines' END
-         ], NULL) AS fields, source.lines AS source_lines, posted.lines AS posted_lines
+         ], NULL) AS fields, source.lines AS source_lines, posted.lines AS posted_lines,
+         source.currency AS source_currency, posted.currency AS posted_currency
   FROM source FULL JOIN posted USING (module, document_id, source_entry_id)
 ), totals AS (
   SELECT count(*) FILTER (WHERE source_exists)::int AS "sourceEntries",
@@ -100,7 +101,7 @@ WITH bounds AS (
   SELECT module, document_id AS "documentId", source_entry_id AS "sourceEntryId",
          CASE WHEN NOT posted_exists THEN 'MISSING' WHEN NOT source_exists THEN 'EXTRA' ELSE 'MISMATCH' END AS status,
          CASE WHEN source_exists AND posted_exists THEN fields ELSE ARRAY[]::text[] END AS fields,
-         source_lines, posted_lines
+         source_lines, posted_lines, source_currency, posted_currency
   FROM compared WHERE NOT source_exists OR NOT posted_exists OR cardinality(fields) > 0
 ), filtered AS (
   SELECT * FROM differences WHERE $6::text IS NULL OR status = $6
@@ -113,16 +114,26 @@ SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FRO
        coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
 `;
 
-function compareLines(expected = [], actual = []) {
+function exposeLine(line, currency) {
+  if (!line) return null;
+  const { account, debitMinor, creditMinor } = line;
+  return { account, currency, debitMinor, creditMinor };
+}
+
+function compareLines(expected, actual, sourceCurrency, ledgerCurrency) {
   const byNumber = new Map(actual.map(line => [line.number, line]));
   const differences = expected.flatMap(expectedLine => {
     const actualLine = byNumber.get(expectedLine.number);
-    if (!actualLine) return [{ number: expectedLine.number, status: 'MISSING', fields: [] }];
+    const source = exposeLine(expectedLine, sourceCurrency);
+    if (!actualLine) return [{ number: expectedLine.number, status: 'MISSING', fields: [], source, ledger: null }];
     byNumber.delete(expectedLine.number);
     const fields = ['account', 'debitMinor', 'creditMinor'].filter(key => expectedLine[key] !== actualLine[key]);
-    return fields.length ? [{ number: expectedLine.number, status: 'MISMATCH', fields }] : [];
+    return fields.length ? [{ number: expectedLine.number, status: 'MISMATCH', fields,
+      source, ledger: exposeLine(actualLine, ledgerCurrency) }] : [];
   });
-  for (const number of byNumber.keys()) differences.push({ number, status: 'EXTRA', fields: [] });
+  for (const [number, actualLine] of byNumber) {
+    differences.push({ number, status: 'EXTRA', fields: [], source: null, ledger: exposeLine(actualLine, ledgerCurrency) });
+  }
   return differences.sort((a, b) => a.number - b.number);
 }
 
@@ -142,9 +153,9 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status } 
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
-  const differences = details.map(({ source_lines, posted_lines, ...entry }) => ({
+  const differences = details.map(({ source_lines, posted_lines, source_currency, posted_currency, ...entry }) => ({
     ...entry,
-    lineDifferences: compareLines(source_lines ?? [], posted_lines ?? []),
+    lineDifferences: compareLines(source_lines ?? [], posted_lines ?? [], source_currency, posted_currency),
   }));
   const filteredCount = status === undefined ? differenceCount : report.filteredCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,

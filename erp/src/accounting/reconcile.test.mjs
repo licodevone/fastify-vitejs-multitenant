@@ -62,7 +62,7 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   const driftSource = entry('J-DRIFT', [
     { account: 'A', debitMinor: 30, creditMinor: 0 },
     { account: 'B', debitMinor: 0, creditMinor: 20 },
-    { account: 'C', debitMinor: 0, creditMinor: 10 },
+    { account: 'C', debitMinor: 0, creditMinor: '9007199254741001' },
   ]);
   const drift = await seed({ source: [driftSource], posted: [entry('J-DRIFT')] });
   await db.query(
@@ -85,9 +85,13 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.deepEqual(diffs.get(period).fields, ['period', 'occurredAt']);
   assert.deepEqual(diffs.get(drift).fields, ['lines']);
   assert.deepEqual(diffs.get(drift).lineDifferences, [
-    { number: 1, status: 'MISMATCH', fields: ['debitMinor'] },
-    { number: 3, status: 'MISSING', fields: [] },
-    { number: 4, status: 'EXTRA', fields: [] },
+    { number: 1, status: 'MISMATCH', fields: ['debitMinor'],
+      source: { account: 'A', currency: 'BRL', debitMinor: '30', creditMinor: '0' },
+      ledger: { account: 'A', currency: 'BRL', debitMinor: '20', creditMinor: '0' } },
+    { number: 3, status: 'MISSING', fields: [],
+      source: { account: 'C', currency: 'BRL', debitMinor: '0', creditMinor: '9007199254741001' }, ledger: null },
+    { number: 4, status: 'EXTRA', fields: [],
+      source: null, ledger: { account: 'D', currency: 'BRL', debitMinor: '1', creditMinor: '0' } },
   ]);
   assert.equal((await reconcileLedger(db, { ...actor, branchId: 'horizonte-mg' }, { period: '2026-04' })).summary.missing, 1);
   const following = await reconcileLedger(db, actor, { period: '2026-05' });

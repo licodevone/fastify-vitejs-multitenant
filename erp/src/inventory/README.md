@@ -102,6 +102,8 @@ A controladoria decide em `POST /api/stock/inventory-adjustments/:id/valuation-r
 
 Na fila de conferências, o filtro opcional `currency` aceita um código de três letras e seleciona a moeda da base documental vinculada. O filtro faz parte do recorte do resumo, da paginação e da exportação JSON. Uma divergência com a moeda declarada continua identificada por `mismatch=CURRENCY`.
 
+Use `createdFrom` e `createdTo` (AAAA-MM-DD) para recortar a data de criação da conferência. Cada limite é opcional e inclusivo no fuso da filial, informado em `timeZone` quando há filtro por data. As datas se aplicam antes dos totais, do cursor e do limite de registros. A consulta e a exportação JSON mantêm o mesmo recorte.
+
 O quadro `totalsByCurrency` agrupa as conferências e as bases documentais distintas pela moeda da base. Os campos `shortageMinor` e `surplusMinor` usam magnitudes não negativas nas unidades monetárias mínimas. Cada base contribui apenas uma vez, inclusive quando o recorte contém uma declaração rejeitada e sua sucessora. Valores e contagens usam strings decimais exatas e cobrem todo o recorte, antes do cursor e do limite.
 
 Cada linha inclui `declared` e `documented` com o movimento, a moeda, a quantidade e o valor usados na comparação. Movimento, quantidade e valor são strings, o que preserva a precisão também na exportação JSON. A mesa permite conferir os dois lados na própria fila.

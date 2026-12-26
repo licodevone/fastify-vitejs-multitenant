@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
-import { inventoryAdjustmentTraceJoin, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
+import { inventoryAdjustmentTraceJoin, inventoryBranchZone, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `record.id, record.count_id AS "countId", record.basis_id AS "basisId",
@@ -123,9 +124,13 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 }
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
-  status, sku, currency, direction, comparison, mismatch, trace, reference, cursor, limit = 50,
+  status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, cursor, limit = 50,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
+  if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
+    || (createdFrom && createdTo && createdFrom > createdTo)) {
+    fail(400, 'Informe datas de criação válidas e em ordem.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DATES');
+  }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida da conferência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_STATUS');
   }
@@ -163,8 +168,13 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size,
     ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
     ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
-    ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}) };
-  const { rows: result } = await db.query(`WITH compared AS (
+    ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}),
+    ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}) };
+  const { rows: result } = await db.query(`WITH branch_clock AS (
+    SELECT ${inventoryBranchZone} AS zone
+    FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
+    WHERE branch.company_id = $1 AND branch.id = $2
+  ), compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       basis.id AS basis_id, basis.currency, basis.value_delta_minor,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
@@ -173,11 +183,14 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     JOIN erp_inventory_count count_row ON count_row.company_id = record.company_id
       AND count_row.branch_id = record.branch_id AND count_row.id = record.count_id
     JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
+    CROSS JOIN branch_clock
     WHERE record.company_id = $1 AND record.branch_id = $2
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
       AND ($11::text IS NULL OR basis.currency = $11)
       AND ($12::text IS NULL OR strpos(lower(record.valuation_reference), lower($12)) > 0)
+      AND ($13::date IS NULL OR record.created_at >= ($13::date::timestamp AT TIME ZONE branch_clock.zone))
+      AND ($14::date IS NULL OR record.created_at < (($14::date + 1)::timestamp AT TIME ZONE branch_clock.zone))
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -223,20 +236,22 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     json_build_object('movementId', basis.movement_id::text, 'currency', basis.currency,
       'quantityDelta', basis.quantity_delta::text, 'valueDeltaMinor', basis.value_delta_minor::text) AS documented,
     json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace",
-    counts.summary, counts."totalsByCurrency"
+    counts.summary, counts."totalsByCurrency", (SELECT zone FROM branch_clock) AS "timeZone"
   FROM counts
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
   LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = page.basis_id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
-    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null]);
-  const { summary, totalsByCurrency } = result[0];
+    trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
+    createdFrom ?? null, createdTo ?? null]);
+  const { summary, totalsByCurrency, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
-    reconciliations: page.map(({ sequence, summary, totalsByCurrency, ...entry }) => entry),
+    reconciliations: page.map(({ sequence, summary, totalsByCurrency, timeZone, ...entry }) => entry),
     filters, summary, totalsByCurrency,
+    ...(createdFrom || createdTo ? { timeZone } : {}),
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,
   };

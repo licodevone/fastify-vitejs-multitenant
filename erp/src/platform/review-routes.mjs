@@ -36,7 +36,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   }
 
   const bankStatementFilters = ({ query }) => ({ accountCode: query.accountCode, reference: query.reference,
-    status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit });
+    status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
+    currency: query.currency, direction: query.direction, amountMinor: query.amountMinor });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
@@ -310,11 +311,17 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   });
   const attestationPath = '/api/rollout/waves/:id/evidence-attestations';
   app.get(attestationPath, async request => listEvidenceAttestations(pool, requireActor(request), request.params.id));
-  app.get(`${attestationPath}/:attestationId/comparison`, async request => {
+  const comparisonPath = `${attestationPath}/:attestationId/comparison`;
+  const loadAttestationComparison = request => {
     const actor = requireActor(request);
     const { id, attestationId } = request.params;
-    const comparison = await transaction(pool, client => compareEvidenceAttestation(client, actor, id, attestationId), { consistentSnapshot: true });
-    return { comparison };
+    return transaction(pool, client => compareEvidenceAttestation(client, actor, id, attestationId), { consistentSnapshot: true });
+  };
+  app.get(comparisonPath, async request => ({ comparison: await loadAttestationComparison(request) }));
+  app.get(`${comparisonPath}/export`, async (request, reply) => {
+    const comparison = await loadAttestationComparison(request);
+    return reply.header('Content-Disposition', `attachment; filename="comparacao-conferencia-corte-${comparison.attestationId}.json"`)
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, comparison });
   });
   app.get(`${attestationPath}/:attestationId`, async (request, reply) => {
     const { id, attestationId } = request.params;

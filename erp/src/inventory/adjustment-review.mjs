@@ -62,11 +62,13 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   return readAdjustmentReview(db, actor, { from, to, code, pageSize, status });
 }
 
+export const inventoryBranchZone = `CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
+  ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
+    THEN 'America/Sao_Paulo' ELSE 'UTC' END) END`;
+
 async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, countId }) {
   const { rows: [report] } = await db.query(`WITH scope AS (
-      SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
-               ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
-                                                  THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone,
+      SELECT ${inventoryBranchZone} AS zone,
              policy.time_zone AS accounting_zone
       FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
       WHERE branch.company_id = $1 AND branch.id = $2
