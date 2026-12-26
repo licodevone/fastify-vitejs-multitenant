@@ -1278,6 +1278,8 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.deepEqual([balancedCustody.sku, balancedCustody.issuedQuantity, balancedCustody.reversedQuantity, balancedCustody.issues],
       [lot.sku, '0', '1', []]);
     assert.deepEqual((await reconcile({ ...reviewer, branchId: 'outside' })).rows, []);
+    assert.deepEqual((await reconcile(reviewer, { sku: lot.sku, status: 'MATCHED' })).rows, [balancedCustody]);
+    assert.deepEqual((await reconcile(reviewer, { sku: lot.sku, status: 'DIVERGENT' })).rows, []);
     await assert.rejects(reconcile({ ...reviewer, role: 'sales' }), { statusCode: 403 });
     await assert.rejects(reconcile(reviewer, { limit: 0 }), { statusCode: 400 });
     const filters = { sku: ` ${lot.sku.toLowerCase()} `, limit: '1' };
@@ -1290,6 +1292,7 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     });
     await assert.rejects(exportCustodyReconciliation(db, { ...reviewer, role: 'sales' }), { statusCode: 403 });
     await assert.rejects(exportCustodyReconciliation(db, reviewer, { limit: 0 }), { statusCode: 400 });
+    await assert.rejects(exportCustodyReconciliation(db, reviewer, { issue: 'UNKNOWN' }), { code: 'INVALID_CUSTODY_RECONCILIATION_ISSUE_FILTER' });
 
     const rollback = new Error('Descartar divergÃªncias sintÃ©ticas');
     await assert.rejects(transaction(db, async client => {
@@ -1301,6 +1304,11 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
       assert.deepEqual(issues, ['RECEIPT_MISMATCH', 'MOVEMENT_MISMATCH']);
       const divergentExport = await exportCustodyReconciliation(client, reviewer, { sku: lot.sku });
       assert.deepEqual(divergentExport.rows[0].issues, issues);
+      const discrepancy = { sku: lot.sku, status: 'DIVERGENT', issue: 'MOVEMENT_MISMATCH' };
+      assert.deepEqual(await exportCustodyReconciliation(client, reviewer, discrepancy), {
+        ...divergentExport, filters: { ...discrepancy, limit: 50 },
+      });
+      assert.deepEqual((await listCustodyReconciliation(client, reviewer, { ...discrepancy, issue: 'RECEIPT_OVERDRAWN' })).rows, []);
       const laterIssueIds = Array.from({ length: 101 }, () => randomUUID());
       await client.query(`INSERT INTO erp_transferred_lot_release
         (id, company_id, branch_id, report_id, quantity, evidence_reference, reason, created_by, purpose, created_at)

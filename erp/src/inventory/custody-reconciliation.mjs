@@ -2,8 +2,10 @@ import { fail } from '../platform/errors.mjs';
 
 const readers = new Set(['warehouse', 'controller']);
 const defaultLimit = 50;
+const issueCodes = new Set(['RECEIPT_MISMATCH', 'RECEIPT_OVERDRAWN', 'ALLOCATION_MISMATCH', 'MOVEMENT_MISMATCH',
+  'CUSTODY_BALANCE_MISMATCH', 'INSUFFICIENT_PHYSICAL']);
 
-export async function listCustodyReconciliation(db, actor, { sku, limit = defaultLimit } = {}) {
+async function readCustodyReconciliation(db, actor, { sku, status, issue, limit = defaultLimit } = {}) {
   if (!actor?.companyId || !actor.branchId || !readers.has(actor.role)) {
     fail(403, 'Perfil sem acesso à conciliação de custódia.', 'CUSTODY_RECONCILIATION_ACCESS_DENIED');
   }
@@ -11,6 +13,9 @@ export async function listCustodyReconciliation(db, actor, { sku, limit = defaul
   const size = typeof limit === 'string' && /^(?:[1-9]\d?|100)$/.test(limit) ? Number(limit) : limit;
   if ((sku !== undefined && !/^[A-Z0-9][A-Z0-9._/-]{0,79}$/.test(product)) || !Number.isInteger(size) || size < 1 || size > 100) {
     fail(400, 'Informe um SKU válido e um limite de 1 a 100.', 'INVALID_CUSTODY_RECONCILIATION_FILTERS');
+  }
+  if ((status !== undefined && !['MATCHED', 'DIVERGENT'].includes(status)) || (issue !== undefined && !issueCodes.has(issue))) {
+    fail(400, 'Informe situação ou código de divergência válidos para a conferência de custódia.', 'INVALID_CUSTODY_RECONCILIATION_ISSUE_FILTER');
   }
 
   const { rows } = await db.query(`WITH receipt_items AS (
@@ -83,12 +88,20 @@ export async function listCustodyReconciliation(db, actor, { sku, limit = defaul
     LEFT JOIN erp_stock_position position ON position.company_id = $1 AND position.branch_id = $2 AND position.sku = products.sku
     CROSS JOIN LATERAL (SELECT coalesce(sum(quantity), 0) AS quantity FROM erp_lot_protected_stock
       WHERE company_id = $1 AND branch_id = $2 AND sku = products.sku AND quantity > 0) all_protected
-  ) SELECT * FROM summary ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
-  [actor.companyId, actor.branchId, product || null, size + 1]);
-  return { rows: rows.slice(0, size), truncated: rows.length > size };
+  ) SELECT * FROM summary
+    WHERE ($5::boolean IS NULL OR (cardinality(issues) > 0) = $5) AND ($6::text IS NULL OR $6 = ANY(issues))
+    ORDER BY (cardinality(issues) > 0) DESC, sku LIMIT $4`,
+  [actor.companyId, actor.branchId, product || null, size + 1, status === undefined ? null : status === 'DIVERGENT', issue ?? null]);
+  const filters = { sku: product || null, limit: size,
+    ...(status === undefined ? {} : { status }), ...(issue === undefined ? {} : { issue }) };
+  return { report: { rows: rows.slice(0, size), truncated: rows.length > size }, filters };
 }
 
-export async function exportCustodyReconciliation(db, actor, { sku, limit = defaultLimit } = {}) {
-  const report = await listCustodyReconciliation(db, actor, { sku, limit });
-  return { schemaVersion: 1, ...report, filters: { sku: sku?.trim().toUpperCase() ?? null, limit: Number(limit) } };
+export async function listCustodyReconciliation(db, actor, selection) {
+  return (await readCustodyReconciliation(db, actor, selection)).report;
+}
+
+export async function exportCustodyReconciliation(db, actor, selection) {
+  const { report, filters } = await readCustodyReconciliation(db, actor, selection);
+  return { schemaVersion: 1, ...report, filters };
 }

@@ -389,12 +389,13 @@ async function renderRolloutSupport(wavePath, { actor, api, element, field, butt
     });
     show(initial);
     section.append(form, notice, output, download,
-      renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, element, button, makeTable, openOperationalForm, activityDate }));
+      renderRolloutExceptions(exceptionPath, initial.issues, decisionData, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   } catch (error) { section.append(element('p', error.message)); }
   return section;
 }
 
-function renderRolloutExceptions(path, issues, { exceptions, effectiveDecision, truncated }, { actor, element, button, makeTable, openOperationalForm, activityDate }) {
+function renderRolloutExceptions(path, issues, initial, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
+  const { exceptions, effectiveDecision } = initial;
   const section = element('section', undefined, 'accounting-section');
   const decisions = { INTERRUPT: 'Interromper', CONTINUE: 'Continuar' };
   const statuses = { PENDING: 'Em revisão', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
@@ -415,21 +416,51 @@ function renderRolloutExceptions(path, issues, { exceptions, effectiveDecision, 
       evidence, reason,
     ], '', { decision: 'INTERRUPT' })));
   }
-  const rows = exceptions.map(record => {
+  const decisionRow = record => {
     const controls = element('div', undefined, 'filter');
+    const dossier = element('a', 'Baixar dossiê da decisão em JSON', 'secondary');
+    dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
+    controls.append(dossier);
     if (record.status === 'PENDING' && actor.role === 'rollout_approver' && record.createdBy !== actor.id) {
       for (const [decision, label] of [['confirm', 'Confirmar decisão'], ['return', 'Devolver para revisão']]) controls.append(button(label,
         () => openOperationalForm(label, `${path}/${encodeURIComponent(record.id)}/review`, [reason], '', { decision })));
     }
-    return [decisions[record.decision], record.issueReference, record.evidenceReference, activityDate(record.createdAt), statuses[record.status],
+    const issue = element('details');
+    issue.append(element('summary', record.issueReference), element('p', `UUID da ocorrência: ${record.issueId}`));
+    return [decisions[record.decision], issue, record.evidenceReference, activityDate(record.createdAt), statuses[record.status],
       record.reason, record.reviewReason ?? '—', controls];
-  });
-  section.append(rows.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], rows)
-    : element('p', 'Nenhuma decisão registrada.'));
-  if (truncated) section.append(element('p', 'Exibindo as decisões mais recentes.'));
+  };
+  const form = element('form', undefined, 'filter');
+  const submit = element('button', 'Consultar decisões', 'secondary');
+  submit.type = 'submit';
+  form.append(field('decision', 'Tipo da decisão', { optional: true, choices: [['', 'Todos'], ...Object.entries(decisions)] }),
+    field('status', 'Situação da decisão', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+    field('issueId', 'UUID da ocorrência', { optional: true, maxLength: 36 }), submit);
+  const notice = element('p');
+  notice.setAttribute('role', 'status');
+  const output = element('div');
   const download = element('a', 'Baixar decisões de exceção em JSON', 'secondary');
-  download.href = `${path}/export`;
-  section.append(download);
+  function show({ exceptions: selected, truncated }, query = '') {
+    output.replaceChildren(selected.length ? makeTable(['Decisão', 'Ocorrência', 'Evidência', 'Data', 'Situação', 'Motivo', 'Parecer', 'Ações'], selected.map(decisionRow))
+      : element('p', 'Nenhuma decisão neste recorte.'));
+    if (truncated) output.append(element('p', 'Exibindo as decisões mais recentes do recorte.'));
+    download.href = `${path}/export${query}`;
+  }
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
+    submit.disabled = true;
+    notice.textContent = 'Consultando decisões…';
+    try {
+      show(await api(`${path}${query}`), query);
+      notice.textContent = '';
+    } catch (error) { notice.textContent = error.message; }
+    finally { submit.disabled = false; }
+  });
+  show(initial);
+  section.append(form, notice, output, download);
   return section;
 }
 

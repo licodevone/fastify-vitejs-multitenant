@@ -322,7 +322,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     decision: 'approve', reason: 'Amostra e evidência conferidas de forma independente',
   });
   assert.equal(reviewedSample.statusCode, 200, reviewedSample.payload);
-  assert.equal((await get(purchaseSamplesPath, receivingInspector)).samples[0].status, 'APPROVED');
+  const sampleReviewRegistry = await get(purchaseSamplesPath, receivingInspector);
+  assert.equal(sampleReviewRegistry.samples[0].status, 'APPROVED');
+  const sampleDossierUrl = `${purchaseSamplesPath}/${resampledReceipt.json().sample.id}/export`;
+  const sampleDossierDownload = await app.inject({ url: sampleDossierUrl, headers: { cookie: receivingInspector } });
+  assert.equal(sampleDossierDownload.statusCode, 200, sampleDossierDownload.payload);
+  assert.equal(sampleDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-amostra-retencao.json"');
+  assert.equal(sampleDossierDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(sampleDossierDownload.json().sample, sampleReviewRegistry.samples[0]);
+  assert.deepEqual(sampleDossierDownload.json().previous, sampleReviewRegistry.samples[1]);
+  assert.deepEqual(sampleDossierDownload.json().comparison, { sampleSizeDelta: '0', maxDefectiveDelta: '0', defectiveCountDelta: '-1' });
+  await get(sampleDossierUrl, requester, 403);
   assert.equal((await get('/api/stock', warehouse)).positions.find(row => row.sku === 'CAIXA').lotTracked, 1);
   const unlockedReceipt = await post(receivingQualityManager, `${purchaseQuarantinePath}/${id}/${heldReceipt.json().hold.id}/release`, {
     reason: 'Aprovação independente da conferência física',
@@ -3107,6 +3117,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNMATCHED', count: '1', amountMinor: '2000' },
   ]);
   assert.deepEqual(await get(`${receiptDossierPath}/export${receiptSearch}`, controller), matchedReceiptLines);
+  const originalReceiptLine = receiptDossier.lines[0];
+  const receiptLineQuery = new URLSearchParams({ lineNumber: originalReceiptLine.lineNumber, statementEntryId: originalReceiptLine.statementEntryId, importStatus: 'NEW' });
+  const filteredReceiptLine = await get(`${receiptDossierPath}?${receiptLineQuery}`, controller);
+  assert.deepEqual(filteredReceiptLine.lines, [originalReceiptLine]);
+  assert.equal(filteredReceiptLine.reconciliationSummary[0].amountMinor, originalReceiptLine.amountMinor);
+  assert.deepEqual(await get(`${receiptDossierPath}/export?${receiptLineQuery}`, controller), filteredReceiptLine);
   assert.equal((await get(`${receiptDossierPath}?reference=%00`, controller, 400)).code, 'INVALID_BANK_STATEMENT_REFERENCE_SEARCH');
   const receiptHistoryDownload = await app.inject({ url: `${receiptHistoryPath}/export${receiptHistoryQuery}`, headers: { cookie: controller } });
   assert.equal(receiptHistoryDownload.statusCode, 200, receiptHistoryDownload.payload);
@@ -3926,6 +3942,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(rolloutExceptionDownload.headers['content-disposition'], 'attachment; filename="decisoes-excecao-corte.json"');
   assert.equal(rolloutExceptionDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(rolloutExceptionDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...rolloutExceptionRegistry });
+  const interruptionFilters = { decision: 'INTERRUPT', status: 'CONFIRMED', issueId: issueIdForDecision };
+  const interruptionQuery = new URLSearchParams(interruptionFilters);
+  const interruptionRegistry = await get(`${exceptionPath}?${interruptionQuery}`, rolloutPlanner);
+  assert.deepEqual(interruptionRegistry.exceptions.map(item => item.id), [proposedStop.json().exception.id]);
+  assert.equal(interruptionRegistry.effectiveDecision.id, confirmedContinuation.json().exception.id);
+  assert.deepEqual(await get(`${rolloutExceptionExportPath}?${interruptionQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: interruptionFilters, ...interruptionRegistry,
+  });
+  const interruptionDossierPath = `${exceptionPath}/${proposedStop.json().exception.id}/export`;
+  const interruptionDossier = await app.inject({ url: interruptionDossierPath, headers: { cookie: rolloutPlanner } });
+  assert.equal(interruptionDossier.statusCode, 200, interruptionDossier.payload);
+  assert.equal(interruptionDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(interruptionDossier.json(), { schemaVersion: 1, waveId: wave.json().wave.id, exception: interruptionRegistry.exceptions[0],
+    linkedIssue: { id: issueIdForDecision, reference: 'APOIO-01', category: 'DOCUMENT_REJECTION', severity: 'HIGH', status: 'CLOSED' },
+    effectiveDecisionId: confirmedContinuation.json().exception.id,
+  });
+  await get(interruptionDossierPath, requester, 403);
   const cutoverDownload = await app.inject({ url: `${cutoverBundlePath}?download=1`, headers: { cookie: rolloutPlanner } });
   assert.equal(cutoverDownload.statusCode, 200, cutoverDownload.payload);
   assert.match(cutoverDownload.headers['content-disposition'], /^attachment; filename="dossie-corte-/);
@@ -5961,6 +5994,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(custodyReportDownload.headers['content-disposition'], 'attachment; filename="conciliacao-lotes-custodia.json"');
   assert.equal(custodyReportDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(custodyReportDownload.json(), { schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50 } });
+  assert.deepEqual(await get(`${custodyReconciliationPath}&status=MATCHED`, receivingWarehouse), custodyReconciliation);
+  assert.deepEqual(await get(`${custodyReconciliationExportPath}&status=MATCHED`, receivingWarehouse), {
+    schemaVersion: 1, ...custodyReconciliation, filters: { sku: issueLotSelection.sku, limit: 50, status: 'MATCHED' },
+  });
+  assert.deepEqual(await get(`${custodyReconciliationPath}&issue=MOVEMENT_MISMATCH`, receivingWarehouse), { rows: [], truncated: false });
 
   const beforeOutputReversal = (await get('/api/stock', warehouse)).positions;
   const reversibleOrder = await post(planner, productionUrl, { sku: 'KIT', quantity: 1 });

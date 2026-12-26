@@ -12,7 +12,7 @@ import { authorizeParallelCutover, createParallelObservation, exportParallelRun,
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
-import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
+import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
 import { getCutoverEvidenceBundle } from '../rollout/evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, getEvidenceAttestation, listEvidenceAttestations,
   exportEvidenceAttestationWorklist, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from '../rollout/evidence-attestations.mjs';
@@ -75,8 +75,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   const importReceiptDossier = request => getBankStatementImportReceiptDossier(pool, requireActor(request), request.params.id,
-    { reconciliationStatus: request.query.reconciliationStatus, reference: request.query.reference });
-  app.get(`${importReceiptsPath}/:id`, async request => importReceiptDossier(request));
+    request.query);
+  app.get(`${importReceiptsPath}/:id`, async (request, reply) => reply.header('Cache-Control', 'private, no-store').send(await importReceiptDossier(request)));
   app.get(`${importReceiptsPath}/:id/export`, async (request, reply) => {
     const dossier = await importReceiptDossier(request);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-recibo-importacao-extrato.json"')
@@ -474,13 +474,20 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   const rolloutExceptionPath = '/api/rollout/waves/:id/exceptions';
   app.get(rolloutExceptionPath, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listRolloutExceptions(client, actor, request.params.id), { consistentSnapshot: true });
+    return transaction(pool, client => listRolloutExceptions(client, actor, request.params.id, request.query), { consistentSnapshot: true });
   });
   app.get(`${rolloutExceptionPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportRolloutExceptions(client, actor, request.params.id),
+    const report = await transaction(pool, client => exportRolloutExceptions(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="decisoes-excecao-corte.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${rolloutExceptionPath}/:exceptionId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, exceptionId } = request.params;
+    const report = await transaction(pool, client => exportRolloutExceptionDossier(client, actor, id, exceptionId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-decisao-excecao-corte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(rolloutExceptionPath, async (request, reply) => {

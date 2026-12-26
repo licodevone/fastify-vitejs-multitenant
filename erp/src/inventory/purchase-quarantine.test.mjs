@@ -8,7 +8,8 @@ import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingR
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
 import { createSupplierCorrectiveAction, exportSupplierCorrectiveActions, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
-import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, exportPurchaseQuarantineSampleDossier,
+  listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -179,6 +180,16 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   await assert.rejects(listPurchaseQuarantines(null, manager, undefined, { status: 'UNKNOWN' }), { code: 'PURCHASE_QUARANTINE_INVALID_STATUS' });
   const { samples } = await listPurchaseQuarantineSamples(pool, manager, id, hold.id);
   assert.deepEqual(samples.map(row => [row.revision, row.defectiveCount, row.status]), [[2, '0', 'APPROVED'], [1, '2', 'REJECTED']]);
+  const sampleDossier = await exportPurchaseQuarantineSampleDossier(pool, manager, id, hold.id, newSample.id);
+  assert.deepEqual(sampleDossier.sample, samples[0]);
+  assert.deepEqual(sampleDossier.previous, samples[1]);
+  assert.equal(sampleDossier.hold.receiptId, 'REC-01');
+  assert.deepEqual(sampleDossier.comparison, { sampleSizeDelta: '0', maxDefectiveDelta: '0', defectiveCountDelta: '-2' });
+  const originalDossier = await exportPurchaseQuarantineSampleDossier(pool, inspector, id, hold.id, firstSample.id);
+  assert.equal(originalDossier.previous, null);
+  assert.equal(originalDossier.comparison, null);
+  await assert.rejects(exportPurchaseQuarantineSampleDossier(pool, outsider, id, hold.id, newSample.id), { code: 'PURCHASE_QUARANTINE_NOT_FOUND' });
+  await assert.rejects(exportPurchaseQuarantineSampleDossier(pool, manager, id, hold.id, randomUUID()), { code: 'PURCHASE_QUARANTINE_SAMPLE_NOT_FOUND' });
   const currentSamplingReport = await listPurchaseQuarantineSamplingReport(pool, manager, { sku: 'CAIXA', limit: '1' });
   assert.deepEqual(currentSamplingReport, {
     rows: [{ supplierId: null, supplierName: 'Fornecedor sintético', sku: 'CAIXA',

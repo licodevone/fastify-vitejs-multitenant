@@ -14,7 +14,8 @@ import { acknowledgeServiceEscalation, createServiceEscalation, exportServiceEsc
 import { getCustomerPortal, getCustomerPortalGrant, setCustomerPortalGrant } from '../crm/customer-portal.mjs';
 import { createServiceLevelPolicy, exportServiceLevelPolicies, listServiceLevelPolicies } from '../crm/service-levels.mjs';
 import { exportStockMovements, listStockMovements } from '../inventory/movements.mjs';
-import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
+import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, exportPurchaseQuarantineSampleDossier,
+  listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
 import { createSupplierCorrectiveAction, exportSupplierCorrectiveActions, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
@@ -154,6 +155,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(samplesPath, async request => {
     const { purchaseId, holdId } = request.params;
     return listPurchaseQuarantineSamples(pool, requireActor(request), purchaseId, holdId);
+  });
+  app.get(`${samplesPath}/:sampleId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { purchaseId, holdId, sampleId } = request.params;
+    const report = await transaction(pool, client => exportPurchaseQuarantineSampleDossier(client, actor, purchaseId, holdId, sampleId),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-amostra-retencao.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(samplesPath, async (request, reply) => {
     const actor = requireActor(request);

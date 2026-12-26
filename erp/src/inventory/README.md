@@ -82,6 +82,8 @@ As quantidades são inteiros textuais. A baixa reportada é líquida de estornos
 
 `GET /api/stock/transferred-lots/reconciliation/export` gera o relatório JSON versionado com os filtros efetivos, as quantidades, as divergências e o indicador de truncamento. O painel usa os parâmetros da última consulta. O download lê os dados vigentes com as mesmas permissões e o mesmo limite.
 
+A consulta e o JSON também aceitam `status=MATCHED|DIVERGENT` e `issue` com um código da lista de divergências, como `MOVEMENT_MISMATCH`. Os filtros são combináveis, aplicados ao resultado da conferência antes do limite e mantêm todos os códigos encontrados em cada SKU selecionado. Cada linha no painel oferece o download individual da conferência do SKU.
+
 ### Conferência de ajustes de inventário
 
 `GET /api/stock/inventory-adjustments` aceita o filtro de rastreio `status` com `TRACE_CONFIRMED`, `ZERO_DIFFERENCE`, `MISSING_MOVEMENT` ou `DIVERGENT`. O campo `summary` conta as contagens aprovadas no mesmo recorte da filial, depois dos filtros de data, SKU e rastreio e antes do limite da lista. Os totais são inteiros textuais.

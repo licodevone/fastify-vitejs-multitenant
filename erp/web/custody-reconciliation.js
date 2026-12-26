@@ -4,7 +4,6 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
   const form = element('form', undefined, 'filter');
   const submit = element('button', 'Conferir custódia', 'secondary');
   submit.type = 'submit';
-  form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const labels = {
@@ -12,21 +11,28 @@ export function renderCustodyReconciliation({ api, element, field, makeTable }) 
     ALLOCATION_MISMATCH: 'Alocação divergente', MOVEMENT_MISMATCH: 'Movimento físico divergente',
     CUSTODY_BALANCE_MISMATCH: 'Saldo em custódia divergente', INSUFFICIENT_PHYSICAL: 'Físico livre abaixo do total protegido',
   };
+  form.append(field('sku', 'SKU', { optional: true, maxLength: 80 }),
+    field('status', 'Resultado da conferência', { optional: true, choices: [['', 'Todos'], ['MATCHED', 'Conferido'], ['DIVERGENT', 'Com divergências']] }),
+    field('issue', 'Tipo de divergência', { optional: true, choices: [['', 'Todos'], ...Object.entries(labels)] }), submit);
   let loaded = false;
   async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
     output.textContent = 'Conferindo custódia…';
-    const sku = new FormData(form).get('sku').trim();
-    const query = sku ? `?${new URLSearchParams({ sku })}` : '';
+    const params = new URLSearchParams([...new FormData(form)].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : '';
     try {
       const { rows, truncated } = await api(path + query);
       output.replaceChildren(rows.length ? makeTable(['SKU', 'Recebido em custódia', 'Liberado', 'Baixa líquida', 'Estornado', 'Saldo em custódia',
-        'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência'], rows.map(row => [row.sku, row.receivedQuantity, row.releasedQuantity,
-        row.issuedQuantity, row.reversedQuantity, row.protectedQuantity, row.physicalQuantity, row.reservedQuantity,
-        row.totalProtectedQuantity, row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido']))
+        'Físico', 'Reservado', 'Proteção total do SKU', 'Conferência', 'Evidência'], rows.map(row => {
+        const evidence = element('a', `Baixar conferência de ${row.sku} em JSON`);
+        evidence.href = `${path}/export?${new URLSearchParams({ sku: row.sku })}`;
+        return [row.sku, row.receivedQuantity, row.releasedQuantity, row.issuedQuantity, row.reversedQuantity,
+          row.protectedQuantity, row.physicalQuantity, row.reservedQuantity, row.totalProtectedQuantity,
+          row.issues.map(issue => labels[issue]).join(' · ') || 'Conferido', evidence];
+      }))
         : element('p', 'Nenhum registro de custódia no recorte.'));
-      if (truncated) output.append(element('p', 'Refine o SKU para consultar outros registros.'));
+      if (truncated) output.append(element('p', 'Refine os filtros para consultar outros registros.'));
       const download = element('a', 'Baixar conciliação em JSON', 'secondary');
       download.href = `${path}/export${query}`;
       download.download = 'conciliacao-lotes-custodia.json';

@@ -32,6 +32,9 @@ export function renderPurchaseQuarantineSampling({ api, actor, element, field, b
       result.append(samples.length ? makeTable(['Revisão', 'Tamanho', 'Limite de defeitos', 'Defeitos', 'Método', 'Evidência', 'Resultado', 'Ações'],
         samples.map(sample => {
           const actions = element('div', undefined, 'filter');
+          const dossier = element('a', 'Baixar dossiê da amostra em JSON', 'secondary');
+          dossier.href = `${path}/${encodeURIComponent(sample.id)}/export`;
+          actions.append(dossier);
           if (hold.status === 'HELD' && actor.role === 'quality_manager' && sample.status === 'PENDING' && sample.createdBy !== actor.id) {
             if (BigInt(sample.defectiveCount) <= BigInt(sample.maxDefective)) {
               actions.append(button('Aprovar', () => review(path, sample, 'approve', 'Aprovar amostra')));

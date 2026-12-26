@@ -31,7 +31,7 @@ function scope(actor, allowed = roles) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'PURCHASE_QUARANTINE_INVALID_ID');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'PURCHASE_QUARANTINE_INVALID_ID');
   return value;
 }
 
@@ -178,6 +178,20 @@ export async function listPurchaseQuarantineSamples(db, actor, purchaseId, holdI
   const hold = await findHold(db, keys, identifier(holdId));
   const { rows } = await db.query(`${sampleProjection} ORDER BY sample.revision DESC LIMIT $2`, [hold.id, pageSize + 1]);
   return { samples: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+}
+
+export async function exportPurchaseQuarantineSampleDossier(db, actor, purchaseId, holdId, sampleId) {
+  const keys = [...scope(actor), identifier(purchaseId)];
+  const id = identifier(sampleId);
+  const hold = await findHold(db, keys, identifier(holdId));
+  const { rows: [sample] } = await db.query(`${sampleProjection} AND sample.id = $2`, [hold.id, id]);
+  if (!sample) fail(404, 'Amostra não encontrada nesta retenção.', 'PURCHASE_QUARANTINE_SAMPLE_NOT_FOUND');
+  const { rows: [previous] } = await db.query(`${sampleProjection} AND sample.revision < $2 ORDER BY sample.revision DESC LIMIT 1`,
+    [hold.id, sample.revision]);
+  const measure = key => String(BigInt(sample[key]) - BigInt(previous[key]));
+  const comparison = previous ? { sampleSizeDelta: measure('sampleSize'), maxDefectiveDelta: measure('maxDefective'),
+    defectiveCountDelta: measure('defectiveCount') } : null;
+  return { schemaVersion: 1, hold, sample, previous: previous ?? null, comparison };
 }
 
 async function lockHeldQuarantine(client, keys, holdId) {

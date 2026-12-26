@@ -413,13 +413,23 @@ export async function exportBankStatementImportReceipts(db, actor, filters) {
   return { schemaVersion: 1, filters: applied, ...report };
 }
 
-export async function getBankStatementImportReceiptDossier(db, actor, receiptId, { reconciliationStatus, reference } = {}) {
+export async function getBankStatementImportReceiptDossier(db, actor, receiptId, {
+  reconciliationStatus, reference, lineNumber, statementEntryId, importStatus,
+} = {}) {
   authorize(actor, ['treasury', 'controller']);
-  if (typeof receiptId !== 'string' || !uuid.test(receiptId)) {
+  if (typeof receiptId !== 'string' || receiptId.length !== 36 || !uuid.test(receiptId)) {
     fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   }
   validateReceiptReconciliationStatus(reconciliationStatus);
   const term = statementReferenceTerm(reference);
+  const position = typeof lineNumber === 'string' && /^[1-9][0-9]{0,2}$/.test(lineNumber) && lineNumber === String(Number(lineNumber))
+    ? Number(lineNumber) : lineNumber;
+  if ((position !== undefined && (!Number.isInteger(position) || position < 1 || position > 100))
+      || (statementEntryId !== undefined && (typeof statementEntryId !== 'string' || statementEntryId.length !== 36 || !uuid.test(statementEntryId)))
+      || (importStatus !== undefined && !['NEW', 'REPEATED'].includes(importStatus))) {
+    fail(400, 'Informe uma posição de 1 a 100, um UUID de lançamento ou uma situação de importação válida.', 'INVALID_BANK_STATEMENT_RECEIPT_LINE_FILTER');
+  }
+  const entryId = statementEntryId?.toLowerCase();
   const { rows: [record] } = await db.query(
     `SELECT receipt.id, account.code AS "accountCode", receipt.imported_by AS "importedBy",
        receipt.imported_at AS "importedAt", receipt.inserted, receipt.repeated, receipt.summary,
@@ -434,9 +444,12 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
        FROM (${receiptLineClassification}) classified
        WHERE ($4::text IS NULL OR classified.status = $4)
          AND ($5::text IS NULL OR strpos(lower(classified.reference), lower($5)) > 0)
+         AND ($6::int IS NULL OR classified.evidence->'lineNumber' = to_jsonb($6::int))
+         AND ($7::text IS NULL OR classified.evidence->>'statementEntryId' = $7)
+         AND ($8::text IS NULL OR classified.evidence->>'status' = $8)
      ) dossier
      WHERE receipt.company_id = $1 AND receipt.branch_id = $2 AND receipt.id = $3`,
-    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term],
+    [actor.companyId, actor.branchId, receiptId, reconciliationStatus ?? null, term, position ?? null, entryId ?? null, importStatus ?? null],
   );
   if (!record) fail(404, 'Recibo de importação não encontrado na filial.', 'BANK_STATEMENT_IMPORT_RECEIPT_NOT_FOUND');
   const { lineEvidenceStatus, lines, ...receipt } = record;
@@ -444,7 +457,8 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
   for (const line of lines) addImportTotal(totals, line, line.reconciliationStatus);
   const reconciliationSummary = importSummary(totals).map(({ status, ...group }) => ({ ...group, reconciliationStatus: status }));
   return { schemaVersion: 1, receipt, lineEvidenceStatus,
-    filters: { reconciliationStatus: reconciliationStatus ?? null, ...(term ? { reference: term } : {}) },
+    filters: { reconciliationStatus: reconciliationStatus ?? null, ...(term ? { reference: term } : {}),
+      ...Object.fromEntries(Object.entries({ lineNumber: position, statementEntryId: entryId, importStatus }).filter(([, value]) => value !== undefined)) },
     lines, reconciliationSummary };
 }
 

@@ -9,7 +9,7 @@ import { authorizeParallelCutover, createParallelObservation, exportParallelRun,
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
-import { createRolloutException, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
+import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
 import { getCutoverEvidenceBundle } from './evidence-bundle.mjs';
 import { compareEvidenceAttestation, createEvidenceAttestation, exportEvidenceAttestationWorklist, getEvidenceAttestation,
   listEvidenceAttestations, listEvidenceAttestationWorklist, reviewEvidenceAttestation } from './evidence-attestations.mjs';
@@ -612,6 +612,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       assert.deepEqual(await transaction(db, client => exportRolloutExceptions(client, approver, id.toUpperCase()), { consistentSnapshot: true }), {
         schemaVersion: 1, waveId: id, ...records,
       });
+      const filters = { decision: 'CONTINUE', status: 'RETURNED', issueId: severe.id.toUpperCase() };
+      const filteredRecords = { exceptions: [records.exceptions[1]], effectiveDecision: records.effectiveDecision, truncated: false };
+      assert.deepEqual(await listRolloutExceptions(db, approver, id, filters), filteredRecords);
+      assert.deepEqual(await exportRolloutExceptions(db, approver, id, filters), {
+        schemaVersion: 1, waveId: id, filters: { ...filters, issueId: severe.id }, ...filteredRecords,
+      });
+      const dossier = await exportRolloutExceptionDossier(db, planner, id, pending.id);
+      assert.deepEqual(dossier, { schemaVersion: 1, waveId: id, exception: records.exceptions[2],
+        linkedIssue: { id: severe.id, reference: severe.reference, category: severe.category, severity: severe.severity, status: 'CLOSED' },
+        effectiveDecisionId: continuation.id });
+      await assert.rejects(exportRolloutExceptionDossier(db, external, id, pending.id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      await assert.rejects(listRolloutExceptions(db, approver, id, { status: 'INVALID' }), { code: 'INVALID_ROLLOUT_EXCEPTION_FILTERS' });
       await assert.rejects(exportRolloutExceptions(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutExceptions(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportRolloutExceptions(db, { ...planner, role: 'requester' }, id), { code: 'ROLLOUT_EXCEPTION_ACCESS_DENIED' });

@@ -86,6 +86,18 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
         amountMinor: String(BigInt(base.amountMinor) * 2n) },
     ],
   });
+  const exactLine = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, {
+    statementEntryId: first.entries[0].id.toUpperCase(), lineNumber: '3', importStatus: 'REPEATED', reconciliationStatus: 'UNMATCHED',
+  });
+  assert.deepEqual(exactLine, { ...firstDossier,
+    filters: { reconciliationStatus: 'UNMATCHED', lineNumber: 3, statementEntryId: first.entries[0].id, importStatus: 'REPEATED' },
+    lines: [firstDossier.lines[2]], reconciliationSummary: [
+      { currency: 'BRL', direction: 'DEBIT', reconciliationStatus: 'UNMATCHED', count: '1', amountMinor: String(base.amountMinor) },
+    ],
+  });
+  assert.deepEqual((await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { lineNumber: 3, importStatus: 'NEW' })).lines, []);
+  await assert.rejects(getBankStatementImportReceiptDossier(null, controller, first.receipt.id, { lineNumber: '101' }),
+    { code: 'INVALID_BANK_STATEMENT_RECEIPT_LINE_FILTER' });
   const literalMiss = await getBankStatementImportReceiptDossier(db, controller, first.receipt.id, { reference: '%_' });
   assert.deepEqual(literalMiss.lines, []);
   assert.deepEqual(literalMiss.reconciliationSummary, []);

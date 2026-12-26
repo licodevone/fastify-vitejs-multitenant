@@ -73,6 +73,8 @@ Cada onda admite uma proposta pendente por vez. Um aprovador independente confir
 
 `GET /api/rollout/waves/:id/exceptions/export` baixa o JSON versionado das decisões de exceção da onda. O arquivo inclui a decisão vigente, o histórico de propostas e pareceres e a indicação de truncamento. A exportação aplica as permissões e o escopo por empresa e filial da consulta e usa o mesmo instantâneo para o histórico e a decisão vigente.
 
+O painel, a consulta e o JSON aceitam filtros por decisão (`decision=INTERRUPT|CONTINUE`), situação da revisão (`status=PENDING|CONFIRMED|RETURNED`) e UUID da ocorrência (`issueId`). A decisão vigente é calculada sobre toda a onda. O dossiê individual em `GET /api/rollout/waves/:id/exceptions/:exceptionId/export` reúne a proposta, o parecer, a situação atual da ocorrência vinculada e o identificador da decisão vigente.
+
 ## Dossiê interno de evidências
 
 `getCutoverEvidenceBundle` reúne a onda e seu checklist, as comparações da operação paralela, a autorização de corte, os ensaios, as versões da janela e da comunicação, as ocorrências e as propostas de interrupção e retomada. A consulta e a exportação JSON usam o mesmo contrato, com `schemaVersion` e escopo da filial. O chamador executa a leitura em uma transação com instantâneo consistente.
