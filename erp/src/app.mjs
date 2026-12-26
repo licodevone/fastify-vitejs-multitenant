@@ -12,7 +12,7 @@ import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspec
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
-import { exportIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
+import { exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
 import { exportInventoryAdjustmentDossier, exportInventoryAdjustmentReview, listInventoryAdjustmentReview,
   previewInventoryAdjustmentPosting, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
@@ -68,7 +68,7 @@ import { exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
-import { exportPurchasePaymentDossier, exportPurchaseTimeline } from './procurement/index.mjs';
+import { exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline } from './procurement/index.mjs';
 import { createProjectStaffing, exportProjectStaffingSummary, listProjectStaffing, listProjectStaffingCandidates, releaseProjectStaffing } from './projects/staffing.mjs';
 import { createProjectLaborCost, exportProjectLaborCosts, listProjectLaborCosts, reviewProjectLaborCost } from './projects/costs.mjs';
 import { compareMasterImportBatch, exportMasterImportBatch, exportMasterImportRegistry, getMasterImportBatch, listMasterImportBatches,
@@ -968,9 +968,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     return { preview: parseNfePreview(bodyObject(request).xml) };
   });
 
-  app.get('/api/fiscal/nfe/incoming', async request => ({
-    documents: await listIncomingNfe(pool, requireActor(request), { purchaseId: request.query.purchaseId }),
-  }));
+  app.get('/api/fiscal/nfe/incoming', async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send({
+      documents: await listIncomingNfe(pool, requireActor(request), request.query),
+    }));
+  app.get('/api/fiscal/nfe/incoming/export', async (request, reply) => {
+    const report = await exportIncomingNfeRegistry(pool, requireActor(request), request.query);
+    return reply.header('Content-Disposition', 'attachment; filename="registro-pre-entradas-nfe.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/fiscal/nfe/incoming/:id', async request => ({
     document: await getIncomingNfe(pool, requireActor(request), request.params.id),
   }));
@@ -1390,6 +1396,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const purchase = await purchases.get(requireActor(request), purchaseId(request));
     const report = exportPurchasePaymentDossier(purchase, request.query.paymentId);
     return reply.header('Content-Disposition', 'attachment; filename="dossie-pagamento-compra.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/purchases/:id/invoices/export', async (request, reply) => {
+    const purchase = await purchases.get(requireActor(request), purchaseId(request));
+    const report = exportPurchaseInvoiceDossier(purchase, request.query.invoiceId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-nota-compra.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/purchases/:id/receipt-review', async request =>

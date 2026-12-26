@@ -1497,6 +1497,8 @@ export function renderStockLocations({ actor, api, element, field, button, makeT
 
 export function renderStockSerials({ actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = "/api/stock/serials";
+  const physicalLabels = { NO_MOVEMENT: "Sem movimentação", ISSUE_PENDING: "Saída em revisão", ISSUED: "Saída registrada",
+    RETURN_PENDING: "Retorno em revisão", RETURNED: "Retorno registrado" };
   const details = element("details", undefined, "accounting-section");
   const controls = element("div", undefined, "filter");
   const form = element("form", undefined, "filter");
@@ -1511,6 +1513,7 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
   ], "O registro documenta a identificação física e sua evidência.")));
   form.append(field("sku", "SKU", { optional: true, maxLength: 80 }), field("serial", "Número de série", { optional: true, maxLength: 120 }),
     field("status", "Situação cadastral", { optional: true, choices: [["", "Todas"], ["REGISTERED", "Registrado"], ["RETIRED", "Encerrado"]] }),
+    field("physicalStatus", "Situação física", { optional: true, choices: [["", "Todas"], ...Object.entries(physicalLabels)] }),
     submit);
   details.append(element("summary", "Números de série conferidos"), controls, form, output);
   async function load() {
@@ -1521,11 +1524,11 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
     output.textContent = "Consultando números de série…";
     try {
       const { serials, truncated } = await api(params.size ? `${path}?${params}` : path);
-      const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", row.evidenceReference,
+      const rows = serials.map(row => [row.sku, row.serial, row.status === "RETIRED" ? "Encerrado" : "Registrado", physicalLabels[row.physicalStatus], row.evidenceReference,
         activityDate(row.createdAt), row.retirementReference ?? "—", row.retirementReason ?? row.reason,
         renderIssueHistory(row),
       ]);
-      output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
+      output.replaceChildren(rows.length ? makeTable(["SKU", "Série", "Situação cadastral", "Situação física", "Evidência de registro", "Data de registro", "Evidência de encerramento", "Justificativa", "Ação"], rows)
         : element("p", "Nenhum número de série no recorte consultado."));
       if (truncated) output.append(element("p", "Exibindo os registros mais recentes."));
       const download = element("a", "Baixar números de série em JSON", "secondary");

@@ -3,7 +3,8 @@ const invoiceStatus = { OPEN: 'Em aberto', PARTIALLY_PAID: 'Pagamento parcial', 
 
 export function renderPurchaseReceiptReview(purchase, { api, element, field, makeTable, activityDate, accountingMoney }) {
   const section = element('details', undefined, 'accounting-section');
-  const path = `/api/purchases/${encodeURIComponent(purchase.id)}/receipt-review`;
+  const purchasePath = `/api/purchases/${encodeURIComponent(purchase.id)}`;
+  const path = `${purchasePath}/receipt-review`;
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const form = element('form', undefined, 'filter');
@@ -70,12 +71,16 @@ export function renderPurchaseReceiptReview(purchase, { api, element, field, mak
         return list.children.length ? list : '—';
       };
       if (invoices.length) output.append(makeTable(['Nota', 'SKU', 'Quantidade', 'Valor unitário', 'Valor da linha', 'Situação',
-        'Registrada em', 'Estornada em', 'Evidências'],
-        invoices.flatMap(invoice => invoice.items.map(({ sku, quantity, unitPriceMinor, totalMinor }) => [
-          invoice.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor),
-          invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
-          invoice.reversedAt ? activityDate(invoice.reversedAt) : '—', notes(invoice, sku),
-        ]))));
+        'Registrada em', 'Estornada em', 'Evidências', 'Dossiê'],
+        invoices.flatMap(invoice => {
+          const dossier = element('a', `Baixar dossiê da nota ${invoice.id}`, 'secondary');
+          dossier.href = `${purchasePath}/invoices/export?${new URLSearchParams({ invoiceId: invoice.id })}`;
+          return invoice.items.map(({ sku, quantity, unitPriceMinor, totalMinor }, index) => [
+            invoice.id, sku, quantity, amount(unitPriceMinor), amount(totalMinor),
+            invoiceStatus[invoice.status] ?? invoice.status, invoice.occurredAt ? activityDate(invoice.occurredAt) : '—',
+            invoice.reversedAt ? activityDate(invoice.reversedAt) : '—', notes(invoice, sku), index === 0 ? dossier : '—',
+          ]);
+        })));
       else output.append(element('p', 'Nenhuma nota no recorte do histórico.'));
       const download = element('a', 'Baixar conferência em JSON', 'secondary');
       download.href = `${path}/export${query}`;

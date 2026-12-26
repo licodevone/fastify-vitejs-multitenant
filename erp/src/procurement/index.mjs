@@ -467,3 +467,22 @@ export function exportPurchasePaymentDossier(purchase, id) {
   return { schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, payment, invoice, registered,
     journal: (purchase.journal ?? []).filter(entry => journalIds.has(entry.id)) };
 }
+
+export function exportPurchaseInvoiceDossier(purchase, id) {
+  const invoiceId = label(id, 'Identificador da nota');
+  const invoice = (purchase.invoices ?? []).find(candidate => candidate.id === invoiceId);
+  requireThat(invoice, 'Nota não encontrada.', 404);
+  const payments = (purchase.payments ?? []).filter(payment => payment.invoiceId === invoiceId);
+  const paymentIds = new Set(payments.map(payment => payment.id));
+  const journalIds = new Set([invoice, ...payments].flatMap(document =>
+    [document.journalId, document.reversal?.journalId]).filter(Boolean));
+  const timeline = (purchase.timeline ?? []).filter(({ action, targetId, targetType }) => {
+    if (action === 'reverse') {
+      return (targetType === 'invoice' && targetId === invoiceId) || (targetType === 'payment' && paymentIds.has(targetId));
+    }
+    if (action === 'invoice' || action === 'resolve') return targetId === invoiceId;
+    return ['pay', 'reconcile', 'unreconcile'].includes(action) && paymentIds.has(targetId);
+  });
+  return { schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice, payments, timeline,
+    journal: (purchase.journal ?? []).filter(entry => journalIds.has(entry.id)) };
+}

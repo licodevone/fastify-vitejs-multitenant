@@ -60,6 +60,7 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_ALREADY_RETIRED');
   const closed = (await listStockSerials(db, warehouse)).serials[0];
   assert.equal(closed.status, 'RETIRED');
+  assert.equal(closed.physicalStatus, 'NO_MOVEMENT');
   assert.equal(closed.retirementReference, retirement.evidenceReference);
   assert.equal(closed.evidenceReference, evidence.evidenceReference);
   await assert.rejects(register(warehouse), { code: 'STOCK_SERIAL_DUPLICATE' });
@@ -73,11 +74,15 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     const request = actor => transaction(db, client => createStockSerialIssue(client, actor, active.id, evidence));
     const review = (actor, id, decision = 'approve') => transaction(db, client => reviewStockSerialIssue(client, actor, active.id, id,
       { decision, reason: 'Conferência independente da saída física' }));
+    const physicalStatus = async () => (await listStockSerials(db, controller, { serial: active.serial })).serials[0].physicalStatus;
+    assert.equal(await physicalStatus(), 'NO_MOVEMENT');
     await assert.rejects(request(controller), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
     await assert.rejects(request(target), { code: 'STOCK_SERIAL_NOT_FOUND' });
     const first = await request(warehouse);
+    assert.equal(await physicalStatus(), 'ISSUE_PENDING');
     await assert.rejects(retire(controller, active.id), { code: 'STOCK_SERIAL_ISSUE_PENDING' });
     assert.equal((await review(controller, first.id, 'reject')).status, 'REJECTED');
+    assert.equal(await physicalStatus(), 'NO_MOVEMENT');
     const requests = await Promise.allSettled([request(warehouse), request(warehouse)]);
     const issue = requests.find(result => result.status === 'fulfilled').value;
     assert.equal(requests.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_ISSUE_PENDING');
@@ -96,6 +101,7 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     assert.equal(confirmations.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_ISSUE_ALREADY_REVIEWED');
     const serial = (await listStockSerials(db, controller, { serial: 'SN-002' })).serials[0];
     assert.equal(serial.status, 'RETIRED');
+    assert.equal(serial.physicalStatus, 'ISSUED');
     assert.equal(serial.retirementReference, evidence.evidenceReference);
     const issueRegistry = await listStockSerialIssues(db, controller, active.id);
     assert.deepEqual(await exportStockSerialIssues(db, warehouse, active.id.toUpperCase()), {
@@ -127,7 +133,9 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
       await assert.rejects(transaction(db, client => createStockSerialReturn(client, warehouse, record.id, { ...evidence, issueId: issue.id })),
         { code: 'STOCK_SERIAL_ISSUE_NOT_FOUND' });
       const firstReturn = await returnRequest(warehouse);
+      assert.equal(await physicalStatus(), 'RETURN_PENDING');
       assert.equal((await returnReview(controller, firstReturn.id, 'reject')).status, 'REJECTED');
+      assert.equal(await physicalStatus(), 'ISSUED');
       const results = await Promise.allSettled([returnRequest(warehouse), returnRequest(warehouse)]);
       const physicalReturn = results.find(result => result.status === 'fulfilled').value;
       assert.equal(results.find(result => result.status === 'rejected').reason.code, 'STOCK_SERIAL_RETURN_EXISTS');
@@ -150,7 +158,7 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
       assert.equal(approvedReturn.issueId, issue.id);
       assert.equal(approvedReturn.reviewedBy, controller.id);
       const dossier = await exportStockSerialDossier(db, warehouse, active.id.toUpperCase());
-      assert.deepEqual(dossier.serial, serial);
+      assert.deepEqual(dossier.serial, { ...serial, physicalStatus: 'RETURNED' });
       assert.deepEqual(dossier.issueHistory, issueRegistry);
       assert.deepEqual(dossier.returnHistory, returnRegistry);
       assert.equal(dossier.movementHistory.truncated, false);
@@ -179,6 +187,14 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
     assert.equal(registry.serials.length, 100);
     assert.equal(registry.truncated, true);
     assert.deepEqual(await exportStockSerials(db, controller), { schemaVersion: 1, filters: { sku: null, serial: null }, ...registry });
+    const returned = await listStockSerials(db, controller, { status: 'RETIRED', physicalStatus: 'RETURNED' });
+    assert.deepEqual(returned.serials.map(row => row.serial), ['SN-002']);
+    assert.equal(returned.truncated, false);
+    assert.deepEqual(await exportStockSerials(db, warehouse, { status: 'RETIRED', physicalStatus: 'RETURNED' }), {
+      schemaVersion: 1, filters: { sku: null, serial: null, status: 'RETIRED', physicalStatus: 'RETURNED' }, ...returned,
+    });
+    assert.deepEqual((await listStockSerials(db, target, { physicalStatus: 'RETURNED' })).serials, []);
+    await assert.rejects(listStockSerials(db, warehouse, { physicalStatus: 'UNKNOWN' }), { code: 'INVALID_STOCK_SERIAL_PHYSICAL_STATUS' });
     const retired = await listStockSerials(db, controller, { status: 'RETIRED' });
     assert.ok(retired.serials.some(row => row.id === closed.id));
     assert.ok(retired.serials.every(row => row.status === 'RETIRED'));

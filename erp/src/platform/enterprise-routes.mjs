@@ -1,5 +1,5 @@
 import { createControlCheck, exportControlCheckDossier, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from '../governance/control-effectiveness.mjs';
-import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
+import { createControlTestSchedule, exportControlTestScheduleDossier, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from '../governance/control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateBranchRecurringControlTests, generateRecurringControlTest, generateRecurringControlTestBatch,
   listControlTestRecurrences, previewBranchRecurringControlTests, previewRecurringControlTestBatch,
@@ -183,6 +183,13 @@ export function registerEnterpriseRoutes(app, pool, { requireActor, bodyObject, 
     return { check };
   });
   const schedulePath = '/api/governance/risks/:id/control-test-schedules';
+  app.get(`${schedulePath}/:scheduleId/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, scheduleId } = request.params;
+    const dossier = await transaction(pool, client => exportControlTestScheduleDossier(client, actor, id, scheduleId), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-programacao-teste-controle.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
+  });
   app.post(schedulePath, async (request, reply) => {
     const actor = requireActor(request);
     const { id } = request.params;

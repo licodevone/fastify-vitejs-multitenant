@@ -1,3 +1,11 @@
+const schedulePath = riskId => `/api/governance/risks/${encodeURIComponent(riskId)}/control-test-schedules`;
+
+function scheduleDossier(element, schedule) {
+  const download = element('a', 'Baixar dossiê da programação', 'secondary');
+  download.href = `${schedulePath(schedule.riskId)}/${encodeURIComponent(schedule.id)}/export`;
+  return download;
+}
+
 function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment, risks) {
   const path = '/api/governance/control-test-schedules/overdue';
   const details = element('details');
@@ -28,9 +36,10 @@ function renderOverdueSchedules({ api, element, field, makeTable }, fulfillment,
     output.textContent = 'Consultando atrasos…';
     try {
       const { asOf, timeZone, schedules, nextCursor } = await api(`${path}?${params}`);
-      const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue, fulfillment[row.fulfillment]]);
+      const rows = schedules.map(row => [row.riskTitle, row.controlCode, row.period, row.dueOn, row.daysOverdue,
+        fulfillment[row.fulfillment], scheduleDossier(element, row)]);
       output.replaceChildren(element('p', `Data local ${asOf} · ${timeZone}`), rows.length
-        ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente'], rows)
+        ? makeTable(['Risco', 'Controle', 'Competência', 'Fim da competência', 'Dias em atraso', 'Teste vigente', 'Dossiê'], rows)
         : element('p', 'Nenhuma programação em atraso no recorte.'));
       const controls = element('div', undefined, 'filter');
       if (params.has('cursor')) {
@@ -80,7 +89,6 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
     field('controlCode', 'Código completo do controle', { optional: true, maxLength: 60 }),
     field('fulfillment', 'Situação do teste vigente', { optional: true, choices: [['', 'Todas'],
       ...Object.entries({ ...fulfillment, NOT_ACTIVE: 'Programação sem aprovação' })] }), search);
-  const base = riskId => `/api/governance/risks/${encodeURIComponent(riskId)}/control-test-schedules`;
   const owned = (data.risks ?? []).filter(risk => risk.ownerId === actor.id);
   let loaded = false;
 
@@ -97,9 +105,10 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
           element('p', `${item.createdBy} · ${activityDate(item.createdAt)}`));
         if (item.reviewNote) evidence.append(element('p', `${item.reviewedBy} · ${activityDate(item.reviewedAt)} · ${item.reviewNote}`));
         const actions = element('div', undefined, 'filter');
+        actions.append(scheduleDossier(element, item));
         if (item.status === 'PENDING' && actor.role === 'risk_reviewer' && actor.id === item.reviewerId && actor.id !== item.createdBy) {
           for (const [decision, label] of [['approve', 'Aprovar programação'], ['reject', 'Rejeitar programação']]) {
-            actions.append(button(label, () => openOperationalForm(label, `${base(item.riskId)}/${encodeURIComponent(item.id)}/review`,
+            actions.append(button(label, () => openOperationalForm(label, `${schedulePath(item.riskId)}/${encodeURIComponent(item.id)}/review`,
               [{ name: 'note', label: 'Parecer', options: { maxLength: 800 } }], '', { decision })));
           }
         }
@@ -122,7 +131,7 @@ export function renderControlTestSchedules({ actor, data, api, element, button, 
   if (actor.role === 'risk_owner' && owned.length) {
     const selector = field('risk', 'Risco', { choices: owned.map(risk => [risk.id, risk.title]) });
     const source = element('div', undefined, 'filter');
-    source.append(selector, button('Propor programação', () => openOperationalForm('Propor programação de teste', base(selector.querySelector('select').value), [
+    source.append(selector, button('Propor programação', () => openOperationalForm('Propor programação de teste', schedulePath(selector.querySelector('select').value), [
       { name: 'controlCode', label: 'Código do controle', options: { maxLength: 60 } },
       { name: 'period', label: 'Competência', options: { type: 'month' } },
       { name: 'evidenceReference', label: 'Referência da evidência', options: { maxLength: 160 } },

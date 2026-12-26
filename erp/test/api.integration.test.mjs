@@ -646,6 +646,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(fiscalDossier.json(), { schemaVersion: 1, document: incoming });
   await get(fiscalDossierPath, remoteController, 404);
   await get(fiscalDossierPath, warehouse, 403);
+  const importedNfeDate = incoming.provenance.importedAt.slice(0, 10);
+  const nfeRegistryFilters = { purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status, from: importedNfeDate, to: importedNfeDate };
+  const nfeRegistryQuery = new URLSearchParams(nfeRegistryFilters);
+  assert.deepEqual(await get(`${fiscalUrl}?${nfeRegistryQuery}`, accounts), { documents: [incoming] });
+  assert.deepEqual(await get(`${fiscalUrl}/export?${nfeRegistryQuery}`, accounts), {
+    schemaVersion: 1, filters: nfeRegistryFilters, truncated: false, documents: [{
+      id: incoming.id, purchaseId: linkedPurchase.id, comparisonStatus: incoming.comparison.status,
+      purchaseRevision: incoming.comparison.purchaseRevision, importedAt: incoming.provenance.importedAt,
+    }],
+  });
+  assert.deepEqual((await get(`${fiscalUrl}/export?${nfeRegistryQuery}`, remoteController)).documents, []);
   const { rows: [savedUpload] } = await pool.query('SELECT fingerprint FROM erp_action_request WHERE request_key = $1', [fiscalKey]);
   assert.doesNotMatch(savedUpload.fingerprint, /<nfeProc|Fornecedor alterado/);
   assert.match(savedUpload.fingerprint, /"xmlHash":"[0-9a-f]{64}"/);
@@ -2868,6 +2879,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(checkDossier.headers['cache-control'], 'private, no-store');
   assert.deepEqual(checkDossier.json().check, approvedRiskChecks.checks[0]);
   assert.equal(checkDossier.json().previousRevision, null);
+  const scheduleDossierPath = `${detailedSchedulesPath}/${plannedTestId}/export`;
+  await get(scheduleDossierPath, requester, 403);
+  const scheduleDossierFile = await app.inject({ url: scheduleDossierPath, headers: { cookie: controller } });
+  assert.equal(scheduleDossierFile.statusCode, 200, scheduleDossierFile.payload);
+  assert.equal(scheduleDossierFile.headers['content-disposition'], 'attachment; filename="dossie-programacao-teste-controle.json"');
+  assert.equal(scheduleDossierFile.headers['cache-control'], 'private, no-store');
+  const scheduleDossier = scheduleDossierFile.json();
+  assert.deepEqual(scheduleDossier.schedule, await currentSchedule());
+  assert.equal(scheduleDossier.recurrence, null);
+  assert.deepEqual(scheduleDossier.verification, { check: checkDossier.json().check, previousRevision: null });
   assert.deepEqual((await get(`${controlChecksPath}?period=2026-12&status=PENDING`, controller)).checks, []);
   assert.equal((await get(`${controlChecksPath}?status=INVALID`, controller, 400)).code, 'CONTROL_CHECK_INVALID_STATUS');
   assert.ok(!(await get(controlQueuePath, controller)).checks.some(row => row.id === checkDraft.json().check.id));
@@ -3443,6 +3464,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchasePaymentReport.invoice.id, purchasePaymentReport.payment.invoiceId);
   assert.deepEqual(purchasePaymentReport.journal.map(row => row.id), [purchasePaymentReport.payment.journalId]);
   await get(purchasePaymentPath, otherBranch, 404);
+  const purchaseInvoiceDossierPath = `/api/purchases/${linkedPurchase.id}/invoices/export?${new URLSearchParams({ invoiceId: purchasePaymentReport.invoice.id })}`;
+  const purchaseInvoiceDossierFile = await app.inject({ url: purchaseInvoiceDossierPath, headers: { cookie: treasury } });
+  assert.equal(purchaseInvoiceDossierFile.statusCode, 200, purchaseInvoiceDossierFile.payload);
+  assert.equal(purchaseInvoiceDossierFile.headers['content-disposition'], 'attachment; filename="dossie-nota-compra.json"');
+  assert.equal(purchaseInvoiceDossierFile.headers['cache-control'], 'private, no-store');
+  const purchaseInvoiceDossier = purchaseInvoiceDossierFile.json();
+  assert.equal(purchaseInvoiceDossier.schemaVersion, 1);
+  assert.equal(purchaseInvoiceDossier.purchaseId, linkedPurchase.id);
+  assert.deepEqual(purchaseInvoiceDossier.invoice, purchasePaymentReport.invoice);
+  assert.ok(purchaseInvoiceDossier.payments.some(payment => payment.id === 'P-EXTRATO'));
+  assert.ok(purchaseInvoiceDossier.journal.some(row => row.id === purchasePaymentReport.payment.journalId));
+  assert.ok(purchaseInvoiceDossier.timeline.some(row => row.action === 'unreconcile' && row.targetId === 'P-EXTRATO'));
+  await get(purchaseInvoiceDossierPath, otherBranch, 404);
+  await get(`/api/purchases/${linkedPurchase.id}/invoices/export?invoiceId=NF-INEXISTENTE`, treasury, 404);
   assert.equal((await linkedCommand(controller, 'unreconcile', debitUndo)).statusCode, 409);
   const undoMatch = { receiptId: 'RC-1', statementEntryId: creditEntry.id, version: settledSale.receipts[0].reconciliation.version,
     reason: 'Vínculo de teste desfeito após conferência' };
@@ -6079,6 +6114,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const serialDossier = serialDossierFile.json();
   assert.equal(serialDossier.schemaVersion, 1);
   assert.equal(serialDossier.serial.status, 'RETIRED');
+  const serialPhysicalQuery = new URLSearchParams({ sku: 'CAIXA', status: 'RETIRED', physicalStatus: 'RETURNED' });
+  const returnedSerials = await get(`${serialPath}?${serialPhysicalQuery}`, warehouse);
+  assert.deepEqual(returnedSerials.serials.map(row => [row.id, row.physicalStatus]),
+    [[physicalSerial.json().serial.id, 'RETURNED']]);
+  assert.equal(serialDossier.serial.physicalStatus, 'RETURNED');
+  assert.deepEqual(await get(`${serialPath}/export?${serialPhysicalQuery}`, warehouse), {
+    schemaVersion: 1, filters: { sku: 'CAIXA', serial: null, status: 'RETIRED', physicalStatus: 'RETURNED' }, ...returnedSerials,
+  });
   assert.deepEqual(serialDossier.issueHistory, await get(issueRegistry, warehouse));
   assert.deepEqual(serialDossier.returnHistory, stockSerialReturnRegistry);
   assert.deepEqual(serialDossier.movementHistory.movements.map(row => [row.sourceId, row.onHandDelta]), [

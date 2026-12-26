@@ -6,6 +6,8 @@ O cadastro registra a identificação física declarada. A quantidade disponíve
 
 O painel baixa o recorte consultado em JSON versionado por `GET /api/stock/serials/export`. O arquivo inclui `schemaVersion`, os filtros normalizados `sku` e `serial`, o filtro `status` quando aplicado, os registros e o indicador `truncated` quando houver mais de 100 resultados. O download usa as mesmas permissões e o mesmo escopo da filial que a consulta.
 
+O filtro `physicalStatus` combina com os demais antes do limite e aparece no JSON quando informado. A lista e o dossiê identificam o ciclo físico como `NO_MOVEMENT` (sem movimento efetivado ou pendente), `ISSUE_PENDING` (saída em revisão), `ISSUED` (saída registrada), `RETURN_PENDING` (retorno em revisão) ou `RETURNED` (retorno registrado). Uma solicitação rejeitada conserva o estado físico anterior. Um retorno aprovado repõe uma unidade no estoque genérico e mantém a série encerrada.
+
 `GET /api/stock/serials/:id/export` baixa o dossiê individual da série a partir do painel. No mesmo retrato da filial, o arquivo reúne cadastro, encerramento, saídas, retornos e movimentos físicos vinculados às solicitações, com quantidades em texto e identificação da origem. Cada grupo de histórico exibe até 100 registros e tem indicador próprio de truncamento.
 
 ## Saída física por série

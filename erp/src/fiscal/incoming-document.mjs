@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { normalizeBrazilianCnpj } from '../localization/brasil.mjs';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
@@ -133,13 +134,40 @@ export async function exportIncomingNfe(pool, actor, id) {
   return { schemaVersion: 1, document: await getIncomingNfe(pool, actor, id) };
 }
 
-export async function listIncomingNfe(pool, actor, { purchaseId } = {}) {
+const comparisonStatuses = new Set(['REVIEW_REQUIRED', 'PARTIAL_ORDER_QUANTITY', 'MATCHES_ORDER_FIELDS']);
+const registryLimit = 100;
+const registryColumns = `id, purchase_id AS "purchaseId", comparison->>'status' AS "comparisonStatus",
+  comparison->'purchaseRevision' AS "purchaseRevision", imported_at AS "importedAt"`;
+
+async function readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to }, projection, limit) {
   requireRole(actor);
   if (purchaseId !== undefined) checkId(purchaseId);
+  if (comparisonStatus !== undefined && !comparisonStatuses.has(comparisonStatus)) {
+    fail(400, 'Informe uma situação válida para a conferência da pré-entrada.', 'INVALID_NFE_COMPARISON_STATUS');
+  }
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
+    fail(400, 'Informe um intervalo válido para as datas UTC de importação.', 'INVALID_NFE_IMPORT_WINDOW');
+  }
   const result = await pool.query(
-    `SELECT ${selectColumns} FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
-     ${purchaseId === undefined ? '' : 'AND purchase_id = $3'} ORDER BY imported_at DESC, id DESC LIMIT 100`,
-    purchaseId === undefined ? [actor.companyId, actor.branchId] : [actor.companyId, actor.branchId, purchaseId],
+    `SELECT ${projection} FROM erp_incoming_nfe WHERE company_id = $1 AND branch_id = $2
+     AND ($3::uuid IS NULL OR purchase_id = $3)
+     AND ($4::text IS NULL OR comparison->>'status' = $4)
+     AND ($5::date IS NULL OR imported_at >= ($5::date::timestamp AT TIME ZONE 'UTC'))
+     AND ($6::date IS NULL OR imported_at < (($6::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ORDER BY imported_at DESC, id DESC LIMIT $7`,
+    [actor.companyId, actor.branchId, purchaseId ?? null, comparisonStatus ?? null, from ?? null, to ?? null, limit],
   );
+  return result;
+}
+
+export async function listIncomingNfe(pool, actor, selection = {}) {
+  const result = await readIncomingNfe(pool, actor, selection, selectColumns, registryLimit);
   return result.rows.map(toDocument);
+}
+
+export async function exportIncomingNfeRegistry(pool, actor, { purchaseId, comparisonStatus, from, to } = {}) {
+  const { rows } = await readIncomingNfe(pool, actor, { purchaseId, comparisonStatus, from, to }, registryColumns, registryLimit + 1);
+  const filters = Object.fromEntries(Object.entries({ purchaseId: purchaseId?.toLowerCase(), comparisonStatus, from, to })
+    .filter(([, value]) => value !== undefined));
+  return { schemaVersion: 1, filters, documents: rows.slice(0, registryLimit), truncated: rows.length > registryLimit };
 }

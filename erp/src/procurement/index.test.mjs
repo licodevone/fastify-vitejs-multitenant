@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applyPurchaseAction, exportPurchasePaymentDossier, exportPurchaseTimeline } from './index.mjs';
+import { applyPurchaseAction, exportPurchaseInvoiceDossier, exportPurchasePaymentDossier, exportPurchaseTimeline } from './index.mjs';
 
 const branch = { companyId: 'company-1', branchId: 'branch-1' };
 const actor = (role, scope = branch) => ({ id: role, role, ...scope });
@@ -86,11 +86,15 @@ test('filtra histórico de compras por intervalo UTC inclusivo e por evento', ()
 });
 
 test('concilia recebimento parcial, divergência justificada, pagamentos e estornos', () => {
-  let purchase = receipt(approved(), 'REC-80', 80);
+  let purchase = receipt(approved(), 'NF-1', 80);
   assert.equal(purchase.status, 'PARTIALLY_RECEIVED');
   purchase = invoice(purchase, 100, 1_100);
   assert.equal(purchase.invoices[0].status, 'BLOCKED');
   assert.deepEqual(purchase.invoices[0].issues.map(({ code }) => code), ['QUANTITY', 'PRICE']);
+  assert.deepEqual(exportPurchaseInvoiceDossier(purchase, 'NF-1'), {
+    schemaVersion: 1, purchaseId: purchase.id, currency: purchase.currency, invoice: purchase.invoices[0], payments: [],
+    timeline: [purchase.timeline.at(-1)], journal: [],
+  });
   assert.throws(() => apply(purchase, 'resolve', 'controller', { invoiceId: 'NF-1', reason: 'Preço renegociado' }),
     { statusCode: 409 });
   assert.throws(() => apply(purchase, 'pay', 'treasury', { invoiceId: 'NF-1', paymentId: 'P1' }), { statusCode: 409 });
@@ -131,7 +135,20 @@ test('concilia recebimento parcial, divergência justificada, pagamentos e estor
   assert.throws(() => exportPurchasePaymentDossier(purchase, 'P3'), { statusCode: 404 });
   assert.throws(() => exportPurchasePaymentDossier(purchase, ['P2', 'P1']), { statusCode: 400 });
   purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-20'));
-  purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'REC-80'));
+  purchase = apply(purchase, 'reverse', 'controller', reversal('receipt', 'NF-1'));
+  const invoiceDossier = exportPurchaseInvoiceDossier(purchase, ' NF-1 ');
+  assert.equal(invoiceDossier.invoice.status, 'REVERSED');
+  assert.deepEqual(invoiceDossier.payments.map(payment => payment.id), ['P1', 'P2']);
+  assert.deepEqual(invoiceDossier.timeline.map(({ action, targetId, targetType }) => [action, targetId, targetType ?? null]), [
+    ['invoice', 'NF-1', null], ['resolve', 'NF-1', null], ['pay', 'P1', null], ['pay', 'P2', null], ['reconcile', 'P2', null],
+    ['reverse', 'P2', 'payment'], ['reverse', 'P1', 'payment'], ['reverse', 'NF-1', 'invoice'],
+  ]);
+  assert.deepEqual(invoiceDossier.journal.map(({ id }) => id), [
+    invoiceDossier.invoice.journalId, invoiceDossier.payments[0].journalId, invoiceDossier.payments[1].journalId,
+    invoiceDossier.payments[1].reversal.journalId, invoiceDossier.payments[0].reversal.journalId, invoiceDossier.invoice.reversal.journalId,
+  ]);
+  assert.throws(() => exportPurchaseInvoiceDossier(purchase, 'NF-INEXISTENTE'), { statusCode: 404 });
+  assert.throws(() => exportPurchaseInvoiceDossier(purchase, ['NF-1']), { statusCode: 400 });
   assert.equal(purchase.status, 'APPROVED');
   assert.equal(purchase.items[0].receivedQuantity, 0);
   assert.ok(Object.values(netAccounts(purchase)).every((balance) => balance === 0));

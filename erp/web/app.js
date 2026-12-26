@@ -4106,23 +4106,42 @@ function incomingNfeSection(purchase) {
   section.id = "incoming-nfe";
   const documents = element("div");
   documents.setAttribute("aria-live", "polite");
+  const filters = element("form", undefined, "filter");
+  const submit = element("button", "Consultar pré-entradas", "secondary");
+  submit.type = "submit";
+  filters.append(field("comparisonStatus", "Situação da conferência", {
+    optional: true, choices: [["", "Todas"], ...["REVIEW_REQUIRED", "PARTIAL_ORDER_QUANTITY", "MATCHES_ORDER_FIELDS"].map(status => [status, nfeLabels[status]])],
+  }), field("from", "Data inicial da importação (UTC)", { type: "date", optional: true }),
+  field("to", "Data final da importação (UTC)", { type: "date", optional: true }), submit);
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const query = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    void loadIncomingNfe(section, documents, purchase.id, query);
+  });
   section.append(element("summary", "Pré-entrada de NF-e"),
     element("p", "Vincule um XML de homologação para comparar os dados declarados com o pedido. O registro não valida a NF-e nem movimenta estoque ou financeiro."),
-    button("Vincular XML de NF-e", () => openNfeCommand(purchase)), documents);
+    button("Vincular XML de NF-e", () => openNfeCommand(purchase)), filters, documents);
   section.addEventListener("toggle", () => {
     if (section.open) void loadIncomingNfe(section, documents, purchase.id);
   });
   return section;
 }
 
-async function loadIncomingNfe(section, container, purchaseId) {
+async function loadIncomingNfe(section, container, purchaseId, params = new URLSearchParams(section.dataset.nfeFilters)) {
+  const request = String(Number(section.dataset.nfeRequest ?? 0) + 1);
+  section.dataset.nfeRequest = request;
+  const query = new URLSearchParams(params);
+  query.set("purchaseId", purchaseId);
   container.replaceChildren(element("p", "Carregando pré-entradas…"));
   try {
-    const { documents } = await api(`/api/fiscal/nfe/incoming?purchaseId=${encodeURIComponent(purchaseId)}`);
-    if (!section.isConnected) return;
-    container.replaceChildren(...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhum XML vinculado.")]));
+    const { documents } = await api(`/api/fiscal/nfe/incoming?${query}`);
+    if (!section.isConnected || section.dataset.nfeRequest !== request) return;
+    section.dataset.nfeFilters = params.toString();
+    const download = element("a", "Baixar registro de pré-entradas em JSON", "secondary");
+    download.href = `/api/fiscal/nfe/incoming/export?${query}`;
+    container.replaceChildren(...(documents.length ? documents.map(renderIncomingNfe) : [element("p", "Nenhuma pré-entrada neste recorte.")]), download);
   } catch (error) {
-    if (section.isConnected) container.replaceChildren(element("p", error.message, "feedback error"));
+    if (section.isConnected && section.dataset.nfeRequest === request) container.replaceChildren(element("p", error.message, "feedback error"));
   }
 }
 

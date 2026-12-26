@@ -7,13 +7,40 @@ const pageSize = 100;
 const codePattern = /^[A-Z0-9][A-Z0-9._/-]*$/;
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const serialStatus = "CASE WHEN decision.serial_id IS NULL THEN 'REGISTERED' ELSE 'RETIRED' END";
+const physicalStatuses = new Set(['NO_MOVEMENT', 'ISSUE_PENDING', 'ISSUED', 'RETURN_PENDING', 'RETURNED']);
 const serialsQuery = `SELECT item.id, item.sku, item.serial, item.evidence_reference AS "evidenceReference", item.reason,
     item.created_by AS "createdBy", item.created_at AS "createdAt",
-    ${serialStatus} AS status,
+    ${serialStatus} AS status, lifecycle.status AS "physicalStatus",
     decision.retired_by AS "retiredBy", decision.retired_at AS "retiredAt",
     decision.evidence_reference AS "retirementReference", decision.reason AS "retirementReason"
   FROM erp_stock_serial item LEFT JOIN erp_stock_serial_retirement decision
     ON decision.company_id = item.company_id AND decision.branch_id = item.branch_id AND decision.serial_id = item.id
+  CROSS JOIN LATERAL (
+    SELECT CASE
+      WHEN EXISTS (
+        SELECT 1 FROM erp_stock_serial_return request
+        JOIN erp_stock_serial_return_review review ON review.return_id = request.id AND review.status = 'APPROVED'
+        WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
+      ) THEN 'RETURNED'
+      WHEN EXISTS (
+        SELECT 1 FROM erp_stock_serial_return request
+        LEFT JOIN erp_stock_serial_return_review review ON review.return_id = request.id
+        WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
+          AND review.return_id IS NULL
+      ) THEN 'RETURN_PENDING'
+      WHEN EXISTS (
+        SELECT 1 FROM erp_stock_serial_issue_review review
+        WHERE (review.company_id, review.branch_id, review.serial_id) = (item.company_id, item.branch_id, item.id)
+          AND review.status = 'APPROVED'
+      ) THEN 'ISSUED'
+      WHEN EXISTS (
+        SELECT 1 FROM erp_stock_serial_issue request
+        LEFT JOIN erp_stock_serial_issue_review review ON review.issue_id = request.id
+        WHERE (request.company_id, request.branch_id, request.serial_id) = (item.company_id, item.branch_id, item.id)
+          AND review.issue_id IS NULL
+      ) THEN 'ISSUE_PENDING'
+      ELSE 'NO_MOVEMENT' END AS status
+  ) lifecycle
   WHERE item.company_id = $1 AND item.branch_id = $2`;
 const issuesQuery = `SELECT request.id, request.serial_id AS "serialId", item.sku, item.serial,
     request.evidence_reference AS "evidenceReference", request.reason,
@@ -77,19 +104,23 @@ async function requireNoPendingIssue(client, params, id) {
   if (rowCount) fail(409, 'Já existe uma solicitação de saída física pendente para esta série.', 'STOCK_SERIAL_ISSUE_PENDING');
 }
 
-async function readStockSerials(db, actor, { sku, serial, status } = {}) {
+async function readStockSerials(db, actor, { sku, serial, status, physicalStatus } = {}) {
   const params = scope(actor);
   if (status !== undefined && !['REGISTERED', 'RETIRED'].includes(status)) {
     fail(400, 'Informe uma situação cadastral válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_STATUS');
+  }
+  if (physicalStatus !== undefined && !physicalStatuses.has(physicalStatus)) {
+    fail(400, 'Informe uma situação física válida para consultar os números de série.', 'INVALID_STOCK_SERIAL_PHYSICAL_STATUS');
   }
   const skuFilter = sku === undefined ? null : code(sku, 'o SKU', 80);
   const serialFilter = serial === undefined ? null : code(serial, 'o número de série', 120);
   const { rows } = await db.query(`${serialsQuery} AND ($3::text IS NULL OR item.sku = $3)
     AND ($4::text IS NULL OR item.serial = $4) AND ($5::text IS NULL OR ${serialStatus} = $5)
-    ORDER BY item.created_at DESC, item.id DESC LIMIT $6`,
-  [...params, skuFilter, serialFilter, status ?? null, pageSize + 1]);
+    AND ($6::text IS NULL OR lifecycle.status = $6) ORDER BY item.created_at DESC, item.id DESC LIMIT $7`,
+  [...params, skuFilter, serialFilter, status ?? null, physicalStatus ?? null, pageSize + 1]);
   const filters = { sku: skuFilter, serial: serialFilter };
   if (status !== undefined) filters.status = status;
+  if (physicalStatus !== undefined) filters.physicalStatus = physicalStatus;
   return { filters, serials: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

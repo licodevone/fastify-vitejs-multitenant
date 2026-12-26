@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { exportControlCheckDossier } from './control-effectiveness.mjs';
 
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const periodPattern = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
@@ -57,6 +58,30 @@ async function findSchedule(db, keys, id) {
   const { rows: [schedule] } = await db.query(`${projection} AND schedule.risk_id = $3 AND schedule.id = $4`, [...keys, id]);
   if (!schedule) fail(404, 'Programação de teste não encontrada.', 'CONTROL_TEST_SCHEDULE_NOT_FOUND');
   return schedule;
+}
+
+export async function exportControlTestScheduleDossier(db, actor, riskId, scheduleId) {
+  const keys = scope(actor);
+  if (typeof riskId !== 'string' || riskId.length !== 36 || !uuid.test(riskId)
+    || typeof scheduleId !== 'string' || scheduleId.length !== 36 || !uuid.test(scheduleId)) {
+    fail(404, 'Programação de teste não encontrada.', 'CONTROL_TEST_SCHEDULE_NOT_FOUND');
+  }
+  keys.push(riskId);
+  const schedule = await findSchedule(db, keys, scheduleId);
+  const { rows: [recurrence] } = await db.query(`SELECT rule.id, rule.anchor_id AS "anchorScheduleId",
+      to_char(rule.starts_in, 'YYYY-MM') AS "startsIn", to_char(rule.ends_in, 'YYYY-MM') AS "endsIn",
+      rule.interval_months AS "intervalMonths", rule.reason, rule.status, rule.created_by AS "createdBy",
+      rule.created_at AS "createdAt", rule.reviewed_by AS "reviewedBy", rule.reviewed_at AS "reviewedAt", rule.review_note AS "reviewNote"
+    FROM erp_control_test_schedule schedule JOIN erp_control_test_recurrence rule ON rule.id = schedule.recurrence_id
+      AND rule.company_id = schedule.company_id AND rule.branch_id = schedule.branch_id AND rule.risk_id = schedule.risk_id
+    WHERE schedule.company_id = $1 AND schedule.branch_id = $2 AND schedule.risk_id = $3 AND schedule.id = $4`,
+  [...keys, scheduleId]);
+  let verification = null;
+  if (schedule.checkId) {
+    const { check, previousRevision } = await exportControlCheckDossier(db, actor, riskId, schedule.checkId);
+    verification = { check, previousRevision };
+  }
+  return { schemaVersion: 1, companyId: actor.companyId, branchId: actor.branchId, schedule, recurrence: recurrence ?? null, verification };
 }
 
 async function readControlTestSchedules(db, actor, { period, status, riskId, controlCode, fulfillment } = {}) {

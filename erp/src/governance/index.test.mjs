@@ -6,7 +6,7 @@ import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { applyRiskAction, createRisk, exportRisk, exportRisks, getRisk, listRisks } from './index.mjs';
 import { createControlCheck, exportControlCheckDossier, exportControlCheckQueue, listControlCheckQueue, listControlChecks, reviewControlCheck } from './control-effectiveness.mjs';
-import { createControlTestSchedule, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
+import { createControlTestSchedule, exportControlTestScheduleDossier, exportControlTestSchedules, exportOverdueControlTestSchedules, listControlTestSchedules, listOverdueControlTestSchedules,
   reviewControlTestSchedule } from './control-test-schedules.mjs';
 import { createControlTestRecurrence, exportControlTestRecurrences, generateRecurringControlTest, generateRecurringControlTestBatch, listControlTestRecurrences,
   generateBranchRecurringControlTests, previewBranchRecurringControlTests,
@@ -232,6 +232,19 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     assert.deepEqual(pair.map(result => result.created).sort(), [false, true]);
     const { rows: [generated] } = await db.query('SELECT recurrence_id, status FROM erp_control_test_schedule WHERE id = $1', [pair[0].scheduleId]);
     assert.deepEqual(generated, { recurrence_id: recurrence.id, status: 'PENDING' });
+    const generatedDossier = await exportControlTestScheduleDossier(db, reviewer, risk.id, pair[0].scheduleId);
+    assert.equal(generatedDossier.schedule.status, 'PENDING');
+    assert.equal(generatedDossier.recurrence.id, recurrence.id);
+    assert.equal(generatedDossier.recurrence.anchorScheduleId, base.id);
+    assert.equal(generatedDossier.recurrence.intervalMonths, 3);
+    assert.equal(generatedDossier.recurrence.reviewedBy, reviewer.id);
+    assert.equal(generatedDossier.verification, null);
+    await assert.rejects(exportControlTestScheduleDossier(db, outsider, risk.id, pair[0].scheduleId),
+      { code: 'CONTROL_TEST_SCHEDULE_NOT_FOUND' });
+    await assert.rejects(exportControlTestScheduleDossier(db, { ...reviewer, role: 'warehouse' }, risk.id, pair[0].scheduleId),
+      { code: 'CONTROL_TEST_SCHEDULE_ACCESS_DENIED' });
+    await assert.rejects(exportControlTestScheduleDossier(db, reviewer, randomUUID(), pair[0].scheduleId),
+      { code: 'CONTROL_TEST_SCHEDULE_NOT_FOUND' });
     await schedule('2027-04');
     await assert.rejects(generate('2027-04'), { code: 'CONTROL_TEST_SCHEDULE_CONFLICT' });
     await assert.rejects(db.query('DELETE FROM erp_control_test_recurrence WHERE id = $1', [recurrence.id]), { code: '55000' });
@@ -346,6 +359,13 @@ test('mitiga, revisa, encerra e reabre riscos sem perder evidências ou permitir
     const fulfilled = await current();
     assert.equal(fulfilled.checkId, revised.id);
     assert.equal(fulfilled.fulfillment, 'TEST_REVIEWED');
+    const scheduleDossier = await exportControlTestScheduleDossier(db, reviewer, risk.id, fulfilled.id);
+    const testDossier = await exportControlCheckDossier(db, reviewer, risk.id, revised.id);
+    assert.deepEqual(scheduleDossier, {
+      schemaVersion: 1, companyId: owner.companyId, branchId: owner.branchId, schedule: fulfilled, recurrence: null,
+      verification: { check: testDossier.check, previousRevision: testDossier.previousRevision },
+    });
+    assert.equal(scheduleDossier.verification.previousRevision.id, test.id);
     assert.deepEqual((await listControlTestSchedules(db, reviewer, pendingTestSelection)).schedules, []);
     assert.deepEqual((await listControlTestSchedules(db, reviewer, { ...pendingTestSelection, fulfillment: 'TEST_REVIEWED' })).schedules
       .map(row => row.checkId), [revised.id]);

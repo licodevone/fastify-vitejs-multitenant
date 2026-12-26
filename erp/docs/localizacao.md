@@ -51,6 +51,8 @@ Contas a pagar e Controladoria podem vincular uma prévia de NF-e com `tpAmb=2` 
 
 A conferência preliminar usa igualdade exata entre `cProd` e SKU, acumula as quantidades por produto e verifica preços em BRL e totais por linha com arredondamento de meio centavo para cima. O total exibido é a soma dos valores declarados de produtos, com frete, desconto e outros componentes fora do cálculo. Resultado parcial indica quantidade inferior à comprada. Divergências nas quantidades, produtos e valores ficam disponíveis para revisão. A conferência usa a revisão registrada do pedido e deve ser refeita quando a decisão depender de recebimentos, notas anteriores ou alterações posteriores no pedido.
 
+O painel da compra pode filtrar as pré-entradas pela situação da conferência e pelas datas UTC de importação. A consulta `GET /api/fiscal/nfe/incoming` combina `purchaseId`, `comparisonStatus`, `from` e `to` (datas inclusivas em `AAAA-MM-DD`) antes do limite de 100 registros. A rota `/export` exporta somente os identificadores internos da pré-entrada e da compra, a situação, a revisão da compra usada e a data da importação. O arquivo indica quando há mais registros no recorte.
+
 A pré-entrada preserva `verification: unverified`. Para homologar entrada fiscal real, associe identificadores aos cadastros da filial e do fornecedor, valide leiaute e situação com o ambiente oficial, trate distribuição e eventos e estabeleça guarda do original conforme o caso aprovado. Os efeitos de estoque, valor a pagar e escrituração continuam nos respectivos fluxos de negócio. [Manual de Orientação ao Contribuinte da NF-e](https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?AspxAutoDetectCookieSupport=1&tipoConteudo=ndIjl+iEFdE%3D)
 
 ## O que exige homologação por operação

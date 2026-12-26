@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import pg from 'pg';
-import { compareIncomingNfe, exportIncomingNfe, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
+import { compareIncomingNfe, exportIncomingNfe, exportIncomingNfeRegistry, getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './incoming-document.mjs';
 import { parseNfePreview } from './nfe.mjs';
 
 const issuer = 'ZZZZZZZZZZZZ00';
@@ -94,6 +94,22 @@ test('pré-entrada PostgreSQL é isolada por filial, única por empresa e sem ef
     await assert.rejects(registerIncomingNfe(db, other, { purchaseId: otherId, xml }), { code: 'NFE_DUPLICATE_ACCESS_KEY' });
     await assert.rejects(listIncomingNfe(db, { ...actor, role: 'warehouse' }), { code: 'FISCAL_ACCESS_DENIED' });
     assert.deepEqual((await db.query('SELECT snapshot FROM erp_purchase WHERE id = $1', [purchaseId])).rows[0].snapshot, purchase);
+    await db.query(`INSERT INTO erp_incoming_nfe
+      (id, company_id, branch_id, purchase_id, access_key, preview, comparison, xml_bytes, source, imported_by, imported_at)
+      SELECT gen_random_uuid(), 'a', 'sp', $1, lpad(seq::text, 44, '0'), $2,
+        '{"status":"REVIEW_REQUIRED"}', 1, 'manual-homologation-upload', 'fiscal-fixture', $3::timestamptz + interval '1 day'
+      FROM generate_series(1, 101) seq`, [purchaseId, stored.preview, stored.provenance.importedAt]);
+    assert.ok((await exportIncomingNfeRegistry(db, actor, { purchaseId })).truncated);
+    const date = stored.provenance.importedAt.toISOString().slice(0, 10);
+    const selection = { purchaseId: purchaseId.toUpperCase(), comparisonStatus: stored.comparison.status, from: date, to: date };
+    assert.deepEqual(await listIncomingNfe(db, actor, selection), [stored]);
+    const report = await exportIncomingNfeRegistry(db, actor, selection);
+    assert.deepEqual(report, { schemaVersion: 1, filters: { ...selection, purchaseId }, truncated: false,
+      documents: [{ id: stored.id, purchaseId, comparisonStatus: stored.comparison.status,
+        purchaseRevision: stored.comparison.purchaseRevision, importedAt: stored.provenance.importedAt }] });
+    assert.deepEqual((await exportIncomingNfeRegistry(db, other, selection)).documents, []);
+    await assert.rejects(listIncomingNfe(null, actor, { comparisonStatus: 'INVALID' }), { code: 'INVALID_NFE_COMPARISON_STATUS' });
+    await assert.rejects(exportIncomingNfeRegistry(null, actor, { from: '2027-02-01', to: '2027-01-01' }), { code: 'INVALID_NFE_IMPORT_WINDOW' });
   } finally {
     await db.end();
     await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);

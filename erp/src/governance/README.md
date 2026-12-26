@@ -36,6 +36,8 @@ As situações de acompanhamento distinguem espera por teste, revisão, ajustes 
 
 A programação também pode ser filtrada pelo UUID do risco (`riskId`), código completo do controle (`controlCode`) e situação do teste vigente (`fulfillment`: `NOT_ACTIVE`, `AWAITING_TEST`, `IN_REVIEW`, `REWORK` ou `TEST_REVIEWED`). Os filtros da consulta e do JSON se aplicam antes do limite.
 
+A programação e a fila de atrasos oferecem o dossiê da ocorrência em `GET /api/governance/risks/:id/control-test-schedules/:scheduleId/export`. O JSON reúne a proposta, a evidência, o parecer da programação e a regra de origem quando a ocorrência foi gerada por recorrência. Para programações aprovadas, inclui a verificação vigente e sua revisão anterior, quando registradas. O arquivo usa a situação atual em uma única fotografia do banco e mantém as permissões de leitura da filial.
+
 `GET /api/governance/control-test-schedules/overdue` consulta programações aprovadas com pendências na filial. O prazo é o último dia da competência, calculado com a data local da filial. A consulta considera a revisão mais recente do teste e aceita os filtros combináveis `period` (`AAAA-MM`), `status` (`AWAITING_TEST`, `IN_REVIEW` ou `REWORK`) e `riskId` (identificador completo do risco), além de `limit` de 1 a 100. O resultado informa `dueOn` e `daysOverdue` e ordena os atrasos mais antigos primeiro.
 
 O painel oferece o download da fila em `GET /api/governance/control-test-schedules/overdue/export` com os filtros da última consulta. O JSON versionado inclui a data local, os filtros efetivos, a fila ordenada no momento do download e o indicador de truncamento. O download usa as mesmas permissões e o mesmo escopo da consulta.
