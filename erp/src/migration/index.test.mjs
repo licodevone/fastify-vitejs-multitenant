@@ -160,7 +160,7 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   const rejected = await withTransaction(db, client => applyMasterImport(client, actor, { products: [product('MOTOR-02')] }));
   await withTransaction(db, client => reviewMasterImportBatch(client, reviewer, rejected.batchId, { ...payload, decision: 'reject' }));
   await db.query(`INSERT INTO erp_master_import_batch (id, company_id, branch_id, partner_count, product_count, lines, created_by, created_at)
-    SELECT pending.id, batch.company_id, batch.branch_id, batch.partner_count, batch.product_count, batch.lines, batch.created_by, clock_timestamp()
+    SELECT pending.id, batch.company_id, batch.branch_id, batch.partner_count, batch.product_count, batch.lines, batch.created_by, '2099-04-04 23:59:59.999999+00'::timestamptz
       FROM erp_master_import_batch batch CROSS JOIN unnest($2::uuid[]) AS pending(id) WHERE batch.id = $1`,
   [batchId, Array.from({ length: 101 }, () => randomUUID())]);
   const all = await listMasterImportBatches(db, reviewer);
@@ -173,6 +173,22 @@ test('concilia o lote pela trilha original, preserva o escopo e exige uma decisÃ
   assert.equal(approvedByEvidence.truncated, false);
   const registryProjection = ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt }) =>
     ({ id, partnerCount, productCount, total, status, createdAt, reviewedAt });
+  const importedDay = new Date(detail.createdAt).toISOString().slice(0, 10);
+  const migrationFilters = { composition: 'MIXED', importedFrom: importedDay, importedTo: importedDay };
+  const byImportDate = await listMasterImportBatches(db, reviewer, migrationFilters);
+  assert.deepEqual(byImportDate, approvedByEvidence);
+  assert.deepEqual(await exportMasterImportRegistry(db, reviewer, { ...migrationFilters, q: ' lista-rev ' }), {
+    schemaVersion: 1, filters: { status: null, searchApplied: true, ...migrationFilters },
+    batches: byImportDate.batches.map(registryProjection), truncated: false,
+  });
+  assert.deepEqual(await listMasterImportBatches(db, reviewer, { composition: 'MIXED', importedTo: '2099-04-04', importedFrom: '2099-04-04' }), all);
+  assert.deepEqual(await listMasterImportBatches(db, reviewer, { importedFrom: '2099-04-05' }), { batches: [], truncated: false });
+  assert.deepEqual((await listMasterImportBatches(db, reviewer, { composition: 'PRODUCTS' })).batches.map(batch => batch.id), [rejected.batchId]);
+  assert.deepEqual((await listMasterImportBatches(db, reviewer, { composition: 'PARTNERS' })).batches, []);
+  assert.deepEqual((await listMasterImportBatches(db, foreignBranch, migrationFilters)).batches, []);
+  await assert.rejects(listMasterImportBatches(db, reviewer, { importedFrom: '2099-04-05', importedTo: '2099-04-04' }),
+    { code: 'INVALID_MASTER_IMPORT_BATCH_DATE_RANGE' });
+  await assert.rejects(listMasterImportBatches(db, reviewer, { composition: 'ALL' }), { code: 'INVALID_MASTER_IMPORT_BATCH_COMPOSITION' });
   assert.deepEqual(await exportMasterImportRegistry(db, reviewer, { status: 'APPROVED', q: ' lista-rev ' }), {
     schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true },
     batches: approvedByEvidence.batches.map(registryProjection), truncated: false,

@@ -236,7 +236,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   submit.type = "submit";
   filters.append(field("status", "Situação da proposta", { optional: true, choices: [["", "Todas"], ...Object.entries(status)] }),
     field("replacement", "Reapresentação", { optional: true, choices: [["", "Todas"], ["CURRENT", "Sem substituta"],
-      ["REPLACED", "Substituídas"]] }), submit);
+      ["REPLACED", "Substituídas"]] }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 100 }),
+    field("sku", "SKU sugerido", { optional: true, maxLength: 120 }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
@@ -260,7 +262,7 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando propostas…";
@@ -382,13 +384,24 @@ function renderReplenishmentPurchasePreview(proposalId, line, context) {
 
 export function renderStockMovements({ api, element, field, button, makeTable, activityDate }) {
   const path = "/api/stock/movements";
+  const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
+    production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
+    production_output_reversal: "Estorno da produção do lote",
+    opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais", custody_lot_issue: "Baixa de lote transferido",
+    custody_lot_issue_reversal: "Estorno de baixa de lote transferido",
+    stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
+    maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
+    maintenance_part_reversal: "Estorno de consumo de peça",
+    maintenance_order_close: "Encerramento da manutenção" };
   const section = element("section", undefined, "accounting-section");
   const form = element("form", undefined, "filter");
   const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const submit = element("button", "Consultar movimentos", "secondary");
   submit.type = "submit";
   form.append(field("sku", "SKU"), field("from", "Data inicial", { type: "date", value: `${today.slice(0, 7)}-01` }),
-    field("to", "Data final", { type: "date", value: today }), submit);
+    field("to", "Data final", { type: "date", value: today }),
+    field("sourceType", "Origem", { optional: true, choices: [["", "Todas"], ...Object.entries(sourceLabels)] }),
+    field("sourceId", "UUID da referência", { optional: true, maxLength: 36 }), submit);
   const summary = element("div");
   const output = element("div");
   const status = element("p");
@@ -403,21 +416,12 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
       const params = new URLSearchParams(filters);
       if (append) params.set("cursor", cursor);
       const registry = await api(`${path}?${params}`);
-      const sourceLabels = { purchase: "Compra", sales: "Venda", production_order: "Conclusão de produção", production_report: "Apontamento de produção",
-        production_loss: "Perda de produção", production_loss_reversal: "Estorno de perda", production_lot_issue: "Baixa por lote",
-        production_output_reversal: "Estorno da produção do lote",
-        opening_stock: "Saldo inicial", inventory_count: "Contagem", transfer: "Transferência entre filiais", custody_lot_issue: "Baixa de lote transferido",
-        custody_lot_issue_reversal: "Estorno de baixa de lote transferido",
-        stock_serial_issue: "Saída por número de série", stock_serial_return: "Retorno por número de série",
-        maintenance_part_reserve: "Reserva de peça", maintenance_part_consume: "Consumo de peça", maintenance_part_release: "Liberação de peça",
-        maintenance_part_reversal: "Estorno de consumo de peça",
-        maintenance_order_close: "Encerramento da manutenção" };
       const totals = registry.summary;
       summary.replaceChildren();
       if (totals.bySource.length) {
         const values = row => [row.count, row.onHandDelta, row.reservedDelta, row.availableDelta];
         const grouped = totals.bySource.map(row => [sourceLabels[row.sourceType] ?? row.sourceType, ...values(row)]);
-        summary.append(element("h4", "Variações no período por origem"),
+        summary.append(element("h4", "Variações do recorte por origem"),
           makeTable(["Origem", "Movimentos", "Variação física", "Variação reservada", "Variação do disponível"],
             [...grouped, ["Total", ...values(totals)]]));
       }
@@ -426,7 +430,7 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
         movement.onHandDelta, movement.reservedDelta, movement.onHandAfter, movement.reservedAfter, movement.availableAfter,
       ]);
       const table = rows.length ? makeTable(["Data", "Origem", "Referência", "Variação física", "Variação reservada", "Saldo físico", "Reservado", "Físico menos reservado"], rows)
-        : element("p", "Nenhum movimento para o SKU e o período selecionados.");
+        : element("p", "Nenhum movimento neste recorte.");
       const download = element("a", "Baixar página em JSON", "secondary");
       download.href = `${path}/export?${params}`;
       download.download = "historico-movimentos-estoque.json";
@@ -442,8 +446,10 @@ export function renderStockMovements({ api, element, field, button, makeTable, a
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    filters = new URLSearchParams(new FormData(form));
-    filters.set("sku", filters.get("sku").trim());
+    filters = new URLSearchParams();
+    for (const [key, value] of new FormData(form)) {
+      if (value.trim()) filters.set(key, value.trim());
+    }
     more.hidden = true;
     void load(false);
   });

@@ -5,6 +5,7 @@ const readers = ['operations', 'controller'];
 const categories = ['DATABASE', 'HTTP', 'INTEGRATION', 'PROCESS'];
 const severities = ['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 const statuses = ['OPEN', 'ACKNOWLEDGED', 'CLOSED'];
+const ageBands = ['UNDER_24H', 'FROM_24H_TO_72H', 'AT_LEAST_72H'];
 const transitions = new Map([['acknowledge', 'OPEN'], ['close', 'ACKNOWLEDGED']]);
 const pageSize = 100;
 const idPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
@@ -47,7 +48,7 @@ function validateAlertId(id) {
   }
 }
 
-export async function listOperationalAlerts(db, actor, { status, category, severity } = {}) {
+async function readOperationalAlerts(db, actor, { status, category, severity, reference, ageBand } = {}) {
   const params = scope(actor);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_STATUS');
@@ -58,19 +59,24 @@ export async function listOperationalAlerts(db, actor, { status, category, sever
   if (severity !== undefined && !severities.includes(severity)) {
     fail(400, 'Informe uma gravidade válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_SEVERITY');
   }
+  if (ageBand !== undefined && !ageBands.includes(ageBand)) {
+    fail(400, 'Informe uma faixa de idade válida para consultar os alertas.', 'INVALID_OPERATIONAL_ALERT_AGE_BAND');
+  }
+  const search = reference === undefined ? undefined : requiredText(reference, 'a referência do alerta', 120);
   const { rows: [report] } = await db.query(`WITH scoped AS (
-      SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status
+      SELECT alert.id, alert.created_at, alert.category, alert.severity, ${statusColumn} AS status,
+        CASE WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
+          WHEN created_at > statement_timestamp() - interval '72 hours' THEN 'FROM_24H_TO_72H'
+          ELSE 'AT_LEAST_72H' END AS "ageBand"
       FROM erp_operational_alert alert WHERE alert.company_id = $1 AND alert.branch_id = $2
+        AND ($7::text IS NULL OR strpos(lower(alert.reference), lower($7)) > 0)
     ), filtered AS (
       SELECT * FROM scoped WHERE ($3::text IS NULL OR status = $3)
         AND ($4::text IS NULL OR category = $4)
         AND ($5::text IS NULL OR severity = $5)
+        AND ($8::text IS NULL OR "ageBand" = $8)
     ), buckets AS (
-      SELECT category, severity, CASE
-        WHEN created_at > statement_timestamp() - interval '24 hours' THEN 'UNDER_24H'
-        WHEN created_at > statement_timestamp() - interval '72 hours' THEN 'FROM_24H_TO_72H'
-        ELSE 'AT_LEAST_72H' END AS "ageBand",
-        count(*) AS count
+      SELECT category, severity, "ageBand", count(*) AS count
       FROM filtered WHERE status <> 'CLOSED' GROUP BY category, severity, "ageBand"
     ), page AS (
       SELECT * FROM filtered ORDER BY created_at DESC, id DESC LIMIT $6
@@ -82,16 +88,19 @@ export async function listOperationalAlerts(db, actor, { status, category, sever
       (SELECT jsonb_build_object('pendingCount', coalesce(sum(count), 0)::text, 'groups',
         coalesce(jsonb_agg(jsonb_build_object('category', category, 'severity', severity, 'ageBand', "ageBand", 'count', count::text)
           ORDER BY category, severity, "ageBand"), '[]'::jsonb)) FROM buckets) AS summary`,
-  [...params, status ?? null, category ?? null, severity ?? null, pageSize + 1]);
+  [...params, status ?? null, category ?? null, severity ?? null, pageSize + 1, search ?? null, ageBand ?? null]);
   const alerts = report.alerts.slice(0, pageSize).map(alert => ({ ...alert, createdAt: new Date(alert.createdAt) }));
-  return { alerts, truncated: report.alerts.length > pageSize, summary: report.summary };
+  const filters = { status: status ?? null, limit: pageSize,
+    ...Object.fromEntries(Object.entries({ category, severity, reference: search, ageBand }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { alerts, truncated: report.alerts.length > pageSize, summary: report.summary } };
 }
 
-export async function exportOperationalAlerts(db, actor, { status, category, severity } = {}) {
-  const report = await listOperationalAlerts(db, actor, { status, category, severity });
-  const filters = { status: status ?? null, limit: pageSize };
-  if (category !== undefined) filters.category = category;
-  if (severity !== undefined) filters.severity = severity;
+export async function listOperationalAlerts(db, actor, selection) {
+  return (await readOperationalAlerts(db, actor, selection)).report;
+}
+
+export async function exportOperationalAlerts(db, actor, selection) {
+  const { report, filters } = await readOperationalAlerts(db, actor, selection);
   return { schemaVersion: 1, ...report, filters };
 }
 

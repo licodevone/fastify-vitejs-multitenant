@@ -138,6 +138,16 @@ test('alertas operacionais preservam escopo, evidências e decisões independent
   const databaseHigh = await listOperationalAlerts(db, controller, { category: 'DATABASE', severity: 'HIGH' });
   assert.deepEqual(databaseHigh.alerts.map(row => row.reference), [alert.reference, 'FAIXA-25']);
   assert.equal(databaseHigh.summary.pendingCount, '1');
+  const agedScope = { ...criticalScope, reference: ' alerta-pagina- ', ageBand: 'AT_LEAST_72H' };
+  const aged = await listOperationalAlerts(db, controller, agedScope);
+  assert.deepEqual(aged, critical);
+  assert.deepEqual(await exportOperationalAlerts(db, operations, agedScope), {
+    schemaVersion: 1, ...aged, filters: { ...agedScope, reference: 'alerta-pagina-', limit: 100 },
+  });
+  assert.deepEqual(await listOperationalAlerts(db, otherController, agedScope), empty);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { ...agedScope, reference: '%' }), empty);
+  assert.deepEqual(await listOperationalAlerts(db, controller, { ...agedScope, ageBand: 'UNDER_24H' }), empty);
+  await assert.rejects(listOperationalAlerts(db, controller, { ageBand: 'OLD' }), { code: 'INVALID_OPERATIONAL_ALERT_AGE_BAND' });
   await assert.rejects(listOperationalAlerts(db, controller, { category: 'UNKNOWN' }), { code: 'INVALID_OPERATIONAL_ALERT_CATEGORY' });
   await assert.rejects(exportOperationalAlerts(db, controller, { severity: '' }), { code: 'INVALID_OPERATIONAL_ALERT_SEVERITY' });
   const exportedOther = await exportOperationalAlerts(db, otherController);

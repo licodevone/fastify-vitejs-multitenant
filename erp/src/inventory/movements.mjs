@@ -3,6 +3,8 @@ import { fail } from '../platform/errors.mjs';
 
 const skuPattern = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const movementId = /^[1-9][0-9]{0,18}$/;
+const sourceTypePattern = /^[a-z][a-z0-9_]{0,79}$/;
+const sourceIdPattern = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const history = `
 WITH zone AS (
@@ -30,6 +32,7 @@ WITH zone AS (
          reserved_after::text AS "reservedAfter", (on_hand_after - reserved_after)::text AS "availableAfter"
   FROM balances CROSS JOIN bounds
   WHERE occurred_at >= starts_at AND occurred_at < ends_at
+    AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
   ORDER BY sort_id DESC LIMIT $7
 ), totals AS (
   SELECT grouping(source_type) AS total, source_type AS "sourceType", count(*)::text AS count,
@@ -37,6 +40,7 @@ WITH zone AS (
          (coalesce(sum(on_hand_delta), 0) - coalesce(sum(reserved_delta), 0))::text AS "availableDelta"
   FROM erp_stock_movement CROSS JOIN bounds
   WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND occurred_at >= starts_at AND occurred_at < ends_at
+    AND ($8::text IS NULL OR source_type = $8) AND ($9::uuid IS NULL OR source_id = $9)
   GROUP BY GROUPING SETS ((source_type), ())
 )
 SELECT time_zone AS "timeZone",
@@ -47,7 +51,7 @@ SELECT time_zone AS "timeZone",
 FROM bounds
 `;
 
-export async function listStockMovements(db, actor, { sku, from, to, cursor, limit = 50 } = {}) {
+export async function listStockMovements(db, actor, { sku, from, to, sourceType, sourceId, cursor, limit = 50 } = {}) {
   if (!['warehouse', 'controller'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso ao histórico de estoque.', 'STOCK_HISTORY_ACCESS_DENIED');
   }
@@ -57,13 +61,19 @@ export async function listStockMovements(db, actor, { sku, from, to, cursor, lim
     || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     fail(400, 'Informe um SKU, datas válidas em ordem e um limite de 1 a 100.', 'INVALID_STOCK_HISTORY_FILTERS');
   }
+  if ((sourceType !== undefined && (typeof sourceType !== 'string' || !sourceTypePattern.test(sourceType) || sourceType.trim() !== sourceType))
+    || (sourceId !== undefined && (typeof sourceId !== 'string' || sourceId.length !== 36 || !sourceIdPattern.test(sourceId)))) {
+    fail(400, 'Informe um código de origem e uma referência UUID válidos para filtrar os movimentos.', 'INVALID_STOCK_HISTORY_SOURCE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !movementId.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Cursor do histórico de estoque inválido.', 'INVALID_STOCK_HISTORY_CURSOR');
   }
-  const { rows: [snapshot] } = await db.query(history, [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1]);
+  const { rows: [snapshot] } = await db.query(history,
+    [actor.companyId, actor.branchId, code, from, to, cursor ?? null, pageSize + 1, sourceType ?? null, sourceId ?? null]);
   if (!snapshot) fail(404, 'Filial não encontrada no escopo do perfil.', 'STOCK_HISTORY_BRANCH_NOT_FOUND');
   const movements = snapshot.movements.slice(0, pageSize);
   return { sku: code, from, to, timeZone: snapshot.timeZone, summary: snapshot.summary, movements,
+    ...(sourceType === undefined ? {} : { sourceType }), ...(sourceId === undefined ? {} : { sourceId: sourceId.toLowerCase() }),
     nextCursor: snapshot.movements.length > pageSize ? movements.at(-1).id : null };
 }
 

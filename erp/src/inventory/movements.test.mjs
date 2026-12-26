@@ -16,6 +16,9 @@ test('auditoria de estoque valida papel, datas, SKU e cursor antes da consulta',
   for (const invalid of [{ sku: 'SKU inválido' }, { from: '2026-02-30' }, { to: '2026-12-19' }, { limit: '101' }]) {
     await assert.rejects(listStockMovements(db, actor, { ...filter, ...invalid }), { code: 'INVALID_STOCK_HISTORY_FILTERS' });
   }
+  for (const invalid of [{ sourceType: 'purchase\n' }, { sourceId: '123' }]) {
+    await assert.rejects(listStockMovements(db, actor, { ...filter, ...invalid }), { code: 'INVALID_STOCK_HISTORY_SOURCE' });
+  }
   await assert.rejects(listStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
     { code: 'INVALID_STOCK_HISTORY_CURSOR' });
   await assert.rejects(exportStockMovements(db, actor, { ...filter, cursor: '9223372036854775808' }),
@@ -79,6 +82,21 @@ test('histórico por SKU preserva escopo, virada local, saldos históricos e pag
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: '2' }), { schemaVersion: 1, ...page });
   assert.deepEqual(await exportStockMovements(db, actor, { ...filter, limit: 2, cursor: page.nextCursor }),
     { schemaVersion: 1, ...nextPage });
+  const purchases = await listStockMovements(db, actor, { ...filter, sourceType: 'purchase', limit: 1 });
+  assert.deepEqual(purchases.movements, nextPage.movements);
+  assert.deepEqual(purchases.summary, { count: '1', onHandDelta: '2', reservedDelta: '0', availableDelta: '2',
+    bySource: [page.summary.bySource[2]] });
+  assert.equal(purchases.nextCursor, null);
+  const selected = page.movements[0];
+  const selection = { ...filter, sourceType: selected.sourceType, sourceId: selected.sourceId.toUpperCase() };
+  const byReference = await listStockMovements(db, actor, selection);
+  assert.deepEqual(byReference.movements, [selected]);
+  assert.equal(byReference.sourceId, selected.sourceId);
+  assert.deepEqual(await exportStockMovements(db, actor, selection), { schemaVersion: 1, ...byReference });
+  const otherBranch = await listStockMovements(db, { ...actor, branchId: 'other' }, selection);
+  assert.equal(otherBranch.summary.count, '0');
+  assert.deepEqual(otherBranch.movements, []);
+  assert.deepEqual((await listStockMovements(db, actor, { ...selection, sourceType: 'purchase' })).movements, []);
   const exact = await listStockMovements(db, actor, { ...filter, sku: 'ABC-02', limit: 1 });
   assert.equal(exact.movements.length, 1);
   assert.deepEqual(exact.summary, { count: '2', onHandDelta: '9007199254741004', reservedDelta: '7', availableDelta: '9007199254740997', bySource: [

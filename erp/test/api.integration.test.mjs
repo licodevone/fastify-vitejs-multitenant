@@ -500,6 +500,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ({ id, partnerCount, productCount, total, createdAt, status, reviewedAt }));
   assert.deepEqual(importRegistryFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true },
     batches: importMetadata, truncated: importByReference.truncated });
+  const importCreatedDay = importedBatch.createdAt.slice(0, 10);
+  const importReportFilters = { composition: 'PRODUCTS', importedFrom: importCreatedDay, importedTo: importCreatedDay };
+  const importFilterQuery = new URLSearchParams({ ...importReportFilters, status: 'APPROVED', q: importedBatchPrefix });
+  assert.deepEqual(await get(`${importRegistryPath}?${importFilterQuery}`, controller), importByReference);
+  assert.deepEqual(await get(`${importRegistryPath}/export?${importFilterQuery}`, controller), {
+    schemaVersion: 1, filters: { status: 'APPROVED', searchApplied: true, ...importReportFilters },
+    batches: importMetadata, truncated: false,
+  });
   assert.deepEqual((await get(`${importRegistryPath}?status=PENDING&q=${importedBatchPrefix}`, controller)).batches, []);
   assert.equal((await get(`${importRegistryPath}?q=%00`, controller, 400)).code, 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   const importExportPath = `${importBatchPath}/export`;
@@ -1026,6 +1034,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(currentProposalList.proposals.every(row => !row.replacementProposalId));
   assert.deepEqual(await get(`/api/planning/proposals/export${replacedProposalQuery}`, planner),
     { schemaVersion: 1, filters: { status: 'PENDING', replacement: 'REPLACED' }, ...replacedProposalList });
+  const proposalSearch = { reference: replacement.reference.toLowerCase(), sku: replacement.plan.suggestions[0].sku, replacement: 'CURRENT' };
+  const proposalSearchQuery = new URLSearchParams(proposalSearch);
+  const proposalSearchResult = await get(`/api/planning/proposals?${proposalSearchQuery}`, planner);
+  assert.deepEqual(proposalSearchResult.proposals.map(row => row.id), [replacement.id]);
+  assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSearchQuery}`, planner), {
+    schemaVersion: 1, filters: { status: null, ...proposalSearch }, ...proposalSearchResult,
+  });
   const replacementChainPath = `/api/planning/proposals/${replacement.id}/replacement-chain`;
   await get(replacementChainPath, requester, 403);
   const replacementChain = await get(replacementChainPath, planner);
@@ -4452,6 +4467,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(movementDownload.headers['content-disposition'], 'attachment; filename="historico-movimentos-estoque.json"');
   assert.equal(movementDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(movementDownload.json(), { schemaVersion: 1, ...olderMovementPage });
+  const movementReference = movementPage.movements[0].sourceId;
+  const movementSelection = '&' + new URLSearchParams({ sourceType: 'production_loss_reversal', sourceId: movementReference });
+  const scopedMovement = await get(stockHistory + movementSelection, warehouse);
+  assert.deepEqual(scopedMovement.movements, movementPage.movements);
+  assert.equal(scopedMovement.sourceId, movementReference);
+  assert.deepEqual(await get(stockHistory.replace('/movements?', '/movements/export?') + movementSelection, warehouse),
+    { schemaVersion: 1, ...scopedMovement });
   assert.ok(BigInt(movementPage.summary.count) > 1n);
   assert.ok(movementPage.summary.bySource.some(row => row.sourceType === 'production_loss_reversal' && BigInt(row.onHandDelta) >= 1n));
   assert.equal(movementPage.summary.availableDelta,
@@ -5270,6 +5292,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(filteredAlerts.summary.groups.every(row => row.category === 'INTEGRATION' && row.severity === 'HIGH'));
   assert.deepEqual(await get(`${operationalAlertsPath}/export${alertsQuery}`, technicalActor),
     { schemaVersion: 1, ...filteredAlerts, filters: { status: 'OPEN', category: 'INTEGRATION', severity: 'HIGH', limit: 100 } });
+  const trackedAlertFilters = { status: 'OPEN', reference: 'ops-piloto-01', ageBand: 'UNDER_24H' };
+  const trackedAlertQuery = new URLSearchParams(trackedAlertFilters);
+  const trackedAlerts = await get(`${operationalAlertsPath}?${trackedAlertQuery}`, technicalActor);
+  assert.deepEqual(trackedAlerts.alerts.map(row => row.id), [observedAlert.json().alert.id]);
+  assert.deepEqual(await get(`${operationalAlertsPath}/export?${trackedAlertQuery}`, technicalActor), {
+    schemaVersion: 1, ...trackedAlerts, filters: { ...trackedAlertFilters, limit: 100 },
+  });
   assert.equal((await get(`${operationalAlertsPath}?category=OTHER`, technicalActor, 400)).code, 'INVALID_OPERATIONAL_ALERT_CATEGORY');
   assert.equal((await get(`${operationalAlertsPath}/export?severity=OTHER`, technicalActor, 400)).code, 'INVALID_OPERATIONAL_ALERT_SEVERITY');
   const operationalAlertPath = `${operationalAlertsPath}/${observedAlert.json().alert.id}/actions`;

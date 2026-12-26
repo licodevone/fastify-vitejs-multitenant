@@ -934,7 +934,7 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { review };
   });
 
-  const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement });
+  const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku });
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), proposalFilters(request)));
   app.get('/api/planning/proposals/export', async (request, reply) => {
     const report = await exportReplenishmentProposals(pool, requireActor(request), proposalFilters(request));
@@ -965,12 +965,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/stock/movements', async request => {
-    const { sku, from, to, cursor, limit } = request.query;
-    return listStockMovements(pool, requireActor(request), { sku, from, to, cursor, limit });
+    return listStockMovements(pool, requireActor(request), request.query);
   });
   app.get('/api/stock/movements/export', async (request, reply) => {
-    const { sku, from, to, cursor, limit } = request.query;
-    const report = await exportStockMovements(pool, requireActor(request), { sku, from, to, cursor, limit });
+    const report = await exportStockMovements(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="historico-movimentos-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

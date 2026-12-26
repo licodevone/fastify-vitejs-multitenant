@@ -25,6 +25,8 @@ A controladoria pode aprovar ou rejeitar o lote da própria filial, com justific
 
 `GET /api/catalog/imports/batches` aceita `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O parâmetro opcional `q` busca um trecho literal do identificador do lote ou da referência da evidência de revisão, sem distinção entre maiúsculas e minúsculas. Os filtros podem ser combinados e são aplicados antes do limite de 100 lotes da filial.
 
+O parâmetro `composition` aceita `PARTNERS` para lotes somente de parceiros, `PRODUCTS` para lotes somente de produtos e `MIXED` para lotes com os dois cadastros. `importedFrom` e `importedTo` filtram a data da importação em UTC com limites inclusivos em `AAAA-MM-DD`. O painel e a exportação aplicam o mesmo recorte.
+
 `GET /api/catalog/imports/batches/export` baixa os metadados da fila em JSON versionado. O arquivo inclui identificadores, contagens, situação e datas, com indicação de truncamento. Os filtros da consulta são reaplicados. O campo `filters.searchApplied` indica se a busca foi usada sem divulgar o termo digitado, que pode conter uma referência de evidência.
 
 `GET /api/catalog/imports/batches/:id/export` baixa o dossiê JSON com `schemaVersion: 1` e o detalhe do lote. O arquivo reúne as contagens, a autoria, as referências por linha e a decisão de conferência quando disponível. Os perfis de dados mestres e controladoria podem baixar lotes da própria filial.

@@ -46,7 +46,7 @@ function scenarioRows(rows, fields) {
   }
 }
 
-export async function listReplenishmentProposals(db, actor, { status, replacement } = {}) {
+async function readReplenishmentProposals(db, actor, { status, replacement, reference, sku } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_STATUS');
@@ -55,12 +55,16 @@ export async function listReplenishmentProposals(db, actor, { status, replacemen
     fail(400, 'Informe uma situação de substituição válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_REPLACEMENT');
   }
   const replaced = replacement === undefined ? null : replacement === 'REPLACED';
+  const referenceTerm = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência', 100);
+  const suggestedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
   const { rows } = await db.query(
     `WITH matching AS (
        SELECT id, status, created_at
        FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2
          AND ($3::text IS NULL OR status = $3)
          AND ($4::boolean IS NULL OR (replacement_proposal_id IS NOT NULL) = $4)
+         AND ($5::text IS NULL OR strpos(lower(reference), lower($5)) > 0)
+         AND ($6::text IS NULL OR plan->'suggestions' @> jsonb_build_array(jsonb_build_object('sku', $6::text)))
      ), page AS (
        SELECT id AS page_id FROM matching ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101
      ), totals AS (
@@ -77,17 +81,24 @@ export async function listReplenishmentProposals(db, actor, { status, replacemen
      LEFT JOIN erp_replenishment_proposal proposal ON proposal.id = page.page_id
        AND proposal.company_id = $1 AND proposal.branch_id = $2
      ORDER BY (proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
-    [actor.companyId, actor.branchId, status ?? null, replaced],
+    [actor.companyId, actor.branchId, status ?? null, replaced, referenceTerm ?? null, suggestedSku ?? null],
   );
   const [{ total }] = rows;
   const proposals = rows.filter(row => row.id !== null);
-  return { proposals: proposals.slice(0, 100).map(({ total: _total, replacementProposalId, ...proposal }) =>
+  const registry = { proposals: proposals.slice(0, 100).map(({ total: _total, replacementProposalId, ...proposal }) =>
     replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated: proposals.length > 100, total };
+  const filters = Object.fromEntries(Object.entries({ status: status ?? null, replacement, reference: referenceTerm, sku: suggestedSku })
+    .filter(([, value]) => value !== undefined));
+  return { registry, filters };
 }
 
-export async function exportReplenishmentProposals(db, actor, { status, replacement } = {}) {
-  const registry = await listReplenishmentProposals(db, actor, { status, replacement });
-  return { schemaVersion: 1, filters: { status: status ?? null, ...(replacement === undefined ? {} : { replacement }) }, ...registry };
+export async function listReplenishmentProposals(db, actor, selection) {
+  return (await readReplenishmentProposals(db, actor, selection)).registry;
+}
+
+export async function exportReplenishmentProposals(db, actor, selection) {
+  const { registry, filters } = await readReplenishmentProposals(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function getReplenishmentReplacementChain(db, actor, id) {

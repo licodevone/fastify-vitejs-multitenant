@@ -2447,6 +2447,7 @@ function renderOperationalAlerts(container) {
   const categories = { DATABASE: "Banco de dados", HTTP: "HTTP", INTEGRATION: "Integração", PROCESS: "Processo" };
   const severities = { LOW: "Baixa", MEDIUM: "Média", HIGH: "Alta", CRITICAL: "Crítica" };
   const statuses = { OPEN: "Aberto", ACKNOWLEDGED: "Reconhecido", CLOSED: "Encerrado" };
+  const ages = { UNDER_24H: "Menos de 24 h", FROM_24H_TO_72H: "De 24 h a menos de 72 h", AT_LEAST_72H: "72 h ou mais" };
   const actions = { acknowledge: "Reconhecer", close: "Encerrar" };
   header.append(element("h2", "Alertas da filial"));
   if (actor.role === "operations") header.append(button("Registrar alerta", () => openOperationalForm("Registrar alerta operacional", path, [
@@ -2476,7 +2477,6 @@ function renderOperationalAlerts(container) {
     });
     result.replaceChildren(rows.length ? makeTable(["Referência", "Categoria", "Gravidade", "Ocorrência", "Situação", "Histórico", "Ação"], rows)
       : element("p", "Nenhum alerta no recorte selecionado."));
-    const ages = { UNDER_24H: "Menos de 24 h", FROM_24H_TO_72H: "De 24 h a menos de 72 h", AT_LEAST_72H: "72 h ou mais" };
     const pending = element("section");
     pending.append(element("h3", "Pendências no recorte"), element("p", `${summary.pendingCount} alertas pendentes.`));
     if (summary.groups.length) pending.append(makeTable(["Categoria", "Gravidade", "Tempo desde o registro", "Alertas"],
@@ -2492,7 +2492,9 @@ function renderOperationalAlerts(container) {
   submit.type = "submit";
   filter.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("category", "Categoria", { optional: true, choices: [["", "Todas"], ...Object.entries(categories)] }),
-    field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }), submit);
+    field("severity", "Gravidade", { optional: true, choices: [["", "Todas"], ...Object.entries(severities)] }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("ageBand", "Tempo desde o registro", { optional: true, choices: [["", "Todos"], ...Object.entries(ages)] }), submit);
   filter.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
@@ -3489,16 +3491,15 @@ function renderMasterImportBatches() {
   const submit = element("button", "Consultar lotes", "secondary");
   submit.type = "submit";
   filters.append(field("status", "Situação do lote", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
-    field("q", "Identificador do lote ou referência da evidência", { optional: true, maxLength: 160 }), submit);
+    field("q", "Identificador do lote ou referência da evidência", { optional: true, maxLength: 160 }),
+    field("composition", "Composição do lote", { optional: true, choices: [["", "Todas"], ["PARTNERS", "Somente parceiros"],
+      ["PRODUCTS", "Somente produtos"], ["MIXED", "Parceiros e produtos"]] }),
+    field("importedFrom", "Importado a partir de (UTC)", { type: "date", optional: true }),
+    field("importedTo", "Importado até (UTC)", { type: "date", optional: true }), submit);
   details.append(element("summary", "Conferência de lotes de importação cadastral"), filters, output);
   async function load() {
     if (submit.disabled) return;
-    const form = new FormData(filters);
-    const params = new URLSearchParams();
-    const status = form.get("status");
-    const q = form.get("q").trim();
-    if (status) params.set("status", status);
-    if (q) params.set("q", q);
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando lotes de importação…";

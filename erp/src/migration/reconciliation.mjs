@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const readers = ['master_data', 'controller'];
@@ -47,7 +48,7 @@ export async function recordMasterImportBatch(client, actor, created) {
   return id;
 }
 
-async function readMasterImportRegistry(db, actor, { status, q = '' } = {}, projection) {
+async function readMasterImportRegistry(db, actor, { status, q = '', composition, importedFrom, importedTo } = {}, projection) {
   const keys = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_STATUS');
@@ -55,11 +56,24 @@ async function readMasterImportRegistry(db, actor, { status, q = '' } = {}, proj
   if (typeof q !== 'string' || q.trim().length > 160 || q.includes('\0')) {
     fail(400, 'Informe até 160 caracteres do identificador do lote ou da referência da evidência.', 'INVALID_MASTER_IMPORT_BATCH_SEARCH');
   }
+  if (composition !== undefined && !['PARTNERS', 'PRODUCTS', 'MIXED'].includes(composition)) {
+    fail(400, 'Informe uma composição válida para o lote de importação.', 'INVALID_MASTER_IMPORT_BATCH_COMPOSITION');
+  }
+  if ((importedFrom !== undefined && !isBusinessDate(importedFrom)) || (importedTo !== undefined && !isBusinessDate(importedTo))
+      || (importedFrom && importedTo && importedFrom > importedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de importação em UTC.', 'INVALID_MASTER_IMPORT_BATCH_DATE_RANGE');
+  }
   const term = q.trim();
   const { rows } = await db.query(`SELECT ${projection} ${scopeQuery} AND ($3::text IS NULL OR ${reviewStatus} = $3)
     AND ($4 = '' OR strpos(batch.id::text, lower($4)) > 0 OR strpos(lower(review.evidence_reference), lower($4)) > 0)
-    ORDER BY batch.created_at DESC, batch.id DESC LIMIT $5`, [...keys, status ?? null, term, pageSize + 1]);
-  return { filters: { status: status ?? null, searchApplied: Boolean(term) },
+    AND ($6::text IS NULL OR CASE WHEN batch.product_count = 0 THEN 'PARTNERS' WHEN batch.partner_count = 0 THEN 'PRODUCTS' ELSE 'MIXED' END = $6)
+    AND ($7::date IS NULL OR batch.created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+    AND ($8::date IS NULL OR batch.created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+    ORDER BY batch.created_at DESC, batch.id DESC LIMIT $5`,
+  [...keys, status ?? null, term, pageSize + 1, composition ?? null, importedFrom ?? null, importedTo ?? null]);
+  const filters = { status: status ?? null, searchApplied: Boolean(term),
+    ...Object.fromEntries(Object.entries({ composition, importedFrom, importedTo }).filter(([, value]) => value !== undefined)) };
+  return { filters,
     batches: rows.slice(0, pageSize), truncated: rows.length > pageSize };
 }
 

@@ -249,7 +249,8 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const alertPath = '/api/ops/alerts';
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
-  const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity });
+  const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity,
+    reference: query.reference, ageBand: query.ageBand });
   const integrationCoverage = request => getIntegrationAlertCoverage(pool, alertActor(request),
     { from: request.query.from, to: request.query.to });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
@@ -700,12 +701,9 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     preview: await previewMasterImport(pool, requireActor(request), bodyObject(request)),
   }));
   const masterImportBatchPath = '/api/catalog/imports/batches';
-  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), {
-    status: request.query.status, q: request.query.q,
-  }));
+  app.get(masterImportBatchPath, async request => listMasterImportBatches(pool, requireActor(request), request.query));
   app.get(`${masterImportBatchPath}/export`, async (request, reply) => {
-    const { q, status } = request.query;
-    const report = await exportMasterImportRegistry(pool, requireActor(request), { q, status });
+    const report = await exportMasterImportRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-importacoes-cadastrais.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

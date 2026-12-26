@@ -259,6 +259,19 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     await assert.rejects(listReplenishmentProposals(pool, requester, { status: 'PENDING' }), { statusCode: 403 });
     const selection = { status: success.value.status };
     assert.deepEqual(await exportReplenishmentProposals(pool, manager), { schemaVersion: 1, filters: { status: null }, ...unfiltered });
+    const documentSelection = { reference: ` ${original.reference.toLowerCase()} `, sku: ' CAIXA ' };
+    const matching = await listReplenishmentProposals(pool, planner, documentSelection);
+    assert.deepEqual(matching.proposals.map(row => row.id), [original.id]);
+    assert.equal(matching.total, '1');
+    assert.equal(matching.truncated, false);
+    assert.deepEqual(await exportReplenishmentProposals(pool, planner, documentSelection), {
+      schemaVersion: 1, filters: { status: null, reference: original.reference.toLowerCase(), sku: 'CAIXA' }, ...matching,
+    });
+    for (const filters of [{ ...documentSelection, sku: 'caixa' }, { reference: '%' }, { ...documentSelection, status: 'PENDING' }]) {
+      assert.deepEqual(await listReplenishmentProposals(pool, manager, filters), { proposals: [], truncated: false, total: '0' });
+    }
+    assert.deepEqual(await listReplenishmentProposals(pool, remote, documentSelection), { proposals: [], truncated: false, total: '0' });
+    await assert.rejects(listReplenishmentProposals(pool, manager, { reference: ' ' }), { code: 'INVALID_REPLENISHMENT_PROPOSAL' });
     assert.deepEqual(await exportReplenishmentProposals(pool, planner, selection), { schemaVersion: 1, filters: selection, ...reviewed });
     assert.deepEqual(await exportReplenishmentProposals(pool, remote, selection), {
       schemaVersion: 1, filters: selection, proposals: [], truncated: false, total: '0',
