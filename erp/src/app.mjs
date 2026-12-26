@@ -7,7 +7,8 @@ import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, r
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
-import { exportCompanyResultClosingReadiness, inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
+import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectCompanyPeriodClosing,
+  inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
 import { parseNfePreview } from './fiscal/nfe.mjs';
@@ -1019,6 +1020,18 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const period = request.query.period;
     const report = await transaction(pool, client => exportCompanyResultClosingReadiness(client, actor, { period }), { consistentSnapshot: true });
     return reply.header('Content-Disposition', `attachment; filename="encerramento-resultado-${report.period}.json"`)
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/accounting/period-closing-readiness', async request => {
+    const actor = requireActor(request);
+    const { period } = request.query;
+    return transaction(pool, client => inspectCompanyPeriodClosing(client, actor, { period }), { consistentSnapshot: true });
+  });
+  app.get('/api/accounting/period-closing-readiness/export', async (request, reply) => {
+    const actor = requireActor(request);
+    const { period } = request.query;
+    const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, { period }), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', `attachment; filename="prontidao-fechamento-${report.period}.json"`)
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/accounting/periods/:period/actions/:action', async request => {

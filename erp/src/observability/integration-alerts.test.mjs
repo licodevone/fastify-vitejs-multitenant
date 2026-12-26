@@ -19,7 +19,9 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     await admin.end();
   });
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', '../accounting/004-accounting.sql',
-    '../fiscal/006-incoming-nfe.sql', './099-operational-alerts.sql', '../migration/100-master-import-reconciliation.sql']) {
+    '../master-data/005-master-data.sql', '../fiscal/006-incoming-nfe.sql', '../opening-stock/030-opening-stock.sql',
+    './099-operational-alerts.sql',
+    '../migration/100-master-import-reconciliation.sql', '../opening-stock/103-opening-stock-reconciliation.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('external','Outra empresa');
@@ -54,26 +56,43 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     VALUES ($1,'reject',$4,'private-evidence','reviewer'), ($2,'approve','Validado','ref','reviewer'),
       ($3,'reject',$4,'private-evidence','reviewer');`, [rejected, approved, foreign, confidentialReason]);
 
+  const openingBatch = randomUUID();
+  const mismatch = randomUUID();
+  const openingReference = 'SALDO-LEGADO-RESERVADO';
+  await db.query(`INSERT INTO erp_opening_stock_batch
+    (id, company_id, branch_id, reference, cutoff_date, status, created_by, decided_by, decided_at, reason)
+    VALUES ($1, 'co', 'main', $2, current_date, 'APPLIED', 'operator', 'controller', now(), 'Abertura validada')`,
+  [openingBatch, openingReference]);
+  await db.query(`INSERT INTO erp_opening_stock_reconciliation
+    (id, company_id, branch_id, batch_id, reference, cutoff_date, rows, difference_count, rows_truncated, evidence_reference,
+      reason, created_by, created_at)
+    SELECT entry.id, 'co', 'main', $1, $2, current_date, '[{"sku":"SKU-RESERVADO"}]', entry.differences, false, 'private-evidence',
+      $3, 'operator', now() - entry.age * interval '1 day'
+    FROM (VALUES ($4::uuid, 1, 1), (gen_random_uuid(), 1, 8), (gen_random_uuid(), 0, 1),
+      (gen_random_uuid(), 1, -1)) AS entry(id, differences, age)`,
+  [openingBatch, openingReference, confidentialReason, mismatch]);
+
   await assert.rejects(createOperationalAlert(db, actor, { reference: `auto-integration:nfe-preview:${preview}`, category: 'INTEGRATION',
     severity: 'MEDIUM', summary: 'Manual', evidenceReference: 'REF' }), { code: 'OPERATIONAL_ALERT_AUTOMATIC_REFERENCE' });
   const scanCounts = await Promise.all([detectIntegrationAlerts(db), detectIntegrationAlerts(db)]);
-  assert.equal(scanCounts[0] + scanCounts[1], 3);
+  assert.equal(scanCounts[0] + scanCounts[1], 4);
   assert.equal(await detectIntegrationAlerts(db), 0);
-  for (const [companyId, branchId, evidenceReference] of [
-    ['co', 'main', `NFE-PREVIEW:${preview}`], ['co', 'other', `MASTER-IMPORT:${rejected}`],
-    ['external', 'main', `MASTER-IMPORT:${foreign}`],
+  for (const [companyId, branchId, evidenceReferences] of [
+    ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
+    ['co', 'other', [`MASTER-IMPORT:${rejected}`]],
+    ['external', 'main', [`MASTER-IMPORT:${foreign}`]],
   ]) {
     const { alerts } = await listOperationalAlerts(db, { ...actor, companyId, branchId });
-    assert.equal(alerts.length, 1);
-    const [alert] = alerts;
-    assert.equal(alert.evidenceReference, evidenceReference);
-    assert.equal(alert.category, 'INTEGRATION');
-    assert.equal(alert.severity, 'MEDIUM');
-    assert.equal(alert.createdBy, 'system:integration-evidence');
-    const renderedAlert = JSON.stringify(alert);
-    assert.ok(!renderedAlert.includes(accessKey));
-    assert.ok(!renderedAlert.includes(confidentialReason));
-    assert.ok(!renderedAlert.includes('private-evidence'));
+    assert.deepEqual(alerts.map(alert => alert.evidenceReference).sort(), evidenceReferences);
+    for (const alert of alerts) {
+      assert.equal(alert.category, 'INTEGRATION');
+      assert.equal(alert.severity, 'MEDIUM');
+      assert.equal(alert.createdBy, 'system:integration-evidence');
+    }
+    const renderedAlerts = JSON.stringify(alerts);
+    for (const privateValue of [accessKey, confidentialReason, 'private-evidence', openingBatch, openingReference, 'SKU-RESERVADO']) {
+      assert.ok(!renderedAlerts.includes(privateValue));
+    }
   }
 
   const oldestPending = randomUUID();

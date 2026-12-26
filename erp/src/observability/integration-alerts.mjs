@@ -17,6 +17,13 @@ export async function detectIntegrationAlerts(db) {
     JOIN erp_master_import_batch batch ON batch.id = review.batch_id
     WHERE review.reviewed_at BETWEEN now() - interval '7 days' AND now()
       AND review.decision = 'reject'
+    UNION ALL
+    SELECT company_id, branch_id, 'AUTO-INTEGRATION:OPENING-STOCK-RECONCILIATION:' || id,
+      'OPENING-STOCK-RECONCILIATION:' || id, created_at,
+      'A conferência do estoque inicial identificou divergências nos movimentos de abertura.'
+    FROM erp_opening_stock_reconciliation
+    WHERE created_at BETWEEN now() - interval '7 days' AND now()
+      AND difference_count > 0
   ), pending AS (
     SELECT evidence.* FROM evidence
     WHERE NOT EXISTS (

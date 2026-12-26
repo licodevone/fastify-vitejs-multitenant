@@ -1,0 +1,68 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import pg from 'pg';
+import { migrate, transaction } from '../platform/store.mjs';
+import { changePeriod, postJournalDelta } from './index.mjs';
+import { exportCompanyPeriodClosing, inspectCompanyPeriodClosing } from './result-closing-readiness.mjs';
+
+const testUrl = process.env.ERP_TEST_DATABASE_URL;
+const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'accounting_manager' };
+const period = '2035-02';
+
+test('diagnóstico empresarial valida acesso e competência antes da leitura', async () => {
+  await assert.rejects(inspectCompanyPeriodClosing(null, { ...manager, role: 'controller' }, { period }),
+    { code: 'ACCOUNTING_ACCESS_DENIED' });
+  await assert.rejects(exportCompanyPeriodClosing(null, manager, { period: '2035-13' }),
+    { code: 'INVALID_ACCOUNTING_PERIOD' });
+});
+
+test('diagnóstico reúne conciliação de todas as filiais da empresa e situação da competência', { skip: !testUrl }, async t => {
+  const schema = `erp_period_closing_test_${randomUUID().replaceAll('-', '')}`;
+  const admin = new pg.Pool({ connectionString: testUrl });
+  const db = new pg.Pool({ connectionString: testUrl, options: `-c search_path=${schema}` });
+  t.after(async () => {
+    await db.end();
+    await admin.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+    await admin.end();
+  });
+  await admin.query(`CREATE SCHEMA ${schema}`);
+  await migrate(db);
+
+  const inspect = () => transaction(db, client => inspectCompanyPeriodClosing(client, manager, { period }),
+    { consistentSnapshot: true });
+  const initial = await inspect();
+  assert.equal(initial.periodStatus, 'UNREGISTERED');
+  assert.equal(initial.ready, true);
+  assert.deepEqual(initial.branches.map(branch => branch.branchId), ['horizonte-mg', 'horizonte-sp']);
+  assert.ok(initial.branches.every(branch => branch.resultClosingStatus === 'NOT_PARTICIPATING'));
+
+  const journal = [{
+    id: 'J-COMPANY-CHECK', currency: 'BRL', sourceType: 'receipt', sourceId: 'R-COMPANY-CHECK',
+    occurredAt: '2035-02-03T12:00:00.000Z',
+    lines: [{ account: 'A', debitMinor: 20, creditMinor: 0 }, { account: 'B', debitMinor: 0, creditMinor: 20 }],
+  }];
+  const branch = { ...manager, branchId: 'horizonte-mg' };
+  const documentId = randomUUID();
+  await db.query(`INSERT INTO erp_purchase (id, company_id, branch_id, snapshot)
+    VALUES ($1, $2, $3, $4), ($5, 'vertice', 'vertice-pr', $4)`,
+  [documentId, branch.companyId, branch.branchId, { journal }, randomUUID()]);
+  const pending = await inspect();
+  assert.equal(pending.ready, false);
+  assert.equal(pending.ledgerBalanced, false);
+  assert.equal(pending.resultClosingReady, true);
+  assert.equal(pending.branches[0].ledgerSummary.missing, 1);
+  assert.equal(pending.branches[1].ledgerBalanced, true);
+  assert.deepEqual(await transaction(db, client => exportCompanyPeriodClosing(client, manager, { period }),
+    { consistentSnapshot: true }), { schemaVersion: 1, ...pending });
+
+  await transaction(db, client => postJournalDelta(client, branch, { module: 'purchase', documentId, entries: journal }));
+  const reconciled = await inspect();
+  assert.equal(reconciled.periodStatus, 'OPEN');
+  assert.equal(reconciled.ready, true);
+  await transaction(db, client => changePeriod(client, manager, { period, action: 'close', reason: 'Conferência sintética' }));
+  const closed = await inspect();
+  assert.equal(closed.periodStatus, 'CLOSED');
+  assert.equal(closed.ready, false);
+  assert.equal(closed.ledgerBalanced, true);
+});

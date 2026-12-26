@@ -12,6 +12,14 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
     field('to', 'Data final', { type: 'date', optional: true }), field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('status', 'Rastreio', { choices: [['', 'Todos'], ...Object.entries(statuses)], optional: true }), submit);
   const valuation = { PENDING_COST_BASIS: 'Base de custo pendente', NOT_REQUIRED: 'Sem quantidade a valorar' };
+  const postingBlockers = {
+    PHYSICAL_TRACE_UNCONFIRMED: 'Movimento físico a conferir',
+    ACCOUNTING_POLICY_MISSING: 'Política contábil ausente',
+    ACCOUNTING_PERIOD_MISSING: 'Competência contábil ausente',
+    ACCOUNTING_PERIOD_CLOSED: 'Competência contábil encerrada',
+    STOCK_VALUATION_REQUIRED: 'Valoração de estoque pendente',
+    POSTING_RULE_REQUIRED: 'Regra de contabilização pendente',
+  };
 
   async function load() {
     if (submit.disabled) return;
@@ -29,12 +37,15 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
+        const { period, blockers } = row.postingReadiness;
+        const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
+          : 'Sem lançamento a preparar';
         return [row.sku, row.approvedOn, row.expectedQuantity, row.countedQuantity, row.expectedDelta,
-          statuses[row.status], valuation[row.valuationStatus], details];
+          statuses[row.status], valuation[row.valuationStatus], posting, details];
       });
       const overview = makeTable(['Contagens no recorte', 'Movimento conferido', 'Sem diferença', 'Movimento ausente', 'Movimento divergente'],
         [[summary.total, summary.traceConfirmed, summary.zeroDifference, summary.missingMovement, summary.divergent]]);
-      output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Evidências'], rows)
+      output.replaceChildren(period, overview, rows.length ? makeTable(['SKU', 'Data', 'Saldo esperado', 'Contado', 'Diferença', 'Rastreio', 'Valoração', 'Contabilização', 'Evidências'], rows)
         : element('p', 'Nenhuma contagem aprovada no recorte.'));
       if (truncated) output.append(element('p', `Exibindo as ${rows.length} contagens mais recentes. Refine o período, o SKU ou o rastreio para consultar as demais.`));
       params.set('from', from);

@@ -3,6 +3,26 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
+const calendarBlockers = {
+  POLICY_MISSING: 'ACCOUNTING_POLICY_MISSING',
+  PERIOD_MISSING: 'ACCOUNTING_PERIOD_MISSING',
+  CLOSED: 'ACCOUNTING_PERIOD_CLOSED',
+};
+
+function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, ...adjustment }) {
+  const blockers = [];
+  if (adjustment.status !== 'ZERO_DIFFERENCE') {
+    if (adjustment.status !== 'TRACE_CONFIRMED') blockers.push('PHYSICAL_TRACE_UNCONFIRMED');
+    if (calendarBlockers[accountingPeriodStatus]) blockers.push(calendarBlockers[accountingPeriodStatus]);
+    if (adjustment.valuationStatus === 'PENDING_COST_BASIS') {
+      blockers.push('STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED');
+    }
+  }
+  return { ...adjustment, postingReadiness: {
+    status: blockers.length ? 'BLOCKED' : 'NOT_REQUIRED',
+    period: accountingPeriod, periodStatus: accountingPeriodStatus, blockers,
+  } };
+}
 
 export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, limit = 50 } = {}) {
   if (!roles.has(actor?.role)) fail(403, 'Perfil sem acesso à conferência de ajustes.', 'INVENTORY_ADJUSTMENT_ACCESS_DENIED');
@@ -16,13 +36,14 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   const { rows: [report] } = await db.query(`WITH scope AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
                ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
-                                                  THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone
+                                                  THEN 'America/Sao_Paulo' ELSE 'UTC' END) END AS zone,
+             policy.time_zone AS accounting_zone
       FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
       WHERE branch.company_id = $1 AND branch.id = $2
     ), latest AS (
-      SELECT zone, coalesce($4::date, (statement_timestamp() AT TIME ZONE zone)::date) AS last_day FROM scope
+      SELECT zone, accounting_zone, coalesce($4::date, (statement_timestamp() AT TIME ZONE zone)::date) AS last_day FROM scope
     ), bounds AS (
-      SELECT zone, coalesce($3::date, greatest(date '0001-01-01', last_day - 29)) AS first_day, last_day FROM latest
+      SELECT zone, accounting_zone, coalesce($3::date, greatest(date '0001-01-01', last_day - 29)) AS first_day, last_day FROM latest
     ), candidates AS (
       SELECT count_row.id AS "countId", count_row.sku, count_row.decided_at AS "approvedAt",
              to_char(count_row.decided_at AT TIME ZONE bounds.zone, 'YYYY-MM-DD') AS "approvedOn",
@@ -56,8 +77,14 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
     ), page AS (
       SELECT * FROM filtered ORDER BY "approvedAt" DESC, "countId" DESC LIMIT $6
     ), details AS (
-      SELECT page.*, evidence.movements
-      FROM page
+      SELECT page.*, evidence.movements, to_char(calendar.period, 'YYYY-MM') AS "accountingPeriod",
+             CASE WHEN bounds.accounting_zone IS NULL THEN 'POLICY_MISSING'
+                  ELSE coalesce(accounting.status, 'PERIOD_MISSING') END AS "accountingPeriodStatus"
+      FROM page CROSS JOIN bounds
+      CROSS JOIN LATERAL (
+        SELECT date_trunc('month', page."approvedAt" AT TIME ZONE bounds.accounting_zone)::date AS period
+      ) calendar
+      LEFT JOIN erp_accounting_period accounting ON accounting.company_id = $1 AND accounting.period = calendar.period
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(to_jsonb(movement) ORDER BY movement.id::bigint), '[]') AS movements
         FROM (SELECT mov.id::text, mov.sku, mov.occurred_at AS "occurredAt",
@@ -78,7 +105,7 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...period } = report;
-  return { ...period, adjustments: adjustments.slice(0, pageSize), truncated: adjustments.length > pageSize };
+  return { ...period, adjustments: adjustments.slice(0, pageSize).map(withPostingReadiness), truncated: adjustments.length > pageSize };
 }
 
 export async function exportInventoryAdjustmentReview(db, actor, filters) {

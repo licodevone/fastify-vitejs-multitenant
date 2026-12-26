@@ -34,6 +34,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   }
   await db.query(`INSERT INTO erp_company VALUES ('test', 'Empresa'), ('foreign', 'Outra empresa');
     INSERT INTO erp_branch VALUES ('test', 'main', 'Matriz', 'BR-SP'), ('test', 'other', 'Filial', 'PT'), ('foreign', 'main', 'Externa', 'BR-SP');
+    INSERT INTO erp_accounting_policy VALUES ('test', 'America/Sao_Paulo');
+    INSERT INTO erp_accounting_period VALUES ('test', '2026-12-01', 'OPEN'), ('test', '2026-11-01', 'CLOSED');
     INSERT INTO erp_stock_position (company_id, branch_id, sku) VALUES
       ('test', 'main', 'ABC-01'), ('test', 'main', 'XYZ-02'), ('test', 'other', 'ABC-01'), ('foreign', 'main', 'ABC-01');`);
   async function count(decisionAt, counted, moveDeltas = [], { companyId, branchId } = actor, sku = 'ABC-01', status = 'APPROVED') {
@@ -67,6 +69,15 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   ]);
   assert.deepEqual(report.adjustments.at(-1).movements.map(row => [row.id, row.onHandDelta]), [['9007199254740996', '-2']]);
   assert.equal(report.adjustments.at(-1).movementCount, '1');
+  assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
+    status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+  });
+  assert.deepEqual(report.adjustments.find(row => row.countId === noDifference).postingReadiness, {
+    status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [],
+  });
+  for (const row of report.adjustments.filter(row => [missing, diverging].includes(row.countId))) {
+    assert.deepEqual(row.postingReadiness.blockers, ['PHYSICAL_TRACE_UNCONFIRMED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED']);
+  }
   const page = await listInventoryAdjustmentReview(db, actor, { ...filters, sku: 'ABC-01', limit: '1' });
   assert.equal(page.truncated, true);
   assert.deepEqual(page.adjustments.map(row => row.countId), [diverging]);
@@ -85,4 +96,24 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(other.adjustments, []);
   assert.equal(other.summary.total, '0');
   assert.deepEqual(await exportInventoryAdjustmentReview(db, { ...actor, branchId: 'other' }, filters), { schemaVersion: 1, ...other });
+
+  const lisbon = { ...actor, branchId: 'other' };
+  await count('2026-12-01T01:00:00Z', 13, [['9007199254740999', 3]], lisbon);
+  const { adjustments: [closed] } = await listInventoryAdjustmentReview(db, lisbon, { from: '2026-12-01', to: '2026-12-01' });
+  assert.equal(closed.approvedOn, '2026-12-01');
+  assert.deepEqual(closed.postingReadiness, {
+    status: 'BLOCKED', period: '2026-11', periodStatus: 'CLOSED',
+    blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
+  });
+  await count('2026-10-14T01:00:00Z', 12, [['9007199254741000', 2]]);
+  const { adjustments: [unregistered] } = await listInventoryAdjustmentReview(db, actor, { from: '2026-10-13', to: '2026-10-14' });
+  assert.equal(unregistered.postingReadiness.period, '2026-10');
+  assert.equal(unregistered.postingReadiness.periodStatus, 'PERIOD_MISSING');
+  assert.ok(unregistered.postingReadiness.blockers.includes('ACCOUNTING_PERIOD_MISSING'));
+
+  const external = { ...actor, companyId: 'foreign' };
+  const { adjustments: [withoutPolicy] } = await listInventoryAdjustmentReview(db, external, filters);
+  assert.equal(withoutPolicy.postingReadiness.period, null);
+  assert.equal(withoutPolicy.postingReadiness.periodStatus, 'POLICY_MISSING');
+  assert.ok(withoutPolicy.postingReadiness.blockers.includes('ACCOUNTING_POLICY_MISSING'));
 });

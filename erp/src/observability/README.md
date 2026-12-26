@@ -14,9 +14,9 @@ O detector HTTP observa respostas de operações autenticadas por filial em jane
 
 ## Alertas de integração
 
-A cada minuto, a operação técnica verifica evidências persistidas por até sete dias. A revisão exigida na conferência de uma pré-entrada de NF-e de homologação e a rejeição independente de um lote de importação cadastral abrem alertas internos de gravidade média. Entregas parciais sem divergência e lotes aprovados ficam fora do detector. O alerta registra apenas o identificador interno da origem e um resumo fixo. Chaves fiscais, dados de participantes e motivos de rejeição permanecem nas respectivas origens.
+A cada minuto, a operação técnica verifica evidências persistidas por até sete dias. A revisão exigida na conferência de uma pré-entrada de NF-e de homologação, a rejeição independente de um lote de importação cadastral e uma conferência do estoque inicial com divergências nos movimentos de abertura geram alertas internos de gravidade média. Entregas parciais sem divergência, lotes cadastrais aprovados e conferências com todos os movimentos correspondentes ficam fora do detector. O alerta registra apenas o identificador interno da origem e um resumo fixo. Chaves fiscais, dados de participantes, motivos de rejeição e detalhes dos movimentos de estoque permanecem nas respectivas origens.
 
-A varredura prioriza ocorrências mais antigas entre as ainda sem alerta e registra até 250 por rodada. A referência única por empresa e filial mantém um alerta por evidência entre instâncias, após reinício e após o encerramento do alerta. Indisponibilidades inferiores à janela de sete dias permitem reprocessamento na próxima varredura; a capacidade depende do volume acumulado. O detector cobre os dois fluxos internos de homologação e importação cadastrados. A telemetria de conectores externos depende de suas integrações.
+A varredura prioriza ocorrências mais antigas entre as ainda sem alerta e registra até 250 por rodada. A referência única por empresa e filial mantém um alerta por evidência entre instâncias, após reinício e após o encerramento do alerta. Indisponibilidades inferiores à janela de sete dias permitem reprocessamento na próxima varredura. A capacidade depende do volume acumulado. A telemetria de conectores externos depende de suas integrações.
 
 ## Histórico de métricas
 

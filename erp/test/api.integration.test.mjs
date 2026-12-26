@@ -676,6 +676,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(inventoryTrace, 'A controladoria deve localizar o ajuste aprovado da própria filial');
   assert.equal(inventoryTrace.status, 'TRACE_CONFIRMED');
   assert.equal(inventoryTrace.valuationStatus, 'PENDING_COST_BASIS');
+  assert.equal(inventoryTrace.postingReadiness.status, 'BLOCKED');
+  assert.ok(inventoryTrace.postingReadiness.blockers.includes('STOCK_VALUATION_REQUIRED'));
+  assert.ok(!inventoryTrace.postingReadiness.blockers.includes('PHYSICAL_TRACE_UNCONFIRMED'));
   assert.equal(String(inventoryTrace.expectedDelta), '-2');
   assert.equal(inventoryTrace.movements.length, 1);
   const filteredTrace = await get(`${adjustmentReviewPath}&status=TRACE_CONFIRMED&limit=1`, controller);
@@ -3163,6 +3166,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(readinessExport.headers['content-disposition'], 'attachment; filename="encerramento-resultado-2027-01.json"');
   assert.equal(readinessExport.headers['cache-control'], 'private, no-store');
   assert.deepEqual(readinessExport.json(), { schemaVersion: 1, ...blockedReadiness });
+  const companyClosingPath = '/api/accounting/period-closing-readiness';
+  await get(`${companyClosingPath}?period=2027-01`, warehouse, 403);
+  await get(`${companyClosingPath}/export?period=2027-01`, controller, 403);
+  assert.equal((await get(`${companyClosingPath}?period=2027-13`, localAccountingManager, 400)).code, 'INVALID_ACCOUNTING_PERIOD');
+  const companyClosingReport = await get(`${companyClosingPath}?period=2027-01`, localAccountingManager);
+  assert.equal(companyClosingReport.periodStatus, 'OPEN');
+  assert.equal(companyClosingReport.ready, false);
+  assert.equal(companyClosingReport.resultClosingReady, false);
+  assert.equal(companyClosingReport.ledgerBalanced, true);
+  assert.ok(companyClosingReport.branches.some(row => row.resultClosingStatus === 'POSTING_REQUIRED' && row.ledgerBalanced));
+  const companyClosingDownload = await app.inject({
+    url: `${companyClosingPath}/export?period=2027-01`, headers: { cookie: localAccountingManager },
+  });
+  assert.equal(companyClosingDownload.statusCode, 200, companyClosingDownload.payload);
+  assert.equal(companyClosingDownload.headers['content-disposition'], 'attachment; filename="prontidao-fechamento-2027-01.json"');
+  assert.equal(companyClosingDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(companyClosingDownload.json(), { schemaVersion: 1, ...companyClosingReport });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });

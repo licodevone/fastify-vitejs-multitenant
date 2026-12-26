@@ -80,4 +80,6 @@ As quantidades são inteiros textuais. A baixa reportada é líquida de estornos
 
 `GET /api/stock/inventory-adjustments` aceita o filtro de rastreio `status` com `TRACE_CONFIRMED`, `ZERO_DIFFERENCE`, `MISSING_MOVEMENT` ou `DIVERGENT`. O campo `summary` conta as contagens aprovadas no mesmo recorte da filial, depois dos filtros de data, SKU e rastreio e antes do limite da lista. Os totais são inteiros textuais.
 
+Cada linha inclui o diagnóstico `postingReadiness`. A competência analisada (`period`, no formato AAAA-MM) usa o instante de aprovação da contagem no fuso da política contábil da empresa. O campo `periodStatus` indica política ausente, competência não cadastrada, aberta ou fechada. O diagnóstico aponta separadamente as pendências de rastreio físico, calendário, valoração de estoque e regra de lançamento. A contagem sem diferença e sem movimento dispensa lançamento. Esse diagnóstico é consultivo.
+
 `GET /api/stock/inventory-adjustments/export` baixa o relatório em JSON com `schemaVersion: 1`, usando a mesma permissão, o mesmo resumo e o mesmo limite da consulta. O painel monta o download com o período resolvido e os filtros da última consulta exibida. O arquivo reflete os ajustes vigentes nesse recorte no momento do download.

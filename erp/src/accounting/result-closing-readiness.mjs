@@ -1,5 +1,6 @@
 import { fail } from '../platform/errors.mjs';
 import { lockBranchLedger, previewResultClosing } from './index.mjs';
+import { reconcileLedger } from './reconcile.mjs';
 
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 
@@ -45,5 +46,43 @@ export async function inspectCompanyResultClosing(db, actor, { period, lockBranc
 
 export async function exportCompanyResultClosingReadiness(db, actor, { period } = {}) {
   const report = await inspectCompanyResultClosing(db, actor, { period });
+  return { schemaVersion: 1, ...report };
+}
+
+export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
+  const resultClosing = await inspectCompanyResultClosing(db, actor, { period });
+  const byBranch = new Map(resultClosing.branches.map(branch => [branch.branchId, branch]));
+  const { rows: [policy] } = await db.query(`
+    SELECT coalesce(period.status, 'UNREGISTERED') AS "periodStatus"
+    FROM erp_accounting_policy policy
+    LEFT JOIN erp_accounting_period period ON period.company_id = policy.company_id AND period.period = $2
+    WHERE policy.company_id = $1`, [actor.companyId, `${period}-01`]);
+  if (!policy) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
+
+  const { rows: companyBranches } = await db.query(`
+    SELECT id AS "branchId", name AS "branchName"
+    FROM erp_branch WHERE company_id = $1 ORDER BY id`, [actor.companyId]);
+  const branches = [];
+  for (const branch of companyBranches) {
+    const closing = byBranch.get(branch.branchId);
+    const ledger = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period });
+    branches.push({
+      ...branch,
+      resultClosingStatus: closing?.status ?? 'NOT_PARTICIPATING',
+      postingId: closing?.postingId ?? null,
+      residualAccounts: closing?.residualAccounts ?? [],
+      ledgerBalanced: ledger.balanced,
+      ledgerSummary: ledger.summary,
+    });
+  }
+
+  const ledgerBalanced = branches.every(branch => branch.ledgerBalanced);
+  const { periodStatus } = policy;
+  return { period, periodStatus, ready: periodStatus !== 'CLOSED' && resultClosing.ready && ledgerBalanced,
+    resultClosingReady: resultClosing.ready, ledgerBalanced, branches };
+}
+
+export async function exportCompanyPeriodClosing(db, actor, { period } = {}) {
+  const report = await inspectCompanyPeriodClosing(db, actor, { period });
   return { schemaVersion: 1, ...report };
 }

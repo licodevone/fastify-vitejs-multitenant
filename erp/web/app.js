@@ -2346,27 +2346,35 @@ function renderTrialBalanceComparison(month) {
   return section;
 }
 
-function renderCompanyResultClosingReadiness(month) {
+function renderCompanyPeriodClosingReadiness(month) {
   const section = element("section", undefined, "accounting-section");
-  const path = "/api/accounting/result-closing-readiness";
+  const path = "/api/accounting/period-closing-readiness";
   const query = new URLSearchParams({ period: month });
   const message = element("p");
   message.setAttribute("role", "status");
   const result = element("div");
-  const consult = button("Consultar encerramento das filiais", async () => {
+  const consult = button("Consultar prontidão das filiais", async () => {
     consult.disabled = true;
     result.replaceChildren();
     message.textContent = "Consultando as filiais.";
     try {
       const report = await api(`${path}?${query}`);
-      message.textContent = report.branches.length
-        ? (report.ready ? "As filiais participantes concluíram o encerramento do resultado." : "Há filiais com pendências de encerramento do resultado.")
-        : "Nenhuma filial efetivou encerramento de resultado nesta competência.";
+      if (report.periodStatus === "CLOSED") {
+        message.textContent = "Competência já fechada.";
+      } else {
+        const readiness = report.ready ? "Competência apta para fechamento." : "O fechamento da competência tem pendências.";
+        message.textContent = report.periodStatus === "UNREGISTERED"
+          ? `Competência ainda sem registro. ${readiness}` : readiness;
+      }
       if (!report.branches.length) return;
-      const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais" };
-      result.append(makeTable(["Filial", "Situação", "Saldos em contas de resultado"],
-        report.branches.map(row => [row.branchName, labels[row.status] ?? row.status,
-          row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—"])));
+      const labels = { READY: "Encerramento vigente", POSTING_REQUIRED: "Efetivação pendente", RESIDUAL_BALANCES: "Saldos residuais",
+        NOT_PARTICIPATING: "Sem efetivação registrada" };
+      result.append(makeTable(["Filial", "Encerramento do resultado", "Saldos em contas de resultado", "Conferência do razão",
+        "Lançamentos ausentes", "Lançamentos sem origem", "Lançamentos divergentes"],
+        report.branches.map(row => [row.branchName, labels[row.resultClosingStatus] ?? row.resultClosingStatus,
+          row.residualAccounts.map(account => `${account.account} · ${accountingMoney(account.closingMinor, account.currency)}`).join(" · ") || "—",
+          row.ledgerBalanced ? "Conferido" : "Com divergências", row.ledgerSummary.missing, row.ledgerSummary.extra,
+          row.ledgerSummary.mismatched])));
     } catch (error) {
       message.textContent = error.message;
     } finally {
@@ -2375,10 +2383,10 @@ function renderCompanyResultClosingReadiness(month) {
   });
   const download = element("a", "Baixar diagnóstico em JSON", "secondary");
   download.href = `${path}/export?${query}`;
-  download.download = `encerramento-resultado-${month}.json`;
+  download.download = `prontidao-fechamento-${month}.json`;
   const controls = element("div", undefined, "filter");
   controls.append(consult, download);
-  section.append(element("h3", "Encerramento de resultado por filial"), controls, message, result);
+  section.append(element("h3", "Prontidão para fechamento da competência"), controls, message, result);
   return section;
 }
 
@@ -2526,7 +2534,7 @@ function renderAccounting(container) {
   container.replaceChildren(header, check, balanceSection, renderAccountingPeriods(periods), renderTrialBalanceByType(month), renderTrialBalanceComparison(month),
     renderResultClosingPreview(month), renderResultClosingProposals(month), entrySection,
     renderOpeningBalances(state.accounting.batches), renderAccounts());
-  if (state.actor.role === "accounting_manager") check.after(renderCompanyResultClosingReadiness(month));
+  if (state.actor.role === "accounting_manager") check.after(renderCompanyPeriodClosingReadiness(month));
   container.append(renderMaintenancePartAccountMappings({ actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate }));
   container.append(renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }));
   if (["controller", "accounting_manager"].includes(state.actor.role)) container.append(renderAccountingCorrections({
