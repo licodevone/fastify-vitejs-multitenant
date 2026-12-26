@@ -1287,9 +1287,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { mapping };
   });
   const partCostBasisPath = '/api/maintenance/orders/:id/part-cost-basis';
-  app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request), { status: request.query.status }));
+  app.get('/api/maintenance/part-cost-basis', async request => listMaintenancePartCostBasisQueue(pool, requireActor(request), request.query));
   app.get('/api/maintenance/part-cost-basis/export', async (request, reply) => {
-    const report = await exportMaintenancePartCostBasisQueue(pool, requireActor(request), { status: request.query.status });
+    const report = await exportMaintenancePartCostBasisQueue(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="fila-bases-custo-pecas-manutencao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1357,10 +1357,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/quality/specifications', async request => listQualitySpecifications(
-    pool, requireActor(request), { sku: request.query.sku },
+    pool, requireActor(request), request.query,
   ));
   app.get('/api/quality/specifications/export', async (request, reply) => {
-    const report = await exportQualitySpecifications(pool, requireActor(request), { sku: request.query.sku });
+    const report = await exportQualitySpecifications(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="especificacoes-qualidade.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

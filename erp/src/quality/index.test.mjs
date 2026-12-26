@@ -197,6 +197,26 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
     assert.equal(failed.treatment.status, 'OPEN');
     assert.deepEqual((await getInspection(db, inspector, observed.id)).specification, preview);
     assert.equal((await decide(manager, strict.id, 'retire')).status, 'RETIRED');
+    await db.query(`INSERT INTO erp_quality_specification
+      (id, company_id, branch_id, sku, revision, min_sample_quantity, max_defective_quantity, created_by, creation_reason, created_at)
+      SELECT gen_random_uuid(), $1, $2, 'AA', n, 4, 0, $3, 'Conferência de paginação', statement_timestamp() + interval '1 minute'
+      FROM generate_series(3, 103) n`, [inspector.companyId, inspector.branchId, inspector.id]);
+    const first = await listQualitySpecifications(db, inspector, { sku: 'AA', status: 'DRAFT' });
+    assert.equal(first.specifications.length, 100);
+    assert.equal(first.nextCursor, first.specifications.at(-1).id);
+    const selection = { sku: 'AA', status: 'DRAFT', cursor: first.nextCursor, limit: '1' };
+    const second = await listQualitySpecifications(db, inspector, selection);
+    assert.equal(second.specifications.length, 1);
+    assert.ok(first.specifications.every(row => row.id !== second.specifications[0].id));
+    assert.equal(second.truncated, false);
+    assert.deepEqual(await exportQualitySpecifications(db, inspector, selection), {
+      schemaVersion: 1, filters: { ...selection, limit: 1 }, ...second,
+    });
+    assert.deepEqual((await listQualitySpecifications(db, inspector, { sku: 'AA', status: 'RETIRED' }))
+      .specifications.map(row => row.id), [strict.id, specification.id]);
+    await assert.rejects(listQualitySpecifications(db, other, selection), { code: 'INVALID_QUALITY_SPECIFICATION_CURSOR' });
+    await assert.rejects(listQualitySpecifications(null, inspector, { status: 'UNKNOWN' }), { code: 'INVALID_QUALITY_SPECIFICATION_STATUS' });
+    await assert.rejects(listQualitySpecifications(null, inspector, { limit: '101' }), { code: 'INVALID_QUALITY_SPECIFICATION_LIMIT' });
   });
 
   await t.test('inspeciona somente unidades boas e exclui ordens encerradas com perda total', async () => {

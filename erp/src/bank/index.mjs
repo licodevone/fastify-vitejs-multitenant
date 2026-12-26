@@ -4,6 +4,7 @@ import { fail } from '../platform/errors.mjs';
 
 const accountCodePattern = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const matchedDocumentTypes = new Set(['PURCHASE_PAYMENT', 'SALE_RECEIPT', 'SALE_REFUND']);
 
 function authorize(actor, roles) {
   if (!roles.includes(actor?.role)) fail(403, 'Perfil sem acesso a esta operação de extrato.', 'BANK_STATEMENT_ACCESS_DENIED');
@@ -59,12 +60,18 @@ function statementReferenceTerm(reference) {
   return reference?.trim().normalize('NFC') || null;
 }
 
-async function statementRegistry(db, actor, { accountCode, reference, status, from, to, currency, direction, amountMinor, cursor, limit } = {}) {
+async function statementRegistry(db, actor, {
+  accountCode, reference, status, from, to, currency, direction, amountMinor, matchedOrderId, matchedDocumentType, cursor, limit,
+} = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   const term = statementReferenceTerm(reference);
   if (status !== undefined && !['MATCHED', 'UNMATCHED'].includes(status)) {
     fail(400, 'Informe uma situação válida da conciliação do extrato.', 'INVALID_BANK_STATEMENT_STATUS');
+  }
+  if ((matchedOrderId !== undefined && (typeof matchedOrderId !== 'string' || matchedOrderId.length !== 36 || !uuid.test(matchedOrderId)))
+    || (matchedDocumentType !== undefined && !matchedDocumentTypes.has(matchedDocumentType))) {
+    fail(400, 'Informe o UUID do pedido ou um tipo válido de documento conciliado.', 'INVALID_BANK_STATEMENT_MATCH_FILTER');
   }
   if ((currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency)))
       || (direction !== undefined && !['DEBIT', 'CREDIT'].includes(direction))
@@ -93,6 +100,10 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
          AND ($6::date IS NULL OR entry.posted_on >= $6) AND ($7::date IS NULL OR entry.posted_on <= $7)
          AND ($11::text IS NULL OR entry.currency = $11) AND ($12::text IS NULL OR entry.direction = $12)
          AND ($13::bigint IS NULL OR entry.amount_minor = $13)
+         AND ($14::uuid IS NULL OR entry.matched_purchase_id = $14 OR entry.matched_sale_id = $14)
+         AND ($15::text IS NULL OR CASE WHEN entry.matched_purchase_id IS NOT NULL THEN 'PURCHASE_PAYMENT'
+           WHEN entry.matched_sale_id IS NOT NULL AND entry.matched_refund_id IS NOT NULL THEN 'SALE_REFUND'
+           WHEN entry.matched_sale_id IS NOT NULL AND entry.matched_receipt_id IS NOT NULL THEN 'SALE_RECEIPT' END = $15)
      ), classified AS (
        SELECT selected.*, CASE WHEN matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL
          THEN 'MATCHED' ELSE 'UNMATCHED' END AS status
@@ -109,7 +120,7 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
      SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
        coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, direction, status) FROM totals), '[]') AS summary`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
-      pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null],
+      pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null, matchedDocumentType ?? null],
   );
   const page = entries.slice(0, pageSize);
   const truncated = entries.length > pageSize;
@@ -119,6 +130,8 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
       ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
       ...(currency === undefined ? {} : { currency }), ...(direction === undefined ? {} : { direction }),
       ...(amountMinor === undefined ? {} : { amountMinor }),
+      ...(matchedOrderId === undefined ? {} : { matchedOrderId: matchedOrderId.toLowerCase() }),
+      ...(matchedDocumentType === undefined ? {} : { matchedDocumentType }),
       ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
       entries: page.map(entry => {

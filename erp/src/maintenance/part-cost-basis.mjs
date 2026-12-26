@@ -68,20 +68,58 @@ export async function listMaintenancePartCostBasis(db, actor, orderId) {
     truncated: rows.length > pageSize, eligibleRows };
 }
 
-export async function listMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING' } = {}) {
+async function readMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING', orderId, sku, currency, cursor, limit } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a fila de bases de custo.', 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
   }
-  const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_cost_basis
-    WHERE company_id = $1 AND branch_id = $2 AND ($3 = 'ALL' OR status = $3)
-    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1]);
-  return { entries: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+  if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
+    fail(400, 'Informe o UUID completo da ordem de manutenção.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_ORDER');
+  }
+  const product = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120);
+  const currencyCode = typeof currency === 'string' ? currency.trim().toUpperCase() : '';
+  if (currency !== undefined && !/^[A-Z]{3}$/.test(currencyCode)) {
+    fail(400, 'Informe um código de moeda válido.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURRENCY');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para a fila de bases de custo.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURSOR');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 bases de custo.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_LIMIT');
+  }
+  const { rows } = await db.query(`WITH anchor AS (
+      SELECT created_at, id FROM erp_maintenance_part_cost_basis WHERE company_id = $1 AND branch_id = $2 AND id = $8
+    ), page AS (
+      SELECT ${columns} FROM erp_maintenance_part_cost_basis WHERE company_id = $1 AND branch_id = $2
+        AND ($3 = 'ALL' OR status = $3) AND ($5::uuid IS NULL OR order_id = $5)
+        AND ($6::text IS NULL OR sku = $6) AND ($7::text IS NULL OR currency = $7)
+        AND ($8::uuid IS NULL OR (created_at, id) > (SELECT created_at, id FROM anchor))
+      ORDER BY created_at, id LIMIT $4
+    )
+    SELECT page.*, validation."cursorFound" FROM (
+      SELECT $8::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS "cursorFound"
+    ) validation LEFT JOIN page ON true ORDER BY page."createdAt", page.id`,
+  [...keys, status, size + 1, orderId ?? null, product ?? null, currencyCode || null, cursor ?? null]);
+  if (!rows[0].cursorFound) {
+    fail(400, 'Use um cursor de base de custo da filial.', 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURSOR');
+  }
+  const entries = rows[0].id ? rows.slice(0, size).map(({ cursorFound, ...entry }) => entry) : [];
+  const truncated = rows.length > size;
+  const filters = { status, ...Object.fromEntries(Object.entries({
+    orderId: orderId?.toLowerCase(), sku: product, currency: currencyCode || undefined,
+    cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : size,
+  }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { entries, truncated, ...(truncated ? { nextCursor: entries.at(-1).id } : {}) } };
 }
 
-export async function exportMaintenancePartCostBasisQueue(db, actor, { status = 'PENDING' } = {}) {
-  const report = await listMaintenancePartCostBasisQueue(db, actor, { status });
-  return { schemaVersion: 1, filters: { status }, ...report };
+export async function listMaintenancePartCostBasisQueue(db, actor, selection) {
+  return (await readMaintenancePartCostBasisQueue(db, actor, selection)).report;
+}
+
+export async function exportMaintenancePartCostBasisQueue(db, actor, selection) {
+  const { report, filters } = await readMaintenancePartCostBasisQueue(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function createMaintenancePartCostBasis(client, actor, orderId, input = {}) {

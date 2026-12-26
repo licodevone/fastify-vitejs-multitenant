@@ -688,6 +688,21 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     await assert.rejects(exportQueue(controller, 'OPEN'), { code: 'MAINTENANCE_PART_BASIS_INVALID_STATUS' });
     assert.deepEqual((await listQueue('REJECTED')).entries.map(row => row.id), [updatedBasis.id]);
     assert.deepEqual((await listQueue('ALL')).entries.map(row => row.id), [basis.id, updatedBasis.id]);
+    const selection = { status: 'ALL', orderId: active.id.toUpperCase(), sku: item.sku, currency: ' brl ', limit: '1' };
+    const first = await listMaintenancePartCostBasisQueue(db, controller, selection);
+    assert.deepEqual(first.entries.map(row => row.id), [basis.id]);
+    assert.equal(first.nextCursor, basis.id);
+    const next = { ...selection, cursor: first.nextCursor };
+    const second = await listMaintenancePartCostBasisQueue(db, controller, next);
+    assert.deepEqual(second.entries.map(row => row.id), [updatedBasis.id]);
+    assert.equal(second.truncated, false);
+    assert.deepEqual(await exportMaintenancePartCostBasisQueue(db, controller, next), { schemaVersion: 1,
+      filters: { ...next, orderId: active.id, currency: 'BRL', limit: 1 }, ...second });
+    assert.deepEqual((await listMaintenancePartCostBasisQueue(db, controller, { ...selection, currency: 'USD' })).entries, []);
+    await assert.rejects(listMaintenancePartCostBasisQueue(db, { ...controller, branchId: 'mg' }, next),
+      { code: 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_CURSOR' });
+    await assert.rejects(listMaintenancePartCostBasisQueue(null, controller, { orderId: 'invalido' }),
+      { code: 'MAINTENANCE_PART_BASIS_QUEUE_INVALID_ORDER' });
     assert.deepEqual(await listMaintenancePartCostBasisQueue(db, { ...controller, branchId: 'mg' }, { status: 'ALL' }),
       { entries: [], truncated: false });
     await assert.rejects(request(1), { code: 'MAINTENANCE_PART_REVERSAL_EXCEEDS_CONSUMED' });

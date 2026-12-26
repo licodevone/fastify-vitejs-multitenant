@@ -4,6 +4,8 @@ import { fail } from '../platform/errors.mjs';
 const skuFormat = /^[A-Z0-9][A-Z0-9._/-]{0,79}$/;
 const uuidFormat = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const readRoles = ['quality_inspector', 'quality_manager', 'quality_operator'];
+const statuses = ['DRAFT', 'ACTIVE', 'RETIRED'];
+const pageSize = 100;
 const fields = `id, sku, revision, status, min_sample_quantity AS "minSampleQuantity", max_defective_quantity AS "maxDefectiveQuantity",
   created_by AS "createdBy", created_at AS "createdAt", creation_reason AS "creationReason",
   activated_by AS "activatedBy", activated_at AS "activatedAt", activation_reason AS "activationReason",
@@ -39,20 +41,47 @@ async function lockSpecificationScope(client, scope) {
   await client.query('SELECT pg_advisory_xact_lock(115180, hashtext($1))', ['quality-specification:' + JSON.stringify(scope)]);
 }
 
-export async function listQualitySpecifications(db, actor, { sku } = {}) {
+export async function listQualitySpecifications(db, actor, { sku, status, cursor, limit = pageSize } = {}) {
   authorize(actor);
-  const { rows } = await db.query(
-    `SELECT ${fields} FROM erp_quality_specification
-     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR sku = $3)
-     ORDER BY created_at DESC, id DESC LIMIT 101`,
-    scope(actor, sku === undefined ? null : validateSku(sku)),
+  if (status !== undefined && !statuses.includes(status)) {
+    fail(400, 'Informe uma situação válida para as especificações.', 'INVALID_QUALITY_SPECIFICATION_STATUS');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuidFormat.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as especificações.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
+  }
+  const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 especificações.', 'INVALID_QUALITY_SPECIFICATION_LIMIT');
+  }
+  const { rows: [report] } = await db.query(
+    `WITH anchor AS (
+      SELECT created_at, id FROM erp_quality_specification WHERE company_id = $1 AND branch_id = $2 AND id = $5
+    ), page AS (
+      SELECT ${fields} FROM erp_quality_specification
+      WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR sku = $3)
+        AND ($4::text IS NULL OR status = $4)
+        AND ($5::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor))
+      ORDER BY created_at DESC, id DESC LIMIT $6
+    )
+    SELECT ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+      coalesce((SELECT jsonb_agg(page ORDER BY "createdAt" DESC, id DESC) FROM page), '[]') AS specifications`,
+    [...scope(actor, sku === undefined ? null : validateSku(sku)), status ?? null, cursor ?? null, size + 1],
   );
-  return { specifications: rows.slice(0, 100).map(expose), truncated: rows.length > 100 };
+  if (!report.cursorFound) fail(400, 'Use um cursor de especificação desta filial.', 'INVALID_QUALITY_SPECIFICATION_CURSOR');
+  const specifications = report.specifications.slice(0, size).map(row => expose({
+    ...row, createdAt: new Date(row.createdAt), activatedAt: row.activatedAt ? new Date(row.activatedAt) : null,
+    retiredAt: row.retiredAt ? new Date(row.retiredAt) : null,
+  }));
+  const truncated = report.specifications.length > size;
+  return { specifications, truncated, ...(truncated ? { nextCursor: specifications.at(-1).id } : {}) };
 }
 
-export async function exportQualitySpecifications(db, actor, { sku } = {}) {
-  const registry = await listQualitySpecifications(db, actor, { sku });
-  return { schemaVersion: 1, filters: { sku: sku ?? null }, ...registry };
+export async function exportQualitySpecifications(db, actor, { sku, status, cursor, limit } = {}) {
+  const registry = await listQualitySpecifications(db, actor, { sku, status, cursor, limit });
+  const filters = { sku: sku ?? null,
+    ...Object.fromEntries(Object.entries({ status, cursor: cursor?.toLowerCase(), limit: limit === undefined ? undefined : Number(limit) })
+      .filter(([, value]) => value !== undefined)) };
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function createQualitySpecification(client, actor, payload) {

@@ -1020,15 +1020,17 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const closingMovementsPath = `${closingProposalsPath}/:id/later-movements`;
   const closingMovements = request => {
     const actor = requireActor(request);
-    return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id, { impact: request.query.impact }),
+    return transaction(pool, client => reviewResultClosingLaterMovements(client, actor, request.params.id, request.query),
       { consistentSnapshot: true });
   };
   app.get(closingMovementsPath, closingMovements);
   app.get(`${closingMovementsPath}/export`, async (request, reply) => {
     const report = await closingMovements(request);
+    const { impact, cursor, limit } = request.query;
     return reply.header('Content-Disposition', 'attachment; filename="movimentos-apos-encerramento.json"')
       .header('Cache-Control', 'private, no-store')
-      .send({ schemaVersion: 1, filters: { impact: request.query.impact ?? null }, ...report });
+      .send({ schemaVersion: 1, filters: { impact: impact ?? null, ...(cursor === undefined ? {} : { cursor }),
+        ...(limit === undefined ? {} : { limit: Number(limit) }) }, ...report });
   });
   app.post(closingProposalsPath, async (request, reply) => {
     const actor = requireActor(request);

@@ -1425,7 +1425,7 @@ function renderQuality(container) {
   renderInspections(inspections);
   updateNavigation();
   container.replaceChildren(heading, form, status, results, navigation, renderQualitySpecifications(specifications, {
-      actor: state.actor, element, button, makeTable, openOperationalForm,
+      actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
     }));
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
@@ -2769,11 +2769,12 @@ function renderClosingLaterMovements(proposalId) {
     ["UNCLASSIFIED", "Contas sem classificação"], ["OTHER", "Demais contas"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  async function load() {
+  async function load(selection) {
     if (!panel.open || submit.disabled) return;
     submit.disabled = true;
     const impact = new FormData(form).get("impact");
-    const query = impact ? `?${new URLSearchParams({ impact })}` : "";
+    const params = selection ?? new URLSearchParams(impact ? { impact } : {});
+    const query = params.size ? `?${params}` : "";
     output.textContent = "Consultando movimentos registrados depois do encerramento…";
     try {
       const report = await api(`${path}${query}`);
@@ -2782,16 +2783,27 @@ function renderClosingLaterMovements(proposalId) {
       if (report.entries.length) output.append(makeTable(["Origem", "Referência", "Data contábil", "Moeda", "Linhas de resultado", "Linhas sem classificação"],
         report.entries.map(row => [row.sourceType, row.sourceReference, activityDate(row.occurredAt), row.currency,
           row.resultLineCount, row.unclassifiedLineCount])));
-      if (report.truncated) output.append(element("p", "Há outros lançamentos posteriores neste recorte."));
+      const navigation = element("div", undefined, "filter");
+      if (params.has("cursor")) {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        navigation.append(button("Primeira página", () => load(first)));
+      }
+      if (report.nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set("cursor", report.nextCursor);
+        navigation.append(button("Próximos movimentos", () => load(next)));
+      }
       if (report.resultBalances.length) output.append(element("h4", "Saldos atuais das contas de resultado"),
         makeTable(["Conta", "Moeda", "Saldo"], report.resultBalances.map(row => [row.account, row.currency, accountingMoney(row.closingMinor, row.currency)])));
       const download = element("a", "Baixar movimentos e saldos em JSON", "secondary");
       download.href = `${path}/export${query}`;
-      output.append(download);
+      navigation.append(download);
+      output.append(navigation);
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   }
-  panel.addEventListener("toggle", load);
+  panel.addEventListener("toggle", () => void load());
   form.addEventListener("submit", event => { event.preventDefault(); void load(); });
   panel.append(element("summary", "Movimentos registrados depois do encerramento"), form, output);
   return panel;

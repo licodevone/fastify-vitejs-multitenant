@@ -217,6 +217,16 @@ test('congela proposta de resultado por filial e exige período aberto e revisã
   assert.ok(afterReversal.entries.every(row => BigInt(row.id) > BigInt(afterReversal.ledgerBoundaryId)));
   assert.equal(afterReversal.resultBalances.find(row => row.account === 'SALES').closingMinor, String(-BigInt(result) - 3n));
   assert.equal(afterReversal.truncated, false);
+  const latestPage = await readLater(postedProposal.id, controller, { limit: '1' });
+  assert.deepEqual(latestPage.entries, afterReversal.entries.slice(0, 1));
+  assert.equal(latestPage.nextCursor, latestPage.entries[0].id);
+  assert.equal(latestPage.truncated, true);
+  const olderPage = await readLater(postedProposal.id, controller, { limit: '1', cursor: latestPage.nextCursor });
+  assert.deepEqual(olderPage, { ...afterReversal, entries: afterReversal.entries.slice(1) });
+  await assert.rejects(readLater(postedProposal.id, controller, { cursor: '9223372036854775808' }),
+    { code: 'INVALID_RESULT_CLOSING_MOVEMENT_CURSOR' });
+  await assert.rejects(readLater(postedProposal.id, controller, { limit: 101 }),
+    { code: 'INVALID_RESULT_CLOSING_MOVEMENT_LIMIT' });
   const resultMovements = await readLater(postedProposal.id, controller, { impact: 'RESULT' });
   assert.deepEqual(resultMovements.summary, { entryCount: '1', resultEntryCount: '1', unclassifiedEntryCount: '0' });
   assert.deepEqual(resultMovements.entries, [afterReversal.entries[1]]);

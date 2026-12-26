@@ -97,13 +97,21 @@ export async function exportResultClosingProposals(db, actor, { period, status, 
   return { schemaVersion: 1, filters, ...report };
 }
 
-export async function reviewResultClosingLaterMovements(db, actor, proposalId, { impact } = {}) {
+export async function reviewResultClosingLaterMovements(db, actor, proposalId, { impact, cursor, limit } = {}) {
   const keys = scope(actor, ['controller', 'accounting_manager']);
   if (typeof proposalId !== 'string' || !uuid.test(proposalId)) {
     fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
   }
   if (impact !== undefined && !['RESULT', 'UNCLASSIFIED', 'OTHER'].includes(impact)) {
     fail(400, 'Informe um impacto contábil válido.', 'INVALID_RESULT_CLOSING_MOVEMENT_IMPACT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor !== cursor.trim()
+    || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > maxPostingAmount)) {
+    fail(400, 'Informe um cursor válido do razão.', 'INVALID_RESULT_CLOSING_MOVEMENT_CURSOR');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite entre 1 e 100 lançamentos.', 'INVALID_RESULT_CLOSING_MOVEMENT_LIMIT');
   }
   const { rows: [report] } = await db.query(`
     WITH target AS (
@@ -134,7 +142,7 @@ export async function reviewResultClosingLaterMovements(db, actor, proposalId, {
     ), recent AS (
       SELECT id AS sort_id, id::text, module, "documentId", "sourceType", "sourceReference", "occurredAt", currency,
         result_count::text AS "resultLineCount", unclassified_count::text AS "unclassifiedLineCount"
-      FROM filtered ORDER BY filtered.id DESC LIMIT $4
+      FROM filtered WHERE ($6::bigint IS NULL OR filtered.id < $6) ORDER BY filtered.id DESC LIMIT $4
     ), result_balances AS (
       SELECT line.account, chart.type, entry.currency, sum(line.debit_minor - line.credit_minor)::text AS "closingMinor"
       FROM target JOIN erp_ledger_entry entry ON entry.company_id = $1 AND entry.branch_id = $2 AND entry.period <= target.period
@@ -148,11 +156,13 @@ export async function reviewResultClosingLaterMovements(db, actor, proposalId, {
         'unclassifiedEntryCount', count(*) FILTER (WHERE unclassified_count > 0)::text) FROM filtered) AS summary,
       coalesce((SELECT jsonb_agg(to_jsonb(recent) - 'sort_id' ORDER BY sort_id DESC) FROM recent), '[]') AS entries,
       coalesce((SELECT jsonb_agg(to_jsonb(result_balances) ORDER BY currency, account) FROM result_balances), '[]') AS "resultBalances"
-    FROM target`, [...keys, proposalId, pageSize + 1, impact ?? null]);
+    FROM target`, [...keys, proposalId, size + 1, impact ?? null, cursor ?? null]);
   if (!report) fail(404, 'Proposta de encerramento não encontrada.', 'RESULT_CLOSING_PROPOSAL_NOT_FOUND');
   if (!report.postingId) fail(409, 'Efetive o encerramento para consultar movimentos posteriores.', 'RESULT_CLOSING_NOT_POSTED');
   if (!report.ledgerBoundaryId) fail(409, 'As partidas originais não identificam a sequência do encerramento.', 'RESULT_CLOSING_BOUNDARY_MISSING');
-  return { ...report, entries: report.entries.slice(0, pageSize), truncated: report.entries.length > pageSize };
+  const entries = report.entries.slice(0, size);
+  const truncated = report.entries.length > size;
+  return { ...report, entries, truncated, ...(truncated ? { nextCursor: entries.at(-1).id } : {}) };
 }
 
 export async function createResultClosingProposal(client, actor, { period, equityAccount, reason } = {}) {

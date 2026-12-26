@@ -58,6 +58,8 @@ Após o estorno, a controladoria pode criar uma nova proposta para a mesma compe
 
 `reviewResultClosingLaterMovements` compara os IDs do razão na mesma filial e competência com o maior ID das partidas originais do encerramento. Os gravadores do razão no ERP compartilham o bloqueio da filial, que o encerramento adquire de forma exclusiva. Isso permite identificar partidas inseridas depois do encerramento mesmo quando a data contábil delas é anterior. Os lançamentos do próprio encerramento, inclusive seu estorno, ficam fora dos totais de movimentos posteriores. O estado do estorno aparece separadamente.
 
+A consulta de movimentos posteriores e seu JSON aceitam `limit` de 1 a 100 e retornam `nextCursor` quando há outra página. Envie esse valor como `cursor` junto ao mesmo filtro de impacto. O cursor é um identificador decimal do razão em texto. O painel mantém o recorte na navegação e no download. Os totais do recorte e os saldos atuais das contas de resultado abrangem a consulta inteira, inclusive os registros fora da página.
+
 A consulta distingue lançamentos com linhas de resultado e linhas sem cadastro no plano atual. Mostra os saldos acumulados atuais por conta de resultado e moeda, incluindo todos os lançamentos pertinentes e o estorno quando houver. O detalhe lista até 100 movimentos em ordem decrescente de inserção e os totais abrangem todo o recorte. A exportação ou importação externa que altere a ordem de IDs exige conferência própria.
 
 ## Prontidão para o fechamento da competência

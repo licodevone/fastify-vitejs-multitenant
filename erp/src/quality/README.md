@@ -24,6 +24,8 @@ O inspetor cadastra uma revisão de especificação por SKU e filial e a gerênc
 
 `GET /api/quality/specifications/export` baixa o cadastro da filial em JSON com `schemaVersion: 1`. A exportação preserva o filtro opcional `sku` em `filters`, aplica as permissões da consulta e indica truncamento quando há mais de 100 revisões. O arquivo inclui situação, critérios, autoria e justificativas das revisões.
 
+A consulta e o JSON combinam `sku` com `status` (`DRAFT`, `ACTIVE` ou `RETIRED`) antes da paginação. Se houver mais revisões, envie o `nextCursor` da página em `cursor` com os mesmos filtros. A ordenação usa data de criação e UUID, e o cursor precisa pertencer à filial. `limit` permite reduzir a página de 100 revisões. O painel exporta o recorte exibido.
+
 O registro da inspeção aplica a especificação vigente do SKU e grava uma cópia dos critérios usados. Se o cliente envia o identificador mostrado na consulta e a revisão já mudou, o registro pede uma atualização da consulta. A amostra deve atingir o mínimo vigente e respeitar a quantidade produzida. Um resultado acima da tolerância abre tratamento corretivo. Sem especificação vigente, o limite padrão é zero defeitos. Nenhuma dessas operações altera o estoque.
 
 ## Bloqueio físico de lote contado

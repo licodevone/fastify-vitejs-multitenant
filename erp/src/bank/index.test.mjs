@@ -383,6 +383,14 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   assert.deepEqual(await exportBankStatementRegistry(db, treasury, filters), {
     schemaVersion: 1, filters: { ...filters, reference: filters.reference.trim() }, ...matched,
   });
+  const matchedFilters = { accountCode: 'B01', matchedOrderId: purchase.id.toUpperCase(), matchedDocumentType: 'PURCHASE_PAYMENT' };
+  assert.deepEqual(await readBankStatementRegistry(db, controller, matchedFilters), matched);
+  assert.deepEqual(await exportBankStatementRegistry(db, controller, matchedFilters), {
+    schemaVersion: 1, filters: { ...matchedFilters, matchedOrderId: purchase.id, status: null, reference: null }, ...matched,
+  });
+  assert.deepEqual((await readBankStatementRegistry(db, controller, { ...matchedFilters, matchedDocumentType: 'SALE_REFUND' })).summary, []);
+  assert.deepEqual((await readBankStatementRegistry(db, remote, matchedFilters)).entries, []);
+  await assert.rejects(readBankStatementRegistry(null, controller, { matchedOrderId: 'invalid' }), { code: 'INVALID_BANK_STATEMENT_MATCH_FILTER' });
   for (const isolated of [remote, external]) {
     assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false, nextCursor: null });
   }

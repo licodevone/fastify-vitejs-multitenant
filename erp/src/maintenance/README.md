@@ -94,6 +94,8 @@ A controladoria pode filtrar `GET /api/maintenance/part-cost-basis` por `status=
 
 `GET /api/maintenance/part-cost-basis/export` baixa esse mesmo recorte em JSON versionado. O arquivo registra a situação aplicada, sinaliza truncamento e preserva as quantidades e os valores em unidades monetárias mínimas como texto.
 
+A fila aceita filtros combináveis por `orderId`, `sku` completo e `currency`. Use `nextCursor` como `cursor` para avançar em ordem de registro, com desempate pelo UUID da base. O cursor deve pertencer à mesma filial. O parâmetro `limit` aceita de 1 a 100 registros e o painel exporta a página exibida com os filtros vigentes.
+
 ## Prévia contábil de peças
 
 `GET /api/maintenance/orders/:id/part-posting-preview` reúne movimentos e bases aprovadas na mesma leitura consistente. A prévia por SKU exibe quantidades consumidas, estornadas e líquidas, junto à evidência e aos valores inteiros exatos da última base aprovada. Uma base vigente e positiva permite indicar débito de despesa de manutenção e crédito de valor de estoque, com valores iguais na moeda da base. A situação `MAPPING_REQUIRED` pede a definição das contas.

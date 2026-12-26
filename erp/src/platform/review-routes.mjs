@@ -39,7 +39,8 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
 
   const bankStatementFilters = ({ query }) => ({ accountCode: query.accountCode, reference: query.reference,
     status: query.status, from: query.from, to: query.to, cursor: query.cursor, limit: query.limit,
-    currency: query.currency, direction: query.direction, amountMinor: query.amountMinor });
+    currency: query.currency, direction: query.direction, amountMinor: query.amountMinor,
+    matchedOrderId: query.matchedOrderId, matchedDocumentType: query.matchedDocumentType });
   app.get('/api/bank/statements', async request => readBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request)));
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);

@@ -74,6 +74,9 @@ export function renderBank(container, context) {
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("direction", "Direção", { optional: true, choices: [["", "Todas"], ["CREDIT", "Entrada"], ["DEBIT", "Saída"]] }),
     field("amountMinor", "Valor exato em unidades mínimas (ex. centavos)", { optional: true, inputMode: "numeric", maxLength: 16 }),
+    field("matchedOrderId", "UUID do pedido conciliado", { optional: true, maxLength: 36 }),
+    field("matchedDocumentType", "Documento conciliado", { optional: true,
+      choices: [["", "Todos"], ["PURCHASE_PAYMENT", "Pagamento de compra"], ["SALE_RECEIPT", "Recebimento de venda"], ["SALE_REFUND", "Reembolso de venda"]] }),
     field("status", "Conciliação", { optional: true, choices: [["", "Todas"], ["MATCHED", "Conciliadas"], ["UNMATCHED", "A conciliar"]] }), submit);
   const output = element("div");
   const notice = element("p");

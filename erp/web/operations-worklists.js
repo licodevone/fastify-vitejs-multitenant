@@ -754,7 +754,7 @@ function maintenanceReversalTable(reversals, { actor, element, button, makeTable
   }));
 }
 
-export function renderQualitySpecifications(registry, { actor, element, button, makeTable, openOperationalForm }) {
+export function renderQualitySpecifications(registry, { actor, api, element, field, button, makeTable, openOperationalForm }) {
   const base = "/api/quality/specifications";
   const section = element("section", undefined, "accounting-section");
   const header = element("div", undefined, "panel-head");
@@ -766,7 +766,15 @@ export function renderQualitySpecifications(registry, { actor, element, button, 
     { name: "reason", label: "Justificativa" },
   ])));
   const labels = { DRAFT: "Rascunho", ACTIVE: "Ativa", RETIRED: "Retirada" };
-  const rows = registry.specifications.map(specification => {
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar revisões", "secondary");
+  submit.type = "submit";
+  form.append(field("sku", "SKU completo", { optional: true, maxLength: 80 }),
+    field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }), submit);
+  const notice = element("p");
+  notice.setAttribute("role", "status");
+  const result = element("div");
+  const renderRow = specification => {
     const controls = element("div", undefined, "filter");
     if (actor.role === "quality_manager" && ["DRAFT", "ACTIVE"].includes(specification.status)) {
       const [action, label] = specification.status === "DRAFT" ? ["activate", "Ativar revisão"] : ["retire", "Retirar revisão"];
@@ -775,13 +783,47 @@ export function renderQualitySpecifications(registry, { actor, element, button, 
     }
     return [specification.sku, specification.revision, labels[specification.status], specification.minSampleQuantity,
       specification.maxDefectiveQuantity, controls];
+  };
+  function show(page, filters = new URLSearchParams()) {
+    const navigation = element("div", undefined, "filter");
+    const download = element("a", "Baixar página de especificações em JSON", "secondary");
+    download.href = `${base}/export?${filters}`;
+    navigation.append(download);
+    if (filters.has("cursor")) {
+      const first = new URLSearchParams(filters);
+      first.delete("cursor");
+      navigation.append(button("Primeira página", () => load(first)));
+    }
+    if (page.nextCursor) {
+      const next = new URLSearchParams(filters);
+      next.set("cursor", page.nextCursor);
+      navigation.append(button("Próximas revisões", () => load(next)));
+    }
+    result.replaceChildren(page.specifications.length
+      ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", "Ações"], page.specifications.map(renderRow))
+      : element("p", "Nenhuma especificação neste recorte."), navigation);
+  }
+  async function load(filters) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    notice.textContent = "Consultando revisões…";
+    try {
+      show(await api(`${base}?${filters}`), filters);
+      notice.textContent = "";
+    } catch (error) {
+      notice.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const filters = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (filters.has("sku")) filters.set("sku", filters.get("sku").toUpperCase());
+    void load(filters);
   });
-  section.append(header, rows.length ? makeTable(["Produto", "Revisão", "Situação", "Amostra mínima", "Limite de defeituosas", "Ações"], rows)
-    : element("p", "Nenhuma especificação registrada nesta filial."));
-  if (registry.truncated) section.append(element("p", "Exibindo as revisões mais recentes."));
-  const download = element("a", "Baixar especificações de qualidade em JSON", "secondary");
-  download.href = `${base}/export`;
-  section.append(download);
+  show(registry);
+  section.append(header, form, notice, result);
   return section;
 }
 

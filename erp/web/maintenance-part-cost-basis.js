@@ -17,7 +17,7 @@ function renderEntries(entries, { actor, element, button, makeTable, openOperati
     const evidence = element('details');
     evidence.append(element('summary', row.evidenceReference), element('p', `${row.createdBy} · ${activityDate(row.createdAt)} · ${row.reason}`));
     if (row.reviewedAt) evidence.append(element('p', `${row.reviewedBy} · ${activityDate(row.reviewedAt)} · ${row.reviewReason}`));
-    return [row.orderId.slice(0, 8).toUpperCase(), row.sku, number.format(BigInt(row.netQuantity)), row.currency,
+    return [row.orderId, row.sku, number.format(BigInt(row.netQuantity)), row.currency,
       number.format(BigInt(row.unitCostMinor)), number.format(BigInt(row.costMinor)), evidence,
       states[row.status], basisLabels[row.basisStatus] ?? '—', actions];
   }));
@@ -31,15 +31,16 @@ function renderPanel(order, options) {
   panel.append(element('summary', order ? 'Base interna de custo de peças' : 'Fila de bases de custo de peças'));
   const path = order ? pathFor(order.id) : '/api/maintenance/part-cost-basis';
   let loading = false;
-  let status = 'PENDING';
+  let activeQuery = new URLSearchParams({ status: 'PENDING' });
 
-  async function load() {
+  async function load(params = activeQuery) {
     if (loading) return;
     loading = true;
     output.textContent = 'Consultando bases de custo…';
     try {
-      const query = order ? '' : `?${new URLSearchParams({ status })}`;
-      const { entries, truncated, eligibleRows = [] } = await api(path + query);
+      const query = order ? '' : `?${params}`;
+      const { entries, truncated, nextCursor, eligibleRows = [] } = await api(path + query);
+      activeQuery = params;
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) output.append(button('Propor base de custo', () => openOperationalForm(
         'Propor base de custo de peças', path, [
@@ -50,11 +51,23 @@ function renderPanel(order, options) {
         ], 'A proposta congela a quantidade líquida conciliada da ordem concluída.')));
       output.append(renderEntries(entries, options));
       if (entries.length) output.append(element('p', 'Os valores estão em unidades monetárias mínimas e servem à apuração interna.'));
-      if (truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
+      if (order && truncated) output.append(element('p', 'A consulta exibe até 100 registros.'));
       if (!order) {
-        const download = element('a', 'Baixar fila de bases de custo em JSON', 'secondary');
+        const navigation = element('div', undefined, 'filter');
+        if (params.has('cursor')) {
+          const first = new URLSearchParams(params);
+          first.delete('cursor');
+          navigation.append(button('Primeira página', () => load(first)));
+        }
+        if (nextCursor) {
+          const next = new URLSearchParams(params);
+          next.set('cursor', nextCursor);
+          navigation.append(button('Próximas bases', () => load(next)));
+        }
+        const download = element('a', 'Baixar página de bases de custo em JSON', 'secondary');
         download.href = `${path}/export${query}`;
-        output.append(download);
+        navigation.append(download);
+        output.append(navigation);
       }
     } catch (error) { output.textContent = error.message; }
     finally { loading = false; }
@@ -63,13 +76,16 @@ function renderPanel(order, options) {
     const filters = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar bases', 'secondary');
     submit.type = 'submit';
-    filters.append(options.field('status', 'Situação da base de custo', { choices: [...Object.entries(states), ['ALL', 'Todas']] }), submit);
+    filters.append(options.field('status', 'Situação da base de custo', { choices: [...Object.entries(states), ['ALL', 'Todas']] }),
+      options.field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
+      options.field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
+      options.field('currency', 'Moeda', { optional: true, maxLength: 3 }), submit);
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;
-      status = new FormData(filters).get('status');
+      const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       submit.disabled = true;
-      try { await load(); } finally { submit.disabled = false; }
+      try { await load(params); } finally { submit.disabled = false; }
     });
     panel.append(filters);
   }

@@ -1632,6 +1632,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(specificationDownload.headers['content-disposition'], 'attachment; filename="especificacoes-qualidade.json"');
   assert.equal(specificationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(specificationDownload.json(), { schemaVersion: 1, filters: { sku: 'KIT' }, ...skuSpecifications });
+  const specificationPageFilters = { sku: 'KIT', status: 'ACTIVE', cursor: specificationId, limit: 1 };
+  const specificationPageQuery = new URLSearchParams(specificationPageFilters);
+  const specificationPage = await get(`${specificationUrl}?${specificationPageQuery}`, inspector);
+  assert.deepEqual(specificationPage, { specifications: [], truncated: false });
+  assert.deepEqual(await get(`${specificationUrl}/export?${specificationPageQuery}`, inspector), {
+    schemaVersion: 1, filters: specificationPageFilters, ...specificationPage,
+  });
   const inspectable = await app.inject({ url: '/api/quality/inspectable-orders', headers: { cookie: inspector } });
   assert.equal(inspectable.statusCode, 200, inspectable.payload);
   assert.equal(inspectable.json().orders.find(order => order.id === production.id).specification.id, specificationId);
@@ -1813,6 +1820,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(basisQueueFile.headers['content-disposition'], 'attachment; filename="fila-bases-custo-pecas-manutencao.json"');
   assert.equal(basisQueueFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(basisQueueFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedBasisQueue });
+  const basisQueueScope = { status: 'APPROVED', orderId: approvedPartCost.json().entry.orderId, sku: 'CAIXA', currency: 'BRL' };
+  const basisNextQuery = new URLSearchParams({ ...basisQueueScope, cursor: costBasisId, limit: '1' });
+  const basisNextPage = await get(`${costQueuePath}?${basisNextQuery}`, controller);
+  assert.deepEqual(basisNextPage.entries, []);
+  assert.deepEqual(await get(`${costQueuePath}/export?${basisNextQuery}`, controller), {
+    schemaVersion: 1, filters: { ...basisQueueScope, cursor: costBasisId, limit: 1 }, ...basisNextPage,
+  });
   assert.equal((await get(`${costQueuePath}?status=INVALID`, controller, 400)).code, 'MAINTENANCE_PART_BASIS_INVALID_STATUS');
   await get(`${costQueuePath}?status=ALL`, warehouse, 403);
   assert.equal((await get(partCostBasisPath, technician)).entries.find(row => row.id === costBasisId).basisStatus, 'CURRENT');
@@ -3422,6 +3436,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const matchedBankRegistry = await get(`${bankUrl}${bankRegistryQuery}`, controller);
   assert.deepEqual(matchedBankRegistry.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchedBankRegistry.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'MATCHED', count: '1', amountMinor: '2000' }]);
+  const matchedPurchaseSearch = `matchedOrderId=${linkedPurchase.id}&matchedDocumentType=PURCHASE_PAYMENT`;
+  assert.deepEqual(await get(`${bankUrl}?${matchedPurchaseSearch}`, controller), matchedBankRegistry);
+  assert.deepEqual(await get(`${bankUrl}/export?${matchedPurchaseSearch}`, controller), {
+    schemaVersion: 1, filters: { accountCode: null, reference: null, status: null, matchedOrderId: linkedPurchase.id,
+      matchedDocumentType: 'PURCHASE_PAYMENT' }, ...matchedBankRegistry,
+  });
   const bankRegistryDateQuery = `${bankRegistryQuery}&from=2026-12-20&to=2026-12-20`;
   assert.deepEqual(await get(`${bankUrl}${bankRegistryDateQuery}`, controller), matchedBankRegistry);
   assert.deepEqual((await get(`${bankUrl}${bankRegistryQuery}&to=2026-12-19`, controller)).summary, []);
@@ -3506,8 +3526,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const settledRefund = await saleAction(controller, 'reconcile', refundLink);
   assert.equal(settledRefund.refunds[0].reconciliation.statementEntryId, refundEntry.id);
   assert.equal((await get(bankUrl, controller)).entries.find(row => row.id === refundEntry.id).matchedRefundId, 'REEMB-1');
+  const matchedSalesSearch = `${bankUrl}?matchedOrderId=${refunded.id}&matchedDocumentType=`;
+  assert.deepEqual((await get(`${matchedSalesSearch}SALE_RECEIPT`, controller)).entries.map(row => row.id), [creditEntry.id]);
+  assert.deepEqual((await get(`${matchedSalesSearch}SALE_REFUND`, controller)).entries.map(row => row.id), [refundEntry.id]);
   const releasedRefund = await saleAction(controller, 'unreconcile', { ...refundLink, version: settledRefund.refunds[0].reconciliation.version });
   assert.equal(releasedRefund.refunds[0].reconciliation, undefined);
+  assert.deepEqual((await get(`${matchedSalesSearch}SALE_REFUND`, controller)).entries, []);
   assert.equal(releasedRefund.refunds[0].reconciliationHistory[0].unmatchReason, refundLink.reason);
   assert.deepEqual(releasedRefund.journal, settledRefund.journal);
   for (const [entry, type, documentId, orderId, expectedActions] of [
@@ -4693,6 +4717,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(resultMovementExport.json(), { schemaVersion: 1, filters: { impact: 'RESULT' },
     ...await get(`${laterMovementsPath}?impact=RESULT`, controller) });
   assert.equal((await get(`${laterMovementsPath}/export?impact=INVALID`, controller, 400)).code, 'INVALID_RESULT_CLOSING_MOVEMENT_IMPACT');
+  const closingMovementCursor = postedMovementReview.ledgerBoundaryId;
+  assert.deepEqual(await get(`${laterMovementsPath}/export?cursor=${closingMovementCursor}&limit=1`, controller), {
+    schemaVersion: 1, filters: { impact: null, cursor: closingMovementCursor, limit: 1 }, ...postedMovementReview,
+  });
+  assert.equal((await get(`${laterMovementsPath}?cursor=invalid`, controller, 400)).code, 'INVALID_RESULT_CLOSING_MOVEMENT_CURSOR');
   const closingReversalPath = `${closingProposalsPath}/${closingDraftId}/reverse`;
   const closingReversalReason = { reason: 'Estornar integralmente o encerramento para nova conferência' };
   assert.equal((await post(controller, closingReversalPath, closingReversalReason)).statusCode, 403);
