@@ -103,9 +103,16 @@ export async function getRolloutWave(db, actor, id) {
   return { ...serialize(row), history: row.history };
 }
 
-export async function getWaveClosureReadiness(client, actor, id) {
+export async function getWaveClosureReadiness(client, actor, id, { severeLimit, severeCursor } = {}) {
   const wave = await getRolloutWave(client, actor, id);
-  const controls = await readCutoverControls(client, wave.id, { includeEvidence: true });
+  const size = typeof severeLimit === 'string' && /^[1-9]\d?$/.test(severeLimit) ? Number(severeLimit) : severeLimit;
+  if (size !== undefined && (!Number.isInteger(size) || size < 1 || size > 25)) {
+    fail(400, 'Informe um limite de 1 a 25 ocorrências graves.', 'INVALID_ROLLOUT_CLOSURE_LIMIT');
+  }
+  if (severeCursor !== undefined && (typeof severeCursor !== 'string' || severeCursor.length !== 36 || !uuid.test(severeCursor))) {
+    fail(400, 'Informe um cursor válido de ocorrência grave.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
+  }
+  const controls = await readCutoverControls(client, wave.id, { includeEvidence: true, severeLimit: size, severeCursor });
   const missingCriteria = ROLLOUT_CRITERIA.filter(criterion =>
     !wave.checklist.some(item => item.criterion === criterion && item.evidenceReference));
   const concluded = wave.status === 'CONCLUDED';

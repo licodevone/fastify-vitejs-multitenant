@@ -4559,21 +4559,32 @@ async function openSale(id) {
 
 function renderInvoiceLedgerReview(path) {
   const details = element("details");
+  const form = element("form", undefined, "filter");
+  const submit = element("button", "Consultar lançamentos", "secondary");
+  submit.type = "submit";
+  const labels = { MATCHED: "Correspondente", MISSING: "Ausente no razão", EXTRA: "Sem correspondência no diário", MISMATCH: "Divergente" };
+  form.append(field("entryStatus", "Situação no razão", { optional: true, choices: [["", "Todas"], ...Object.entries(labels)] }),
+    field("kind", "Tipo de registro", { optional: true, choices: [["", "Todos"], ["INVOICE", "Fatura"],
+      ["COLLECTION", "Recebimento"], ["RETURN", "Devolução"], ["REFUND", "Reembolso"]] }), submit);
   const output = element("div");
   output.setAttribute("aria-live", "polite");
-  details.append(element("summary", "Conferir partidas no razão"), output);
-  let loading = false;
-  details.addEventListener("toggle", async () => {
-    if (!details.open || loading) return;
-    loading = true;
+  details.append(element("summary", "Conferir partidas no razão"), form, output);
+  function selection() {
+    const query = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
+    query.set("limit", "50");
+    return query;
+  }
+  async function load(query = selection()) {
+    if (submit.disabled) return;
+    submit.disabled = true;
     output.textContent = "Consultando o razão…";
     try {
-      const { status, entries, summary, unmappedOrigins } = await api(path);
-      const labels = { MATCHED: "Correspondente", MISSING: "Ausente no razão", EXTRA: "Sem correspondência no diário", MISMATCH: "Divergente" };
+      const { status, entries, summary, unmappedOrigins, filteredCount, nextCursor } = await api(`${path}?${query}`);
       const download = element("a", "Baixar conferência contábil em JSON", "secondary");
-      download.href = `${path}?download=1`;
+      download.href = `${path}?${query}&download=1`;
       output.replaceChildren(element("p", status === "MATCHED" ? "As partidas conferem com o razão." : "A fatura tem pendências contábeis."),
         makeTable(["Correspondentes", "Ausentes", "Excedentes", "Divergentes"], [[summary.matched, summary.missing, summary.extra, summary.mismatched]]));
+      output.append(element("p", `${filteredCount} lançamento(s) no recorte.`));
       if (entries.length) {
         output.append(makeTable(["Registro", "Diário", "Razão", "Competência", "Situação", "Partidas"], entries.map(entry => {
           const lines = element("details");
@@ -4595,9 +4606,24 @@ function renderInvoiceLedgerReview(path) {
           makeTable(["Tipo", "Referência"], unmappedOrigins.map(origin => [origin.kind, origin.reference])));
       }
       output.append(download);
+      if (query.has("cursor")) output.append(button("Primeira página", () => {
+        const first = new URLSearchParams(query);
+        first.delete("cursor");
+        void load(first);
+      }));
+      if (nextCursor) output.append(button("Próxima página", () => {
+        const next = new URLSearchParams(query);
+        next.set("cursor", nextCursor);
+        void load(next);
+      }));
     } catch (error) { output.textContent = error.message; }
-    finally { loading = false; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
+  details.addEventListener("toggle", () => { if (details.open) void load(); });
   return details;
 }
 

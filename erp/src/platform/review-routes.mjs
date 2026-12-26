@@ -49,7 +49,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
-  const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id);
+  const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id, request.query);
   app.get('/api/bank/statements/:id', async (request, reply) => {
     return reply.header('Cache-Control', 'private, no-store').send(await entryDossier(request));
   });
@@ -390,7 +390,7 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/rollout/waves/:id', async request => ({ wave: await getRolloutWave(pool, requireActor(request), request.params.id) }));
   app.get('/api/rollout/waves/:id/closure-readiness', async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => getWaveClosureReadiness(client, actor, request.params.id), { consistentSnapshot: true });
+    const report = await transaction(pool, client => getWaveClosureReadiness(client, actor, request.params.id, request.query), { consistentSnapshot: true });
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="prontidao-conclusao-onda.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });

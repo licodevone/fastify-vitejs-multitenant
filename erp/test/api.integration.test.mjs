@@ -3010,6 +3010,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(pastTeamStaffing.totals.assignedCollaborators, 0);
   assert.deepEqual(await get(`${hrStaffingPath}/export?${pastStaffingQuery}`, hrReader),
     { schemaVersion: 1, ...pastTeamStaffing, filters: { teamId } });
+  const plannedStaffingPath = `${pastStaffingQuery}&includePlanned=1`;
+  const plannedStaffing = await get(`${hrStaffingPath}?${plannedStaffingPath}`, hrReader);
+  assert.equal(plannedStaffing.totals.positionsWithoutAssignmentWithFuture + plannedStaffing.totals.positionsWithoutAssignmentWithoutFuture,
+    pastTeamStaffing.totals.positionsWithoutAssignment);
+  assert.deepEqual(await get(`${hrStaffingPath}/export?${plannedStaffingPath}`, hrReader), {
+    schemaVersion: 1, ...plannedStaffing, filters: { teamId, includePlanned: '1' },
+  });
   assert.equal((await get(`${hrStaffingPath}?asOf=2026-02-30`, hrReader, 400)).code, 'INVALID_HR_DATE');
   const missingTeamStaffing = await get(`${hrStaffingPath}?teamId=${randomUUID()}`, hrReader);
   assert.deepEqual(missingTeamStaffing.teams, []);
@@ -3948,6 +3955,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   const bankEvidence = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO').reconciliation;
   assert.equal(bankEvidence.reference, `extrato:${correctEntry.id}`);
+  const bankLinkAuditUrl = `${bankUrl}/${correctEntry.id}`;
+  const checkedBankLink = await get(`${bankLinkAuditUrl}?auditLink=1`, controller);
+  assert.equal(checkedBankLink.linkAudit.status, 'CONSISTENT');
+  const checkedBankLinkExport = await get(`${bankLinkAuditUrl}/export?auditLink=1`, controller);
+  assert.deepEqual(checkedBankLinkExport.linkAudit, checkedBankLink.linkAudit);
   assert.equal(bankEvidence.bankStatement.reference, 'RETORNO-P-EXTRATO');
   const matchedPurchasePayment = bankMatched.payments.find(payment => payment.id === 'P-EXTRATO');
   const purchaseBankQuery = new URLSearchParams({ invoiceId: matchedPurchasePayment.invoiceId });
@@ -4154,6 +4166,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(commercialInvoiceReview.summary, { matched: 4, missing: 0, extra: 0, mismatched: 0 });
   assert.deepEqual(commercialInvoiceReview.entries.map(row => row.kind), ['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
   assert.deepEqual(await get(`${commercialInvoiceLedger}?download=1`, controller), commercialInvoiceReview);
+  const matchedLedgerQuery = '?entryStatus=MATCHED&limit=1';
+  const firstInvoiceLedgerPage = await get(`${commercialInvoiceLedger}${matchedLedgerQuery}`, controller);
+  assert.equal(firstInvoiceLedgerPage.filteredCount, 4);
+  assert.equal(firstInvoiceLedgerPage.entries.length, 1);
+  const continuedInvoiceLedger = `${commercialInvoiceLedger}${matchedLedgerQuery}&cursor=${encodeURIComponent(firstInvoiceLedgerPage.nextCursor)}`;
+  const secondInvoiceLedgerPage = await get(continuedInvoiceLedger, controller);
+  assert.equal(secondInvoiceLedgerPage.entries[0].kind, 'COLLECTION');
+  assert.deepEqual(secondInvoiceLedgerPage.summary, commercialInvoiceReview.summary);
+  assert.deepEqual(await get(`${continuedInvoiceLedger}&download=1`, controller), secondInvoiceLedgerPage);
   const saleReceiptFile = await app.inject({ url: `${saleSettlementPath}/receipts/RC-1/export`, headers: { cookie: treasury } });
   assert.equal(saleReceiptFile.statusCode, 200, saleReceiptFile.payload);
   assert.equal(saleReceiptFile.headers['content-disposition'], 'attachment; filename="dossie-financeiro-venda.json"');
@@ -5133,6 +5154,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(completeBundle.wave.id, wave.json().wave.id);
   assert.ok(completeBundle.parallelRun.cutover);
   assert.deepEqual(completeBundle.gaps, []);
+  const severeClosurePage = await get(`${rolloutClosurePath}?severeLimit=1`, rolloutPlanner);
+  assert.equal(severeClosurePage.evidence.nextSevereCursor, null);
+  assert.deepEqual(severeClosurePage.evidence.severeIssues, []);
+  assert.deepEqual(await get(`${rolloutClosurePath}?severeLimit=1&download=1`, rolloutPlanner), severeClosurePage);
   const reviewedAttestation = await post(rolloutApprover, `${attestationPath}/${attestationId}/review`, {
     decision: 'confirm', reason: 'O retrato registra corretamente as pendências à época da conferência',
   });

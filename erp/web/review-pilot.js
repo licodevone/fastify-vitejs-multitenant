@@ -1,6 +1,6 @@
 function bankEntryDossierLink(element, id, reference) {
   const dossier = element("a", "Baixar dossiê JSON", "secondary");
-  dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export`;
+  dossier.href = `/api/bank/statements/${encodeURIComponent(id)}/export?auditLink=1`;
   dossier.setAttribute("aria-label", `Baixar dossiê JSON do lançamento ${reference}`);
   return dossier;
 }
@@ -49,9 +49,13 @@ export function renderBank(container, context) {
       history.dataset.loading = "true";
       evidence.textContent = "Consultando histórico…";
       try {
-        const { reconciliationHistory: events, reconciliationHistoryTruncated: truncated } = await api(`${base}/${encodeURIComponent(entry.id)}`);
+        const { reconciliationHistory: events, reconciliationHistoryTruncated: truncated, linkAudit } =
+          await api(`${base}/${encodeURIComponent(entry.id)}?auditLink=1`);
         const types = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
-        evidence.replaceChildren(events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
+        const fields = { documentType: "tipo de documento", orderId: "pedido", documentId: "identificador do documento" };
+        const status = { CONSISTENT: "O vínculo atual confere com o último evento registrado.", NO_HISTORY: "Conferência indisponível sem eventos na trilha.",
+          DIVERGENT: `O vínculo atual diverge do último evento em ${linkAudit.differences.map(field => fields[field]).join(", ")}.` };
+        evidence.replaceChildren(element("p", status[linkAudit.status]), events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
           event.action === "MATCHED" ? "Conciliado" : "Desconciliado", `${types[event.documentType]} · ${event.documentId}`,
           event.orderId, event.actorId, context.activityDate(event.occurredAt),
         ])) : element("p", "Nenhum evento de conciliação registrado na trilha."));

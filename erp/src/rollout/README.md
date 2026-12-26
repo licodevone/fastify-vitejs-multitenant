@@ -141,4 +141,6 @@ A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cuj
 
 Uma onda em andamento exige os quatro critérios do checklist. Se houver corte autorizado, a consulta também identifica o ensaio e a janela confirmados, a decisão efetiva e as ocorrências graves que aguardam encerramento. As contagens abrangem todo o corte. A lista inclui até 25 ocorrências, com prioridade para as críticas e, em cada gravidade, para as mais antigas. Os identificadores, as referências e a revisão independente permitem localizar os registros de origem.
 
+Use `severeLimit` de 1 a 25 e o `evidence.nextSevereCursor` retornado como `severeCursor` para navegar nas ocorrências graves. O painel e o JSON usam a mesma página, com prioridade por gravidade, data de abertura e UUID. Uma ocorrência encerrada pode continuar servindo de referência para a página seguinte. A consulta preserva as contagens e os bloqueios da onda inteira.
+
 O estado `CONCLUDED` indica uma conclusão já registrada. As evidências do relatório refletem o momento da consulta, inclusive ocorrências de suporte posteriores. Os retratos históricos são consultados no fluxo de conferência de dossiês.

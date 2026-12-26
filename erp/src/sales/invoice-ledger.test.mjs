@@ -60,6 +60,19 @@ test('conferência contábil distingue partidas e origens no escopo da fatura', 
   assert.equal(report.entries[1].ledger.lines[0].debitMinor, '22');
   assert.equal(report.entries[2].ledger, null);
   assert.equal(report.entries[3].expected, null);
+  const first = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { kind: 'INVOICE', limit: '1' });
+  assert.deepEqual(first.entries, [report.entries[0]]);
+  assert.equal(first.filteredCount, 2);
+  assert.equal(first.nextCursor, 'J-1');
+  const next = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { kind: 'INVOICE', cursor: first.nextCursor, limit: 1 });
+  assert.deepEqual(next.entries, [report.entries[3]]);
+  assert.equal(next.nextCursor, null);
+  assert.equal(next.filteredCount, first.filteredCount);
+  assert.deepEqual(next.summary, report.summary);
+  assert.deepEqual(next.unmappedOrigins, report.unmappedOrigins);
+  const missing = await inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { entryStatus: 'MISSING' });
+  assert.deepEqual(missing.entries, [report.entries[2]]);
+  await assert.rejects(inspectSalesInvoiceLedger(db, actor, order, 'FAT-1', { cursor: 'J-4' }), { code: 'INVALID_SALES_INVOICE_LEDGER_CURSOR' });
   assert.deepEqual((await inspectSalesInvoiceLedger(db, actor, order, 'FAT-2')).summary,
     { matched: 1, missing: 0, extra: 0, mismatched: 0 });
   await assert.rejects(inspectSalesInvoiceLedger(db, { ...actor, role: 'treasury' }, order, 'FAT-1'),

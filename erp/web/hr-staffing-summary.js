@@ -17,19 +17,22 @@ export function renderHrStaffingSummary({ api, element, field, makeTable }) {
     try {
       const params = new URLSearchParams([...new FormData(filters)].filter(([, value]) => value));
       const teamId = params.get('teamId');
-      const { asOf, teams, totals } = await api(params.size ? `${path}?${params}` : path);
+      params.set('includePlanned', '1');
+      const { asOf, teams, totals } = await api(`${path}?${params}`);
       if (!teamId) {
         filters.replaceChildren(field('teamId', 'Equipe', { optional: true,
           choices: [['', 'Todas as equipes'], ...teams.map(team => [team.teamId, team.name])] }),
         field('asOf', 'Data de referência (em branco, hoje)', { type: 'date', optional: true, value: params.get('asOf') ?? '' }), submit);
         filters.hidden = false;
       }
-      const metrics = row => [row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment, row.assignedCollaborators];
+      const metrics = row => [row.positionCount, row.positionsWithAssignment, row.positionsWithoutAssignment,
+        row.positionsWithoutAssignmentWithFuture, row.positionsWithoutAssignmentWithoutFuture, row.assignedCollaborators];
       const rows = teams.map(team => [team.name, ...metrics(team)]);
       if (!teamId && teams.length) rows.unshift(['Total da filial', ...metrics(totals)]);
       status.textContent = `Atribuições vigentes em ${asOf}, na estrutura atual de equipes e posições.`;
       content.replaceChildren(teams.length ? makeTable([
-        'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente', 'Colaboradores atribuídos',
+        'Equipe', 'Posições cadastradas', 'Com atribuição vigente', 'Sem atribuição vigente',
+        'Sem vigência e com atribuição futura', 'Sem vigência e sem atribuição futura', 'Colaboradores atribuídos',
       ], rows)
         : element('p', teamId ? 'Nenhuma equipe encontrada neste recorte.' : 'Nenhuma equipe cadastrada nesta filial.'));
       const download = element('a', 'Baixar atribuições em JSON', 'secondary');

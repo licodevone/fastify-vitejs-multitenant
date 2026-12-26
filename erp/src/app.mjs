@@ -1042,7 +1042,7 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     requireInvoiceLedgerReader(actor);
     const report = await transaction(pool, async client => {
       const order = await sales.get(actor, purchaseId(request), client);
-      return inspectSalesInvoiceLedger(client, actor, order, request.params.invoiceId);
+      return inspectSalesInvoiceLedger(client, actor, order, request.params.invoiceId, request.query);
     }, { consistentSnapshot: true });
     if (request.query.download === '1') {
       reply.header('Content-Disposition', 'attachment; filename="conferencia-contabil-fatura.json"');

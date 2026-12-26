@@ -1,6 +1,10 @@
 import { fail } from '../platform/errors.mjs';
 import { exportSalesInvoiceDossier } from './index.mjs';
 
+const entryStatuses = new Set(['MATCHED', 'MISSING', 'EXTRA', 'MISMATCH']);
+const entryKinds = new Set(['INVOICE', 'COLLECTION', 'RETURN', 'REFUND']);
+const pageSize = 100;
+
 export function requireInvoiceLedgerReader(actor) {
   if (!['controller', 'accounting_manager'].includes(actor?.role)) {
     fail(403, 'Perfil sem acesso à conferência contábil da fatura.', 'SALES_INVOICE_LEDGER_ACCESS_DENIED');
@@ -42,13 +46,37 @@ const reconciliationQuery = `WITH policy AS (
       WHEN expected.entry = posted.entry THEN 'MATCHED' ELSE 'MISMATCH' END AS status,
     expected.entry AS expected, posted.entry AS ledger
   FROM expected FULL JOIN posted USING (source_entry_id)
+), numbered AS (
+  SELECT compared.*, row_number() OVER (ORDER BY ordinal, "sourceEntryId" COLLATE "C") AS position FROM compared
+), anchor AS (
+  SELECT position FROM numbered WHERE "sourceEntryId" = $8::text
+), filtered AS (
+  SELECT * FROM numbered WHERE ($6::text IS NULL OR status = $6) AND ($7::text IS NULL OR kind = $7)
+), page AS (
+  SELECT * FROM filtered WHERE ($8::text IS NULL OR position > (SELECT position FROM anchor)) ORDER BY position LIMIT $9
 )
 SELECT EXISTS (SELECT 1 FROM policy) AS configured,
-  coalesce((SELECT jsonb_agg(to_jsonb(compared) - 'ordinal' ORDER BY ordinal, "sourceEntryId") FROM compared), '[]') AS entries
+  jsonb_build_object('matched', count(*) FILTER (WHERE status = 'MATCHED'), 'missing', count(*) FILTER (WHERE status = 'MISSING'),
+    'extra', count(*) FILTER (WHERE status = 'EXTRA'), 'mismatched', count(*) FILTER (WHERE status = 'MISMATCH')) AS summary,
+  ($8::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+  CASE WHEN $9::integer IS NOT NULL THEN (SELECT count(*)::int FROM filtered) END AS "filteredCount",
+  coalesce((SELECT jsonb_agg(to_jsonb(page) - ARRAY['ordinal', 'position'] ORDER BY position) FROM page), '[]') AS entries
+FROM compared
 `;
 
-export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId) {
+export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId, { entryStatus, kind, cursor, limit } = {}) {
   requireInvoiceLedgerReader(actor);
+  if ((entryStatus !== undefined && !entryStatuses.has(entryStatus)) || (kind !== undefined && !entryKinds.has(kind))) {
+    fail(400, 'Informe a situação e o tipo de registro da fatura.', 'INVALID_SALES_INVOICE_LEDGER_FILTER');
+  }
+  const size = limit === undefined ? pageSize : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um limite de 1 a 100 lançamentos.', 'INVALID_SALES_INVOICE_LEDGER_LIMIT');
+  }
+  if (cursor !== undefined && (typeof cursor !== 'string' || !cursor.trim() || cursor.length > 200 || cursor.includes('\0'))) {
+    fail(400, 'Informe um cursor válido para a conferência da fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
+  }
+  const paged = limit !== undefined || cursor !== undefined || kind !== undefined || entryStatus !== undefined;
   const { invoice, receipts, returns, refunds, journal } = exportSalesInvoiceDossier(order, invoiceId);
   const origins = [
     { kind: 'INVOICE', reference: invoice.id },
@@ -56,19 +84,17 @@ export async function inspectSalesInvoiceLedger(db, actor, order, invoiceId) {
     ...returns.map(record => ({ kind: 'RETURN', reference: record.id })),
     ...refunds.map(refund => ({ kind: 'REFUND', reference: refund.id })),
   ];
-  const { rows: [{ configured, entries }] } = await db.query(reconciliationQuery,
-    [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins)]);
+  const { rows: [{ configured, entries: candidates, summary, cursorFound, filteredCount }] } = await db.query(reconciliationQuery,
+    [actor.companyId, actor.branchId, order.id, JSON.stringify(journal), JSON.stringify(origins), entryStatus ?? null, kind ?? null,
+      cursor ?? null, paged ? size + 1 : null]);
   if (!configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
-  const summary = { matched: 0, missing: 0, extra: 0, mismatched: 0 };
-  for (const entry of entries) {
-    if (entry.status === 'MATCHED') summary.matched += 1;
-    if (entry.status === 'MISSING') summary.missing += 1;
-    if (entry.status === 'EXTRA') summary.extra += 1;
-    if (entry.status === 'MISMATCH') summary.mismatched += 1;
-  }
+  if (!cursorFound) fail(400, 'Use um cursor desta fatura.', 'INVALID_SALES_INVOICE_LEDGER_CURSOR');
   const originKeys = new Set(journal.map(row => JSON.stringify([row.kind, row.reference])));
   const unmappedOrigins = origins.filter(row => !originKeys.has(JSON.stringify([row.kind, row.reference])));
   const consistent = summary.missing === 0 && summary.extra === 0 && summary.mismatched === 0 && unmappedOrigins.length === 0;
+  const entries = paged ? candidates.slice(0, size) : candidates;
   return { schemaVersion: 1, orderId: order.id, invoiceId: invoice.id, status: consistent ? 'MATCHED' : 'DIVERGENT',
-    summary, unmappedOrigins, entries };
+    summary, unmappedOrigins, entries, ...(paged ? { filteredCount,
+      nextCursor: candidates.length > size ? entries.at(-1).sourceEntryId : null,
+      filters: { entryStatus: entryStatus ?? null, kind: kind ?? null, cursor: cursor ?? null, limit: size } } : {}) };
 }

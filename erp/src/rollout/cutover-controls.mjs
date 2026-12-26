@@ -1,4 +1,9 @@
-export async function readCutoverControls(client, waveId, { includeEvidence = false } = {}) {
+import { fail } from '../platform/errors.mjs';
+
+const severePageSize = 25;
+
+export async function readCutoverControls(client, waveId, { includeEvidence = false, severeLimit, severeCursor } = {}) {
+  const size = severeLimit ?? severePageSize;
   const { rows: [controls] } = await client.query(`SELECT
       cutover.id AS "cutoverId",
       issue_counts."openIssues", issue_counts."openSevereIssues",
@@ -22,30 +27,41 @@ export async function readCutoverControls(client, waveId, { includeEvidence = fa
         JOIN erp_rollout_exception_review review ON review.exception_id = exception.id
         WHERE exception.cutover_id = cutover.id AND review.status = 'CONFIRMED'
         ORDER BY exception.revision DESC LIMIT 1) AS "effectiveDecision",
-      issue_counts."severeIssues"
+      issue_counts."severeIssues", issue_counts."cursorFound"
     FROM erp_rollout_parallel_cutover cutover
     CROSS JOIN LATERAL (
-      WITH active AS (
-        SELECT issue.id, issue.reference, issue.severity, issue.created_at, coalesce(latest.status, 'OPEN') AS status
+      WITH anchor AS (
+        SELECT id, created_at, CASE WHEN severity = 'CRITICAL' THEN 0 ELSE 1 END AS priority
+        FROM erp_rollout_support_issue WHERE cutover_id = cutover.id AND id = $3::uuid AND severity IN ('HIGH', 'CRITICAL')
+      ), active AS (
+        SELECT issue.id, issue.reference, issue.severity, issue.created_at, coalesce(latest.status, 'OPEN') AS status,
+          CASE WHEN issue.severity = 'CRITICAL' THEN 0 ELSE 1 END AS priority
         FROM erp_rollout_support_issue issue LEFT JOIN LATERAL (
           SELECT status FROM erp_rollout_support_issue_event WHERE issue_id = issue.id ORDER BY sequence DESC LIMIT 1
         ) latest ON true WHERE issue.cutover_id = cutover.id AND coalesce(latest.status, 'OPEN') <> 'CLOSED'
       )
-      SELECT count(*)::text AS "openIssues",
+      SELECT ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound",
+        count(*)::text AS "openIssues",
         count(*) FILTER (WHERE severity IN ('HIGH', 'CRITICAL'))::text AS "openSevereIssues",
         ARRAY(SELECT jsonb_build_object('id', id, 'reference', reference, 'severity', severity, 'status', status)
           FROM active WHERE $2::boolean AND severity IN ('HIGH', 'CRITICAL')
-          ORDER BY (severity = 'CRITICAL') DESC, created_at, id LIMIT 25) AS "severeIssues"
+            AND ($3::uuid IS NULL OR (priority, created_at, id) > (SELECT priority, created_at, id FROM anchor))
+          ORDER BY priority, created_at, id LIMIT $4) AS "severeIssues"
       FROM active
-    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence]);
+    ) issue_counts WHERE cutover.wave_id = $1`, [waveId, includeEvidence, severeCursor ?? null, size + 1]);
+  if (severeCursor !== undefined && !controls?.cursorFound) {
+    fail(400, 'Use o cursor de uma ocorrência grave desta onda.', 'INVALID_ROLLOUT_CLOSURE_CURSOR');
+  }
   if (!controls) return null;
-  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision, severeIssues } = controls;
+  const { cutoverId, openIssues, openSevereIssues, rehearsal, window, effectiveDecision, severeIssues: candidates } = controls;
+  const severeIssues = candidates.slice(0, size);
+  const severeIssuesTruncated = candidates.length > size;
   const gaps = [];
   if (!rehearsal) gaps.push('CONFIRMED_REHEARSAL_MISSING');
   if (!window) gaps.push('CONFIRMED_WINDOW_MISSING');
   if (openSevereIssues !== '0') gaps.push('SEVERE_ISSUES_OPEN');
   if (effectiveDecision?.decision === 'INTERRUPT') gaps.push('INTERRUPTION_IN_EFFECT');
   return { summary: { openIssues, openSevereIssues, confirmedRehearsal: Boolean(rehearsal) }, gaps,
-    ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues,
-      severeIssuesTruncated: BigInt(openSevereIssues) > BigInt(severeIssues.length) } } : {}) };
+    ...(includeEvidence ? { evidence: { cutoverId, rehearsal, window, effectiveDecision, severeIssues, severeIssuesTruncated,
+      ...(severeLimit !== undefined || severeCursor !== undefined ? { nextSevereCursor: severeIssuesTruncated ? severeIssues.at(-1).id : null } : {}) } } : {}) };
 }

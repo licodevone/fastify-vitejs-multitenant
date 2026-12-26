@@ -611,6 +611,37 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       await assert.rejects(db.query('DELETE FROM erp_rollout_cutover_window_review WHERE window_id = $1', [third.id]), { code: 'P0001' });
     });
     await waveAction(approver, 'resume');
+    const discardReadinessPage = new Error('Descartar ocorrências usadas na paginação');
+    await assert.rejects(transaction(db, async client => {
+      await client.query(`INSERT INTO erp_rollout_support_issue (id, cutover_id, category, severity, reference, summary, created_by, created_at)
+        SELECT id, $1, 'OPERATIONAL', CASE WHEN n <= 13 THEN 'CRITICAL' ELSE 'HIGH' END,
+          'PAGINA-' || n, 'Ocorrência do ensaio de paginação', $3, '2026-12-20T00:00:00Z'::timestamptz
+        FROM unnest($2::uuid[]) WITH ORDINALITY AS seeded(id, n)`, [cutover.id, Array.from({ length: 26 }, () => randomUUID()), planner.id]);
+      const legacy = await getWaveClosureReadiness(client, planner, id);
+      const first = await getWaveClosureReadiness(client, planner, id, { severeLimit: '25' });
+      assert.equal(first.summary.openSevereIssues, '26');
+      assert.deepEqual(first.blockers, ['SEVERE_ISSUES_OPEN']);
+      assert.deepEqual(first.evidence.severeIssues, legacy.evidence.severeIssues);
+      assert.equal(first.evidence.severeIssuesTruncated, true);
+      assert.ok(first.evidence.severeIssues.slice(0, 13).every(issue => issue.severity === 'CRITICAL'));
+      const cursor = first.evidence.nextSevereCursor;
+      for (const action of ['start', 'resolve', 'close']) {
+        await actOnRolloutSupportIssue(client, action === 'close' ? approver : planner, id, cursor, {
+          action, reason: 'Tratativa no ensaio de paginação', ...(action === 'resolve' ? { evidenceReference: 'PAGINA-CORRECAO' } : {}),
+        });
+      }
+      const last = await getWaveClosureReadiness(client, approver, id, { severeLimit: 25, severeCursor: cursor });
+      assert.equal(last.summary.openSevereIssues, '25');
+      assert.deepEqual(last.blockers, first.blockers);
+      assert.equal(last.evidence.severeIssues.length, 1);
+      assert.ok(!first.evidence.severeIssues.some(item => item.id === last.evidence.severeIssues[0].id));
+      assert.equal(last.evidence.severeIssuesTruncated, false);
+      assert.equal(last.evidence.nextSevereCursor, null);
+      await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeLimit: '26' }), { code: 'INVALID_ROLLOUT_CLOSURE_LIMIT' });
+      await assert.rejects(getWaveClosureReadiness(client, planner, id, { severeCursor: randomUUID() }), { code: 'INVALID_ROLLOUT_CLOSURE_CURSOR' });
+      await assert.rejects(getWaveClosureReadiness(client, other, id, { severeCursor: cursor }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+      throw discardReadinessPage;
+    }), { message: discardReadinessPage.message });
     const revertClosureTest = new Error('Descartar ocorrências do ensaio de conclusão');
     await assert.rejects(transaction(db, async client => {
       const issue = await createRolloutSupportIssue(client, planner, id, {

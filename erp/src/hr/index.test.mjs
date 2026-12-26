@@ -199,6 +199,23 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     await assert.rejects(listHrStaffingHistory(null, reader, { ...range, from: '2000-03-02' }), { code: 'INVALID_HR_STAFFING_HISTORY_RANGE' });
     await assert.rejects(listHrStaffingHistory(null, reader, { ...range, to: '2000-02-30' }), { code: 'INVALID_HR_DATE' });
     await assert.rejects(listHrStaffingHistory(null, reader, { ...range, teamId: 'inválido' }), { code: 'INVALID_HR_STAFFING_TEAM' });
+
+    const planned = await create(manager, { ...payload, code: 'OP-6', positionId: lead.id, startsOn: '3000-01-01' });
+    await create(manager, { ...payload, code: 'OP-7', positionId: lead.id, startsOn: '3000-02-01' });
+    const plannedSelection = { ...scope, asOf: registry.asOf, includePlanned: '1' };
+    const plannedSummary = await getHrStaffingSummary(db, reader, plannedSelection);
+    const plannedTotals = { ...counts(3, 1, 2, 2), positionsWithoutAssignmentWithFuture: 1,
+      positionsWithoutAssignmentWithoutFuture: 1 };
+    assert.deepEqual(plannedSummary.totals, plannedTotals);
+    assert.deepEqual(plannedSummary.teams, [{ teamId: operations.id, name: operations.name, ...plannedTotals }]);
+    assert.doesNotMatch(JSON.stringify(plannedSummary), new RegExp(`${planned.id}|${lead.id}|OP-6|Colaboradora Teste`));
+    assert.deepEqual(await exportHrStaffingSummary(db, reader, plannedSelection),
+      { schemaVersion: 1, ...plannedSummary, filters: { ...scope, includePlanned: '1' } });
+    assert.deepEqual((await getHrStaffingSummary(db, reader, { ...plannedSelection, asOf: '3000-01-01' })).totals,
+      { ...counts(3, 2, 1, 4), positionsWithoutAssignmentWithFuture: 0, positionsWithoutAssignmentWithoutFuture: 1 });
+    assert.deepEqual((await getHrStaffingSummary(db, remote, plannedSelection)).totals,
+      { ...counts(0, 0, 0, 0), positionsWithoutAssignmentWithFuture: 0, positionsWithoutAssignmentWithoutFuture: 0 });
+    await assert.rejects(getHrStaffingSummary(null, reader, { includePlanned: '0' }), { code: 'INVALID_HR_STAFFING_PLANNED_FILTER' });
   });
 
   await t.test('consulta posições por equipe com somente os campos da estrutura', async () => {

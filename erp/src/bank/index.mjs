@@ -247,10 +247,24 @@ export async function listBankReconciliationEvents(db, actor, {
   nextCursor: truncated ? events.at(-1).id : null };
 }
 
-export async function getBankStatementEntryDossier(db, actor, id) {
+function auditStatementLink(entry, latestEvent) {
+  const documentType = entry.matchedPurchaseId ? 'PURCHASE_PAYMENT'
+    : entry.matchedSaleId ? (entry.matchedRefundId ? 'SALE_REFUND' : 'SALE_RECEIPT') : null;
+  const current = { documentType, orderId: entry.matchedPurchaseId ?? entry.matchedSaleId,
+    documentId: entry.matchedPaymentId ?? entry.matchedReceiptId ?? entry.matchedRefundId };
+  if (!latestEvent) return { status: 'NO_HISTORY', latestEventId: null, differences: [] };
+  const expected = latestEvent.action === 'MATCHED' ? latestEvent : { documentType: null, orderId: null, documentId: null };
+  const differences = Object.keys(current).filter(field => current[field] !== expected[field]);
+  return { status: differences.length ? 'DIVERGENT' : 'CONSISTENT', latestEventId: latestEvent.id, differences };
+}
+
+export async function getBankStatementEntryDossier(db, actor, id, { auditLink } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  if (auditLink !== undefined && auditLink !== '1') {
+    fail(400, 'Use auditLink=1 para conferir o vínculo com a trilha.', 'INVALID_BANK_STATEMENT_LINK_AUDIT');
   }
   const receiptLimit = 100;
   const { rows: [row] } = await db.query(`
@@ -281,7 +295,8 @@ export async function getBankStatementEntryDossier(db, actor, id) {
     reconciliationStatus: entry.matchedPurchaseId || entry.matchedSaleId ? 'MATCHED' : 'UNMATCHED',
     importReceipts, importReceiptsTruncated: row.receipts.length > receiptLimit,
     reconciliationHistory: row.history.slice(0, receiptLimit).map(event => ({ ...event, occurredAt: new Date(event.occurredAt) })),
-    reconciliationHistoryTruncated: row.history.length > receiptLimit };
+    reconciliationHistoryTruncated: row.history.length > receiptLimit,
+    ...(auditLink === '1' ? { linkAudit: auditStatementLink(entry, row.history[0]) } : {}) };
 }
 
 function readBankStatementImport(payload) {

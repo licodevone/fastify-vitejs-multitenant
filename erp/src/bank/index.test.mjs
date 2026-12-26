@@ -112,6 +112,11 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const dossier = await getBankStatementEntryDossier(db, treasury, dossierEntryId.toUpperCase());
   assert.equal(dossier.reconciliationStatus, 'UNMATCHED');
   assert.deepEqual(dossier.reconciliationHistory, []);
+  assert.equal(Object.hasOwn(dossier, 'linkAudit'), false);
+  assert.deepEqual((await getBankStatementEntryDossier(db, treasury, dossierEntryId, { auditLink: '1' })).linkAudit,
+    { status: 'NO_HISTORY', latestEventId: null, differences: [] });
+  await assert.rejects(getBankStatementEntryDossier(null, treasury, dossierEntryId, { auditLink: '0' }),
+    { code: 'INVALID_BANK_STATEMENT_LINK_AUDIT' });
   assert.equal(dossier.entry.id, dossierEntryId);
   assert.equal(dossier.entry.amountMinor, base.amountMinor);
   assert.equal(dossier.importReceiptsTruncated, false);
@@ -234,6 +239,15 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const auditEvent = ({ action, documentType, orderId, documentId, actorId }) => ({ action, documentType, orderId, documentId, actorId });
   const paymentEvidence = { documentType: 'PURCHASE_PAYMENT', orderId: purchase.id, documentId: 'PAY-1', actorId: controller.id };
   assert.deepEqual(matchedEntryDossier.reconciliationHistory.map(auditEvent), [{ ...paymentEvidence, action: 'MATCHED' }]);
+  const auditedMatch = await getBankStatementEntryDossier(db, controller, statementEntryId, { auditLink: '1' });
+  const latestMatchId = matchedEntryDossier.reconciliationHistory[0].id;
+  assert.deepEqual(auditedMatch.linkAudit, { status: 'CONSISTENT', latestEventId: latestMatchId, differences: [] });
+  await transaction(db, async client => {
+    await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-OTHER' WHERE id = $1", [statementEntryId]);
+    const audit = await getBankStatementEntryDossier(client, controller, statementEntryId, { auditLink: '1' });
+    assert.deepEqual(audit.linkAudit, { status: 'DIVERGENT', latestEventId: latestMatchId, differences: ['documentId'] });
+    await client.query("UPDATE erp_bank_statement_entry SET matched_payment_id = 'PAY-1' WHERE id = $1", [statementEntryId]);
+  });
   assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'MATCHED' }), {
     receipts: [{ ...singleEntry.receipt, reconciliationStatus: 'MATCHED', unmatchedLineCount: '0' }],
     truncated: false, nextCursor: null,
@@ -269,6 +283,8 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     { ...paymentEvidence, action: 'UNMATCHED' }, { ...paymentEvidence, action: 'MATCHED' },
   ]);
   assert.equal(releasedDossier.reconciliationHistoryTruncated, false);
+  assert.deepEqual((await getBankStatementEntryDossier(db, treasury, statementEntryId, { auditLink: '1' })).linkAudit,
+    { status: 'CONSISTENT', latestEventId: releasedDossier.reconciliationHistory[0].id, differences: [] });
   await assert.rejects(db.query('DELETE FROM erp_bank_statement_reconciliation_event WHERE statement_entry_id = $1', [statementEntryId]), /immutable/);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
   assert.deepEqual(await listBankReconciliationWorklist(db, controller, scopedWorklist), scopedReport);
@@ -624,6 +640,9 @@ test('reembolso concilia apenas débito livre com valor exato e retorna para a f
   assert.equal(matchedDebit.matchedSaleId, order.id);
   assert.equal(matchedDebit.matchedRefundId, refundId);
   assert.equal(matchedDebit.matchedReceiptId, null);
+  const auditRefund = await getBankStatementEntryDossier(db, controller, debit.id, { auditLink: '1' });
+  assert.equal(auditRefund.reconciliationHistory[0].documentType, 'SALE_REFUND');
+  assert.equal(auditRefund.linkAudit.status, 'CONSISTENT');
   const worklist = async () => (await listBankReconciliationWorklist(db, controller, { asOf: '2026-12-20', direction: 'DEBIT' })).lines;
   assert.ok(!(await worklist()).some(line => line.reference === refundId || line.statementEntryId === debit.id));
   const undo = { ...payload, version: 1, reason: 'Conferência refeita' };
