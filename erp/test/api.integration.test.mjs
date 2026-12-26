@@ -877,6 +877,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(staleProductionConversion.statusCode, 409, staleProductionConversion.payload);
   assert.equal(staleProductionConversion.json().code, 'REPLENISHMENT_SELECTION_CHANGED');
+  const originalSelectionId = selectionProposal.json().proposal.id;
+  const replacementPath = `/api/planning/proposals/${originalSelectionId}/replacement`;
+  const replacementInput = { reference: 'REPOSICAO-CENARIO-ATUALIZADO', reason: 'Atualizar sugestões após mudança de política' };
+  const replacementKey = randomUUID();
+  const replacementResponse = await post(planner, replacementPath, replacementInput, replacementKey);
+  assert.equal(replacementResponse.statusCode, 201, replacementResponse.payload);
+  const replacement = replacementResponse.json().proposal;
+  assert.equal(replacement.status, 'PENDING');
+  assert.equal(replacement.plan.selection.replacesProposalId, originalSelectionId);
+  assert.deepEqual((await post(planner, replacementPath, replacementInput, replacementKey)).json(), replacementResponse.json());
+  const replacedApproval = await post(productionManager, staleProposalPath, { decision: 'approve', reason: 'Revisar proposta anterior' });
+  assert.equal(replacedApproval.statusCode, 409, replacedApproval.payload);
+  assert.equal(replacedApproval.json().code, 'REPLENISHMENT_ALREADY_REPLACED');
+  const replacedProposals = await get('/api/planning/proposals?status=PENDING', planner);
+  assert.equal(replacedProposals.proposals.find(row => row.id === originalSelectionId).replacementProposalId, replacement.id);
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
@@ -1432,9 +1447,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(valuationQueue.reconciliations.map(row => [row.id, row.sku, row.status, row.mismatches]),
     [[valuationReconciliationId, 'CAIXA', 'APPROVED', []]]);
   const noValuationMismatches = { MOVEMENT: '0', CURRENCY: '0', QUANTITY: '0', AMOUNT: '0' };
-  assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noValuationMismatches });
+  assert.deepEqual(valuationQueue.summary, { total: '1', matched: '1', mismatched: '0', byMismatch: noValuationMismatches,
+    traceConfirmed: '1', traceUnconfirmed: '0' });
+  assert.deepEqual(valuationQueue.reconciliations[0].currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: true });
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&comparison=MISMATCHED`, controller)).summary,
-    { total: '0', matched: '0', mismatched: '0', byMismatch: noValuationMismatches });
+    { total: '0', matched: '0', mismatched: '0', byMismatch: noValuationMismatches, traceConfirmed: '0', traceUnconfirmed: '0' });
+  assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&trace=UNCONFIRMED`, controller)).reconciliations, []);
+  assert.equal((await get(`${valuationQueuePath}?sku=CAIXA&trace=CONFIRMED`, controller)).reconciliations[0].id, valuationReconciliationId);
   assert.deepEqual((await get(`${valuationQueuePath}?mismatch=AMOUNT`, controller)).reconciliations, []);
   assert.equal((await get(`${valuationQueuePath}?mismatch=UNKNOWN`, controller, 400)).code,
     'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_MISMATCH');
@@ -1778,7 +1797,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const fiscalQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}`, controller);
   assert.deepEqual(fiscalQueue.rows, [{
     id: preparedBilling.json().draft.id, projectId: projectRes.json().project.id, reference: 'COBRANCA-PILOTO-01',
-    period: '2026-12', customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
+    period: '2026-12', customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', fiscalReferenceDeclaredOn: null,
+    fiscalBlockerCodes: ['FISCAL_OPERATION_NOT_LINKED'],
   }]);
   assert.deepEqual(fiscalQueue.summary, {
     total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'MISSING', count: '1' }],
@@ -1820,6 +1840,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ['FISCAL_OPERATION_INTEGRATION_REQUIRED']);
   const approvedReferenceQueue = await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceStatus=APPROVED`, controller);
   assert.equal(approvedReferenceQueue.rows[0].fiscalReferenceStatus, 'APPROVED');
+  const declaredOn = new Date(linkedBillingReadiness.fiscalReference.createdAt).toISOString().slice(0, 10);
+  assert.equal(approvedReferenceQueue.rows[0].fiscalReferenceDeclaredOn, declaredOn);
+  const fiscalQueueOnDate = await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceFrom=${declaredOn}&fiscalReferenceTo=${declaredOn}`, controller);
+  assert.deepEqual(fiscalQueueOnDate.rows, approvedReferenceQueue.rows);
+  assert.deepEqual((await get(`${fiscalQueuePath}${fiscalQueueQuery}&fiscalReferenceTo=2000-01-01`, controller)).rows, []);
   assert.deepEqual(approvedReferenceQueue.summary, {
     total: '1', groups: [{ customerStatus: 'ACTIVE', fiscalReferenceStatus: 'APPROVED', count: '1' }],
   });

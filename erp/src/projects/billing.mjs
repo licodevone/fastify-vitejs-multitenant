@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 import { contractCustomerAmendmentFields, contractCustomerAmendmentJoin, contractCustomerFields } from './contracts.mjs';
 
@@ -106,7 +107,9 @@ function fiscalBillingBlockers(customerStatus, approvedReference) {
   return blockers;
 }
 
-export async function listProjectBillingFiscalQueue(db, actor, { period, customerStatus, fiscalReferenceStatus, projectId, cursor, limit = 50 } = {}) {
+export async function listProjectBillingFiscalQueue(db, actor, {
+  period, customerStatus, fiscalReferenceStatus, fiscalReferenceFrom, fiscalReferenceTo, projectId, cursor, limit = 50,
+} = {}) {
   requireBillingRole(actor, ['controller']);
   if (period !== undefined && (typeof period !== 'string' || !periodPattern.test(period))) {
     fail(400, 'Informe a competência no formato AAAA-MM.', 'PROJECT_BILLING_INVALID_PERIOD');
@@ -116,6 +119,11 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   }
   if (fiscalReferenceStatus !== undefined && !fiscalReferenceStatuses.includes(fiscalReferenceStatus)) {
     fail(400, 'Informe uma situação válida para a referência fiscal.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_STATUS');
+  }
+  if ((fiscalReferenceFrom !== undefined && !isBusinessDate(fiscalReferenceFrom))
+    || (fiscalReferenceTo !== undefined && !isBusinessDate(fiscalReferenceTo))
+    || (fiscalReferenceFrom !== undefined && fiscalReferenceTo !== undefined && fiscalReferenceFrom > fiscalReferenceTo)) {
+    fail(400, 'Informe um intervalo válido de declaração fiscal em UTC, no formato AAAA-MM-DD.', 'PROJECT_BILLING_INVALID_FISCAL_REFERENCE_RANGE');
   }
   if (projectId !== undefined && (typeof projectId !== 'string' || !uuid.test(projectId))) {
     fail(400, 'Informe um código válido de projeto.', 'PROJECT_BILLING_INVALID_QUEUE_PROJECT');
@@ -133,7 +141,8 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   const { rows: [result] } = await db.query(`WITH filtered AS (
     SELECT draft.id, draft.project_id AS "projectId", draft.reference,
       to_char(measurement.measured_on, 'YYYY-MM') AS period, ${customerStatusField} AS "customerStatus",
-      coalesce(fiscal.status, 'MISSING') AS "fiscalReferenceStatus"
+      coalesce(fiscal.status, 'MISSING') AS "fiscalReferenceStatus",
+      to_char(fiscal.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS "fiscalReferenceDeclaredOn"
     FROM erp_project_billing draft
     JOIN erp_project_measurement measurement ON measurement.company_id = draft.company_id
       AND measurement.branch_id = draft.branch_id AND measurement.project_id = draft.project_id
@@ -143,7 +152,7 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
       AND contract.id = measurement.contract_id
     ${effectiveCustomerJoin}
     LEFT JOIN LATERAL (
-      SELECT reference.status FROM erp_project_billing_fiscal_reference reference
+      SELECT reference.status, reference.created_at FROM erp_project_billing_fiscal_reference reference
       WHERE reference.billing_id = draft.id ORDER BY reference.sequence DESC LIMIT 1
     ) fiscal ON true
     WHERE draft.company_id = $1 AND draft.branch_id = $2 AND draft.status = 'APPROVED'
@@ -151,6 +160,8 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
       AND ($4::text IS NULL OR (${customerStatusField}) = $4)
       AND ($5::text IS NULL OR coalesce(fiscal.status, 'MISSING') = $5)
       AND ($6::uuid IS NULL OR draft.project_id = $6)
+      AND ($9::date IS NULL OR fiscal.created_at >= ($9::date::timestamp AT TIME ZONE 'UTC'))
+      AND ($10::date IS NULL OR fiscal.created_at < (($10::date + 1)::timestamp AT TIME ZONE 'UTC'))
     ), page AS (
       SELECT * FROM filtered WHERE ($7::uuid IS NULL OR id > $7)
       ORDER BY id LIMIT $8
@@ -163,7 +174,7 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
         jsonb_build_object('customerStatus', "customerStatus", 'fiscalReferenceStatus', "fiscalReferenceStatus", 'count', count::text)
         ORDER BY "customerStatus", "fiscalReferenceStatus"), '[]'::jsonb)) AS summary
     FROM groups`, [actor.companyId, actor.branchId, periodStart, customerStatus ?? null,
-    fiscalReferenceStatus ?? null, normalizedProjectId, normalizedCursor, size + 1]);
+    fiscalReferenceStatus ?? null, normalizedProjectId, normalizedCursor, size + 1, fiscalReferenceFrom ?? null, fiscalReferenceTo ?? null]);
   const { rows, summary } = result;
   const truncated = rows.length > size;
   const page = rows.slice(0, size).map(row => ({
@@ -172,6 +183,8 @@ export async function listProjectBillingFiscalQueue(db, actor, { period, custome
   return {
     filters: { period: period ?? null, customerStatus: customerStatus ?? null, cursor: normalizedCursor, limit: size,
       ...(fiscalReferenceStatus === undefined ? {} : { fiscalReferenceStatus }),
+      ...(fiscalReferenceFrom === undefined ? {} : { fiscalReferenceFrom }),
+      ...(fiscalReferenceTo === undefined ? {} : { fiscalReferenceTo }),
       ...(projectId === undefined ? {} : { projectId: normalizedProjectId }) },
     rows: page, summary, truncated, nextCursor: truncated ? page.at(-1).id : null,
   };

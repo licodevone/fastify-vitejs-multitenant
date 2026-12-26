@@ -12,13 +12,16 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
         const lineNumber = index + 1;
         const conversion = proposal.productionConversions?.find(item => item.lineNumber === lineNumber);
         let control = conversion ? `Ordem ${conversion.productionOrderId.slice(0, 8).toUpperCase()}` : "—";
-        if (!conversion && actor.role === "manufacturing_planner" && proposal.status === "APPROVED" && row.action === "MANUFACTURE") {
+        if (!conversion && !proposal.replacementProposalId && actor.role === "manufacturing_planner"
+          && proposal.status === "APPROVED" && row.action === "MANUFACTURE") {
           control = button("Criar rascunho", () => openOperationalForm(`Criar ordem para ${row.sku}`,
             `${base}/${encodeURIComponent(proposal.id)}/production-orders`, [{ name: "reason", label: "Justificativa" }],
             "A ordem incorpora a estrutura ativa no momento da criação. A liberação da produção exige uma decisão própria.", { lineNumber }));
         }
         return [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate, control];
       })));
+    if (proposal.replacementProposalId) evidence.append(element("p", `Proposta substituta: ${proposal.replacementProposalId}`));
+    if (proposal.plan.selection?.replacesProposalId) evidence.append(element("p", `Proposta de origem: ${proposal.plan.selection.replacesProposalId}`));
     if (proposal.plan.selection) {
       const diagnostic = element("div");
       diagnostic.setAttribute("aria-live", "polite");
@@ -42,6 +45,14 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
             if (suggestions?.length) diagnostic.append(makeTable(["SKU", "Sugestão atual", "Quantidade", "Necessário em", "Liberar em"],
               suggestions.map(row => [row.sku, row.action === "PURCHASE" ? "Comprar" : "Fabricar", row.quantity, row.dueDate, row.releaseDate])));
             else if (suggestions) diagnostic.append(element("p", "O cenário atual não gera sugestões de reposição."));
+            if (!proposal.replacementProposalId && proposal.status !== "REJECTED" && actor.role === "manufacturing_planner"
+              && report.status === "CHANGED" && report.recalculated.selectedId && suggestions?.length) {
+              diagnostic.append(button("Preparar proposta substituta", () => openOperationalForm("Preparar proposta substituta",
+                `${base}/${encodeURIComponent(proposal.id)}/replacement`, [
+                  { name: "reference", label: "Referência da nova proposta", options: { maxLength: 100 } },
+                  { name: "reason", label: "Justificativa", options: { maxLength: 400 } },
+                ], "O cenário será recalculado. A nova proposta seguirá para revisão e a proposta de origem ficará no histórico.")));
+            }
           }
         } catch (error) { diagnostic.textContent = error.message; }
         finally { check.disabled = false; }
@@ -50,13 +61,17 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     }
     const controls = element("div", undefined, "filter");
     if (actor.role === "manufacturing_manager" && proposal.status === "PENDING") {
-      for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
-        () => openOperationalForm(`${label} proposta ${proposal.reference}`, `${base}/${encodeURIComponent(proposal.id)}/review`,
-          [{ name: "reason", label: "Justificativa" }],
-          decision === "approve" && proposal.plan.selection?.replay ? "A aprovação exige que o vencedor e as sugestões permaneçam iguais no recálculo." : "",
-          { decision })));
+      for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
+        if (decision === "approve" && proposal.replacementProposalId) continue;
+        controls.append(button(label,
+          () => openOperationalForm(`${label} proposta ${proposal.reference}`, `${base}/${encodeURIComponent(proposal.id)}/review`,
+            [{ name: "reason", label: "Justificativa" }],
+            decision === "approve" && proposal.plan.selection?.replay ? "A aprovação exige que o vencedor e as sugestões permaneçam iguais no recálculo." : "",
+            { decision })));
+      }
     }
-    return [proposal.reference, proposal.plan.asOf, status[proposal.status], evidence, proposal.reviewReason ?? "—", controls];
+    const situation = proposal.replacementProposalId ? `Substituída · ${status[proposal.status]}` : status[proposal.status];
+    return [proposal.reference, proposal.plan.asOf, situation, evidence, proposal.reviewReason ?? "—", controls];
   };
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar propostas", "secondary");

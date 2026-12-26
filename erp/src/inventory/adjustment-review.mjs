@@ -11,6 +11,23 @@ const calendarBlockers = {
   CLOSED: 'ACCOUNTING_PERIOD_CLOSED',
 };
 
+// Both reports supply the scoped count as candidate and the company/branch as $1/$2.
+export const inventoryAdjustmentTraceJoin = `CROSS JOIN LATERAL (
+  SELECT totals.quantity, totals.has_quantity, totals.movement_id,
+    CASE WHEN totals.quantity = 0 AND candidate.delta = 0 THEN 'ZERO_DIFFERENCE'
+         WHEN totals.quantity = 0 THEN 'MISSING_MOVEMENT'
+         WHEN totals.quantity = 1 AND candidate.delta <> 0 AND totals.matches THEN 'TRACE_CONFIRMED'
+         ELSE 'DIVERGENT' END AS status
+  FROM (
+    SELECT count(*) AS quantity, min(mov.id) AS movement_id,
+      bool_and(mov.sku = candidate.sku AND mov.on_hand_delta = candidate.delta AND mov.reserved_delta = 0) AS matches,
+      coalesce(bool_or(mov.on_hand_delta <> 0), false) AS has_quantity
+    FROM erp_stock_movement mov
+    WHERE mov.company_id = $1 AND mov.branch_id = $2
+      AND mov.source_type = 'inventory_count' AND mov.source_id = candidate."countId"
+  ) totals
+) trace`;
+
 function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, postingRule, valuationBasis, valuationReconciliation, ...adjustment }) {
   const blockers = [];
   if (adjustment.status !== 'ZERO_DIFFERENCE') {
@@ -73,21 +90,11 @@ async function readAdjustmentReview(db, actor, { from, to, code, pageSize, statu
     ), classified AS (
       SELECT candidate."countId", candidate.sku, candidate."approvedAt", candidate."approvedOn", candidate."approvedBy", candidate.reason,
              candidate."expectedQuantity", candidate."countedQuantity", candidate.delta::text AS "expectedDelta",
-             totals.quantity::text AS "movementCount",
-             CASE WHEN totals.quantity = 0 AND candidate.delta = 0 THEN 'ZERO_DIFFERENCE'
-                  WHEN totals.quantity = 0 THEN 'MISSING_MOVEMENT'
-                  WHEN totals.quantity = 1 AND candidate.delta <> 0 AND totals.matches THEN 'TRACE_CONFIRMED'
-                  ELSE 'DIVERGENT' END AS status,
-             CASE WHEN candidate.delta = 0 AND NOT totals.has_quantity THEN 'NOT_REQUIRED'
+             trace.quantity::text AS "movementCount", trace.status,
+             CASE WHEN candidate.delta = 0 AND NOT trace.has_quantity THEN 'NOT_REQUIRED'
                   ELSE 'PENDING_COST_BASIS' END AS "valuationStatus"
       FROM candidates candidate
-      CROSS JOIN LATERAL (
-        SELECT count(*) AS quantity,
-               bool_and(mov.sku = candidate.sku AND mov.on_hand_delta = candidate.delta AND mov.reserved_delta = 0) AS matches,
-               coalesce(bool_or(mov.on_hand_delta <> 0), false) AS has_quantity
-        FROM erp_stock_movement mov
-        WHERE mov.company_id = $1 AND mov.branch_id = $2 AND mov.source_type = 'inventory_count' AND mov.source_id = candidate."countId"
-      ) totals
+      ${inventoryAdjustmentTraceJoin}
     ), filtered AS (
       SELECT * FROM classified WHERE $7::text IS NULL OR status = $7
     ), page AS (

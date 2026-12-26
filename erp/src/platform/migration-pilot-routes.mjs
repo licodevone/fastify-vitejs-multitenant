@@ -58,7 +58,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
-  recheckSelectedReplenishmentProposal, reviewReplenishmentProposal } from '../planning/proposals.mjs';
+  recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
 import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
@@ -974,6 +974,15 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const { id } = request.params;
     const report = await transaction(pool, client => recheckSelectedReplenishmentProposal(client, actor, id), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/planning/proposals/:id/replacement', async (request, reply) => {
+    const actor = requireActor(request);
+    const { id } = request.params;
+    const payload = bodyObject(request);
+    const proposal = await idempotentMutation(pool, actor, idempotencyKey(request),
+      { module: 'replenishment-proposal', action: 'replace', id, payload },
+      client => replaceSelectedReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
+    return reply.code(201).send({ proposal });
   });
   app.post('/api/planning/proposals/:id/review', async request => {
     const actor = requireActor(request);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
-import { readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
+import { inventoryAdjustmentTraceJoin, readInventoryAdjustment, readTracedAdjustment } from './adjustment-review.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const columns = `record.id, record.count_id AS "countId", record.basis_id AS "basisId",
@@ -122,7 +122,7 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
   };
 }
 
-export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, { status, sku, comparison, mismatch, cursor, limit = 50 } = {}) {
+export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, { status, sku, comparison, mismatch, trace, cursor, limit = 50 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida da conferência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_STATUS');
@@ -137,6 +137,9 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   if (mismatch !== undefined && (typeof mismatch !== 'string' || !Object.hasOwn(mismatchFields, mismatch))) {
     fail(400, 'Informe um tipo válido de divergência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_MISMATCH');
   }
+  if (trace !== undefined && !['CONFIRMED', 'UNCONFIRMED'].includes(trace)) {
+    fail(400, 'Informe uma situação válida para o rastreio atual.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_TRACE');
+  }
   if (cursor !== undefined && (typeof cursor !== 'string' || !/^[1-9]\d{0,18}$/.test(cursor) || BigInt(cursor) > 9223372036854775807n)) {
     fail(400, 'Informe um cursor válido da fila.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_CURSOR');
   }
@@ -145,9 +148,11 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     fail(400, 'Informe um limite inteiro entre 1 e 100.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_LIMIT');
   }
   const filters = { status: status ?? null, sku: product || null, cursor: cursor ?? null, limit: size,
-    ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }) };
+    ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
+    ...(trace === undefined ? {} : { trace }) };
   const { rows: result } = await db.query(`WITH compared AS (
-    SELECT record.id, record.sequence, count_row.sku,
+    SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
+      count_row.counted_quantity - count_row.expected_on_hand AS delta,
       array_remove(ARRAY[${mismatchCases}], NULL) AS mismatches
     FROM erp_inventory_adjustment_valuation_reconciliation record
     JOIN erp_inventory_count count_row ON count_row.company_id = record.company_id
@@ -156,27 +161,41 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     WHERE record.company_id = $1 AND record.branch_id = $2
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
-  ), filtered AS (
+  ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
       AND ($8::text IS NULL OR $8 = ANY(mismatches))
+  ), traced AS (
+    SELECT candidate."countId", trace.status, trace.movement_id
+    FROM (SELECT DISTINCT "countId", sku, delta FROM documented) candidate
+    ${inventoryAdjustmentTraceJoin}
+  ), verified AS (
+    SELECT documented.id, documented.sequence, documented.sku, documented.mismatches, traced.status AS trace_status,
+      (traced.status = 'TRACE_CONFIRMED' AND traced.movement_id = documented.movement_id) AS movement_confirmed
+    FROM documented JOIN traced USING ("countId")
+  ), filtered AS (
+    SELECT * FROM verified WHERE $9::boolean IS NULL OR movement_confirmed = $9
   ), counts AS (
     SELECT json_build_object('total', count(*)::text, 'matched', (count(*) FILTER (WHERE cardinality(mismatches) = 0))::text,
       'mismatched', (count(*) FILTER (WHERE cardinality(mismatches) > 0))::text,
+      'traceConfirmed', (count(*) FILTER (WHERE movement_confirmed))::text,
+      'traceUnconfirmed', (count(*) FILTER (WHERE NOT movement_confirmed))::text,
       'byMismatch', json_build_object(${mismatchTotals})) AS summary FROM filtered
   ), page AS (
-    SELECT id, sequence, sku, mismatches FROM filtered
+    SELECT * FROM filtered
     WHERE $6::bigint IS NULL OR sequence < $6
     ORDER BY sequence DESC LIMIT $7
   )
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
     record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
-    record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches, counts.summary
+    record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
+    json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace", counts.summary
   FROM counts
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
-    comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null]);
+    comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
+    trace === undefined ? null : trace === 'CONFIRMED']);
   const { summary } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);

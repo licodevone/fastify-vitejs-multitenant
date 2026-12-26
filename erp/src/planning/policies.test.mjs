@@ -14,7 +14,7 @@ import {
 } from './policies.mjs';
 import {
   convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, listReplenishmentProposals,
-  recheckSelectedReplenishmentProposal, reviewReplenishmentProposal,
+  recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
 } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -382,6 +382,11 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       return idempotentMutation(pool, actor, randomUUID(), { id, payload },
         client => reviewReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
     };
+    const replace = (actor, id, reference, extra = {}) => {
+      const payload = { reference, reason: 'Atualizar necessidades após alteração do cenário', ...extra };
+      return idempotentMutation(pool, actor, randomUUID(), { id, payload },
+        client => replaceSelectedReplenishmentProposal(client, actor, id, payload), { consistentSnapshot: true });
+    };
     const unchanged = await recheck(manager, proposal.id);
     assert.equal(unchanged.status, 'MATCH');
     assert.deepEqual(unchanged.recalculated.suggestions, proposal.plan.suggestions);
@@ -394,6 +399,11 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     await assert.rejects(recheck(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
     await assert.rejects(review(otherBranch, proposal.id), { code: 'REPLENISHMENT_NOT_FOUND' });
     await assert.rejects(recheck({ ...planner, role: 'warehouse' }, proposal.id), { code: 'REPLENISHMENT_ACCESS_DENIED' });
+    await assert.rejects(replace(planner, proposal.id, 'RP-IGUAL'), { code: 'REPLENISHMENT_SELECTION_UNCHANGED' });
+    await assert.rejects(replace({ ...planner, branchId: otherBranch.branchId }, proposal.id, 'RP-OUTRA-FILIAL'),
+      { code: 'REPLENISHMENT_NOT_FOUND' });
+    await assert.rejects(replace(planner, proposal.id, 'RP-ORIGEM-INVALIDA', { replacesProposalId: randomUUID() }),
+      { code: 'INVALID_REPLENISHMENT_PROPOSAL' });
 
     await selectionTest.test('conversões revalidam o cenário antes de criar rascunhos', async () => {
       await pool.query("INSERT INTO erp_product (company_id, sku, name, unit) VALUES ('horizonte', 'KIT', 'Kit', 'UN')");
@@ -437,6 +447,21 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       assert.deepEqual(await buy(ready.id, purchaseKey), JSON.parse(JSON.stringify(bought)));
       assert.deepEqual(await produce(ready.id, productionKey), JSON.parse(JSON.stringify(order)));
       assert.equal(drafts, 1);
+      await assert.rejects(replace(planner, ready.id, 'RP-JA-CONVERTIDA'), { code: 'REPLENISHMENT_REPLACEMENT_HAS_CONVERSIONS' });
+      const replacements = await Promise.allSettled([
+        replace(planner, stale.id, 'RP-ATUALIZADA-A'), replace(planner, stale.id, 'RP-ATUALIZADA-B'),
+      ]);
+      const replacement = replacements.find(result => result.status === 'fulfilled')?.value;
+      assert.equal(replacement?.status, 'PENDING');
+      assert.equal(replacement.plan.selection.replacesProposalId, stale.id);
+      assert.equal(replacement.plan.suggestions.find(row => row.sku === 'KIT').quantity, 2);
+      assert.equal(replacements.find(result => result.status === 'rejected')?.reason.code, 'REPLENISHMENT_ALREADY_REPLACED');
+      const original = (await listReplenishmentProposals(pool, planner)).proposals.find(row => row.id === stale.id);
+      assert.equal(original.status, 'APPROVED');
+      assert.equal(original.replacementProposalId, replacement.id);
+      assert.deepEqual(original.plan, stale.plan);
+      await assert.rejects(produce(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
+      await assert.rejects(buy(stale.id, randomUUID()), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
     });
 
     const legacyId = randomUUID();
@@ -457,6 +482,8 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(changed.suggestionsChanged, true);
     assert.equal(changed.recalculated.suggestions[0].quantity, 1);
     await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
+    const pendingOriginal = await createSelected({ ...proposalInput, reference: 'RP-PENDENTE-SUBSTITUIR',
+      selection: { ...selectionScenario, demands: [{ ...demands[0], quantity: 3 }] } });
 
     await pool.query("UPDATE erp_stock_position SET on_hand = 2 WHERE company_id = 'horizonte' AND branch_id = 'horizonte-sp' AND sku = 'CX-01'");
     const tiedNow = await recheck(planner, proposal.id);
@@ -466,6 +493,11 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(tiedNow.winnerChanged, true);
     assert.equal(tiedNow.suggestionsChanged, null);
     await assert.rejects(review(manager, proposal.id), { code: 'REPLENISHMENT_SELECTION_CHANGED', statusCode: 409 });
+    await assert.rejects(replace(planner, proposal.id, 'RP-EMPATADA'), { code: 'REPLENISHMENT_SELECTION_NOT_UNIQUE' });
+    const pendingReplacement = await replace(planner, pendingOriginal.id, 'RP-PENDENTE-ATUALIZADA');
+    assert.equal(pendingReplacement.plan.selection.replacesProposalId, pendingOriginal.id);
+    await assert.rejects(review(manager, pendingOriginal.id), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
+    assert.equal((await review(manager, pendingOriginal.id, 'reject')).status, 'REJECTED');
 
     await pool.query("UPDATE erp_product SET active = false WHERE company_id = 'horizonte' AND sku = 'CX-01'");
     const rejected = await recheck(planner, proposal.id);

@@ -187,6 +187,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
   const path = `${base}/valuation-reconciliations`;
   const statuses = { PENDING: 'Em revisão', APPROVED: 'Aprovada', REJECTED: 'Rejeitada' };
   const fields = { MOVEMENT: 'Movimento', CURRENCY: 'Moeda', QUANTITY: 'Quantidade', AMOUNT: 'Valor' };
+  const traceLabels = { TRACE_CONFIRMED: 'Movimento conferido', DIVERGENT: 'Movimento divergente',
+    MISSING_MOVEMENT: 'Movimento ausente', ZERO_DIFFERENCE: 'Sem diferença' };
   const details = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
   const status = element('p');
@@ -198,7 +200,9 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('sku', 'SKU', { maxLength: 120, optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
       ['MISMATCHED', 'Com divergências']], optional: true }),
-    field('mismatch', 'Tipo de divergência', { choices: [['', 'Todos'], ...Object.entries(fields)], optional: true }), submit);
+    field('mismatch', 'Tipo de divergência', { choices: [['', 'Todos'], ...Object.entries(fields)], optional: true }),
+    field('trace', 'Rastreio atual da declaração', { choices: [['', 'Todos'], ['CONFIRMED', 'Movimento confirmado'],
+      ['UNCONFIRMED', 'Movimento não confirmado']], optional: true }), submit);
   let current;
   let cursor;
   let loaded = false;
@@ -220,19 +224,23 @@ export function renderInventoryValuationReconciliationQueue(context) {
         dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export`;
         const controls = element('div');
         controls.append(dossier, renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
+        const trace = row.currentTrace.status === 'TRACE_CONFIRMED' && !row.currentTrace.movementConfirmed
+          ? 'Movimento declarado difere do atual' : traceLabels[row.currentTrace.status];
         return [
           row.sku, row.valuationReference, statuses[row.status], row.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
-          `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
+          trace, `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
         ];
       });
       const download = element('a', 'Baixar página em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
-      const { total, matched, mismatched, byMismatch } = report.summary;
-      const summary = makeTable(['Total no recorte', 'Sem divergências', 'Com divergências'], [[total, matched, mismatched]]);
+      const { total, matched, mismatched, traceConfirmed, traceUnconfirmed, byMismatch } = report.summary;
+      const summary = makeTable(['Total no recorte', 'Sem divergências documentais', 'Com divergências documentais',
+        'Movimento confirmado', 'Movimento não confirmado'], [[total, matched, mismatched, traceConfirmed, traceUnconfirmed]]);
       const breakdown = makeTable(['Campo divergente', 'Conferências no recorte'],
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'),
-        rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências', 'Declaração', 'Data de revisão', 'Conferências'], rows)
+        rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências documentais', 'Rastreio atual', 'Declaração',
+          'Data de revisão', 'Conferências'], rows)
         : element('p', 'Nenhuma conferência no recorte.'), download);
       status.textContent = `${rows.length} conferência(s) nesta página.`;
       current = params;

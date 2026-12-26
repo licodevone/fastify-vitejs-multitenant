@@ -53,12 +53,13 @@ export async function listReplenishmentProposals(db, actor, { status } = {}) {
        FROM erp_replenishment_production_conversion conversion
        WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
          AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number
-     ) AS "productionConversions"
+     ) AS "productionConversions", replacement_proposal_id AS "replacementProposalId"
      FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2
        AND ($3::text IS NULL OR status = $3)
        ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId, status ?? null],
   );
-  return { proposals: rows.slice(0, 100), truncated: rows.length > 100 };
+  return { proposals: rows.slice(0, 100).map(({ replacementProposalId, ...proposal }) =>
+    replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated: rows.length > 100 };
 }
 
 export async function exportReplenishmentProposals(db, actor, { status } = {}) {
@@ -116,6 +117,10 @@ export async function createSelectedReplenishmentProposal(client, actor, payload
     fail(409, 'O cenário vencedor mudou. Consulte novamente a seleção antes de propor.', 'REPLENISHMENT_SELECTION_CHANGED');
   }
 
+  return persistSelectedProposal(client, actor, { reference, reason, selection, report });
+}
+
+async function persistSelectedProposal(client, actor, { reference, reason, selection, report, replacesProposalId }) {
   const { asOf, selectedId, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, grid,
     scenario: { demands, scheduledReceipts, stock, boms }, candidates } = report;
   const { policies, policyVersions, suggestions } = selectedPlan(report);
@@ -133,6 +138,7 @@ export async function createSelectedReplenishmentProposal(client, actor, payload
     ...(secondaryObjective === undefined ? {} : { secondaryObjective }),
     ...(maxPurchaseSuggestions === undefined ? {} : { maxPurchaseSuggestions }),
     ...(grid === undefined ? {} : { grid }),
+    ...(replacesProposalId === undefined ? {} : { replacesProposalId }),
     stock, boms, candidates, replay,
   };
   return createReplenishmentProposal(client, actor, { reference, reason, asOf, demands, policies, scheduledReceipts },
@@ -143,6 +149,69 @@ function selectedPlan(report) {
   const { policies, policyVersions } = report.candidates.find(candidate => candidate.id === report.selectedId);
   const { suggestions } = planMaterialRequirements({ asOf: report.asOf, ...report.scenario, policies });
   return { policies, policyVersions, suggestions };
+}
+
+function proposalReplayInput(proposal) {
+  const { asOf, demands, scheduledReceipts } = proposal.scenario;
+  const { objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, replay } = proposal.plan.selection;
+  return { ...replay, asOf, demands, scheduledReceipts, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions };
+}
+
+function ensureNotReplaced(proposal) {
+  if (proposal.replacement_proposal_id) {
+    fail(409, 'Esta proposta já foi substituída. Consulte a proposta reapresentada.', 'REPLENISHMENT_ALREADY_REPLACED');
+  }
+}
+
+export async function replaceSelectedReplenishmentProposal(client, actor, id, payload = {}) {
+  authorize(actor, ['manufacturing_planner']);
+  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  if (Object.keys(payload).some(key => !['reference', 'reason'].includes(key))) {
+    invalid('Informe somente a referência e a justificativa da reapresentação.');
+  }
+  const reference = requiredText(payload.reference, 'a referência', 100);
+  const reason = requiredText(payload.reason, 'a justificativa', 400);
+  const scope = [actor.companyId, actor.branchId, id];
+  const { rows: [original] } = await client.query(
+    `SELECT id, status, scenario, plan, replacement_proposal_id FROM erp_replenishment_proposal
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
+  );
+  if (!original) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  ensureNotReplaced(original);
+  if (!['PENDING', 'APPROVED'].includes(original.status) || !original.plan.selection?.replay) {
+    fail(409, 'A proposta precisa estar pendente ou aprovada e conter as premissas originais da seleção.',
+      'REPLENISHMENT_REPLACEMENT_UNAVAILABLE');
+  }
+  const { rowCount: conversions } = await client.query(
+    `SELECT 1 FROM erp_replenishment_production_conversion WHERE company_id = $1 AND branch_id = $2 AND proposal_id = $3
+     UNION ALL SELECT 1 FROM erp_replenishment_purchase_conversion WHERE company_id = $1 AND branch_id = $2 AND proposal_id = $3
+     LIMIT 1`, scope,
+  );
+  if (conversions) fail(409, 'A proposta já tem conversões. Confira as necessidades restantes antes de propor novamente.',
+    'REPLENISHMENT_REPLACEMENT_HAS_CONVERSIONS');
+
+  const selection = proposalReplayInput(original);
+  const evaluate = Object.hasOwn(selection, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;
+  let report;
+  try {
+    report = await evaluate(client, actor, selection);
+  } catch (error) {
+    if (error.statusCode !== 400 && error.statusCode !== 422) throw error;
+    fail(409, 'Não foi possível recalcular a seleção desta proposta.', 'REPLENISHMENT_SELECTION_UNAVAILABLE');
+  }
+  if (report.status !== 'SELECTED') {
+    fail(409, 'A reapresentação exige um único cenário vencedor dentro dos limites.', 'REPLENISHMENT_SELECTION_NOT_UNIQUE');
+  }
+  if (report.selectedId === original.plan.selection.selectedId
+      && isDeepStrictEqual(original.plan.suggestions, selectedPlan(report).suggestions)) {
+    fail(409, 'A proposta ainda corresponde à seleção atual.', 'REPLENISHMENT_SELECTION_UNCHANGED');
+  }
+  const replacement = await persistSelectedProposal(client, actor, { reference, reason, selection, report, replacesProposalId: original.id });
+  await client.query(
+    'UPDATE erp_replenishment_proposal SET replacement_proposal_id = $4 WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+    [...scope, replacement.id],
+  );
+  return replacement;
 }
 
 export async function recheckSelectedReplenishmentProposal(client, actor, id) {
@@ -166,13 +235,10 @@ async function evaluateProposalSelection(client, actor, proposal) {
   if (!selection) return { ...result, reason: 'NOT_SELECTED_PROPOSAL' };
   if (!selection.replay) return { ...result, reason: 'ORIGINAL_INPUTS_UNAVAILABLE' };
 
-  const { asOf, demands, scheduledReceipts } = proposal.scenario;
-  const { objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions, replay } = selection;
-  const evaluate = Object.hasOwn(replay, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;
+  const input = proposalReplayInput(proposal);
+  const evaluate = Object.hasOwn(input, 'grid') ? generateMaterialPolicyCandidates : selectMaterialPolicyCandidate;
   try {
-    const report = await evaluate(client, actor, {
-      ...replay, asOf, demands, scheduledReceipts, objective, secondaryObjective, maxLateSuggestions, maxPurchaseSuggestions,
-    });
+    const report = await evaluate(client, actor, input);
     const suggestions = report.status === 'SELECTED' ? selectedPlan(report).suggestions : null;
     const winnerChanged = report.selectedId !== selection.selectedId;
     const suggestionsChanged = suggestions === null ? null : !isDeepStrictEqual(proposal.plan.suggestions, suggestions);
@@ -206,13 +272,17 @@ export async function reviewReplenishmentProposal(client, actor, id, payload) {
   const reviewReason = requiredText(reason, 'a justificativa da revisão', 400);
   const scope = [actor.companyId, actor.branchId, id];
   const { rows: [current] } = await client.query(
-    'SELECT id, status, created_by, scenario, plan FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE',
+    `SELECT id, status, created_by, scenario, plan, replacement_proposal_id FROM erp_replenishment_proposal
+     WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`,
     scope,
   );
   if (!current) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
   if (current.created_by === actor.id) fail(403, 'A revisão deve ser feita por outra pessoa.', 'REPLENISHMENT_INDEPENDENT_REVIEW');
   if (current.status !== 'PENDING') fail(409, 'A proposta já recebeu uma decisão.', 'REPLENISHMENT_ALREADY_REVIEWED');
-  if (decision === 'approve') await requireCurrentSelection(client, actor, current);
+  if (decision === 'approve') {
+    ensureNotReplaced(current);
+    await requireCurrentSelection(client, actor, current);
+  }
   const { rows: [proposal] } = await client.query(
     `UPDATE erp_replenishment_proposal SET status = $4, reviewed_by = $5, reviewed_at = clock_timestamp(), review_reason = $6
        WHERE company_id = $1 AND branch_id = $2 AND id = $3 RETURNING ${columns}`,
@@ -232,10 +302,11 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
   const scope = [actor.companyId, actor.branchId, id, lineNumber];
   const { rows: [proposal] } = await client.query(
-    `SELECT id, status, scenario, plan, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+    `SELECT id, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  ensureNotReplaced(proposal);
   if (proposal.status !== 'APPROVED') fail(409, 'A fabricação exige uma proposta aprovada.', 'REPLENISHMENT_NOT_APPROVED');
   if (!proposal.suggestion || proposal.suggestion.action !== 'MANUFACTURE') {
     fail(422, 'Selecione uma linha aprovada com sugestão de fabricação.', 'REPLENISHMENT_NOT_MANUFACTURE');
@@ -254,7 +325,15 @@ export async function convertReplenishmentSuggestion(client, actor, id, payload)
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${conversionColumns}`,
     [...scope, order.id, actor.id, reason],
   );
+  await recordConversionRevision(client, proposal, scope);
   return { conversion, order };
+}
+
+async function recordConversionRevision(client, proposal, scope) {
+  if (!proposal.plan.selection?.replay) return;
+  // Advance the row version so a concurrent replacement cannot miss this conversion in its snapshot.
+  await client.query(`UPDATE erp_replenishment_proposal SET conversion_revision = conversion_revision + 1
+    WHERE company_id = $1 AND branch_id = $2 AND id = $3`, scope.slice(0, 3));
 }
 
 export async function listReplenishmentPurchaseProposals(db, actor) {
@@ -271,6 +350,7 @@ export async function listReplenishmentPurchaseProposals(db, actor) {
          WHERE conversion.company_id = proposal.company_id AND conversion.branch_id = proposal.branch_id
            AND conversion.proposal_id = proposal.id ORDER BY conversion.line_number) AS "purchaseConversions"
      FROM erp_replenishment_proposal proposal WHERE company_id = $1 AND branch_id = $2 AND status = 'APPROVED'
+       AND replacement_proposal_id IS NULL
        AND (plan->'suggestions') @> '[{"action":"PURCHASE"}]'::jsonb
        ORDER BY reviewed_at DESC, id DESC LIMIT 101`, [actor.companyId, actor.branchId],
   );
@@ -295,10 +375,11 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
   const reason = requiredText(payload.reason, 'a justificativa da conversão', 400);
   const scope = [actor.companyId, actor.branchId, id, lineNumber];
   const { rows: [proposal] } = await client.query(
-    `SELECT id, status, scenario, plan, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
+    `SELECT id, status, scenario, plan, replacement_proposal_id, plan->'suggestions'->($4::integer - 1) AS suggestion FROM erp_replenishment_proposal
      WHERE company_id = $1 AND branch_id = $2 AND id = $3 FOR UPDATE`, scope,
   );
   if (!proposal) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+  ensureNotReplaced(proposal);
   if (proposal.status !== 'APPROVED') fail(409, 'A compra exige uma proposta aprovada.', 'REPLENISHMENT_NOT_APPROVED');
   if (!proposal.suggestion || proposal.suggestion.action !== 'PURCHASE') {
     fail(422, 'Selecione uma linha aprovada com sugestão de compra.', 'REPLENISHMENT_NOT_PURCHASE');
@@ -324,5 +405,6 @@ export async function convertPurchaseSuggestion(client, actor, id, payload, crea
      VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${purchaseConversionColumns}`,
     [...scope, purchase.id, actor.id, reason],
   );
+  await recordConversionRevision(client, proposal, scope);
   return { conversion, purchase };
 }
