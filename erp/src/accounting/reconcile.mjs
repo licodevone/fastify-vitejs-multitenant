@@ -87,7 +87,14 @@ WITH bounds AS (
            CASE WHEN source.reversal_of IS DISTINCT FROM posted.reversal_of THEN 'reversalOf' END,
            CASE WHEN source.lines IS DISTINCT FROM posted.lines THEN 'lines' END
          ], NULL) AS fields, source.lines AS source_lines, posted.lines AS posted_lines,
-         source.currency AS source_currency, posted.currency AS posted_currency
+         jsonb_build_object('period', to_char(source.period, 'YYYY-MM'),
+           'occurredAt', to_char(source.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+           'currency', source.currency, 'sourceType', source.source_type, 'sourceReference', source.source_reference,
+           'reversalOf', source.reversal_of) AS source_metadata,
+         jsonb_build_object('period', to_char(posted.period, 'YYYY-MM'),
+           'occurredAt', to_char(posted.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
+           'currency', posted.currency, 'sourceType', posted.source_type, 'sourceReference', posted.source_reference,
+           'reversalOf', posted.reversal_of) AS posted_metadata
   FROM source FULL JOIN posted USING (module, document_id, source_entry_id)
 ), totals AS (
   SELECT count(*) FILTER (WHERE source_exists)::int AS "sourceEntries",
@@ -101,7 +108,7 @@ WITH bounds AS (
   SELECT module, document_id AS "documentId", source_entry_id AS "sourceEntryId",
          CASE WHEN NOT posted_exists THEN 'MISSING' WHEN NOT source_exists THEN 'EXTRA' ELSE 'MISMATCH' END AS status,
          CASE WHEN source_exists AND posted_exists THEN fields ELSE ARRAY[]::text[] END AS fields,
-         source_lines, posted_lines, source_currency, posted_currency
+         source_lines, posted_lines, source_metadata, posted_metadata
   FROM compared WHERE NOT source_exists OR NOT posted_exists OR cardinality(fields) > 0
 ), filtered AS (
   SELECT * FROM differences WHERE $6::text IS NULL OR status = $6
@@ -153,9 +160,12 @@ export async function reconcileLedger(db, actor, { period, offset = 0, status } 
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
-  const differences = details.map(({ source_lines, posted_lines, source_currency, posted_currency, ...entry }) => ({
+  const differences = details.map(({ source_lines, posted_lines, source_metadata, posted_metadata, ...entry }) => ({
     ...entry,
-    lineDifferences: compareLines(source_lines ?? [], posted_lines ?? [], source_currency, posted_currency),
+    fieldDifferences: entry.fields.filter(field => field !== 'lines').map(field => ({
+      field, source: source_metadata[field], ledger: posted_metadata[field],
+    })),
+    lineDifferences: compareLines(source_lines ?? [], posted_lines ?? [], source_metadata.currency, posted_metadata.currency),
   }));
   const filteredCount = status === undefined ? differenceCount : report.filteredCount;
   return { period, balanced: differenceCount === 0, summary, differences, truncated: filteredCount > start + details.length,

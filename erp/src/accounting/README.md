@@ -67,6 +67,8 @@ Use `GET /api/accounting/period-closing-readiness/branches/:branchId/reconciliat
 
 Os detalhes de cada partida em `lineDifferences` identificam os campos divergentes e exibem os dados de origem e do razão em `source` e `ledger`. A conta e a moeda acompanham os valores exatos de débito e crédito em unidades monetárias mínimas. O lado ausente é representado por `null`. Use **Comparar partidas** no painel para consultar os dois lados.
 
+O campo `fieldDifferences` mostra os valores da origem e do razão para os metadados divergentes, como competência, data, moeda, referência ou vínculo de estorno. O horário é representado em UTC. A consulta e a exportação da página usam os mesmos dados.
+
 Use `status=MISSING`, `status=EXTRA` ou `status=MISMATCH` para priorizar partidas ausentes, sem origem ou divergentes. `filteredCount` conta a seleção inteira antes da paginação. Os totais da filial e a indicação de conciliação abrangem todas as situações. A consulta e o arquivo JSON informam o filtro aplicado em `filters.status`.
 
 No fechamento da competência, a aplicação repete a avaliação dentro da transação de mudança de estado e mantém a conciliação obrigatória de todas as filiais. Uma filial com pendência de encerramento impede o fechamento e retorna `ACCOUNTING_RESULT_CLOSING_REQUIRED`. A filial que ainda não efetivou um encerramento nessa competência continua sujeita à conciliação usual. A transação adquire os bloqueios exclusivos do razão por filial em ordem de identificador antes de atualizar a linha da competência, serializando a avaliação com efetivações, estornos e lançamentos que afetem o saldo acumulado. A consulta de prontidão e a mudança de estado preservam as partidas existentes.

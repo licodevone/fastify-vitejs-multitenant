@@ -83,7 +83,13 @@ test('reconcilia os dois módulos e aponta registros ausentes, órfãos e diverg
   assert.equal(diffs.get(missing).status, 'MISSING');
   assert.equal(diffs.get(extra).status, 'EXTRA');
   assert.deepEqual(diffs.get(period).fields, ['period', 'occurredAt']);
+  assert.deepEqual(diffs.get(period).fieldDifferences, [
+    { field: 'period', source: '2026-04', ledger: '2026-05' },
+    { field: 'occurredAt', source: '2026-05-01T01:00:00.000000Z', ledger: '2026-05-01T12:00:00.000000Z' },
+  ]);
+  assert.deepEqual(diffs.get(period).lineDifferences, []);
   assert.deepEqual(diffs.get(drift).fields, ['lines']);
+  assert.deepEqual(diffs.get(drift).fieldDifferences, []);
   assert.deepEqual(diffs.get(drift).lineDifferences, [
     { number: 1, status: 'MISMATCH', fields: ['debitMinor'],
       source: { account: 'A', currency: 'BRL', debitMinor: '30', creditMinor: '0' },

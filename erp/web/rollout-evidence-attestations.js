@@ -84,6 +84,14 @@ export function renderEvidenceComparison(path, attestation, open, { api, element
         INDETERMINATE: 'Comparação parcial' }[comparison.status];
       title.textContent = label;
       output.replaceChildren(element('p', label));
+      if (comparison.provenance) {
+        const { capturedBy, capturedAt, reviewedBy, reviewedAt, comparisonStartedAt } = comparison.provenance;
+        const formatter = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'medium', timeZone: 'UTC' });
+        const utc = timestamp => `${formatter.format(new Date(timestamp))} UTC`;
+        output.append(element('p', `Retrato capturado por ${capturedBy} em ${utc(capturedAt)}.`));
+        if (reviewedAt) output.append(element('p', `Revisão registrada por ${reviewedBy} em ${utc(reviewedAt)}.`));
+        output.append(element('p', `Leitura da comparação iniciada em ${utc(comparisonStartedAt)}.`));
+      }
       if (comparison.changedSections.length) output.append(element('p', `Seções alteradas: ${comparison.changedSections.map(key => sectionLabels[key]).join(', ')}.`));
       if (comparison.addedGaps.length || comparison.resolvedGaps.length) output.append(element('p',
         `${comparison.addedGaps.length} lacunas novas e ${comparison.resolvedGaps.length} resolvidas.`));

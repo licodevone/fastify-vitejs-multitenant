@@ -56,7 +56,7 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(pending.branches[0].ledgerSummary.missing, 1);
   assert.deepEqual(pending.branches[0].blockers, ['LEDGER_RECONCILIATION_REQUIRED']);
   assert.deepEqual(pending.branches[0].ledgerDifferences, [{
-    module: 'purchase', documentId, sourceEntryId: 'J-COMPANY-CHECK', status: 'MISSING', fields: [],
+    module: 'purchase', documentId, sourceEntryId: 'J-COMPANY-CHECK', status: 'MISSING', fields: [], fieldDifferences: [],
     lineDifferences: [
       { number: 1, status: 'MISSING', fields: [],
         source: { account: 'A', currency: 'BRL', debitMinor: '20', creditMinor: '0' }, ledger: null },

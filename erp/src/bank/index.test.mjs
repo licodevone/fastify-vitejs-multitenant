@@ -440,7 +440,8 @@ test('candidatos de conciliação filtram o pedido e a referência literal antes
   })));
   const reference = 'Pedido_100%';
   const older = { ...common, occurredAt: '2026-12-10T12:00:00Z' };
-  const target = await addOrder(treasury.branchId, [{ ...older, id: reference }, { ...older, id: 'PedidoX100Y' }]);
+  const similar = `${reference}-AJUSTE`;
+  const target = await addOrder(treasury.branchId, [{ ...older, id: reference }, { ...older, id: 'PedidoX100Y' }, { ...older, id: similar }]);
   await addOrder(remote.branchId, [{ ...older, id: reference }]);
 
   const match = filters => listBankStatementMatchCandidates(db, controller, statementEntryId, filters);
@@ -450,13 +451,21 @@ test('candidatos de conciliação filtram o pedido e a referência literal antes
   assert.ok(first.candidates.every(row => row.documentId === crowded));
   const byReference = await match({ reference: '  pedido_100%  ' });
   assert.equal(byReference.truncated, false);
-  assert.deepEqual(byReference.candidates.map(row => [row.documentId, row.reference]), [[target, reference]]);
+  assert.deepEqual(byReference.candidates.map(row => [row.documentId, row.reference]), [[target, reference], [target, similar]]);
   const byOrder = await match({ documentId: target.toUpperCase() });
-  assert.deepEqual(new Set(byOrder.candidates.map(row => row.reference)), new Set([reference, 'PedidoX100Y']));
+  assert.deepEqual(new Set(byOrder.candidates.map(row => row.reference)), new Set([reference, 'PedidoX100Y', similar]));
   assert.deepEqual(await match({ reference, documentId: target }), byReference);
   assert.deepEqual((await match({ reference, documentId: crowded })).candidates, []);
+  const exactFilters = { reference, documentId: target, source: 'SUPPLIER_PAYMENT', referenceMode: 'EXACT' };
+  const exact = await match(exactFilters);
+  assert.deepEqual(exact.candidates.map(row => [row.documentId, row.reference]), [[target, reference]]);
+  assert.equal(exact.truncated, false);
+  assert.deepEqual((await match({ ...exactFilters, reference: reference.toLowerCase() })).candidates, []);
+  assert.deepEqual((await match({ ...exactFilters, source: 'CUSTOMER_REFUND' })).candidates, []);
   await assert.rejects(match({ reference: '\0' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_REFERENCE' });
   await assert.rejects(match({ documentId: 'invalid' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT' });
+  await assert.rejects(match({ referenceMode: 'EXACT' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_REFERENCE_MODE' });
+  await assert.rejects(match({ source: 'STATEMENT' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_SOURCE' });
   await assert.rejects(listBankStatementMatchCandidates(db, remote, statementEntryId, { reference }),
     { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
 });

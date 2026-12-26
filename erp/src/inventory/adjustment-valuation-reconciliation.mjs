@@ -124,12 +124,15 @@ export async function getInventoryAdjustmentValuationReconciliationDossier(db, a
 }
 
 export async function listInventoryAdjustmentValuationReconciliationQueue(db, actor, {
-  status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, cursor, limit = 50,
+  status, sku, currency, direction, comparison, mismatch, trace, reference, createdFrom, createdTo, reviewAsOf, cursor, limit = 50,
 } = {}) {
   const scope = branchScope(actor, ['accounting_manager', 'controller']);
   if ((createdFrom !== undefined && !isBusinessDate(createdFrom)) || (createdTo !== undefined && !isBusinessDate(createdTo))
     || (createdFrom && createdTo && createdFrom > createdTo)) {
     fail(400, 'Informe datas de criação válidas e em ordem.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_DATES');
+  }
+  if (reviewAsOf !== undefined && !isBusinessDate(reviewAsOf)) {
+    fail(400, 'Informe uma data válida para contar os dias em revisão.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_REVIEW_DATE');
   }
   if (status !== undefined && !statuses.includes(status)) {
     fail(400, 'Informe uma situação válida da conferência.', 'INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_STATUS');
@@ -169,28 +172,33 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ...(comparison === undefined ? {} : { comparison }), ...(mismatch === undefined ? {} : { mismatch }),
     ...(trace === undefined ? {} : { trace }), ...(direction === undefined ? {} : { direction }),
     ...(documentedCurrency ? { currency: documentedCurrency } : {}), ...(referenceTerm ? { reference: referenceTerm } : {}),
-    ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}) };
+    ...(createdFrom ? { createdFrom } : {}), ...(createdTo ? { createdTo } : {}),
+    ...(reviewAsOf ? { reviewAsOf } : {}) };
   const { rows: result } = await db.query(`WITH branch_clock AS (
     SELECT ${inventoryBranchZone} AS zone
     FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
     WHERE branch.company_id = $1 AND branch.id = $2
+  ), review_clock AS (
+    SELECT zone, coalesce($15::date, (statement_timestamp() AT TIME ZONE zone)::date) AS as_of
+    FROM branch_clock
   ), compared AS (
     SELECT record.id, record.sequence, record.movement_id, count_row.id AS "countId", count_row.sku,
       basis.id AS basis_id, basis.currency, basis.value_delta_minor,
+      record.status, review_clock.as_of - (record.created_at AT TIME ZONE review_clock.zone)::date AS age_days,
       count_row.counted_quantity - count_row.expected_on_hand AS delta,
       array_remove(ARRAY[${mismatchCases}], NULL) AS mismatches
     FROM erp_inventory_adjustment_valuation_reconciliation record
     JOIN erp_inventory_count count_row ON count_row.company_id = record.company_id
       AND count_row.branch_id = record.branch_id AND count_row.id = record.count_id
     JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = record.basis_id
-    CROSS JOIN branch_clock
+    CROSS JOIN review_clock
     WHERE record.company_id = $1 AND record.branch_id = $2
       AND ($3::text IS NULL OR record.status = $3)
       AND ($4::text IS NULL OR count_row.sku = $4)
       AND ($11::text IS NULL OR basis.currency = $11)
       AND ($12::text IS NULL OR strpos(lower(record.valuation_reference), lower($12)) > 0)
-      AND ($13::date IS NULL OR record.created_at >= ($13::date::timestamp AT TIME ZONE branch_clock.zone))
-      AND ($14::date IS NULL OR record.created_at < (($14::date + 1)::timestamp AT TIME ZONE branch_clock.zone))
+      AND ($13::date IS NULL OR record.created_at >= ($13::date::timestamp AT TIME ZONE review_clock.zone))
+      AND ($14::date IS NULL OR record.created_at < (($14::date + 1)::timestamp AT TIME ZONE review_clock.zone))
   ), documented AS (
     SELECT * FROM compared
     WHERE ($5::boolean IS NULL OR (cardinality(mismatches) = 0) = $5)
@@ -202,7 +210,7 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
     ${inventoryAdjustmentTraceJoin}
   ), verified AS (
     SELECT documented.id, documented.sequence, documented.sku, documented.mismatches, traced.status AS trace_status,
-      documented.basis_id, documented.currency, documented.value_delta_minor,
+      documented.basis_id, documented.currency, documented.value_delta_minor, documented.status, documented.age_days,
       (traced.status = 'TRACE_CONFIRMED' AND traced.movement_id = documented.movement_id) AS movement_confirmed
     FROM documented JOIN traced USING ("countId")
   ), filtered AS (
@@ -221,7 +229,15 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
       'traceConfirmed', (count(*) FILTER (WHERE movement_confirmed))::text,
       'traceUnconfirmed', (count(*) FILTER (WHERE NOT movement_confirmed))::text,
       'byMismatch', json_build_object(${mismatchTotals})) AS summary,
-      coalesce((SELECT json_agg(by_currency ORDER BY currency) FROM by_currency), '[]'::json) AS "totalsByCurrency"
+      coalesce((SELECT json_agg(by_currency ORDER BY currency) FROM by_currency), '[]'::json) AS "totalsByCurrency",
+      json_build_object(
+        'asOf', (SELECT to_char(as_of, 'YYYY-MM-DD') FROM review_clock),
+        'timeZone', (SELECT zone FROM review_clock),
+        'days0To2', (count(*) FILTER (WHERE status = 'PENDING' AND age_days BETWEEN 0 AND 2))::text,
+        'days3To7', (count(*) FILTER (WHERE status = 'PENDING' AND age_days BETWEEN 3 AND 7))::text,
+        'days8OrMore', (count(*) FILTER (WHERE status = 'PENDING' AND age_days >= 8))::text,
+        'createdAfter', (count(*) FILTER (WHERE status = 'PENDING' AND age_days < 0))::text
+      ) AS "pendingAging"
     FROM filtered
   ), page AS (
     SELECT * FROM filtered
@@ -231,12 +247,13 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
     record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
     record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
+    CASE WHEN page.status = 'PENDING' AND page.age_days >= 0 THEN page.age_days END AS "reviewAgeDays",
     json_build_object('movementId', record.movement_id::text, 'currency', record.currency,
       'quantityDelta', record.quantity_delta::text, 'valueDeltaMinor', record.value_delta_minor::text) AS declared,
     json_build_object('movementId', basis.movement_id::text, 'currency', basis.currency,
       'quantityDelta', basis.quantity_delta::text, 'valueDeltaMinor', basis.value_delta_minor::text) AS documented,
     json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace",
-    counts.summary, counts."totalsByCurrency", (SELECT zone FROM branch_clock) AS "timeZone"
+    counts.summary, counts."totalsByCurrency", counts."pendingAging", (SELECT zone FROM branch_clock) AS "timeZone"
   FROM counts
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
@@ -244,13 +261,13 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null, referenceTerm || null,
-    createdFrom ?? null, createdTo ?? null]);
-  const { summary, totalsByCurrency, timeZone } = result[0];
+    createdFrom ?? null, createdTo ?? null, reviewAsOf ?? null]);
+  const { summary, totalsByCurrency, pendingAging, timeZone } = result[0];
   const rows = result.filter(row => row.id !== null);
   const page = rows.slice(0, size);
   return {
-    reconciliations: page.map(({ sequence, summary, totalsByCurrency, timeZone, ...entry }) => entry),
-    filters, summary, totalsByCurrency,
+    reconciliations: page.map(({ sequence, summary, totalsByCurrency, pendingAging, timeZone, ...entry }) => entry),
+    filters, summary, totalsByCurrency, pendingAging,
     ...(createdFrom || createdTo ? { timeZone } : {}),
     truncated: rows.length > size,
     nextCursor: rows.length > size ? page.at(-1).sequence : null,

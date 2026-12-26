@@ -83,6 +83,8 @@ O revisor independente registra confirmação ou devolução em `POST .../:attes
 
 `GET .../:attestationId/comparison/export` disponibiliza a mesma comparação em JSON versionado (`schemaVersion: 1`), com os identificadores da onda e da conferência. O download refaz a consulta em uma leitura consistente e respeita o acesso à conferência original.
 
+O painel e o JSON mostram a origem da comparação em `provenance`. O bloco inclui os responsáveis e os horários UTC da captura e da revisão do retrato. Os campos da revisão ficam nulos até a decisão. `comparisonStartedAt` identifica o início da transação de leitura consistente de cada consulta ou download.
+
 A comparação individual inclui `sectionChanges` para checklist, observações, ensaios, janelas, ocorrências e exceções. Cada seção mostra seu total de diferenças nas páginas comparadas e até 20 itens, com identificador, referência e situação em cada retrato. `ENTERED_PAGE` e `LEFT_PAGE` indicam mudanças nas páginas quando o histórico do outro retrato está truncado. O indicador `truncated` em cada seção sinaliza quando o total comparado supera os detalhes exibidos.
 
 ## Fila de conferência dos dossiês

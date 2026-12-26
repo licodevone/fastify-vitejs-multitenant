@@ -44,6 +44,8 @@ A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para c
 
 Para refinar a busca, combine `reference`, trecho literal do identificador de pagamento, recebimento ou reembolso, com `documentId`, UUID completo do pedido de compra ou venda. A pesquisa por referência ignora maiúsculas e minúsculas e trata `%` e `_` como caracteres comuns. Os filtros são opcionais e se aplicam antes do limite de candidatos.
 
+Ao selecionar **Localizar no extrato** em uma pendência, o painel mantém o pedido, a referência e o tipo do documento nas páginas da consulta de extratos. A ação para buscar esse documento usa `referenceMode=EXACT` para comparar a referência inteira, com distinção de maiúsculas e minúsculas, e `source` para restringir a origem a `SUPPLIER_PAYMENT`, `CUSTOMER_RECEIPT` ou `CUSTOMER_REFUND`. A decisão de conciliar continua separada da consulta.
+
 A controladoria também pode abrir a busca de candidatos diretamente nas linhas de extrato exibidas na fila de pendências, inclusive no recorte de um recibo. A seleção e a confirmação usam o mesmo fluxo do registro de extratos.
 
 Para uma pendência de pagamento, recebimento ou reembolso, a ação **Localizar no extrato** consulta lançamentos ainda sem conciliação com a mesma moeda, direção e valor. A consulta do extrato e a exportação aceitam `currency`, `direction` e `amountMinor` como filtros combináveis. O valor exato é informado em unidades monetárias mínimas, como centavos, e o filtro vale para a página e seus totais.

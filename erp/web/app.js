@@ -2803,10 +2803,18 @@ function renderCompanyPeriodClosingReadiness(month) {
     RESULT_CLOSING_POSTING_REQUIRED: "Efetivar encerramento do resultado",
     RESULT_CLOSING_RESIDUAL_BALANCES: "Rever saldos residuais de resultado" };
   const differenceLabels = { MISSING: "Ausente", EXTRA: "Sem origem", MISMATCH: "Divergente" };
-  const fieldLabels = { period: "Competência", occurredAt: "Data", currency: "Moeda", sourceType: "Tipo de origem",
+  const fieldLabels = { period: "Competência", occurredAt: "Data e hora (UTC)", currency: "Moeda", sourceType: "Tipo de origem",
     sourceReference: "Referência de origem", reversalOf: "Vínculo de estorno", lines: "Partidas",
     account: "Conta", debitMinor: "Débito", creditMinor: "Crédito" };
   const describeFields = fields => fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—";
+  function renderEntryDifferences(item) {
+    if (!item.fieldDifferences?.length) return describeFields(item.fields);
+    const details = element("details");
+    details.append(element("summary", describeFields(item.fields)),
+      makeTable(["Campo", "Na origem", "No razão"], item.fieldDifferences.map(({ field, source, ledger }) =>
+        [fieldLabels[field] ?? field, source ?? "—", ledger ?? "—"])));
+    return details;
+  }
   function renderLineDifferences(lines) {
     if (!lines?.length) return "—";
     const amount = (minor, currency) => {
@@ -2873,7 +2881,7 @@ function renderCompanyPeriodClosingReadiness(month) {
       content.replaceChildren(items.length
         ? makeTable(["Origem", "Documento", "Referência do lançamento", "Situação", "Campos divergentes", "Partidas"],
           items.map(item => [item.module, item.documentId, item.sourceEntryId,
-            differenceLabels[item.status] ?? item.status, describeFields(item.fields), renderLineDifferences(item.lineDifferences)]))
+            differenceLabels[item.status] ?? item.status, renderEntryDifferences(item), renderLineDifferences(item.lineDifferences)]))
         : element("p", "Nenhuma divergência nesta página."), controls);
     }
     form.addEventListener("submit", event => {

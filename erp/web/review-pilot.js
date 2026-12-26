@@ -3,7 +3,7 @@ export function renderBank(container, context) {
   const base = "/api/bank/statements";
   const header = element("div", undefined, "panel-head");
   header.append(element("h2", "Extratos da filial"));
-  const entryRow = entry => {
+  const entryRow = (entry, targetDocument) => {
     const matched = entry.matchedPurchaseId || entry.matchedSaleId;
     let control = matched ? "Conciliado" : "—";
     if (actor.role === "controller" && entry.matchedPurchaseId) {
@@ -30,7 +30,7 @@ export function renderBank(container, context) {
       }
     }
     if (actor.role === "controller" && !matched) {
-      control = renderBankMatchCandidates(entry, context);
+      control = renderBankMatchCandidates(entry, context, targetDocument);
     }
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control];
@@ -51,36 +51,38 @@ export function renderBank(container, context) {
   notice.setAttribute("role", "status");
   let current = new URLSearchParams();
   let cursor;
+  let currentCandidate;
   let requestVersion = 0;
   const next = button("Próxima página", () => {
     const params = new URLSearchParams(current);
     params.set("cursor", cursor);
-    void loadPage(params);
+    void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, truncated, nextCursor }, params = new URLSearchParams()) {
+  function show({ entries, summary, truncated, nextCursor }, params = new URLSearchParams(), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
       summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
         row.status === "MATCHED" ? "Conciliado" : "A conciliar", row.count, accountingMoney(row.amountMinor, row.currency)])));
     output.append(entries.length
-      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], entries.map(entryRow))
+      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], entries.map(entry => entryRow(entry, targetDocument)))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
     if (truncated) output.append(element("p", "O resumo inclui as linhas além do limite exibido."));
     const download = element("a", "Baixar extratos em JSON", "secondary");
     download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
     output.append(download);
     current = params;
+    currentCandidate = targetDocument;
     cursor = nextCursor;
     next.hidden = !cursor;
   }
-  async function loadPage(params) {
+  async function loadPage(params, targetDocument) {
     const version = ++requestVersion;
     submit.disabled = next.disabled = true;
     notice.textContent = "Consultando extratos…";
     try {
       const registry = await api(params.size ? `${base}?${params}` : base);
       if (version !== requestVersion) return;
-      show(registry, params);
+      show(registry, params, targetDocument);
       notice.textContent = `Linhas exibidas: ${registry.entries.length}.`;
     } catch (error) {
       if (version === requestVersion) notice.textContent = error.message;
@@ -102,14 +104,14 @@ export function renderBank(container, context) {
     const params = new URLSearchParams({ currency: row.currency, direction: row.direction, amountMinor: row.amountMinor, status: "UNMATCHED" });
     for (const [name, value] of params) form.elements.namedItem(name).value = value;
     form.elements.namedItem("amountMinor").focus();
-    void loadPage(params);
+    void loadPage(params, { source: row.source, documentId: row.documentId, reference: row.reference });
   } });
   container.replaceChildren(header, form, notice, output, next,
     renderBankImportReceipts(base, { ...context, openReceiptWorklist: worklist.openReceipt }), worklist.section);
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, field, openBankMatch }) {
+function renderBankMatchCandidates(entry, { api, button, element, field, openBankMatch }, targetDocument) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
@@ -124,12 +126,18 @@ function renderBankMatchCandidates(entry, { api, button, element, field, openBan
   search.type = "submit";
   form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
     field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }), search);
-  form.addEventListener("submit", async event => {
+  form.addEventListener("submit", event => {
     event.preventDefault();
-    if (search.disabled) return;
     const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(query);
+  });
+  const targetSearch = targetDocument && button(`Buscar documento ${targetDocument.reference}`, () =>
+    load(new URLSearchParams({ ...targetDocument, referenceMode: "EXACT" })));
+  async function load(query) {
+    if (search.disabled) return;
     const suffix = query.size ? `?${query}` : "";
     search.disabled = true;
+    if (targetSearch) targetSearch.disabled = true;
     status.textContent = "Consultando documentos…";
     results.replaceChildren();
     try {
@@ -150,9 +158,17 @@ function renderBankMatchCandidates(entry, { api, button, element, field, openBan
         ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Use os filtros para localizar outros candidatos. O limite é de 100 por tipo." : ""}`
         : "Nenhum documento pendente no recorte consultado.";
     } catch (error) { status.textContent = error.message; }
-    finally { search.disabled = false; }
-  });
-  actions.append(element("summary", "Buscar documentos pendentes"), form, status, results);
+    finally {
+      search.disabled = false;
+      if (targetSearch) targetSearch.disabled = false;
+    }
+  }
+  actions.append(element("summary", "Buscar documentos pendentes"));
+  if (targetSearch) {
+    actions.open = true;
+    actions.append(targetSearch);
+  }
+  actions.append(form, status, results);
   return actions;
 }
 

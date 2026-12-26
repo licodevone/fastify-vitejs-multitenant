@@ -37,6 +37,7 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
     [{ currency: ['BRL'] }, 'CURRENCY'], [{ currency: 'BR12' }, 'CURRENCY'],
     [{ createdFrom: '2025-02-29' }, 'DATES'], [{ createdTo: ['2025-12-02'] }, 'DATES'],
     [{ createdFrom: '2025-12-02', createdTo: '2025-12-01' }, 'DATES'],
+    [{ reviewAsOf: ['2025-12-02'] }, 'REVIEW_DATE'], [{ reviewAsOf: '2025-02-29' }, 'REVIEW_DATE'],
   ]) {
     await assert.rejects(listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, filters),
       { code: `INVENTORY_ADJUSTMENT_RECONCILIATION_INVALID_${suffix}` });
@@ -290,6 +291,22 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       await assert.rejects(register(evidence), { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_EXISTS' });
       await assert.rejects(decide(matching.id, approve, { ...reviewer, id: manager.id }),
         { code: 'INVENTORY_ADJUSTMENT_RECONCILIATION_SEGREGATION' });
+      const readAging = asOf => listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, { reviewAsOf: asOf, limit: 1 });
+      const ages = [['2025-12-01', null, 'createdAfter'], ['2025-12-02', 0, 'days0To2'], ['2025-12-04', 2, 'days0To2'],
+        ['2025-12-05', 3, 'days3To7'], ['2025-12-09', 7, 'days3To7'], ['2025-12-10', 8, 'days8OrMore']];
+      for (const [asOf, days, bucket] of ages) {
+        const pending = await readAging(asOf);
+        assert.equal(pending.reconciliations[0].reviewAgeDays, days);
+        assert.deepEqual(pending.pendingAging, { asOf, timeZone: 'America/Sao_Paulo', days0To2: '0', days3To7: '0',
+          days8OrMore: '0', createdAfter: '0', [bucket]: '1' });
+      }
+      const agingPage = await readAging('2025-12-10');
+      const olderPage = { reviewAsOf: '2025-12-10', cursor: agingPage.nextCursor, limit: 1 };
+      const agingExport = await exportInventoryAdjustmentValuationReconciliationQueue(db, reviewer, olderPage);
+      assert.equal(agingExport.reconciliations[0].id, divergent.id);
+      assert.equal(agingExport.reconciliations[0].reviewAgeDays, null);
+      assert.deepEqual(agingExport.pendingAging, agingPage.pendingAging);
+      assert.equal(agingExport.filters.reviewAsOf, olderPage.reviewAsOf);
       const reviewed = await decide(matching.id);
       assert.equal(reviewed.status, 'APPROVED');
       const readDossier = (id, by = reviewer, countId = trace) => transaction(db,
@@ -331,6 +348,7 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       assert.deepEqual(queue, {
         reconciliations: [{
           id: matching.id, countId: trace, sku: 'ABC-01', valuationReference: matching.valuationReference, status: 'APPROVED',
+          reviewAgeDays: null,
           mismatches: [], createdBy: manager.id, createdAt: matching.createdAt, reviewedAt: reviewed.reviewedAt,
           declared: { movementId: matching.movementId, currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-18014398509481986' },
           documented: { movementId: matching.movementId, currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-18014398509481986' },
@@ -339,6 +357,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         summary: { total: '2', matched: '1', mismatched: '1', byMismatch: eachMismatch, traceConfirmed: '1', traceUnconfirmed: '1' },
         totalsByCurrency: [{ currency: 'BRL', reconciliationCount: '2', basisCount: '1', shortageMinor: '18014398509481986',
           surplusMinor: '0' }],
+        pendingAging: { asOf: queue.pendingAging.asOf, timeZone: 'America/Sao_Paulo',
+          days0To2: '0', days3To7: '0', days8OrMore: '0', createdAfter: '0' },
         filters: { status: null, sku: 'ABC-01', cursor: null, limit: 1 }, truncated: true, nextCursor: '9007199254740996',
       });
       const next = { limit: 1, sku: 'ABC-01', cursor: queue.nextCursor };

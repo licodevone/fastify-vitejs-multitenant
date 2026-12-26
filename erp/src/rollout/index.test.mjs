@@ -77,7 +77,16 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(getEvidenceAttestation(db, other, id, frozen.id), { code: 'EVIDENCE_ATTESTATION_NOT_FOUND' });
     await assert.rejects(listEvidenceAttestations(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(compare(id, frozen.id, other), { code: 'EVIDENCE_ATTESTATION_NOT_FOUND' });
-    assert.deepEqual(await compare(id, frozen.id), { attestationId: frozen.id, waveId: id, attestationStatus: 'PENDING',
+    const { provenance: { comparisonStartedAt, ...pendingProvenance }, ...pendingComparison } = await transaction(db, async client => {
+      const { rows: [{ startedAt }] } = await client.query('SELECT transaction_timestamp() AS "startedAt"');
+      const result = await compareEvidenceAttestation(client, planner, id, frozen.id);
+      assert.equal(result.provenance.comparisonStartedAt, startedAt.toISOString());
+      return result;
+    }, { consistentSnapshot: true });
+    assert.ok(Date.parse(comparisonStartedAt) >= frozen.createdAt.getTime());
+    assert.deepEqual(pendingProvenance, { capturedBy: planner.id, capturedAt: frozen.createdAt.toISOString(),
+      reviewedBy: null, reviewedAt: null });
+    assert.deepEqual(pendingComparison, { attestationId: frozen.id, waveId: id, attestationStatus: 'PENDING',
       status: 'CURRENT', changedSections: [], partialSections: [], addedGaps: [], resolvedGaps: [], sectionChanges: [] });
     for (const criterion of ROLLOUT_CRITERIA) {
       await transaction(db, client => actOnRolloutWave(client, planner, id, 'record_evidence', {
@@ -93,7 +102,13 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(decisions.filter(result => result.status === 'fulfilled').length, 1);
     assert.equal(decisions.find(result => result.status === 'rejected').reason.code, 'EVIDENCE_ATTESTATION_ALREADY_REVIEWED');
     assert.equal((await listEvidenceAttestations(db, approver, id)).attestations[0].status, 'CONFIRMED');
-    const { sectionChanges, ...comparison } = await compare(id, frozen.id, approver);
+    const { provenance, sectionChanges, ...comparison } = await compare(id, frozen.id, approver);
+    const reviewRecord = decisions.find(result => result.status === 'fulfilled').value;
+    assert.equal(provenance.capturedBy, planner.id);
+    assert.equal(provenance.capturedAt, frozen.createdAt.toISOString());
+    assert.equal(provenance.reviewedBy, approver.id);
+    assert.equal(provenance.reviewedAt, reviewRecord.reviewedAt.toISOString());
+    assert.ok(Date.parse(provenance.comparisonStartedAt) >= Date.parse(provenance.reviewedAt));
     assert.deepEqual(comparison, { attestationId: frozen.id, waveId: id, attestationStatus: 'CONFIRMED',
       status: 'OUTDATED', changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [], addedGaps: [], resolvedGaps: ['CHECKLIST_INCOMPLETE'] });
     assert.equal(sectionChanges.length, 1);

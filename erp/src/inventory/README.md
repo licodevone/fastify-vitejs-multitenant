@@ -104,6 +104,8 @@ Na fila de conferências, o filtro opcional `currency` aceita um código de trê
 
 Use `createdFrom` e `createdTo` (AAAA-MM-DD) para recortar a data de criação da conferência. Cada limite é opcional e inclusivo no fuso da filial, informado em `timeZone` quando há filtro por data. As datas se aplicam antes dos totais, do cursor e do limite de registros. A consulta e a exportação JSON mantêm o mesmo recorte.
 
+O quadro `pendingAging` conta conferências atualmente pendentes no recorte completo, antes do cursor. Os dias corridos são calculados no fuso da filial entre a criação e `reviewAsOf` (AAAA-MM-DD), que usa a data local atual por padrão. A resposta informa a data e o fuso usados, as faixas de 0 a 2, 3 a 7, 8 ou mais dias e a quantidade criada depois da data de referência. Para uma pendência criada até essa data, a linha informa `reviewAgeDays`. O painel reutiliza a mesma data na navegação e no download JSON.
+
 O quadro `totalsByCurrency` agrupa as conferências e as bases documentais distintas pela moeda da base. Os campos `shortageMinor` e `surplusMinor` usam magnitudes não negativas nas unidades monetárias mínimas. Cada base contribui apenas uma vez, inclusive quando o recorte contém uma declaração rejeitada e sua sucessora. Valores e contagens usam strings decimais exatas e cobrem todo o recorte, antes do cursor e do limite.
 
 Cada linha inclui `declared` e `documented` com o movimento, a moeda, a quantidade e o valor usados na comparação. Movimento, quantidade e valor são strings, o que preserva a precisão também na exportação JSON. A mesa permite conferir os dois lados na própria fila.

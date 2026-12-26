@@ -1508,10 +1508,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(valuationQueue.filters.reference, 'declarada-01');
   const createdDay = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo', year: 'numeric', month: '2-digit', day: '2-digit' })
     .format(new Date(proposedReconciliation.json().reconciliation.createdAt));
-  const queueByDate = await get(`${valuationQueuePath}${valuationQueueQuery}&createdFrom=${createdDay}&createdTo=${createdDay}`, controller);
+  const queueByDate = await get(`${valuationQueuePath}${valuationQueueQuery}&createdFrom=${createdDay}&createdTo=${createdDay}&reviewAsOf=${createdDay}`, controller);
   assert.equal(queueByDate.filters.createdFrom, createdDay);
   assert.equal(queueByDate.filters.createdTo, createdDay);
   assert.equal(queueByDate.timeZone, 'America/Sao_Paulo');
+  assert.equal(queueByDate.filters.reviewAsOf, createdDay);
+  assert.deepEqual(queueByDate.pendingAging, { asOf: createdDay, timeZone: 'America/Sao_Paulo',
+    days0To2: '0', days3To7: '0', days8OrMore: '0', createdAfter: '0' });
   assert.deepEqual(queueByDate.reconciliations, valuationQueue.reconciliations);
   assert.equal(valuationQueue.filters.direction, 'SHORTAGE');
   assert.equal(valuationQueue.filters.currency, 'BRL');
@@ -2711,6 +2714,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
   const filteredCandidatesPath = `${matchCandidatesPath(correctEntry)}?${candidateFilters}`;
   assert.deepEqual((await get(filteredCandidatesPath, controller)).candidates.map(row => row.reference), ['P-EXTRATO']);
+  candidateFilters.set('reference', 'P-EXTRATO');
+  candidateFilters.set('referenceMode', 'EXACT');
+  candidateFilters.set('source', 'SUPPLIER_PAYMENT');
+  const exactDocumentCandidates = await get(`${matchCandidatesPath(correctEntry)}?${candidateFilters}`, controller);
+  assert.deepEqual(exactDocumentCandidates.candidates.map(row => [row.source, row.documentId, row.reference]),
+    [['SUPPLIER_PAYMENT', linkedPurchase.id, 'P-EXTRATO']]);
+  assert.equal(exactDocumentCandidates.matched, false);
   assert.equal((await get(`${matchCandidatesPath(correctEntry)}?documentId=invalid`, controller, 400)).code,
     'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT');
   assert.deepEqual((await get(matchCandidatesPath(wrongEntry), controller)).candidates, []);
@@ -3382,7 +3392,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(comparisonDownload.statusCode, 200, comparisonDownload.payload);
   assert.equal(comparisonDownload.headers['content-disposition'], `attachment; filename="comparacao-conferencia-corte-${attestationId}.json"`);
   assert.equal(comparisonDownload.headers['cache-control'], 'private, no-store');
-  assert.deepEqual(comparisonDownload.json(), { schemaVersion: 1, comparison });
+  const { provenance: { comparisonStartedAt: consultedAt, ...provenance }, ...consultedComparison } = comparison;
+  const { schemaVersion: comparisonVersion, comparison: {
+    provenance: { comparisonStartedAt: downloadedAt, ...downloadedProvenance }, ...exportedComparison
+  } } = comparisonDownload.json();
+  assert.equal(comparisonVersion, 1);
+  assert.deepEqual(exportedComparison, consultedComparison);
+  assert.deepEqual(downloadedProvenance, provenance);
+  assert.deepEqual(provenance, {
+    capturedBy: frozenAttestation.createdBy, capturedAt: frozenAttestation.createdAt,
+    reviewedBy: frozenAttestation.reviewedBy, reviewedAt: frozenAttestation.reviewedAt,
+  });
+  assert.equal(new Date(consultedAt).toISOString(), consultedAt);
+  assert.equal(new Date(downloadedAt).toISOString(), downloadedAt);
+  assert.ok(Date.parse(downloadedAt) >= Date.parse(consultedAt));
   const driftWorklistPath = '/api/rollout/evidence-attestation-worklist';
   await get(driftWorklistPath, requester, 403);
   const driftWorklist = await get(driftWorklistPath, rolloutPlanner);

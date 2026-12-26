@@ -115,7 +115,18 @@ function compareBundles(attestation, bundle, includeItemDetails = false) {
 // The caller keeps all reads in a repeatable-read transaction.
 export async function compareEvidenceAttestation(client, actor, waveId, id) {
   const attestation = await getEvidenceAttestation(client, actor, waveId, id);
-  return compareBundles(attestation, await getCutoverEvidenceBundle(client, actor, waveId), true);
+  const bundle = await getCutoverEvidenceBundle(client, actor, waveId);
+  const { rows: [{ startedAt }] } = await client.query('SELECT transaction_timestamp() AS "startedAt"');
+  return {
+    ...compareBundles(attestation, bundle, true),
+    provenance: {
+      capturedBy: attestation.createdBy,
+      capturedAt: attestation.createdAt.toISOString(),
+      reviewedBy: attestation.reviewedBy,
+      reviewedAt: attestation.reviewedAt?.toISOString() ?? null,
+      comparisonStartedAt: startedAt.toISOString(),
+    },
+  };
 }
 
 export async function listEvidenceAttestationWorklist(client, actor, { cursor, waveStatus } = {}) {

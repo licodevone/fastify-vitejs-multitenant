@@ -388,7 +388,9 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
     lines, reconciliationSummary };
 }
 
-export async function listBankStatementMatchCandidates(db, actor, statementEntryId, { reference, documentId } = {}) {
+export async function listBankStatementMatchCandidates(db, actor, statementEntryId, {
+  reference, documentId, source, referenceMode = 'CONTAINS',
+} = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
@@ -399,7 +401,13 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) {
     fail(400, 'Informe o identificador válido de um pedido.', 'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT');
   }
-  const term = reference?.trim().normalize('NFC') || null;
+  if (!['CONTAINS', 'EXACT'].includes(referenceMode) || (referenceMode === 'EXACT' && !reference?.trim())) {
+    fail(400, 'Informe um modo de busca válido com a referência para a busca exata.', 'INVALID_BANK_MATCH_CANDIDATE_REFERENCE_MODE');
+  }
+  if (source !== undefined && !['SUPPLIER_PAYMENT', 'CUSTOMER_RECEIPT', 'CUSTOMER_REFUND'].includes(source)) {
+    fail(400, 'Informe uma origem válida para a busca de documentos.', 'INVALID_BANK_MATCH_CANDIDATE_SOURCE');
+  }
+  const term = referenceMode === 'EXACT' ? reference : reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
       SELECT id, direction, currency, amount_minor, matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
@@ -428,12 +436,13 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
         AND item->>'amountMinor' = target.amount_minor::text
     ), numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY "occurredAt" DESC NULLS LAST, "documentId", reference) AS position
-      FROM candidates WHERE $5::text IS NULL OR strpos(lower(reference), lower($5)) > 0
+      FROM candidates WHERE ($6::text IS NULL OR source = $6)
+        AND ($5::text IS NULL OR CASE WHEN $7::boolean THEN reference = $5 ELSE strpos(lower(reference), lower($5)) > 0 END)
     )
     SELECT id AS "statementEntryId", matched, coalesce((
       SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
-    FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term]);
+    FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term, source ?? null, referenceMode === 'EXACT']);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return report;
 }

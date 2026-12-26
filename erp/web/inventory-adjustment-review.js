@@ -201,6 +201,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
     field('reference', 'Trecho da referência da valoração', { maxLength: 160, optional: true }),
     field('createdFrom', 'Criada a partir de', { type: 'date', optional: true }),
     field('createdTo', 'Criada até', { type: 'date', optional: true }),
+    field('reviewAsOf', 'Data de referência para dias em revisão', { type: 'date', optional: true }),
     field('currency', 'Moeda da base documental', { maxLength: 3, optional: true }),
     field('direction', 'Diferença física', { choices: [['', 'Todas'], ['SHORTAGE', 'Falta'], ['SURPLUS', 'Sobra']], optional: true }),
     field('comparison', 'Comparação com a base documental', { choices: [['', 'Todas'], ['MATCHED', 'Sem divergências'],
@@ -223,6 +224,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
     status.textContent = 'Consultando conferências…';
     try {
       const report = await api(`${path}?${params}`);
+      const pending = report.pendingAging;
+      if (pending?.asOf) params.set('reviewAsOf', pending.asOf);
       const rows = report.reconciliations.map(row => {
         const countPath = `${base}/${encodeURIComponent(row.countId)}/valuation-reconciliations`;
         const dossier = element('a', 'Baixar dossiê em JSON', 'secondary');
@@ -243,7 +246,8 @@ export function renderInventoryValuationReconciliationQueue(context) {
           ? 'Movimento declarado difere do atual' : traceLabels[row.currentTrace.status];
         return [
           row.sku, row.valuationReference, statuses[row.status], comparison,
-          trace, `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
+          trace, `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewAgeDays ?? '—',
+          row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
         ];
       });
       const download = element('a', 'Baixar página em JSON', 'secondary');
@@ -255,6 +259,11 @@ export function renderInventoryValuationReconciliationQueue(context) {
         Object.entries(fields).map(([code, label]) => [label, byMismatch[code]]));
       output.replaceChildren(summary, breakdown, element('p', 'Uma conferência pode ter divergências em vários campos.'));
       if (report.timeZone) output.prepend(element('p', `Datas de criação no fuso da filial (${report.timeZone}).`));
+      if (pending?.asOf && (!report.filters.status || report.filters.status === 'PENDING')) output.append(
+        element('h4', 'Tempo em revisão das pendências no recorte'),
+        element('p', `Dias corridos até ${pending.asOf} no fuso ${pending.timeZone}. A situação da revisão é a atual.`),
+        makeTable(['Até 2 dias', 'De 3 a 7 dias', '8 dias ou mais', 'Criadas após a data de referência'],
+          [[pending.days0To2, pending.days3To7, pending.days8OrMore, pending.createdAfter]]));
       if (report.totalsByCurrency.length) output.append(
         element('h4', 'Valores documentais por moeda'),
         makeTable(['Moeda', 'Conferências', 'Bases distintas', 'Valor das faltas', 'Valor das sobras'],
@@ -262,7 +271,7 @@ export function renderInventoryValuationReconciliationQueue(context) {
             accountingMoney(row.shortageMinor, row.currency), accountingMoney(row.surplusMinor, row.currency)])));
       output.append(
         rows.length ? makeTable(['SKU', 'Referência', 'Situação', 'Divergências documentais', 'Rastreio atual', 'Declaração',
-          'Data de revisão', 'Conferências'], rows)
+          'Dias em revisão', 'Data de revisão', 'Conferências'], rows)
         : element('p', 'Nenhuma conferência no recorte.'), download);
       status.textContent = `${rows.length} conferência(s) nesta página.`;
       current = params;
