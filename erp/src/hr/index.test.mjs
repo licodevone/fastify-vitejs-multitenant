@@ -78,6 +78,8 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
   assert.deepEqual((await listHrRegistry(db, reader, { name: '%' })).collaborators, []);
   assert.deepEqual((await listHrRegistry(db, external, { code: 'OP-1' })).collaborators, []);
   await assert.rejects(listHrRegistry(db, reader, { code: 'OP 1' }), { code: 'INVALID_HR_CODE' });
+  await assert.rejects(listHrRegistry(db, reader, { assignmentStatus: 'ACTIVE' }), { code: 'INVALID_HR_REGISTRY_ASSIGNMENT_STATUS' });
+  await assert.rejects(listHrRegistry(db, reader, { teamId: `${operations.id}\n` }), { code: 'INVALID_HR_REGISTRY_TEAM' });
 
   await t.test('resume posições por equipe e conta as atribuições vigentes mesmo com mais de um colaborador na posição', async () => {
     const counts = (positionCount, positionsWithAssignment, positionsWithoutAssignment, assignedCollaborators) => ({
@@ -90,6 +92,16 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     await change(manager, ending.id, 'end', { effectiveOn: registry.asOf, reason: 'Encerramento no dia da consulta' });
     const remotePosition = await position(remote, remoteTeam.id, 'Analista');
     await create(remote, { ...payload, positionId: remotePosition.id });
+    const assigned = await listHrRegistry(db, reader, { assignmentStatus: 'ASSIGNED', teamId: operations.id.toUpperCase() });
+    assert.deepEqual(assigned.collaborators.map(row => row.code), ['OP-3', 'OP-4']);
+    assert.deepEqual(assigned.teams, (await listHrRegistry(db, reader)).teams);
+    assert.deepEqual(assigned.positions, registry.positions);
+    const unassigned = await listHrRegistry(db, reader, { assignmentStatus: 'UNASSIGNED', name: 'colaboradora' });
+    assert.deepEqual(unassigned.collaborators.map(row => row.code), ['OP-1', 'OP-2', 'OP-5']);
+    assert.deepEqual((await listHrRegistry(db, reader, { assignmentStatus: 'UNASSIGNED', teamId: operations.id })).collaborators, []);
+    assert.deepEqual((await listHrRegistry(db, reader, { teamId: remoteTeam.id })).collaborators, []);
+    assert.deepEqual((await listHrRegistry(db, external, { teamId: operations.id })).collaborators, []);
+    await assert.rejects(listHrRegistry(db, { ...reader, role: 'controller' }, { teamId: operations.id }), { code: 'HR_ACCESS_DENIED' });
     await assert.rejects(getHrStaffingSummary(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
     await assert.rejects(getHrStaffingSummary(null, reader, { teamId: 'equipe-invalida' }), { code: 'INVALID_HR_STAFFING_TEAM' });
     const branchSummary = await getHrStaffingSummary(db, reader);
@@ -165,9 +177,23 @@ test('RH isola filial e permissões e preserva lotações sob transferência con
     await assert.rejects(exportHrPositions(db, reader, { teamId: '' }), { code: 'INVALID_HR_POSITION_TEAM' });
     await assert.rejects(exportHrPositions(db, { ...manager, role: 'controller' }), { code: 'HR_ACCESS_DENIED' });
   });
+  await t.test('mantém o colaborador na equipe vigente até a data de uma transferência futura', async () => {
+    const destination = await team(manager, 'Equipe de destino');
+    const destinationPosition = await position(manager, destination.id, 'Posição de destino');
+    const { collaborators: [collaborator] } = await listHrRegistry(db, reader, { code: 'OP-3' });
+    await change(manager, collaborator.id, 'transfer', {
+      positionId: destinationPosition.id, effectiveOn: '2999-01-01', reason: 'Transferência agendada',
+    });
+    const current = await listHrRegistry(db, reader, { teamId: operations.id, code: collaborator.code });
+    assert.deepEqual(current.collaborators[0].assignments.map(row => row.status), ['SCHEDULED', 'ACTIVE']);
+    const future = await listHrRegistry(db, reader, { teamId: destination.id, code: collaborator.code });
+    assert.deepEqual(future.collaborators, []);
+  });
   await db.query(`INSERT INTO erp_hr_collaborator (id, company_id, branch_id, code, name, created_by)
     SELECT gen_random_uuid(), 'co', 'main', 'A-' || rank, 'Cadastro auxiliar', 'manager'
     FROM generate_series(1, 101) AS rows(rank)`);
   assert.ok(!(await listHrRegistry(db, reader)).collaborators.some(row => row.id === person.id));
   assert.deepEqual((await listHrRegistry(db, reader, { code: 'OP-1' })).collaborators, [ended]);
+  assert.deepEqual((await listHrRegistry(db, reader, { assignmentStatus: 'ASSIGNED' })).collaborators.map(row => row.code), ['OP-3', 'OP-4']);
+  assert.deepEqual((await listHrRegistry(db, reader, { teamId: operations.id })).collaborators.map(row => row.code), ['OP-3', 'OP-4']);
 });

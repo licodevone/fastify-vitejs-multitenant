@@ -142,11 +142,11 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/consolidation/groups/:id/elimination-preview', async request => listEliminationLines(
-    pool, requireActor(request, { group: true }), { groupId: request.params.id, period: request.query.period },
+    pool, requireActor(request, { group: true }), { ...request.query, groupId: request.params.id },
   ));
   app.get('/api/consolidation/groups/:id/elimination-preview/export', async (request, reply) => {
     const report = await exportEliminationLines(pool, requireActor(request, { group: true }), {
-      groupId: request.params.id, period: request.query.period,
+      ...request.query, groupId: request.params.id,
     });
     return reply.header('Content-Disposition', 'attachment; filename="lancamentos-eliminacao-intercompanhia.json"')
       .header('Cache-Control', 'private, no-store').send(report);

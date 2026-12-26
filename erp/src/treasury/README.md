@@ -32,6 +32,8 @@ O painel permite filtrar planos por situação (`status=PENDING|APPROVED|REJECTE
 
 O download do recorte usa `GET /api/treasury/liquidity-plans/export` com os filtros da última consulta. O JSON inclui `schemaVersion: 1`, `filters`, `plans` e `truncated`. A exportação aplica as mesmas permissões e o mesmo escopo da listagem e preserva os valores monetários como texto.
 
+Use `planId` para localizar um plano pelo UUID completo. Quando houver mais resultados, a página seguinte recebe `nextCursor` em `cursor`, com os mesmos filtros e `limit` de 1 a 100 (padrão 100). A paginação usa o instante de criação e o UUID na ordem decrescente. O download contém a página exibida.
+
 `GET /api/treasury/liquidity-plans/:id/export` baixa as premissas persistidas, a autoria, a situação e o parecer registrado. O dossiê individual usa o mesmo escopo da fila e está disponível em todas as situações do plano. A leitura usa apenas o plano e sua revisão.
 
 O painel permite baixar a projeção vigente de um plano aprovado em `GET /api/treasury/liquidity-plans/:id/projection/export`. O JSON com `schemaVersion: 1` inclui o plano e os saldos, insuficiências e totais calculados no mesmo snapshot, com as permissões da consulta. As datas e a moeda vêm do plano e os valores monetários permanecem como texto. A carteira é consultada no momento do download.

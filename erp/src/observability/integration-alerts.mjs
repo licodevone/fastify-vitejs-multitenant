@@ -9,6 +9,11 @@ const dayMs = 86_400_000;
 const sources = ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION'];
 const evidenceReferencePattern = /^(NFE-PREVIEW|MASTER-IMPORT|OPENING-STOCK-RECONCILIATION):([a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i;
 
+function normalizeEvidenceReference(value) {
+  const match = typeof value === 'string' ? evidenceReferencePattern.exec(value.trim()) : null;
+  return match ? `${match[1].toUpperCase()}:${match[2].toLowerCase()}` : null;
+}
+
 const rollingBounds = "SELECT now() - interval '7 days' AS start_at, now() AS end_at";
 const calendarBounds = `
   SELECT $3::date::timestamp AT TIME ZONE settings.zone AS start_at,
@@ -59,7 +64,9 @@ function integrationEvidence({ scoped = false, calendar = false } = {}) {
   )`;
 }
 
-export async function getIntegrationAlertCoverage(db, actor, { from, to, detailSource, detailStatus, detailReference } = {}) {
+export async function getIntegrationAlertCoverage(db, actor, {
+  from, to, detailSource, detailStatus, detailReference, detailCursor, limit,
+} = {}) {
   if (!actor?.id || !actor.companyId || !actor.branchId || !['operations', 'controller'].includes(actor.role)) {
     fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
   }
@@ -72,28 +79,42 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to, detailS
       || (detailStatus !== undefined && !['PENDING', 'MATERIALIZED'].includes(detailStatus))) {
     fail(400, 'Informe uma fonte ou situação válida para consultar os detalhes da cobertura.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_FILTER');
   }
-  const referenceMatch = typeof detailReference === 'string' ? evidenceReferencePattern.exec(detailReference.trim()) : null;
-  if (detailReference !== undefined && !referenceMatch) {
+  const reference = normalizeEvidenceReference(detailReference);
+  if (detailReference !== undefined && !reference) {
     fail(400, 'Informe a referência interna completa da evidência.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_REFERENCE');
   }
-  const reference = referenceMatch ? `${referenceMatch[1].toUpperCase()}:${referenceMatch[2].toLowerCase()}` : null;
+  const cursor = normalizeEvidenceReference(detailCursor);
+  if (detailCursor !== undefined && !cursor) {
+    fail(400, 'Informe um cursor válido para o detalhamento.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR');
+  }
+  const size = limit === undefined ? detailLimit : typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > detailLimit) {
+    fail(400, 'Informe um limite entre 1 e 100 evidências.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIMIT');
+  }
   const params = calendar ? [actor.companyId, actor.branchId, from, to] : [actor.companyId, actor.branchId];
-  const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null;
+  const detailed = detailSource !== undefined || detailStatus !== undefined || reference !== null || cursor !== null || limit !== undefined;
   const sourceParameter = params.length + 1;
   const detailQuery = detailed ? `,
+  anchor AS (
+    SELECT observed_at, reference FROM coverage WHERE evidence_reference = $${sourceParameter + 3}
+  ),
   detail_page AS (
-    SELECT * FROM coverage WHERE ($${sourceParameter}::text IS NULL OR source = $${sourceParameter})
+    SELECT coverage.* FROM coverage LEFT JOIN anchor ON TRUE
+    WHERE ($${sourceParameter}::text IS NULL OR source = $${sourceParameter})
       AND ($${sourceParameter + 1}::boolean IS NULL OR materialized = $${sourceParameter + 1})
       AND ($${sourceParameter + 2}::text IS NULL OR evidence_reference = $${sourceParameter + 2})
-    ORDER BY observed_at DESC, reference LIMIT $${sourceParameter + 3}
+      AND ($${sourceParameter + 3}::text IS NULL OR coverage.observed_at < anchor.observed_at
+        OR (coverage.observed_at = anchor.observed_at AND coverage.reference > anchor.reference))
+    ORDER BY coverage.observed_at DESC, coverage.reference LIMIT $${sourceParameter + 4}
   )` : '';
   const detailColumns = detailed ? `, ARRAY(SELECT jsonb_build_object(
     'source', page.source, 'evidenceReference', page.evidence_reference, 'observedAt', page.observed_at,
     'status', CASE WHEN page.materialized THEN 'MATERIALIZED' ELSE 'PENDING' END,
     'alertId', (SELECT alert.id FROM erp_operational_alert alert WHERE alert.company_id = page.company_id
       AND alert.branch_id = page.branch_id AND lower(alert.reference) = lower(page.reference))
-  ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details` : '';
-  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, detailLimit + 1);
+  ) FROM detail_page page ORDER BY page.observed_at DESC, page.reference) AS details,
+    ($${sourceParameter + 3}::text IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound"` : '';
+  if (detailed) params.push(detailSource ?? null, detailStatus === undefined ? null : detailStatus === 'MATERIALIZED', reference, cursor, size + 1);
   const { rows: [report] } = await db.query(`${integrationEvidence({ scoped: true, calendar })},
   counts AS (
     SELECT source, count(*)::text AS eligible, count(*) FILTER (WHERE materialized)::text AS materialized,
@@ -104,13 +125,18 @@ export async function getIntegrationAlertCoverage(db, actor, { from, to, detailS
     FROM counts), '{}'::jsonb) AS counts${detailColumns}
   FROM bounds`, params);
   if (!report) fail(403, 'Perfil sem acesso aos alertas operacionais.', 'OPERATIONAL_ALERT_ACCESS_DENIED');
+  if (detailed && !report.cursorFound) {
+    fail(400, 'Informe um cursor de evidência deste período e desta filial.', 'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR');
+  }
+  const truncated = detailed && report.details.length > size;
   return {
     from: report.from.toISOString(), to: report.to.toISOString(),
     ...(calendar ? { calendar: { from, to, timeZone: report.zone } } : {}),
     sources: sources.map(source => ({ source, ...(report.counts[source] ?? { eligible: '0', materialized: '0', pending: '0' }) })),
-    ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}) },
-      entries: report.details.slice(0, detailLimit).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString() })),
-      truncated: report.details.length > detailLimit } } : {}),
+    ...(detailed ? { detail: { filters: { source: detailSource ?? null, status: detailStatus ?? null, ...(reference ? { reference } : {}),
+      ...(cursor ? { cursor } : {}), ...(limit === undefined ? {} : { limit: size }) },
+      entries: report.details.slice(0, size).map(row => ({ ...row, observedAt: new Date(row.observedAt).toISOString() })),
+      truncated, ...(truncated ? { nextCursor: report.details[size - 1].evidenceReference } : {}) } } : {}),
   };
 }
 

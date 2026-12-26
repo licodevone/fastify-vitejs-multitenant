@@ -30,6 +30,8 @@ Ao selecionar `detailSource` (`NFE_PREVIEW`, `MASTER_IMPORT` ou `OPENING_STOCK_R
 
 O filtro `detailReference` busca a referência interna completa exibida na tabela, com prefixo da origem e UUID, antes do limite de 100 registros. Pode ser usado sozinho ou com fonte e situação e integra os mesmos filtros na exportação JSON. A busca aceita diferenças entre maiúsculas e minúsculas e preserva os totais da filial no período selecionado.
 
+O detalhamento aceita `limit` de 1 a 100. Quando houver mais evidências, envie `detail.nextCursor` como `detailCursor` na próxima consulta e mantenha o período e os filtros. O painel oferece navegação para o início e para a próxima página. A exportação JSON inclui a página selecionada e os totais de todo o período da filial.
+
 ## Histórico de métricas
 
 O histórico operacional registra contagens de respostas HTTP autenticadas por empresa, filial e janela UTC de cinco minutos. As respostas 4xx e 5xx têm contadores próprios. Rotas de sessão e operação ficam fora da coleta. Os registros guardam somente os limites da janela, a chave de agrupamento, os contadores e um identificador técnico da instância. A consulta é restrita ao perfil técnico ou à controladoria da filial.

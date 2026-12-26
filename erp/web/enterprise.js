@@ -60,11 +60,12 @@ export function renderHr(container, { data, actor, api, element, field, button, 
   const section = element("section", undefined, "accounting-section");
   section.append(element("h2", "Colaboradores e atribuições"));
   const collaboratorRow = collaborator => {
-    const active = collaborator.assignments.find(assignment => assignment.endsOn == null);
+    const activeAssignment = collaborator.assignments.find(assignment => assignment.status === "ACTIVE");
+    const openAssignment = collaborator.assignments.find(assignment => assignment.endsOn == null);
     const actions = element("div", undefined, "filter");
-    if (manager && active) {
+    if (manager && openAssignment) {
       for (const [action, title] of [["transfer", "Transferir posição"], ["end", "Encerrar atribuição"]]) {
-        const choices = positionChoices.filter(([id]) => id !== active.positionId);
+        const choices = positionChoices.filter(([id]) => id !== openAssignment.positionId);
         if (action === "transfer" && !choices.length) continue;
         const fields = [{ name: "effectiveOn", label: "Data efetiva", options: { type: "date" } }, { name: "reason", label: "Motivo profissional" }];
         if (action === "transfer") fields.unshift({ name: "positionId", label: "Nova posição", options: { choices } });
@@ -78,18 +79,21 @@ export function renderHr(container, { data, actor, api, element, field, button, 
     const dossier = element("a", `Baixar dossiê de ${collaborator.code} em JSON`);
     dossier.href = `${base}/collaborators/${encodeURIComponent(collaborator.id)}/export`;
     detail.append(dossier);
-    return [collaborator.code, collaborator.name, positions.find(position => position.id === active?.positionId)?.title ?? "—", detail, actions];
+    return [collaborator.code, collaborator.name, positions.find(position => position.id === activeAssignment?.positionId)?.title ?? "—", detail, actions];
   };
   const filters = element("form", undefined, "filter");
   const search = element("button", "Consultar colaboradores", "secondary");
   search.type = "submit";
   filters.append(field("code", "Código interno exato", { optional: true, maxLength: 32 }),
-    field("name", "Trecho do nome profissional", { optional: true, maxLength: 160 }), search);
+    field("name", "Trecho do nome profissional", { optional: true, maxLength: 160 }),
+    field("teamId", "Equipe da atribuição vigente", { choices: [["", "Todas"], ...teamChoices], optional: true }),
+    field("assignmentStatus", "Situação da atribuição", { choices: [["", "Todas"],
+      ["ASSIGNED", "Com atribuição vigente"], ["UNASSIGNED", "Sem atribuição vigente"]], optional: true }), search);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const records = element("div");
   function showCollaborators(matches) {
-    records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Atribuição sem encerramento", "Histórico", "Ações"],
+    records.replaceChildren(matches.length ? makeTable(["Código", "Nome profissional", "Posição vigente", "Histórico", "Ações"],
       matches.map(collaboratorRow)) : element("p", "Nenhum colaborador no recorte desta filial.", "empty"));
   }
   filters.addEventListener("submit", async event => {

@@ -202,6 +202,32 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
   const reference = `MASTER-IMPORT:${oldestPending}`;
   assert.equal(firstPage.detail.truncated, true);
   assert.ok(firstPage.detail.entries.every(entry => entry.evidenceReference !== reference));
+  const secondPage = await getIntegrationAlertCoverage(db, otherBranch, {
+    detailSource: 'MASTER_IMPORT', detailCursor: firstPage.detail.nextCursor.toLowerCase(),
+  });
+  const finalPage = await getIntegrationAlertCoverage(db, otherBranch, {
+    detailSource: 'MASTER_IMPORT', detailCursor: secondPage.detail.nextCursor,
+  });
+  const references = [firstPage, secondPage, finalPage].flatMap(page => page.detail.entries.map(entry => entry.evidenceReference));
+  assert.equal(references.length, 252);
+  assert.equal(new Set(references).size, references.length);
+  assert.ok(references.includes(reference));
+  assert.equal(secondPage.detail.filters.cursor, firstPage.detail.nextCursor);
+  assert.deepEqual(finalPage.sources, firstPage.sources);
+  assert.equal(finalPage.detail.truncated, false);
+  assert.equal(finalPage.detail.nextCursor, undefined);
+  const single = await getIntegrationAlertCoverage(db, otherBranch, { detailSource: 'MASTER_IMPORT', limit: '1' });
+  assert.deepEqual(single.detail.entries, firstPage.detail.entries.slice(0, 1));
+  assert.equal(single.detail.filters.limit, 1);
+  const explicitDefault = await getIntegrationAlertCoverage(db, otherBranch, { limit: '100' });
+  assert.equal(explicitDefault.detail.filters.limit, 100);
+  assert.ok(explicitDefault.detail.entries.length <= 100);
+  await assert.rejects(getIntegrationAlertCoverage(db, actor, { detailCursor: firstPage.detail.nextCursor }), {
+    code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR',
+  });
+  await assert.rejects(getIntegrationAlertCoverage(null, actor, { limit: '101' }), {
+    code: 'INVALID_INTEGRATION_COVERAGE_DETAIL_LIMIT',
+  });
   const exact = await getIntegrationAlertCoverage(db, otherBranch, { detailReference: reference.toLowerCase() });
   assert.deepEqual(exact.sources, remaining.sources);
   assert.equal(exact.detail.filters.reference, reference);

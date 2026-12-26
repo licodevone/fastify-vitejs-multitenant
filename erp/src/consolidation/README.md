@@ -18,6 +18,8 @@ A prévia devolve as duas linhas de origem e o par balanceado de ajustes propost
 
 `GET /api/consolidation/groups/:id/elimination-preview/export?period=AAAA-MM` exporta em JSON versionado as linhas disponíveis para conferência. O arquivo inclui grupo, competência, valores em texto e indicador de truncamento. A rota usa as permissões e os limites da consulta e realiza apenas leitura.
 
+A consulta e o download aceitam os filtros combináveis `currency` (código de três letras) e `amountMinor` (valor exato como inteiro positivo em unidades monetárias mínimas). O valor localiza o mesmo débito ou crédito antes do limite. A seleção do par reaplica as regras da prévia após a consulta.
+
 ## Evidência de conciliação bilateral
 
 A lista de conciliações aceita o filtro opcional `status` em `GET /api/consolidation/groups/:id/reconciliations?period=AAAA-MM`. Os valores são `DRAFT` (em revisão), `APPROVED` e `REJECTED`. O filtro é aplicado ao grupo e à competência consultados antes do limite de 100 registros.

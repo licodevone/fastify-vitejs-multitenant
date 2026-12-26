@@ -418,13 +418,22 @@ export function renderConsolidation(container, options) {
 
 function renderEliminationPreview(base, period, { actor, api, element, field, makeTable, accountingMoney }, refreshReconciliations) {
   const path = `${base}/elimination-preview`;
-  const query = new URLSearchParams({ period });
   const details = element("details", undefined, "accounting-section");
+  const filters = element("form", undefined, "filter");
+  const search = element("button", "Consultar lançamentos", "secondary");
+  search.type = "submit";
+  filters.append(field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("amountMinor", "Valor exato em unidades mínimas", { optional: true, maxLength: 19, inputMode: "numeric" }), search);
   const body = element("div");
-  details.append(element("summary", "Prévia de eliminação entre empresas"), body);
-  details.addEventListener("toggle", async () => {
-    if (!details.open || details.dataset.loading || details.dataset.loaded) return;
-    details.dataset.loading = "true";
+  body.setAttribute("aria-live", "polite");
+  details.append(element("summary", "Prévia de eliminação entre empresas"), filters, body);
+  async function load() {
+    if (search.disabled) return;
+    search.disabled = true;
+    const query = new URLSearchParams({ period });
+    for (const [key, value] of new FormData(filters)) {
+      if (value.trim()) query.set(key, key === "currency" ? value.trim().toUpperCase() : value.trim());
+    }
     body.textContent = "Consultando lançamentos do grupo…";
     try {
       const { lines, truncated } = await api(`${path}?${query}`);
@@ -497,8 +506,13 @@ function renderEliminationPreview(base, period, { actor, api, element, field, ma
       if (truncated) body.append(element("p", "A lista de lançamentos está limitada às primeiras linhas do recorte."));
       details.dataset.loaded = "true";
     } catch (error) { body.textContent = error.message; }
-    finally { delete details.dataset.loading; }
+    finally { search.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    void load();
   });
+  details.addEventListener("toggle", () => { if (details.open && !details.dataset.loaded) void load(); });
   return details;
 }
 
@@ -726,6 +740,7 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   filters.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
     field("currency", "Moeda", { optional: true, maxLength: 3 }),
     field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("planId", "UUID do plano", { optional: true, maxLength: 36 }),
     field("from", "Horizonte a partir de", { type: "date", optional: true }),
     field("to", "Horizonte até", { type: "date", optional: true }), submit);
   details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
@@ -825,18 +840,21 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       evidence, download, scenarioForm(plan, current));
     } catch (error) { if (version === current) projectionOutput.textContent = error.message; }
   }
-  async function loadPlans() {
-    if (submit.disabled) return;
+  function planFilters() {
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(filters)) {
       const input = value.trim();
       if (input) params.set(key, key === "currency" ? input.toUpperCase() : input);
     }
+    return params;
+  }
+  async function loadPlans(params = planFilters()) {
+    if (submit.disabled) return;
     const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando planos…";
     try {
-      const { plans, truncated } = await api(path + query);
+      const { plans, nextCursor } = await api(path + query);
       output.replaceChildren();
       if (actor.role === "treasury") output.append(button("Registrar plano de liquidez", () => openOperationalForm("Registrar plano de liquidez", path, [
         { name: "reference", label: "Referência do plano" }, { name: "currency", label: "Moeda (código de três letras)", options: { maxLength: 3, value: "BRL" } },
@@ -848,7 +866,9 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
         const controls = element("div", undefined, "filter");
         const dossier = element("a", "Baixar premissas e parecer em JSON", "secondary");
         dossier.href = `${path}/${encodeURIComponent(plan.id)}/export`;
-        controls.append(dossier);
+        const identity = element("details");
+        identity.append(element("summary", "Ver UUID do plano"), element("p", plan.id));
+        controls.append(dossier, identity);
         if (plan.status === "APPROVED") controls.append(button("Ver projeção", () => loadProjection(plan.id)));
         if (actor.role === "controller" && plan.status === "PENDING" && plan.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label, () => openOperationalForm(
@@ -860,11 +880,22 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
       });
       output.append(rows.length ? makeTable(["Referência", "Moeda", "Início", "Fim", "Saldo inicial", "Saldo mínimo", "Situação", "Justificativa", "Parecer", "Ações"], rows)
         : element("p", "Nenhum plano de liquidez neste recorte da filial."));
-      if (truncated) output.append(element("p", "Exibindo os planos mais recentes."));
-      const download = element("a", "Baixar o recorte de planos em JSON", "secondary");
+      const navigation = element("div", undefined, "filter");
+      if (params.has("cursor")) {
+        const first = new URLSearchParams(params);
+        first.delete("cursor");
+        navigation.append(button("Primeira página", () => loadPlans(first)));
+      }
+      if (nextCursor) {
+        const next = new URLSearchParams(params);
+        next.set("cursor", nextCursor);
+        navigation.append(button("Próximos planos", () => loadPlans(next)));
+      }
+      const download = element("a", "Baixar página de planos em JSON", "secondary");
       download.href = `${path}/export${query}`;
       download.download = "planos-liquidez.json";
-      output.append(download);
+      navigation.append(download);
+      output.append(navigation);
       details.dataset.loaded = "true";
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }

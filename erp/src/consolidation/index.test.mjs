@@ -22,6 +22,10 @@ const april = { groupId: 'grupo-piloto', period: '2026-04' };
 test('exige papel de grupo e parâmetros válidos antes de consultar o razão', async () => {
   await assert.rejects(listConsolidationGroups(null, { ...controller, role: 'controller' }), { code: 'CONSOLIDATION_ACCESS_DENIED' });
   await assert.rejects(getConsolidatedTrialBalance(null, controller, { ...april, period: '2026-13' }), { code: 'INVALID_ACCOUNTING_PERIOD' });
+  for (const filters of [{ currency: 'BRL\n' }, { currency: 'brl' }, { amountMinor: '1.5' },
+    { amountMinor: '0' }, { amountMinor: '9223372036854775808' }]) {
+    await assert.rejects(listEliminationLines(null, controller, { ...april, ...filters }), { code: 'INVALID_ELIMINATION_FILTERS' });
+  }
   await assert.rejects(previewElimination(null, controller, { ...april, lines: [
     { entryId: '9223372036854775808', lineNumber: 1 }, { entryId: '1', lineNumber: 1 },
   ] }), { code: 'INVALID_ELIMINATION_SELECTION' });
@@ -276,6 +280,23 @@ test('balancete por grupo usa concessão explícita, vigência, mês local, equi
     });
 
     assert.deepEqual((await db.query('SELECT count(*) FROM erp_ledger_entry')).rows, before.rows);
+  });
+  await t.test('filtra moeda e valor exato antes do limite de linhas', async () => {
+    for (let index = 0; index < 51; index += 1) await book(controller, 500);
+    const registry = await listEliminationLines(db, controller, april);
+    assert.equal(registry.truncated, true);
+    assert.equal(registry.lines.length, 100);
+    assert.ok(registry.lines.every(line => line.debitMinor === '500' || line.creditMinor === '500'));
+
+    const filters = { currency: 'USD', amountMinor: '11' };
+    const filtered = await listEliminationLines(db, controller, { ...april, ...filters });
+    assert.equal(filtered.truncated, false);
+    assert.deepEqual(filtered.filters, filters);
+    assert.deepEqual(filtered.lines.map(({ currency, debitMinor, creditMinor }) => [currency, debitMinor, creditMinor]),
+      [['USD', '11', '0'], ['USD', '0', '11']]);
+    assert.deepEqual(await exportEliminationLines(db, controller, { ...april, ...filters }), { schemaVersion: 1, ...filtered });
+    assert.deepEqual((await listEliminationLines(db, controller, { ...april, currency: 'BRL', amountMinor: '11' })).lines, []);
+    assert.ok((await listEliminationLines(db, controller, { ...april, amountMinor: String(max) })).lines.length > 0);
   });
   await db.query("UPDATE erp_consolidation_grant SET revoked_at = now() WHERE actor_id = 'horizonte-sp-group_controller'");
   await assert.rejects(getConsolidatedTrialBalance(db, controller, april), { code: 'CONSOLIDATION_GROUP_NOT_FOUND' });

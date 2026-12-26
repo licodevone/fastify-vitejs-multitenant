@@ -176,6 +176,18 @@ test('premissas de liquidez exigem revisão independente e projetam saldos diár
     assert.equal(recent.plans.length, 100);
     assert.ok(recent.plans.every(candidate => candidate.status === 'PENDING'));
     assert.deepEqual(await listLiquidityPlans(pool, treasury, { status: 'PENDING' }), recent);
+    assert.equal(recent.nextCursor, recent.plans.at(-1).id);
+    const pageFilters = { status: 'PENDING', cursor: recent.nextCursor };
+    const nextPlanPage = await listLiquidityPlans(pool, treasury, { ...pageFilters, cursor: recent.nextCursor.toUpperCase() });
+    assert.equal(nextPlanPage.truncated, false);
+    assert.equal(nextPlanPage.plans.length, 1);
+    assert.ok(nextPlanPage.plans[0].id < recent.nextCursor);
+    assert.deepEqual(await exportLiquidityPlanRegistry(pool, treasury, pageFilters),
+      { schemaVersion: 1, filters: pageFilters, ...nextPlanPage });
+    await assert.rejects(listLiquidityPlans(pool, { ...treasury, branchId: 'mg' }, pageFilters),
+      { code: 'INVALID_LIQUIDITY_PLAN_CURSOR' });
+    const exact = await listLiquidityPlans(pool, treasury, { planId: plan.id.toUpperCase() });
+    assert.deepEqual(exact.plans.map(candidate => candidate.id), [plan.id]);
     const liquiditySelection = { reference: ` ${plan.reference.toLowerCase()} `, currency: plan.currency, from: plan.through, to: plan.through };
     const filteredLiquidity = await listLiquidityPlans(pool, controller, liquiditySelection);
     assert.equal(filteredLiquidity.truncated, false);

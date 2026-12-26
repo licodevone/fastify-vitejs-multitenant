@@ -847,6 +847,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`${liquidityPath}/export?${liquidityQuery}`, treasury), {
     schemaVersion: 1, filters: liquidityFilters, ...filteredLiquidityPlans,
   });
+  const exactPlanId = liquidityDraft.json().plan.id;
+  const exactLiquidityFilters = { status: 'APPROVED', planId: exactPlanId, limit: '1' };
+  const exactLiquidityQuery = new URLSearchParams(exactLiquidityFilters);
+  assert.deepEqual(await get(`${liquidityPath}?${exactLiquidityQuery}`, treasury), filteredLiquidityPlans);
+  exactLiquidityQuery.set('cursor', exactPlanId);
+  const emptyLiquidityPage = await get(`${liquidityPath}?${exactLiquidityQuery}`, treasury);
+  assert.deepEqual(emptyLiquidityPage, { plans: [], truncated: false });
+  assert.deepEqual(await get(`${liquidityPath}/export?${exactLiquidityQuery}`, treasury), {
+    schemaVersion: 1, filters: { ...exactLiquidityFilters, cursor: exactPlanId, limit: 1 }, ...emptyLiquidityPage,
+  });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   assert.deepEqual(await get(liquidityPremisePath, controller), { schemaVersion: 1, plan: liquidityReport.plan });
   const { projection: cashProjection } = liquidityReport;
@@ -2603,6 +2613,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal((await app.inject({ url: `${hr}/registry`, headers: { cookie: controller } })).statusCode, 403);
   const filteredHrRegistry = await get(`${hr}/registry?code=piloto-01&name=Pessoa`, hrReader);
   assert.deepEqual(filteredHrRegistry.collaborators.map(row => row.id), [hire.json().collaborator.id]);
+  const hrAssignmentStatus = filteredHrRegistry.asOf >= '2026-12-01' ? 'ASSIGNED' : 'UNASSIGNED';
+  const hrByAssignmentStatus = await get(`${hr}/registry?code=piloto-01&assignmentStatus=${hrAssignmentStatus}`, hrReader);
+  assert.deepEqual(hrByAssignmentStatus, filteredHrRegistry);
+  const hrByAssignmentTeam = await get(`${hr}/registry?code=piloto-01&teamId=${teamId}`, hrReader);
+  assert.deepEqual(hrByAssignmentTeam.collaborators, hrAssignmentStatus === 'ASSIGNED' ? filteredHrRegistry.collaborators : []);
+  assert.equal((await get(`${hr}/registry?assignmentStatus=ACTIVE`, hrReader, 400)).code, 'INVALID_HR_REGISTRY_ASSIGNMENT_STATUS');
+  assert.equal((await get(`${hr}/registry?teamId=INVALID`, hrReader, 400)).code, 'INVALID_HR_REGISTRY_TEAM');
   const collaboratorDossierUrl = `${hr}/collaborators/${hire.json().collaborator.id}/export`;
   await get(collaboratorDossierUrl, controller, 403);
   const collaboratorDossierFile = await app.inject({ url: collaboratorDossierUrl, headers: { cookie: hrReader } });
@@ -3249,6 +3266,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(eliminationDownload.headers['content-disposition'], 'attachment; filename="lancamentos-eliminacao-intercompanhia.json"');
   assert.equal(eliminationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(eliminationDownload.json(), { schemaVersion: 1, ...groupLines.json() });
+  const eliminationFilter = { currency: 'BRL', amountMinor: '9223372036854775807' };
+  const eliminationQuery = new URLSearchParams({ period: date, ...eliminationFilter });
+  const filteredElimination = await get(`${eliminationUrl}?${eliminationQuery}`, groupController, 200);
+  assert.deepEqual(filteredElimination.filters, eliminationFilter);
+  assert.deepEqual(filteredElimination.lines, []);
+  assert.deepEqual(await get(`${eliminationUrl}/export?${eliminationQuery}`, groupController, 200),
+    { schemaVersion: 1, ...filteredElimination });
   const twoLocalLines = groupLines.json().lines.filter(line => line.companyId === 'horizonte').slice(0, 2);
   assert.equal(twoLocalLines.length, 2);
   const invalidElimination = await post(groupController, eliminationUrl, {
@@ -6313,6 +6337,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     filters: { source: null, status: null, reference: integrationReference }, entries: [], truncated: false,
   });
   assert.deepEqual(await get(`${integrationCoveragePath}/export${referenceQuery}`, technicalActor), { schemaVersion: 1, ...referenceCoverage });
+  const limitedQuery = `${referenceQuery}&limit=1`;
+  const limitedCoverage = await get(`${integrationCoveragePath}${limitedQuery}`, technicalActor);
+  assert.equal(limitedCoverage.detail.filters.limit, 1);
+  assert.deepEqual(await get(`${integrationCoveragePath}/export${limitedQuery}`, technicalActor), { schemaVersion: 1, ...limitedCoverage });
+  assert.equal((await get(`${integrationCoveragePath}${limitedQuery}&detailCursor=${encodeURIComponent(integrationReference)}`, technicalActor, 400)).code,
+    'INVALID_INTEGRATION_COVERAGE_DETAIL_CURSOR');
   assert.equal((await get(`${integrationCoveragePath}?from=2020-03-29`, technicalActor, 400)).code,
     'INVALID_INTEGRATION_COVERAGE_DATES');
   const scanPath = `${integrationCoveragePath}/scan`;

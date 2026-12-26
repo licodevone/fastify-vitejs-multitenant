@@ -131,6 +131,8 @@ WITH allowed AS (
         AND reversal.document_id = ledger.document_id AND reversal.reversal_of = ledger.source_entry_id AND reversal.period <= $5
     )
     AND ($6::bigint[] IS NULL OR (ledger.id, line.line_number) IN (SELECT * FROM unnest($6::bigint[], $7::integer[])))
+    AND ($8::text IS NULL OR ledger.currency = $8)
+    AND ($9::bigint IS NULL OR line.debit_minor = $9 OR line.credit_minor = $9)
   ORDER BY ledger.id DESC, line.line_number
   LIMIT 101
 )
@@ -139,19 +141,28 @@ SELECT jsonb_build_object('id', allowed.id, 'name', allowed.name) AS "group",
 FROM allowed
 `;
 
-async function findEliminationLines(db, actor, groupId, period, lines = null) {
+async function findEliminationLines(db, actor, groupId, period, { lines, currency, amountMinor } = {}) {
   const { rows: [snapshot] } = await db.query(eliminationLines, [
     actor.companyId, actor.branchId, actor.id, groupId, `${period}-01`,
     lines?.map(line => line.entryId) ?? null, lines?.map(line => line.lineNumber) ?? null,
+    currency ?? null, amountMinor ?? null,
   ]);
   if (!snapshot) fail(404, 'Grupo contábil não encontrado.', 'CONSOLIDATION_GROUP_NOT_FOUND');
   return snapshot;
 }
 
-export async function listEliminationLines(db, actor, { groupId, period } = {}) {
+export async function listEliminationLines(db, actor, { groupId, period, currency, amountMinor } = {}) {
   validateGroupPeriod(actor, groupId, period);
-  const snapshot = await findEliminationLines(db, actor, groupId, period);
-  return { group: snapshot.group, period, lines: snapshot.lines.slice(0, 100), truncated: snapshot.lines.length > 100 };
+  if ((currency !== undefined && (typeof currency !== 'string' || currency.length !== 3 || !/^[A-Z]{3}$/.test(currency)))
+    || (amountMinor !== undefined && (typeof amountMinor !== 'string' || !/^[1-9][0-9]{0,18}$/.test(amountMinor)
+      || BigInt(amountMinor) > 9223372036854775807n || amountMinor.trim() !== amountMinor))) {
+    fail(400, 'Informe uma moeda válida ou um valor inteiro positivo em unidades monetárias mínimas.', 'INVALID_ELIMINATION_FILTERS');
+  }
+  const snapshot = await findEliminationLines(db, actor, groupId, period, { currency, amountMinor });
+  return { group: snapshot.group, period, lines: snapshot.lines.slice(0, 100), truncated: snapshot.lines.length > 100,
+    ...(currency === undefined && amountMinor === undefined ? {} : { filters: {
+      ...(currency === undefined ? {} : { currency }), ...(amountMinor === undefined ? {} : { amountMinor }),
+    } }) };
 }
 
 export async function exportEliminationLines(db, actor, filters) {
@@ -166,7 +177,7 @@ export async function previewElimination(db, actor, { groupId, period, lines } =
     Object.keys(line).some(key => !['entryId', 'lineNumber'].includes(key)))) {
     fail(400, 'Informe duas linhas do razão pelos identificadores da consulta.', 'INVALID_ELIMINATION_SELECTION');
   }
-  const snapshot = await findEliminationLines(db, actor, groupId, period, lines);
+  const snapshot = await findEliminationLines(db, actor, groupId, period, { lines });
   const [first, second] = snapshot.lines;
   if (!first || !second || first.companyId === second.companyId || first.currency !== second.currency ||
       first.debitMinor !== second.creditMinor || first.creditMinor !== second.debitMinor) {

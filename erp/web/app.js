@@ -2604,7 +2604,16 @@ function renderIntegrationAlertCoverage() {
         if (row.alertId) alert.href = `/api/ops/alerts/${encodeURIComponent(row.alertId)}/export`;
         return [labels[row.source], row.evidenceReference, activityDate(row.observedAt), alert];
       })) : element("p", "Nenhuma evidência nos filtros de detalhamento."));
-      if (detail.truncated) output.append(element("p", "Exibindo as 100 evidências mais recentes deste recorte."));
+      const paging = new URLSearchParams(query);
+      if (paging.has("detailCursor")) {
+        const first = new URLSearchParams(paging);
+        first.delete("detailCursor");
+        output.append(button("Primeiras evidências", () => consultCoverage(first)));
+      }
+      if (detail.nextCursor) {
+        paging.set("detailCursor", detail.nextCursor);
+        output.append(button("Próximas evidências", () => consultCoverage(paging)));
+      }
     }
     currentQuery = query;
     download.href = `${path}/export${query}`;
@@ -2613,15 +2622,17 @@ function renderIntegrationAlertCoverage() {
   const controls = element("form", undefined, "filter");
   const consult = element("button", "Consultar cobertura", "secondary");
   consult.type = "submit";
-  controls.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function consultCoverage(params) {
     if (consult.disabled) return;
     consult.disabled = true;
-    const params = new URLSearchParams([...new FormData(controls)].filter(([, value]) => value));
     try {
       await loadCoverage(params.size ? `?${params}` : "");
     } catch (error) { output.textContent = error.message; }
     finally { consult.disabled = false; }
+  }
+  controls.addEventListener("submit", event => {
+    event.preventDefault();
+    void consultCoverage(new URLSearchParams([...new FormData(controls)].filter(([, value]) => value)));
   });
   controls.append(field("from", "Data inicial", { type: "date", optional: true }),
     field("to", "Data final", { type: "date", optional: true }),
@@ -2639,7 +2650,9 @@ function renderIntegrationAlertCoverage() {
       try {
         const { created } = await api(`${path}/scan`, {});
         status.textContent = `Alertas registrados na varredura: ${created}.`;
-        await loadCoverage().catch(error => { output.textContent = error.message; });
+        const first = new URLSearchParams(currentQuery);
+        first.delete("detailCursor");
+        await loadCoverage(first.size ? `?${first}` : "").catch(error => { output.textContent = error.message; });
       } catch (error) { status.textContent = error.message; }
       finally { scan.disabled = consult.disabled = false; }
     });
