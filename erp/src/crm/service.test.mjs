@@ -314,6 +314,16 @@ test('atendimento exige cliente ativo, isola filial e registra uma decisão conc
       schemaVersion: 1, ...ownedAfterReopen, owners: [{ createdBy: agent.id, pending: '0', acknowledged: '1', pendingClosed: '0' }],
       totals: { pending: '0', acknowledged: '1', pendingClosed: '0' },
     });
+    const evidenceSearch = { ...ownedFilters, ticketId: lateId.toUpperCase(), evidenceReference: ' conf-01 ' };
+    const evidenceFilters = { ticketId: lateId, evidenceReference: 'conf-01' };
+    assert.deepEqual(await listServiceEscalationQueue(db, manager, evidenceSearch), { ...ownedAfterReopen, filters: evidenceFilters });
+    assert.deepEqual(await exportServiceEscalationQueue(db, manager, evidenceSearch), { ...ownedExport, filters: evidenceFilters });
+    const evidenceSummary = await summarizeServiceEscalationQueue(db, manager, evidenceSearch);
+    assert.deepEqual(evidenceSummary.totals, ownedExport.totals);
+    assert.deepEqual(evidenceSummary.filters, evidenceFilters);
+    assert.deepEqual((await listServiceEscalationQueue(db, { ...manager, branchId: 'other' }, evidenceSearch)).escalations, []);
+    assert.deepEqual((await summarizeServiceEscalationQueue(db, manager, { ...evidenceSearch, evidenceReference: '%' })).totals, emptySummary);
+    await assert.rejects(listServiceEscalationQueue(db, manager, { ticketId: `${lateId}\n` }), { code: 'CRM_ESCALATION_INVALID_QUEUE_FILTER' });
     await db.query(`INSERT INTO erp_crm_service_level_policy (company_id, branch_id, id, version, target_minutes, reason, created_by)
       SELECT 'co', 'main', gen_random_uuid(), version, 30, 'Histórico de teste', $1 FROM generate_series(3, 102) AS version`, [manager.id]);
     const cappedPolicies = await listServiceLevelPolicies(db, agent, { status: 'HISTORICAL' });

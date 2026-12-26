@@ -57,7 +57,7 @@ function code(value, label, max) {
 }
 
 async function getSerial(db, params, id) {
-  if (typeof id !== 'string' || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
+  if (typeof id !== 'string' || id.length !== 36 || !uuidPattern.test(id)) fail(400, 'Informe um registro de série válido.', 'INVALID_STOCK_SERIAL_ID');
   const { rows: [record] } = await db.query(`${serialsQuery} AND item.id = $3`, [...params, id]);
   if (!record) fail(404, 'Número de série não encontrado nesta filial.', 'STOCK_SERIAL_NOT_FOUND');
   return record;
@@ -140,6 +140,10 @@ async function recordRetirement(client, actor, params, record, reference, explan
 export async function listStockSerialIssues(db, actor, serialId) {
   const params = scope(actor);
   await getSerial(db, params, serialId);
+  return readStockSerialIssues(db, params, serialId);
+}
+
+async function readStockSerialIssues(db, params, serialId) {
   const { rows } = await db.query(`${issuesQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
     [...params, serialId, pageSize + 1]);
   return { issues: rows.slice(0, pageSize), truncated: rows.length > pageSize };
@@ -196,6 +200,10 @@ export async function reviewStockSerialIssue(client, actor, serialId, id, { deci
 export async function listStockSerialReturns(db, actor, serialId) {
   const params = scope(actor);
   await getSerial(db, params, serialId);
+  return readStockSerialReturns(db, params, serialId);
+}
+
+async function readStockSerialReturns(db, params, serialId) {
   const { rows } = await db.query(`${returnsQuery} ORDER BY request.requested_at DESC, request.id DESC LIMIT $4`,
     [...params, serialId, pageSize + 1]);
   return { returns: rows.slice(0, pageSize), truncated: rows.length > pageSize };
@@ -204,6 +212,28 @@ export async function listStockSerialReturns(db, actor, serialId) {
 export async function exportStockSerialReturns(db, actor, serialId) {
   const report = await listStockSerialReturns(db, actor, serialId);
   return { schemaVersion: 1, serialId: serialId.toLowerCase(), ...report };
+}
+
+export async function exportStockSerialDossier(db, actor, id) {
+  const params = scope(actor);
+  const serial = await getSerial(db, params, id);
+  const issueHistory = await readStockSerialIssues(db, params, serial.id);
+  const returnHistory = await readStockSerialReturns(db, params, serial.id);
+  const { rows } = await db.query(`WITH sources AS (
+      SELECT id, 'stock_serial_issue' AS type FROM erp_stock_serial_issue
+      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3
+      UNION ALL
+      SELECT id, 'stock_serial_return' FROM erp_stock_serial_return
+      WHERE company_id = $1 AND branch_id = $2 AND serial_id = $3
+    ) SELECT movement.id::text, movement.source_type AS "sourceType", movement.source_id AS "sourceId",
+      movement.occurred_at AS "occurredAt", movement.on_hand_delta::text AS "onHandDelta",
+      movement.reserved_delta::text AS "reservedDelta"
+    FROM erp_stock_movement movement JOIN sources ON (movement.source_type, movement.source_id) = (sources.type, sources.id)
+    WHERE movement.company_id = $1 AND movement.branch_id = $2 AND movement.sku = $4
+    ORDER BY movement.id DESC LIMIT $5`, [...params, serial.id, serial.sku, pageSize + 1]);
+  return { schemaVersion: 1, serial, issueHistory, returnHistory, movementHistory: {
+    movements: rows.slice(0, pageSize), truncated: rows.length > pageSize,
+  } };
 }
 
 async function getReturn(db, params, serialId, id) {

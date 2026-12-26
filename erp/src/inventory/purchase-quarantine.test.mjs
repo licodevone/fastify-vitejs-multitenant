@@ -6,7 +6,7 @@ import { createPurchaseStore, migrate, transaction } from '../platform/store.mjs
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from './purchase-quarantine-sampling-report.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from './supplier-corrective-action-summary.mjs';
-import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
+import { createSupplierCorrectiveAction, exportSupplierCorrectiveActions, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from './supplier-corrective-actions.mjs';
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from './purchase-quarantine.mjs';
@@ -103,6 +103,17 @@ test('retém somente saldo livre de recebimento, protege estorno e libera com re
   assert.ok(overdueActions.actions[0].daysUntilDue < 0);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { deadline: 'NO_DEADLINE' })).actions, []);
   const byAssignee = await listSupplierCorrectiveActions(pool, manager, { assigneeId: operator.id, deadline: 'OVERDUE' });
+  const queueFilters = { deadline: 'OVERDUE', assigneeId: operator.id, sku: corrective.sku.toLowerCase(), sampleId: firstSample.id.toUpperCase() };
+  const scopedQueue = await listSupplierCorrectiveActions(pool, manager, queueFilters);
+  assert.deepEqual(scopedQueue.actions.map(row => row.id), [corrective.id]);
+  assert.deepEqual(await exportSupplierCorrectiveActions(pool, manager, queueFilters), {
+    schemaVersion: 1, filters: { ...queueFilters, sku: corrective.sku, sampleId: firstSample.id },
+    actions: scopedQueue.actions, businessDate: scopedQueue.businessDate, truncated: false,
+  });
+  assert.deepEqual((await exportSupplierCorrectiveActions(pool, outsider, queueFilters)).actions, []);
+  assert.deepEqual((await exportSupplierCorrectiveActions(pool, actor('quality_operator'), queueFilters)).actions, []);
+  assert.deepEqual((await listSupplierCorrectiveActions(pool, operator, { ...queueFilters, sku: 'INEXISTENTE' })).actions, []);
+  await assert.rejects(listSupplierCorrectiveActions(null, manager, { sampleId: `${firstSample.id}\n` }), { code: 'SUPPLIER_CORRECTIVE_INVALID_ID' });
   assert.deepEqual(byAssignee.actions.map(action => action.id), [corrective.id]);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, manager, { assigneeId: 'horizonte-mg-quality_operator' })).actions, []);
   assert.deepEqual((await listSupplierCorrectiveActions(pool, outsider, { assigneeId: operator.id })).actions, []);

@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialDossier, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from './serials.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -149,6 +149,18 @@ test('série exige conferência, evita duplicatas e preserva encerramento indepe
       assert.equal(approvedReturn.status, 'APPROVED');
       assert.equal(approvedReturn.issueId, issue.id);
       assert.equal(approvedReturn.reviewedBy, controller.id);
+      const dossier = await exportStockSerialDossier(db, warehouse, active.id.toUpperCase());
+      assert.deepEqual(dossier.serial, serial);
+      assert.deepEqual(dossier.issueHistory, issueRegistry);
+      assert.deepEqual(dossier.returnHistory, returnRegistry);
+      assert.equal(dossier.movementHistory.truncated, false);
+      assert.deepEqual(dossier.movementHistory.movements.map(({ sourceType, sourceId, onHandDelta, reservedDelta }) =>
+        [sourceType, sourceId, onHandDelta, reservedDelta]), [
+        ['stock_serial_return', physicalReturn.id, '1', '0'], ['stock_serial_issue', issue.id, '-1', '0'],
+      ]);
+      assert.deepEqual((await exportStockSerialDossier(db, warehouse, closed.id)).movementHistory, { movements: [], truncated: false });
+      await assert.rejects(exportStockSerialDossier(db, target, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
+      await assert.rejects(exportStockSerialDossier(db, { ...warehouse, role: 'requester' }, active.id), { code: 'STOCK_SERIAL_ACCESS_DENIED' });
       await assert.rejects(exportStockSerialReturns(db, target, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
       await assert.rejects(exportStockSerialReturns(db, outside, active.id), { code: 'STOCK_SERIAL_NOT_FOUND' });
       await assert.rejects(exportStockSerialReturns(db, { ...warehouse, role: 'requester' }, active.id), { code: 'STOCK_SERIAL_ACCESS_DENIED' });

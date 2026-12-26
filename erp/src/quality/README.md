@@ -34,4 +34,4 @@ O bloqueio impede baixa, expedição, novas reservas e remoção do saldo do con
 
 ## Ações corretivas de fornecedores
 
-`GET /api/quality/supplier-corrective-actions` aceita `assigneeId`, o identificador textual do responsável, em conjunto com `deadline`. O painel carrega os responsáveis elegíveis da filial. A consulta aplica ambos os filtros antes do limite de 100 ações. Operadores de qualidade continuam consultando apenas as próprias ações, e a gerência continua consultando as amostras elegíveis para atribuição na filial.
+`GET /api/quality/supplier-corrective-actions` aceita `assigneeId`, `deadline`, `sku` e `sampleId` em conjunto. A consulta aplica os filtros das ações antes do limite de 100 registros. A exportação JSON da fila usa o mesmo escopo, inclusive a restrição dos operadores às próprias ações. A gerência consulta as amostras elegíveis para atribuição na filial.

@@ -72,6 +72,8 @@ A gerência registra ciência com parecer, inclusive após o encerramento do cha
 
 `GET /api/crm/service-tickets/escalation-queue/summary` usa os mesmos perfis e filtros da fila, com `status=ALL` por padrão. Agrupa por quem registrou o escalonamento e retorna contagens exatas como texto em `owners` e `totals`, incluindo pendências em chamados encerrados. As contagens incluem todos os escalonamentos do recorte, mesmo quando a lista exibe apenas os primeiros 100.
 
+A fila, o resumo e a exportação aceitam `ticketId` com o UUID exato do chamado e `evidenceReference` com um trecho literal da referência interna, sem distinção de maiúsculas. Os filtros são combináveis com ciência e responsabilidade, atuam antes do limite e aparecem no objeto `filters` quando utilizados.
+
 `GET /api/crm/service-tickets/escalation-queue/export` baixa a fila em JSON versionado, com as mesmas permissões, filtros e limites da consulta. A lista e o resumo usam o mesmo recorte e a mesma visão do banco. O arquivo inclui a situação de ciência, a responsabilidade e a indicação de truncamento. O painel usa os filtros da última consulta exibida e obtém os dados vigentes no momento do download.
 
 ### Portal de acompanhamento

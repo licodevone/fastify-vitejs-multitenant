@@ -47,7 +47,7 @@ function scope(actor, allowed = roles) {
 }
 
 function identifier(value) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'SUPPLIER_CORRECTIVE_INVALID_ID');
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(400, 'Informe um identificador válido.', 'SUPPLIER_CORRECTIVE_INVALID_ID');
   return value;
 }
 
@@ -76,26 +76,40 @@ async function lockAction(client, keys, id) {
   return getAction(client, keys, id);
 }
 
-export async function listSupplierCorrectiveActions(db, actor, { deadline = 'ALL', assigneeId } = {}) {
+async function readSupplierCorrectiveActions(db, actor, { deadline = 'ALL', assigneeId, sku, sampleId } = {}) {
   const keys = scope(actor);
   if (deadline !== 'ALL' && !deadlines.includes(deadline)) fail(400, 'Informe um filtro de prazo válido.', 'SUPPLIER_CORRECTIVE_INVALID_DEADLINE');
   if (assigneeId !== undefined && (typeof assigneeId !== 'string' || !assigneeId.trim() || assigneeId.length > 160 || assigneeId.includes('\0'))) {
     fail(400, 'Informe um identificador de responsável com até 160 caracteres.', 'SUPPLIER_CORRECTIVE_INVALID_ASSIGNEE');
   }
+  const product = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120).toUpperCase();
+  const sample = sampleId === undefined ? undefined : identifier(sampleId).toLowerCase();
   const { rows } = await db.query(`SELECT * FROM (${backlogRows(
-    '($3::text IS NULL OR action.assignee_id = $3) AND ($4::text IS NULL OR action.assignee_id = $4)',
+    `($3::text IS NULL OR action.assignee_id = $3) AND ($4::text IS NULL OR action.assignee_id = $4)
+      AND ($8::text IS NULL OR hold.sku = $8) AND ($9::uuid IS NULL OR sample.id = $9)`,
   )}) backlog
     WHERE $5 = 'ALL' OR backlog.deadline = $5
     ORDER BY array_position($6::text[], backlog.deadline), "dueOn" ASC NULLS LAST, "createdAt" DESC, id DESC
-    LIMIT $7`, [...keys, actor.role === 'quality_operator' ? actor.id : null, assigneeId?.trim() ?? null, deadline, deadlines, pageSize + 1]);
+    LIMIT $7`, [...keys, actor.role === 'quality_operator' ? actor.id : null, assigneeId?.trim() ?? null, deadline, deadlines,
+    pageSize + 1, product ?? null, sample ?? null]);
   const { rows: [{ businessDate }] } = await db.query(`SELECT to_char(erp_lot_business_date($1, $2), 'YYYY-MM-DD') AS "businessDate"`, keys);
+  const filters = { deadline, ...Object.fromEntries(Object.entries({ assigneeId: assigneeId?.trim(), sku: product, sampleId: sample })
+    .filter(([, value]) => value !== undefined)) };
+  return { filters, actions: rows.slice(0, pageSize).map(action => expose(action)), businessDate, truncated: rows.length > pageSize };
+}
+
+export async function listSupplierCorrectiveActions(db, actor, selection) {
+  const { actions, businessDate, truncated } = await readSupplierCorrectiveActions(db, actor, selection);
   const { rows: candidates } = actor.role === 'quality_manager' ? await db.query(`SELECT ${sourceFields},
     purchase.snapshot->>'supplier' AS "supplierName" FROM ${sources}
     WHERE hold.company_id = $1 AND hold.branch_id = $2
       AND NOT EXISTS (SELECT 1 FROM erp_supplier_corrective_action action WHERE action.sample_id = sample.id)
-    ORDER BY inspection.reviewed_at DESC, sample.id DESC LIMIT $3`, [...keys, pageSize + 1]) : { rows: [] };
-  return { actions: rows.slice(0, pageSize).map(action => expose(action)), eligibleSamples: candidates.slice(0, pageSize),
-    businessDate, truncated: rows.length > pageSize || candidates.length > pageSize };
+    ORDER BY inspection.reviewed_at DESC, sample.id DESC LIMIT $3`, [actor.companyId, actor.branchId, pageSize + 1]) : { rows: [] };
+  return { actions, eligibleSamples: candidates.slice(0, pageSize), businessDate, truncated: truncated || candidates.length > pageSize };
+}
+
+export async function exportSupplierCorrectiveActions(db, actor, selection) {
+  return { schemaVersion: 1, ...await readSupplierCorrectiveActions(db, actor, selection) };
 }
 
 export async function getSupplierCorrectiveActionDossier(db, actor, id) {

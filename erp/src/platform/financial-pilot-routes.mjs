@@ -2,7 +2,7 @@ import { actOnAsset, createAsset, exportAssetDossier, exportAssetRegistry, expor
 import { createAssetAcquisition, exportAssetAcquisition, listAssetAcquisition, reviewAssetAcquisition } from '../assets/acquisition.mjs';
 import { createAssetDisposal, exportAssetDisposal, listAssetDisposal, reviewAssetDisposal } from '../assets/disposal.mjs';
 import { createAssetDepreciation, exportAssetDepreciation, listAssetDepreciation, reviewAssetDepreciation } from '../assets/depreciation.mjs';
-import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
+import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from '../accounting/corrections.mjs';
 import { approveBudget, createBudget, createCostCenter, exportBudgetRegistry, exportBudgetUsage, getBudgetUsage, listBudgetRegistry } from '../budget/index.mjs';
 import {
@@ -75,13 +75,18 @@ export function registerFinancialPilotRoutes(app, pool, { requireActor, bodyObje
     return { plan };
   });
   const correctionPath = '/api/accounting/corrections';
-  app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request), { status: request.query.status }));
+  app.get(correctionPath, async request => listAccountingCorrections(pool, requireActor(request), request.query));
   app.get(`${correctionPath}/export`, async (request, reply) => {
-    const report = await exportAccountingCorrections(pool, requireActor(request), { status: request.query.status });
+    const report = await exportAccountingCorrections(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="retificacoes-contabeis.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get(`${correctionPath}/sources`, async request => listCorrectionSources(pool, requireActor(request)));
+  app.get(`${correctionPath}/:id/export`, async (request, reply) => {
+    const report = await exportAccountingCorrectionDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-retificacao-contabil.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post(correctionPath, async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

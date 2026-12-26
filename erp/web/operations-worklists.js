@@ -1540,9 +1540,11 @@ export function renderStockSerials({ actor, api, element, field, button, makeTab
     const issuePath = `${serialPath}/issues`;
     const returnPath = `${serialPath}/returns`;
     const panel = element("details");
+    const dossier = element("a", "Baixar dossiê da série em JSON", "secondary");
+    dossier.href = `${serialPath}/export`;
     const body = element("div");
     body.setAttribute("aria-live", "polite");
-    panel.append(element("summary", "Saída, retorno e encerramento"), body);
+    panel.append(element("summary", "Saída, retorno e encerramento"), dossier, body);
     panel.addEventListener("toggle", async () => {
       if (!panel.open || panel.dataset.loaded || panel.dataset.loading) return;
       panel.dataset.loading = "true";

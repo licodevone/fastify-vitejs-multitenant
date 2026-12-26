@@ -15,7 +15,8 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
   if (actor.role !== 'quality_operator' && actors.length) {
     filters.append(field('assigneeId', 'Responsável', { choices: [['', 'Todos'], ...actors], optional: true }));
   }
-  filters.append(submit);
+  filters.append(field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
+    field('sampleId', 'UUID da amostra', { optional: true, maxLength: 36 }), submit);
   panel.append(element('summary', 'Ações corretivas de fornecedores'), filters, result);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   let loading = false;
@@ -26,10 +27,11 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
     submit.disabled = true;
     result.textContent = 'Consultando ações corretivas…';
     try {
-      const params = new URLSearchParams(new FormData(filters));
-      if (!params.get('assigneeId')) params.delete('assigneeId');
+      const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       const { actions, eligibleSamples, businessDate, truncated } = await api(`${path}?${params}`);
-      result.replaceChildren(element('p', `Data local da filial: ${businessDate}`));
+      const queueDownload = element('a', 'Baixar fila de ações corretivas em JSON', 'secondary');
+      queueDownload.href = `${path}/export?${params}`;
+      result.replaceChildren(element('p', `Data local da filial: ${businessDate}`), queueDownload);
       if (actor.role === 'quality_manager' && actors.length && eligibleSamples.length) {
         result.append(button('Atribuir ação corretiva', () => openOperationalForm('Atribuir ação corretiva', path, [
           { name: 'sampleId', label: 'Amostra rejeitada', options: { choices: eligibleSamples.map(sample => [sample.sampleId,
@@ -56,6 +58,7 @@ export function renderSupplierCorrectiveActions({ api, actor, personas = [], ele
             download.href = `${dossierPath}?download=1`;
             dossierBody.replaceChildren(
               element('p', dossier.action.reason),
+              element('p', `UUID da amostra: ${sample.id}`),
               makeTable(['Registro', 'Evidência', 'Situação'], [
                 [`Amostra ${sample.revision}`, sample.evidenceReference, 'Rejeitada na revisão'],
                 [`Recebimento ${retention.receiptId}`, retention.evidenceReference, retention.status === 'RELEASED' ? 'Liberado' : 'Retido'],

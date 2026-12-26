@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { actOnOpeningBalance, createOpeningBalance, listCorrectedOpeningSources } from '../accounting-opening/index.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { createAccountingCorrection, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
+import { createAccountingCorrection, exportAccountingCorrectionDossier, exportAccountingCorrections, listAccountingCorrections, listCorrectionSources,
   reviewAccountingCorrection } from './corrections.mjs';
 import { changePeriod, listLedger, listPeriodBalances } from './index.mjs';
 import { reconcileLedger } from './reconcile.mjs';
@@ -124,6 +124,19 @@ test('retificação de abertura preserva o lançamento, exige revisão separada 
     decided_at = clock_timestamp(), reason = 'Teste de integridade', correction_id = NULL WHERE id = $1`,
   [replacement.id, manager.id]), /immutable/);
   assert.equal((await decide(replacement, 'apply')).status, 'APPLIED');
+  const selection = { status: 'APPROVED', period: approvedCorrection.period, entryId };
+  assert.deepEqual(await exportAccountingCorrections(db, manager, selection), {
+    schemaVersion: 1, filters: selection, corrections: [approvedCorrection], truncated: false,
+  });
+  assert.deepEqual(await listAccountingCorrections(db, manager, { ...selection, period: '2026-01' }), { corrections: [], truncated: false });
+  await assert.rejects(listAccountingCorrections(null, manager, { entryId: '9223372036854775808' }), { code: 'INVALID_ACCOUNTING_CORRECTION_FILTER' });
+  assert.deepEqual(await exportAccountingCorrectionDossier(db, manager, draft.id), {
+    schemaVersion: 1, correction: approvedCorrection, replacements: [
+      { id: replacement.id, reference: replacement.reference, period: replacement.period, status: 'APPLIED' },
+      { id: firstReplacement.id, reference: firstReplacement.reference, period: firstReplacement.period, status: 'REJECTED' },
+    ], replacementsTruncated: false,
+  });
+  await assert.rejects(exportAccountingCorrectionDossier(db, foreign, draft.id), { code: 'ACCOUNTING_CORRECTION_NOT_FOUND' });
   await assert.rejects(replace({ reference: 'CORRIGIDA-DUPLICADA' }), { code: 'ACCOUNTING_OPENING_REPLACEMENT_EXISTS' });
   const newLedger = await listLedger(db, manager, { period: replacement.period });
   assert.equal(newLedger.entries.find(entry => entry.module === 'opening_balance').lines[0].debitMinor, '9007199254740991');

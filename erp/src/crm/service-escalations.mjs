@@ -19,7 +19,9 @@ const queueSelection = `FROM ${recordTables}
     AND ticket.branch_id = escalation.branch_id AND ticket.id = escalation.ticket_id
   WHERE escalation.company_id = $1 AND escalation.branch_id = $2
     AND ($3 = 'ALL' OR (ack.escalation_id IS NULL) = ($3 = 'PENDING'))
-    AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)`;
+    AND ($4 = 'BRANCH' OR escalation.created_by = $5 OR ack.acknowledged_by = $5)
+    AND ($6::uuid IS NULL OR escalation.ticket_id = $6)
+    AND ($7::text IS NULL OR strpos(lower(escalation.evidence_reference), lower($7)) > 0)`;
 
 function identifier(value) {
   if (typeof value !== 'string' || !identifierPattern.test(value)) {
@@ -74,25 +76,32 @@ export async function listServiceEscalations(db, actor, ticketId) {
   return { escalations: rows.slice(0, limit), truncated: rows.length > limit, eligible };
 }
 
-function queueParameters(actor, status, ownership) {
+function queueParameters(actor, status, ownership, ticketId, evidenceReference) {
   const branch = branchScope(actor);
   if (!queueStatuses.has(status) || !queueScopes.has(ownership)) {
     fail(400, 'Informe filtros válidos de ciência e responsabilidade.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
   }
-  return [...branch, status, ownership, actor.id];
+  if (ticketId !== undefined && (typeof ticketId !== 'string' || ticketId.length !== 36 || !identifierPattern.test(ticketId))) {
+    fail(400, 'Informe o UUID completo do chamado.', 'CRM_ESCALATION_INVALID_QUEUE_FILTER');
+  }
+  const id = ticketId?.toLowerCase();
+  const reference = evidenceReference === undefined ? undefined : requiredText(evidenceReference, 'um trecho da referência da evidência', 160);
+  const filters = { ...(id === undefined ? {} : { ticketId: id }), ...(reference === undefined ? {} : { evidenceReference: reference }) };
+  return { params: [...branch, status, ownership, actor.id, id ?? null, reference ?? null],
+    applied: Object.keys(filters).length ? { filters } : {} };
 }
 
-export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH' } = {}) {
-  const params = queueParameters(actor, status, ownership);
+export async function listServiceEscalationQueue(db, actor, { status = 'PENDING', ownership = 'BRANCH', ticketId, evidenceReference } = {}) {
+  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference);
   const { rows } = await db.query(`SELECT ${recordFields}, ticket.subject, ticket.status AS "ticketStatus"
     ${queueSelection}
-    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $6`,
+    ORDER BY (ack.escalation_id IS NOT NULL), escalation.due_at, escalation.created_at, escalation.id LIMIT $8`,
   [...params, limit + 1]);
-  return { status, ownership, escalations: rows.slice(0, limit), truncated: rows.length > limit };
+  return { status, ownership, ...applied, escalations: rows.slice(0, limit), truncated: rows.length > limit };
 }
 
-export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH' } = {}) {
-  const params = queueParameters(actor, status, ownership);
+export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL', ownership = 'BRANCH', ticketId, evidenceReference } = {}) {
+  const { params, applied } = queueParameters(actor, status, ownership, ticketId, evidenceReference);
   const { rows: [totalRow, ...owners] } = await db.query(`SELECT escalation.created_by AS "createdBy",
     (count(*) FILTER (WHERE ack.escalation_id IS NULL))::text AS pending,
     (count(ack.escalation_id))::text AS acknowledged,
@@ -101,13 +110,13 @@ export async function summarizeServiceEscalationQueue(db, actor, { status = 'ALL
     GROUP BY GROUPING SETS ((), (escalation.created_by))
     ORDER BY escalation.created_by NULLS FIRST`, params);
   const { pending, acknowledged, pendingClosed } = totalRow;
-  return { status, ownership, owners, totals: { pending, acknowledged, pendingClosed } };
+  return { status, ownership, ...applied, owners, totals: { pending, acknowledged, pendingClosed } };
 }
 
 export async function exportServiceEscalationQueue(client, actor, filters) {
   const report = await listServiceEscalationQueue(client, actor, filters);
   const { owners, totals } = await summarizeServiceEscalationQueue(client, actor,
-    { status: report.status, ownership: report.ownership });
+    { status: report.status, ownership: report.ownership, ...report.filters });
   return { schemaVersion: 1, ...report, owners, totals };
 }
 

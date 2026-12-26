@@ -17,12 +17,12 @@ import { exportStockMovements, listStockMovements } from '../inventory/movements
 import { createPurchaseQuarantine, createPurchaseQuarantineSample, exportPurchaseQuarantineRegistry, listPurchaseQuarantineCandidates, listPurchaseQuarantineSamples,
   listPurchaseQuarantineSuppliers, listPurchaseQuarantines, releasePurchaseQuarantine, reviewPurchaseQuarantineSample } from '../inventory/purchase-quarantine.mjs';
 import { exportPurchaseQuarantineSamplingReport, listPurchaseQuarantineSamplingReport } from '../inventory/purchase-quarantine-sampling-report.mjs';
-import { createSupplierCorrectiveAction, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
+import { createSupplierCorrectiveAction, exportSupplierCorrectiveActions, getSupplierCorrectiveActionDossier, listSupplierCorrectiveActions, reviewSupplierCorrectiveAction,
   treatSupplierCorrectiveAction } from '../inventory/supplier-corrective-actions.mjs';
 import { exportSupplierCorrectiveActionSummary, listSupplierCorrectiveActionSummary } from '../inventory/supplier-corrective-action-summary.mjs';
 import { createCustodyIssue, createCustodyRelease, exportCustodyIssues, exportCustodyReleases, listCustodyIssues, listCustodyReleases, reviewCustodyIssue, reviewCustodyRelease } from '../inventory/custody-release.mjs';
 import { createCustodyIssueReversal, exportCustodyIssueReversals, listCustodyIssueReversals, reviewCustodyIssueReversal } from '../inventory/custody-issue-reversal.mjs';
-import { createStockSerialIssue, createStockSerialReturn, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
+import { createStockSerialIssue, createStockSerialReturn, exportStockSerialDossier, exportStockSerialIssues, exportStockSerialReturns, exportStockSerials, listStockSerialIssues, listStockSerialReturns, listStockSerials,
   registerStockSerial, retireStockSerial, reviewStockSerialIssue, reviewStockSerialReturn } from '../inventory/serials.mjs';
 import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, listDispatchPacking } from '../sales/dispatch-packing.mjs';
 import { createShipmentPackage, exportShipmentDossier, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
@@ -91,9 +91,16 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     return transaction(pool, client => listSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
   });
+  app.get(`${correctivePath}/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportSupplierCorrectiveActions(client, actor, request.query), { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="fila-acoes-corretivas-fornecedores.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${correctivePath}/:id/dossier`, async (request, reply) => {
     const actor = requireActor(request);
     const dossier = await transaction(pool, client => getSupplierCorrectiveActionDossier(client, actor, request.params.id), { consistentSnapshot: true });
+    reply.header('Cache-Control', 'private, no-store');
     if (request.query.download === '1') reply.header('Content-Disposition', `attachment; filename="dossie-acao-corretiva-${dossier.action.id}.json"`);
     return { dossier };
   });
@@ -375,6 +382,13 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${stockSerialPath}/export`, async (request, reply) => {
     const report = await exportStockSerials(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="numeros-serie-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${stockSerialPath}/:id/export`, async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => exportStockSerialDossier(client, actor, request.params.id),
+      { consistentSnapshot: true });
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-numero-serie.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(stockSerialPath, async (request, reply) => {

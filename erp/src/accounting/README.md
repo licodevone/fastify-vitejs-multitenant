@@ -41,6 +41,8 @@ Só existe uma proposta pendente ou aprovada por lançamento. A rejeição prese
 
 A consulta `GET /api/accounting/corrections` e a exportação aceitam `status=PENDING`, `status=APPROVED` ou `status=REJECTED`. O filtro é aplicado antes da seleção dos 100 registros e aparece em `filters.status` no arquivo quando informado.
 
+O registro e o JSON também aceitam a competência do estorno (`period`, em `AAAA-MM`) e o identificador decimal exato do lançamento original (`entryId`). O dossiê individual em `GET /api/accounting/corrections/:id/export` reúne a retificação, suas contrapartidas e até 100 lotes de abertura corrigida vinculados, inclusive os rejeitados, no mesmo escopo da filial.
+
 ## Estorno de encerramento
 
 A gestão contábil pode estornar integralmente um encerramento da sua filial na mesma competência aberta. O responsável pelo estorno precisa ser distinto do proponente. O estorno registra justificativa, autoria e data de execução e publica partidas inversas por moeda na data contábil do encerramento. A conciliação verifica tanto as partidas originais quanto as inversas, com vínculo entre elas.

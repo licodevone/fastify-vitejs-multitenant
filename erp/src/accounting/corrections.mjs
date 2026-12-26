@@ -56,20 +56,50 @@ export async function listCorrectionSources(db, actor) {
   return { sources: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
 }
 
-export async function listAccountingCorrections(db, actor, { status } = {}) {
+async function readAccountingCorrections(db, actor, { status, period, entryId } = {}) {
   const params = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar as retificações contábeis.', 'INVALID_ACCOUNTING_CORRECTION_STATUS');
   }
+  if ((period !== undefined && (typeof period !== 'string' || period.length !== 7 || !months.test(period)))
+      || (entryId !== undefined && (typeof entryId !== 'string' || entryId.trim() !== entryId
+        || !/^[1-9][0-9]{0,18}$/.test(entryId) || BigInt(entryId) > 9223372036854775807n))) {
+    fail(400, 'Informe uma competência ou um identificador de lançamento original válido.', 'INVALID_ACCOUNTING_CORRECTION_FILTER');
+  }
   const { rows } = await db.query(`SELECT ${columns} FROM erp_accounting_correction
     WHERE company_id = $1 AND branch_id = $2 AND ($3::text IS NULL OR status = $3)
-    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1]);
-  return { corrections: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize };
+      AND ($5::date IS NULL OR period = $5) AND ($6::bigint IS NULL OR entry_id = $6)
+    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, status ?? null, pageSize + 1, period ? `${period}-01` : null, entryId ?? null]);
+  const filters = Object.fromEntries(Object.entries({ status, period, entryId }).filter(([, value]) => value !== undefined));
+  return { filters, report: { corrections: rows.slice(0, pageSize).map(exactView), truncated: rows.length > pageSize } };
 }
 
-export async function exportAccountingCorrections(db, actor, { status } = {}) {
-  const report = await listAccountingCorrections(db, actor, { status });
-  return { schemaVersion: 1, ...(status === undefined ? {} : { filters: { status } }), ...report };
+export async function listAccountingCorrections(db, actor, selection) {
+  return (await readAccountingCorrections(db, actor, selection)).report;
+}
+
+export async function exportAccountingCorrections(db, actor, selection) {
+  const { filters, report } = await readAccountingCorrections(db, actor, selection);
+  return { schemaVersion: 1, ...(Object.keys(filters).length ? { filters } : {}), ...report };
+}
+
+export async function exportAccountingCorrectionDossier(db, actor, id) {
+  const params = scope(actor);
+  if (typeof id !== 'string' || id.length !== 36 || !idFormat.test(id)) {
+    fail(404, 'Retificação contábil não encontrada nesta filial.', 'ACCOUNTING_CORRECTION_NOT_FOUND');
+  }
+  const { rows: [row] } = await db.query(`SELECT ${columns}, ARRAY(
+      SELECT jsonb_build_object('id', opening.id, 'reference', opening.reference,
+        'period', to_char(opening.period, 'YYYY-MM'), 'status', opening.status)
+      FROM erp_accounting_opening opening WHERE opening.company_id = correction.company_id
+        AND opening.branch_id = correction.branch_id AND opening.correction_id = correction.id
+      ORDER BY opening.created_at DESC, opening.id DESC LIMIT $4
+    ) AS replacements
+    FROM erp_accounting_correction correction WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [...params, id, pageSize + 1]);
+  if (!row) fail(404, 'Retificação contábil não encontrada nesta filial.', 'ACCOUNTING_CORRECTION_NOT_FOUND');
+  const { replacements, ...record } = row;
+  return { schemaVersion: 1, correction: exactView(record), replacements: replacements.slice(0, pageSize),
+    replacementsTruncated: replacements.length > pageSize };
 }
 
 export async function createAccountingCorrection(client, actor, { entryId, period, reason } = {}) {

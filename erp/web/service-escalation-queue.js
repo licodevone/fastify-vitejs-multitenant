@@ -5,7 +5,9 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
   const submit = element('button', 'Consultar escalonamentos', 'secondary');
   submit.type = 'submit';
   filters.append(field('status', 'Ciência', { choices: [['PENDING', 'Pendente'], ['ACKNOWLEDGED', 'Registrada'], ['ALL', 'Todas']] }),
-    field('ownership', 'Responsabilidade', { choices: [['BRANCH', 'Toda a filial'], ['MINE', 'Registrei ou dei ciência']] }), submit);
+    field('ownership', 'Responsabilidade', { choices: [['BRANCH', 'Toda a filial'], ['MINE', 'Registrei ou dei ciência']] }),
+    field('ticketId', 'UUID do chamado', { optional: true, maxLength: 36 }),
+    field('evidenceReference', 'Trecho da referência da evidência', { optional: true, maxLength: 160 }), submit);
   const output = element('div');
   output.setAttribute('aria-live', 'polite');
   const ticketLabels = { OPEN: 'Aberto', IN_PROGRESS: 'Em atendimento', RESOLVED: 'Resolvido', CLOSED: 'Encerrado' };
@@ -16,14 +18,14 @@ export function renderServiceEscalationQueue({ actor, api, element, button, fiel
     submit.disabled = true;
     output.textContent = 'Consultando escalonamentos…';
     try {
-      const params = new URLSearchParams(new FormData(filters));
+      const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       const [{ escalations, truncated }, { owners, totals }] = await Promise.all([
         api(`${base}/escalation-queue?${params}`),
         api(`${base}/escalation-queue/summary?${params}`),
       ]);
       const rows = escalations.map(row => {
         const details = element('details');
-        details.append(element('summary', row.evidenceReference), element('p', row.reason));
+        details.append(element('summary', row.evidenceReference), element('p', row.reason), element('p', `UUID do chamado: ${row.ticketId}`));
         const acknowledgment = row.status === 'ACKNOWLEDGED' ? element('details') : 'Aguardando ciência';
         if (row.status === 'ACKNOWLEDGED') {
           acknowledgment.append(element('summary', `${row.acknowledgedBy} · ${activityDate(row.acknowledgedAt)}`), element('p', row.note));

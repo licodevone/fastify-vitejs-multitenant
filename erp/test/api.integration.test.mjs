@@ -265,6 +265,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDueToday.deadline, 'DUE_TODAY');
   const assignedToday = await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=${supplierOperatorId}`, receivingQualityManager);
   assert.ok(assignedToday.actions.some(row => row.id === supplierActionId));
+  const supplierActionFilters = { deadline: 'DUE_TODAY', assigneeId: supplierOperatorId, sku: 'CAIXA', sampleId: recordedSample.json().sample.id };
+  const supplierActionQuery = new URLSearchParams(supplierActionFilters);
+  const scopedSupplierActions = await get(`${supplierActionsPath}?${supplierActionQuery}`, supplierOperator);
+  assert.deepEqual(scopedSupplierActions.actions.map(row => row.id), [supplierActionId]);
+  const correctiveQueueDownload = await app.inject({ url: `${supplierActionsPath}/export?${supplierActionQuery}`, headers: { cookie: supplierOperator } });
+  assert.equal(correctiveQueueDownload.statusCode, 200, correctiveQueueDownload.payload);
+  assert.equal(correctiveQueueDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(correctiveQueueDownload.json(), { schemaVersion: 1, filters: supplierActionFilters, actions: scopedSupplierActions.actions,
+    businessDate: scopedSupplierActions.businessDate, truncated: false });
+  await get(`${supplierActionsPath}/export`, requester, 403);
   assert.deepEqual((await get(`${supplierActionsPath}?deadline=DUE_TODAY&assigneeId=horizonte-mg-quality_operator`, receivingQualityManager)).actions, []);
   assert.deepEqual((await get(`${supplierActionsPath}?assigneeId=horizonte-sp-quality_manager`, supplierOperator)).actions, []);
   const treatedSupplierAction = await post(supplierOperator, `${supplierActionsPath}/${supplierActionId}/treat`, {
@@ -4413,6 +4423,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(reappliedOpening.statusCode, 200, reappliedOpening.payload);
   assert.equal(reappliedOpening.json().batch.status, 'APPLIED');
+  const correctionFilters = { status: 'APPROVED', period: '2027-03', entryId: correctionSource.entryId };
+  const correctionQuery = new URLSearchParams(correctionFilters);
+  const selectedCorrections = await get(`${correctionPath}?${correctionQuery}`, controller);
+  assert.deepEqual(selectedCorrections.corrections.map(row => row.id), [reversalId]);
+  assert.deepEqual(await get(`${correctionPath}/export?${correctionQuery}`, controller), {
+    schemaVersion: 1, filters: correctionFilters, ...selectedCorrections,
+  });
+  const correctionDossier = await get(`${correctionPath}/${reversalId}/export`, controller);
+  assert.deepEqual(correctionDossier, { schemaVersion: 1, correction: selectedCorrections.corrections[0],
+    replacements: [{ id: correctedBatch.id, reference: correctedBatch.reference, period: correctedBatch.period, status: 'APPLIED' }],
+    replacementsTruncated: false,
+  });
+  await get(`${correctionPath}/${reversalId}/export`, warehouse, 403);
   assert.ok(!(await get(correctedSourcesPath, controller)).sources.some(source => source.id === reversalId));
   assert.equal((await get('/api/accounting/reconciliation?period=2027-04', controller)).balanced, true);
 
@@ -5058,6 +5081,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(escalationDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(escalationDownload.json(), { schemaVersion: 1, ...escalationQueue,
     owners: escalationSummary.owners, totals: escalationSummary.totals });
+  const escalationSearch = { ticketId: ticket.id, evidenceReference: 'atendimento-01' };
+  const escalationSearchQuery = new URLSearchParams(escalationSearch);
+  assert.deepEqual(await get(`${escalationQueuePath}?ownership=MINE&${escalationSearchQuery}`, crmAgent), {
+    ...escalationQueue, filters: escalationSearch,
+  });
+  assert.deepEqual(await get(`${escalationSummaryPath}&${escalationSearchQuery}`, crmAgent), { ...escalationSummary, filters: escalationSearch });
+  assert.deepEqual(await get(`${escalationExportPath}&${escalationSearchQuery}`, crmAgent), {
+    ...escalationDownload.json(), filters: escalationSearch,
+  });
   for (const [actor, action] of [[crmAgent, 'start'], [crmAgent, 'resolve'], [crmManager, 'close']]) {
     const decision = await post(actor, ticketPath + '/actions/' + action, { version: ticket.version, reason: 'Registro de atendimento em teste' });
     assert.equal(decision.statusCode, 200, decision.payload);
@@ -5554,6 +5586,21 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(serialReturnDownload.headers['content-disposition'], 'attachment; filename="retornos-numero-serie.json"');
   assert.equal(serialReturnDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(serialReturnDownload.json(), { schemaVersion: 1, serialId: physicalSerial.json().serial.id, ...stockSerialReturnRegistry });
+  const serialDossierPath = `${serialPath}/${physicalSerial.json().serial.id}/export`;
+  const serialDossierFile = await app.inject({ url: serialDossierPath, headers: { cookie: warehouse } });
+  assert.equal(serialDossierFile.statusCode, 200, serialDossierFile.payload);
+  assert.equal(serialDossierFile.headers['content-disposition'], 'attachment; filename="dossie-numero-serie.json"');
+  assert.equal(serialDossierFile.headers['cache-control'], 'private, no-store');
+  const serialDossier = serialDossierFile.json();
+  assert.equal(serialDossier.schemaVersion, 1);
+  assert.equal(serialDossier.serial.status, 'RETIRED');
+  assert.deepEqual(serialDossier.issueHistory, await get(issueRegistry, warehouse));
+  assert.deepEqual(serialDossier.returnHistory, stockSerialReturnRegistry);
+  assert.deepEqual(serialDossier.movementHistory.movements.map(row => [row.sourceId, row.onHandDelta]), [
+    [requestedSerialReturn.json().return.id, '1'], [physicalIssue.json().issue.id, '-1'],
+  ]);
+  await get(serialDossierPath, receivingWarehouse, 404);
+  await get(serialDossierPath, requester, 403);
   assert.equal((await stock()).onHand, originBefore - 2);
   assert.equal((await get(`${serialPath}?sku=CAIXA&serial=SN-002`, warehouse)).serials[0].status, 'RETIRED');
   const reversalPath = `${workOrder}/part-reversals`;

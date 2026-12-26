@@ -502,18 +502,21 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar retificações", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  form.append(field("status", "Situação", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("period", "Competência do estorno", { optional: true, type: "month" }),
+    field("entryId", "Identificador do lançamento original", { optional: true, inputMode: "numeric", maxLength: 19 }), submit);
   details.append(element("summary", "Retificações de saldos de abertura"), form, output);
   const maker = actor.role === "controller";
   const openingPath = "/api/accounting/opening-balances";
   let sourceData;
   let corrected;
-  async function load(status = "") {
+  async function load() {
     if (details.dataset.loading) return;
     details.dataset.loading = "true";
     submit.disabled = true;
     output.textContent = "Consultando retificações…";
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     try {
       const [{ corrections, truncated }, stagedSources, stagedCorrected] = await Promise.all([
         api(`${path}${query}`), maker ? sourceData ?? api(`${path}/sources`) : null,
@@ -527,12 +530,15 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
           line.account, accountingMoney(line.debitMinor, record.currency), accountingMoney(line.creditMinor, record.currency),
         ])));
         const controls = element("div", undefined, "filter");
+        const dossier = element("a", "Baixar dossiê da retificação em JSON", "secondary");
+        dossier.href = `${path}/${encodeURIComponent(record.id)}/export`;
+        controls.append(dossier);
         if (actor.role === "accounting_manager" && record.status === "PENDING" && record.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
             () => openOperationalForm(`${label} retificação`, `${path}/${encodeURIComponent(record.id)}/review`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }], "", { decision })));
         }
-        return [record.sourceReference, record.sourcePeriod, record.period, statuses[record.status], lines,
+        return [record.sourceReference, record.entryId, record.sourcePeriod, record.period, statuses[record.status], lines,
           record.reason, record.reviewReason ?? "—", record.postedEntryId ?? "—", controls];
       });
       output.replaceChildren();
@@ -550,7 +556,7 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
           { name: "correctionId", label: "Estorno aprovado", options: { choices: corrected.sources.map(row => [row.id,
             `${row.sourceReference} · ${row.period} · ${row.currency}`]) } },
         ], "Use reference, period, currency e lines no arquivo. Cada linha usa account, debitMinor e creditMinor. A competência deve ser igual ou posterior à do estorno.")));
-      output.append(rows.length ? makeTable(["Abertura", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
+      output.append(rows.length ? makeTable(["Abertura", "Lançamento original", "Competência original", "Competência do estorno", "Situação", "Contas", "Motivo",
         "Parecer", "Lançamento do estorno", "Ações"], rows) : element("p", "Nenhuma retificação neste recorte."));
       if (truncated || sourceData?.truncated || corrected?.truncated) output.append(element("p", "Exibindo os registros mais recentes."));
       const download = element("a", "Baixar retificações em JSON", "secondary");
@@ -565,10 +571,10 @@ export function renderAccountingCorrections({ actor, month, api, element, field,
   }
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void load(new FormData(form).get("status"));
+    void load();
   });
   details.addEventListener("toggle", () => {
-    if (details.open && !details.dataset.loaded) void load(new FormData(form).get("status"));
+    if (details.open && !details.dataset.loaded) void load();
   });
   return details;
 }
