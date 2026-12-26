@@ -73,6 +73,29 @@ export async function exportOpeningBalances(db, actor, selection) {
   return { schemaVersion: 1, ...(filters.q ? { filters } : {}), batches };
 }
 
+export async function exportOpeningBalanceDossier(db, actor, id) {
+  requireRole(actor, ['controller', 'accounting_manager']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
+  const { rows: [result] } = await db.query(
+    `SELECT ${columns}, effective_at AS "effectiveAt", (
+       SELECT jsonb_build_object('id', entry.id::text, 'sourceEntryId', entry.source_entry_id,
+         'sourceReference', entry.source_reference, 'period', to_char(entry.period, 'YYYY-MM'),
+         'occurredAt', entry.occurred_at, 'currency', entry.currency)
+       FROM erp_ledger_entry entry WHERE batch.status = 'APPLIED' AND entry.company_id = batch.company_id
+         AND entry.branch_id = batch.branch_id AND entry.module = 'opening_balance'
+         AND entry.document_id = batch.id AND entry.source_entry_id = batch.id::text
+     ) AS "ledgerEntry"
+     FROM erp_accounting_opening batch WHERE company_id = $1 AND branch_id = $2 AND id = $3`, [actor.companyId, actor.branchId, id],
+  );
+  if (!result) fail(404, 'Lote de abertura não encontrado.', 'ACCOUNTING_OPENING_NOT_FOUND');
+  const { ledgerEntry, ...batch } = result;
+  const totals = batch.lines.reduce(({ debit, credit }, line) => ({
+    debit: debit + BigInt(line.debitMinor), credit: credit + BigInt(line.creditMinor),
+  }), { debit: 0n, credit: 0n });
+  return { schemaVersion: 1, batch, totals: { debitMinor: totals.debit.toString(), creditMinor: totals.credit.toString() },
+    ledgerEntry: ledgerEntry ? { ...ledgerEntry, occurredAt: new Date(ledgerEntry.occurredAt).toISOString() } : null };
+}
+
 export async function listCorrectedOpeningSources(db, actor) {
   requireRole(actor, ['controller', 'accounting_manager']);
   const limit = 100;

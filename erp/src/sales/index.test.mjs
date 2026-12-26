@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { applySalesAction, exportSalesTimeline } from './index.mjs';
+import { applySalesAction, exportSalesSettlement, exportSalesTimeline } from './index.mjs';
 
 const scope = { companyId: 'c1', branchId: 'b1' };
 const apply = (order, action, role, payload = {}) =>
@@ -79,12 +79,25 @@ test('calcula crédito e reembolso depois de recebimento parcial', () => {
   assert.equal(order.invoices[0].refundableMinor, 6_000);
   assert.throws(() => apply(order, 'collect', 'treasury', { invoiceId: 'I1', receiptId: 'C2' }), { statusCode: 409 });
   assert.throws(() => apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E1', amountMinor: 6_001 }), { statusCode: 409 });
-  order = apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E1', amountMinor: 2_000 });
+  order = apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'C1', amountMinor: 2_000 });
   order = apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E2' });
   assert.equal(order.invoices[0].refundableMinor, 0);
   assert.equal(order.invoices[0].refundedMinor, 6_000);
   assert.equal(order.invoices[0].status, 'SETTLED');
   assert.deepEqual(order.receipts[0].reconciliation, reconciledCredit);
+  const receiptDossier = exportSalesSettlement(order, 'receipts', 'C1');
+  assert.equal(receiptDossier.kind, 'RECEIPT');
+  assert.equal(receiptDossier.registered.action, 'collect');
+  assert.deepEqual(receiptDossier.settlement, order.receipts[0]);
+  assert.deepEqual(receiptDossier.journal.map(row => row.kind), ['COLLECTION']);
+  const refundDossier = exportSalesSettlement(order, 'refunds', 'C1');
+  assert.equal(refundDossier.kind, 'REFUND');
+  assert.equal(refundDossier.registered.action, 'refund');
+  assert.deepEqual(refundDossier.settlement, order.refunds[0]);
+  assert.deepEqual(refundDossier.journal.map(row => row.kind), ['REFUND']);
+  assert.equal(exportSalesSettlement({ ...order, timeline: undefined }, 'refunds', 'C1').registered, null);
+  assert.throws(() => exportSalesSettlement(order, 'invoices', 'I1'), { statusCode: 404 });
+  assert.throws(() => exportSalesSettlement(order, 'receipts', 'E2'), { statusCode: 404 });
   assert.throws(() => apply(order, 'refund', 'treasury', { returnId: 'D1', refundId: 'E3' }), { statusCode: 409 });
   const accounts = {};
   for (const { lines } of order.journal) {

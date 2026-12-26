@@ -386,3 +386,16 @@ export function applySalesAction(order, action, payload, actor) {
 export function exportSalesTimeline(order) {
   return { schemaVersion: 1, orderId: order.id, status: order.status, timeline: order.timeline ?? [] };
 }
+
+export function exportSalesSettlement(order, kind, id) {
+  requireThat(['receipts', 'refunds'].includes(kind), 'Tipo de registro financeiro não encontrado.', 404);
+  const receipt = kind === 'receipts';
+  const settlement = recordById(order[kind] ?? [], id, receipt ? 'Recebimento' : 'Reembolso');
+  const entryKind = receipt ? 'COLLECTION' : 'REFUND';
+  const action = receipt ? 'collect' : 'refund';
+  return {
+    schemaVersion: 1, orderId: order.id, currency: order.currency, kind: receipt ? 'RECEIPT' : 'REFUND', settlement,
+    registered: (order.timeline ?? []).find(event => event.action === action && event.targetId === settlement.id) ?? null,
+    journal: (order.journal ?? []).filter(row => row.kind === entryKind && row.reference === settlement.id),
+  };
+}

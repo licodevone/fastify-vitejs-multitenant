@@ -186,7 +186,9 @@ export function renderPayroll(container, { actor, api, element, button, field, m
   const submit = element('button', 'Consultar movimentos', 'secondary');
   submit.type = 'submit';
   form.append(field('period', 'Competência', { type: 'month', value: initialMonth }),
-    field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }), submit);
+    field('status', 'Situação', { optional: true, choices: [['', 'Todas'], ...Object.entries(statuses)] }),
+    field('reference', 'Referência interna completa', { optional: true, maxLength: 80 }),
+    field('collaboratorCode', 'Código do colaborador', { optional: true, maxLength: 32 }), submit);
   const result = element('section', undefined, 'accounting-section');
   result.setAttribute('aria-live', 'polite');
   container.replaceChildren(title, element('p', 'Registre quantidades de referência. Este piloto não calcula remuneração nem envia eventos ao eSocial.'), form, result);
@@ -194,11 +196,9 @@ export function renderPayroll(container, { actor, api, element, button, field, m
     if (submit.disabled) return;
     const filters = new FormData(form);
     const period = filters.get('period');
-    const status = filters.get('status');
     periodChanged(period);
     const query = new URLSearchParams({ period });
-    const inputQuery = new URLSearchParams(query);
-    if (status) inputQuery.set('status', status);
+    const inputQuery = new URLSearchParams([...filters].map(([name, value]) => [name, value.trim()]).filter(([, value]) => value));
     submit.disabled = true;
     result.textContent = 'Carregando competência…';
     try {
@@ -223,7 +223,11 @@ export function renderPayroll(container, { actor, api, element, button, field, m
       ], '', { period })));
       const inputRow = input => {
         const actions = element('div', undefined, 'filter');
-        const url = `${base}/inputs/${encodeURIComponent(input.id)}/actions`;
+        const inputPath = `${base}/inputs/${encodeURIComponent(input.id)}`;
+        const url = `${inputPath}/actions`;
+        const dossier = element('a', 'Baixar dossiê do movimento em JSON', 'secondary');
+        dossier.href = `${inputPath}/export`;
+        actions.append(dossier);
         if (actor.role === 'payroll_preparer' && actor.id === input.ownerId && ['DRAFT', 'REJECTED'].includes(input.status)) {
           actions.append(button('Revisar dados', () => openOperationalForm('Revisar movimento', `${url}/revise`, [
             { name: 'eventDate', label: 'Data do movimento', options: { type: 'date', value: input.eventDate } },

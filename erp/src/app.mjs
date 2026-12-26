@@ -61,7 +61,7 @@ import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectB
 import { listMilestoneAcceptances, requestMilestoneAcceptance, reviewMilestoneAcceptance } from './projects/milestone-acceptance.mjs';
 import { exportSalesInvoiceRefundWorklist, exportSalesReturnsReview, getSalesInvoiceReturnsDossier, listSalesInvoiceRefundWorklist,
   listSalesReturnsReview } from './sales/returns-review.mjs';
-import { exportSalesTimeline } from './sales/index.mjs';
+import { exportSalesSettlement, exportSalesTimeline } from './sales/index.mjs';
 import { exportSupplierDeliveryPerformance, exportSupplierDeliveryWorklist, getSupplierDeliveryPerformance,
   listSupplierDeliveryWorklist } from './procurement/supplier-delivery.mjs';
 import { exportPurchaseReceiptReview, summarizePurchaseReceipts } from './procurement/receipt-review.mjs';
@@ -902,6 +902,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const order = await sales.get(requireActor(request), purchaseId(request));
     return reply.header('Content-Disposition', 'attachment; filename="historico-venda.json"')
       .header('Cache-Control', 'private, no-store').send(exportSalesTimeline(order));
+  });
+  app.get('/api/sales/:id/settlements/:kind/:settlementId/export', async (request, reply) => {
+    const order = await sales.get(requireActor(request), purchaseId(request));
+    const report = exportSalesSettlement(order, request.params.kind, request.params.settlementId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-financeiro-venda.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/sales', async (request, reply) => {
     const order = await sales.mutate({ actor: requireActor(request), action: 'create', payload: bodyObject(request), key: idempotencyKey(request) });

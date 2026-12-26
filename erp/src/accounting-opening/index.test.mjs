@@ -5,7 +5,7 @@ import pg from 'pg';
 import { changePeriod, listLedger } from '../accounting/index.mjs';
 import { reconcileLedger } from '../accounting/reconcile.mjs';
 import { migrate, transaction } from '../platform/store.mjs';
-import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listOpeningBalances } from './index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances, listOpeningBalances } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const controller = { id: 'operator', role: 'controller', companyId: 'horizonte', branchId: 'horizonte-sp' };
@@ -43,6 +43,9 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   const ledger = (period = draft.period) => listLedger(pool, controller, { period });
   const first = await create(draft);
   const second = await create({ ...draft, reference: 'APER-2' });
+  const draftDossier = await exportOpeningBalanceDossier(pool, controller, first.id);
+  assert.deepEqual(draftDossier, { schemaVersion: 1, batch: { ...first, effectiveAt: null },
+    totals: { debitMinor: '9007199254740993', creditMinor: '9007199254740993' }, ledgerEntry: null });
   assert.deepEqual((await ledger()).entries, []);
   assert.deepEqual(await listOpeningBalances(pool, { ...manager, branchId: 'horizonte-mg' }), []);
   await assert.rejects(act(first, 'apply', { ...manager, branchId: 'horizonte-mg' }), { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
@@ -80,6 +83,15 @@ test('abertura grava partidas exatas, revisa o lote em separado e reconcilia sob
   assert.equal(entries[0].module, 'opening_balance');
   assert.equal(entries[0].occurredAt, '2026-05-01T03:00:00.000Z');
   assert.equal(entries[0].lines[0].debitMinor, '9007199254740991');
+  const appliedDossier = await exportOpeningBalanceDossier(pool, manager, appliedBatch.id.toUpperCase());
+  assert.deepEqual(appliedDossier.batch, { ...appliedBatch, effectiveAt: new Date(entries[0].occurredAt) });
+  assert.deepEqual(appliedDossier.totals, draftDossier.totals);
+  assert.deepEqual(appliedDossier.ledgerEntry, { id: String(entries[0].id), sourceEntryId: appliedBatch.id,
+    sourceReference: appliedBatch.reference, period: appliedBatch.period, currency: appliedBatch.currency,
+    occurredAt: entries[0].occurredAt });
+  assert.equal((await exportOpeningBalanceDossier(pool, manager, rejectedDraft.id)).ledgerEntry, null);
+  await assert.rejects(exportOpeningBalanceDossier(pool, { ...manager, branchId: 'horizonte-mg' }, appliedBatch.id), { code: 'ACCOUNTING_OPENING_NOT_FOUND' });
+  await assert.rejects(exportOpeningBalanceDossier(pool, { ...manager, role: 'requester' }, appliedBatch.id), { code: 'ACCOUNTING_OPENING_ACCESS_DENIED' });
   const reconciliation = await reconcileLedger(pool, manager, { period: draft.period });
   assert.equal(reconciliation.balanced, true);
   assert.equal(reconciliation.summary.matched, 1);

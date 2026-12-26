@@ -16,6 +16,7 @@ const dateFormat = /^[1-9]\d{3}-\d{2}-\d{2}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const codes = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const references = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
+const collaboratorCodes = /^[A-Z0-9][A-Z0-9._-]{0,31}$/;
 const quantities = /^(?:0|[1-9]\d{0,5})(?:\.\d{1,4})?$/;
 const pageSize = 100;
 const categoryFields = 'code, name, unit, created_by AS "createdBy", created_at AS "createdAt"';
@@ -61,7 +62,7 @@ function month(value) {
 }
 
 function id(value, statusCode = 400, errorCode = 'INVALID_PAYROLL_ID') {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(statusCode, 'Identificador de folha inválido.', errorCode);
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(statusCode, 'Identificador de folha inválido.', errorCode);
   return value;
 }
 
@@ -140,17 +141,24 @@ export async function listPayrollAssignments(db, actor, { period, cursor = null 
   return paginated(rows, 'assignments', 'assignmentId');
 }
 
-export async function listPayrollInputs(db, actor, { period, cursor = null, status } = {}) {
+export async function listPayrollInputs(db, actor, { period, cursor = null, status, reference, collaboratorCode } = {}) {
   requireRead(actor);
   if (status !== undefined && !inputStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para consultar os apontamentos.', 'PAYROLL_INVALID_STATUS');
+  }
+  const inputReference = reference === undefined ? null : text(reference, 'a referência completa', 80);
+  const workerCode = collaboratorCode === undefined ? null : text(collaboratorCode, 'o código completo do colaborador', 32).toUpperCase();
+  if ((inputReference !== null && !references.test(inputReference)) || (workerCode !== null && !collaboratorCodes.test(workerCode))) {
+    fail(400, 'Informe uma referência ou um código de colaborador válido.', 'INVALID_PAYROLL_SEARCH');
   }
   const { rows } = await db.query(
     `SELECT ${inputFields} FROM erp_payroll_input entry ${lookupTables} ${latestRevision}
      WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.period = $3
        AND ($4::uuid IS NULL OR entry.id > $4) AND ($5::text IS NULL OR revision.status = $5)
+       AND ($7::text IS NULL OR entry.reference = $7) AND ($8::text IS NULL OR worker.code = $8)
      ORDER BY entry.id LIMIT $6`,
-    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), status ?? null, pageSize + 1],
+    [actor.companyId, actor.branchId, month(period), cursor === null ? null : id(cursor, 400, 'INVALID_CURSOR'), status ?? null, pageSize + 1,
+      inputReference, workerCode],
   );
   return paginated(rows, 'inputs');
 }
@@ -165,6 +173,10 @@ export async function getPayrollInput(db, actor, inputId) {
   );
   if (!rows.length) fail(404, 'Apontamento não encontrado.', 'PAYROLL_INPUT_NOT_FOUND');
   return { ...rows[0], history: rows.slice(0, pageSize), historyTruncated: rows.length > pageSize };
+}
+
+export async function exportPayrollInput(db, actor, inputId) {
+  return { schemaVersion: 1, input: await getPayrollInput(db, actor, inputId) };
 }
 
 async function insertRevision(client, actor, inputId, period, version, event, status, action, reviewReason = null) {

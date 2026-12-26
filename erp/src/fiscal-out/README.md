@@ -8,4 +8,6 @@ O painel filtra as preparações por situação. `GET /api/fiscal/outbound/draft
 
 O painel baixa os metadados do último recorte consultado em JSON versionado pela rota `GET /api/fiscal/outbound/drafts/export`. Com as mesmas permissões e filtros da lista, o arquivo inclui os identificadores da preparação e da venda, situação, ambiente, datas do fluxo e indicador de truncamento quando há mais de 100 resultados. A projeção exclui dados do cliente, referências de fatura, conteúdo comercial e justificativas.
 
+Cada linha do painel permite baixar o dossiê individual em `GET /api/fiscal/outbound/drafts/:id/export`. O JSON versionado reúne a fatura de origem, o retrato do cliente e das linhas, os valores e os dados registrados de revisão e arquivamento. O download privado aplica os mesmos perfis e o mesmo escopo de empresa e filial da listagem.
+
 Este piloto opera em ambiente de testes e todos os registros preservam o estado fiscal não verificado. O módulo não emite NF-e, não gera XML oficial nem numeração fiscal e não calcula tributos ou envia dados à SEFAZ. O cancelamento apenas arquiva a preparação interna.

@@ -3247,6 +3247,9 @@ function renderOpeningBalances(batches) {
     details.append(element("summary", `Ver ${batch.lines.length} contas`), makeTable(["Conta", "Débito", "Crédito"],
       batch.lines.map(line => [line.account, accountingMoney(line.debitMinor, batch.currency), accountingMoney(line.creditMinor, batch.currency)])));
     const controls = element("div", undefined, "filter");
+    const dossier = element("a", "Baixar dossiê do lote em JSON", "secondary");
+    dossier.href = `${base}/${encodeURIComponent(batch.id)}/export`;
+    controls.append(dossier);
     if (state.actor.role === "accounting_manager" && batch.status === "DRAFT") {
       for (const [action, label] of [["apply", "Aplicar abertura"], ["reject", "Rejeitar lote"]]) controls.append(button(label,
         () => openOperationalForm(label, `${base}/${encodeURIComponent(batch.id)}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
@@ -3704,11 +3707,21 @@ function renderSale(focus = false) {
   for (const [key, label] of [["allocations", "Reservas"], ["shipments", "Expedições"], ["invoices", "Faturas comerciais"],
     ["receipts", "Recebimentos"], ["returns", "Devoluções"], ["refunds", "Reembolsos"]]) {
     if (!order[key].length) continue;
-    records.append(element("h3", label), makeTable(["Registro", "Data", "Valor", "Situação"], order[key].map((record) => [
-      record.id, activityDate(record.occurredAt), record.totalMinor !== undefined || record.amountMinor !== undefined ?
+    const columns = ["Registro", "Data", "Valor", "Situação"];
+    const canDownload = ["receipts", "refunds"].includes(key);
+    if (canDownload) columns.push("Evidência");
+    const rows = order[key].map(record => {
+      const row = [record.id, activityDate(record.occurredAt), record.totalMinor !== undefined || record.amountMinor !== undefined ?
         accountingMoney(record.totalMinor ?? record.amountMinor, order.currency) : "—",
-      record.reconciliation ? "Conciliado" : statusText(record.status),
-    ])));
+      record.reconciliation ? "Conciliado" : statusText(record.status)];
+      if (canDownload) {
+        const dossier = element("a", `Baixar dossiê de ${record.id} em JSON`, "secondary");
+        dossier.href = `/api/sales/${encodeURIComponent(order.id)}/settlements/${key}/${encodeURIComponent(record.id)}/export`;
+        row.push(dossier);
+      }
+      return row;
+    });
+    records.append(element("h3", label), makeTable(columns, rows));
   }
   if (order.releases?.length) {
     records.append(element("h3", "Liberações de reserva"),

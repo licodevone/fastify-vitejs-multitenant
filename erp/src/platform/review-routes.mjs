@@ -2,7 +2,8 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
   listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
-import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
+  listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
@@ -212,6 +213,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const { saleId, status } = request.query;
     const report = await exportOutboundFiscalDraftRegistry(pool, requireActor(request), { saleId, status });
     return reply.header('Content-Disposition', 'attachment; filename="rascunhos-fiscais-saida.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fiscal/outbound/drafts/:id/export', async (request, reply) => {
+    const report = await exportOutboundFiscalDraftDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-preparacao-fiscal-saida.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/fiscal/outbound/drafts', async (request, reply) => {

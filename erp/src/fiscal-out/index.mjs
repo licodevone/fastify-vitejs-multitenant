@@ -5,6 +5,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const draftStatuses = new Set(['DRAFT', 'READY', 'CANCELLED']);
+const draftReaders = ['billing', 'fiscal_reviewer'];
 const draftRegistryLimit = 100;
 const draftRegistryColumns = `id, sale_id AS "saleId", status, environment, created_at AS "createdAt",
   reviewed_at AS "reviewedAt", cancelled_at AS "cancelledAt"`;
@@ -27,7 +28,7 @@ function label(value, limit, field) {
 }
 
 function identifier(value, code) {
-  if (typeof value !== 'string' || !uuid.test(value)) fail(404, 'Registro de origem ou preparação fiscal não encontrado.', code);
+  if (typeof value !== 'string' || value.length !== 36 || !uuid.test(value)) fail(404, 'Registro de origem ou preparação fiscal não encontrado.', code);
   return value;
 }
 
@@ -84,7 +85,7 @@ async function readOrigin(client, actor, saleId, invoiceId) {
 }
 
 async function readOutboundFiscalDrafts(db, actor, { saleId, status } = {}, columns, limit) {
-  authorize(actor, ['billing', 'fiscal_reviewer']);
+  authorize(actor, draftReaders);
   const selectedSale = saleId === undefined ? null : identifier(saleId, 'FISCAL_OUT_SALE_NOT_FOUND').toLowerCase();
   if (status !== undefined && !draftStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a preparação fiscal de saída.', 'INVALID_FISCAL_OUT_STATUS');
@@ -105,6 +106,16 @@ export async function listOutboundFiscalDrafts(db, actor, selection) {
 export async function exportOutboundFiscalDraftRegistry(db, actor, selection) {
   const { rows, filters } = await readOutboundFiscalDrafts(db, actor, selection, draftRegistryColumns, draftRegistryLimit + 1);
   return { schemaVersion: 1, filters, drafts: rows.slice(0, draftRegistryLimit), truncated: rows.length > draftRegistryLimit };
+}
+
+export async function exportOutboundFiscalDraftDossier(db, actor, id) {
+  authorize(actor, draftReaders);
+  const { rows: [draft] } = await db.query(
+    'SELECT * FROM erp_outbound_fiscal_draft WHERE company_id = $1 AND branch_id = $2 AND id = $3',
+    [actor.companyId, actor.branchId, identifier(id, 'FISCAL_OUT_DRAFT_NOT_FOUND')],
+  );
+  if (!draft) fail(404, 'Preparação fiscal não encontrada na filial.', 'FISCAL_OUT_DRAFT_NOT_FOUND');
+  return { schemaVersion: 1, draft: expose(draft) };
 }
 
 export async function listEligibleOutboundInvoices(db, actor) {

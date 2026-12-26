@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, getPayrollInput,
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, getPayrollInput,
   listPayrollAssignments, listPayrollInputs, previewPayrollMonth } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
@@ -101,6 +101,9 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   const detail = await getPayrollInput(db, officer, initial.id);
   assert.deepEqual(detail.history.map(version => version.status), ['APPROVED', 'SUBMITTED', 'DRAFT', 'REJECTED', 'SUBMITTED', 'DRAFT']);
   assert.equal(detail.history.at(-1).quantity, '2.5001');
+  assert.deepEqual(await exportPayrollInput(db, officer, initial.id), { schemaVersion: 1, input: detail });
+  await assert.rejects(exportPayrollInput(db, { ...officer, branchId: 'mg' }, initial.id), { code: 'PAYROLL_INPUT_NOT_FOUND' });
+  await assert.rejects(exportPayrollInput(db, { ...officer, role: 'requester' }, initial.id), { code: 'PAYROLL_ACCESS_DENIED' });
   assert.equal((await listPayrollInputs(db, { ...officer, branchId: 'mg' }, { period })).inputs.length, 0);
   const waiting = await create({ ...draft, reference: 'T-2' });
   const approved = await listPayrollInputs(db, officer, { period, status: 'APPROVED' });
@@ -129,6 +132,14 @@ test('folha mensal confere vínculo, competência e revisão independente com ve
   assert.equal(fullMonth.inputs.length, 100);
   assert.deepEqual(fullMonth.counts, { APPROVED: 1, DRAFT: 101, SUBMITTED: 0, REJECTED: 0 });
   assert.equal(fullMonth.invalidAssignments, 2);
+  const first = await listPayrollInputs(db, officer, { period });
+  const later = (await listPayrollInputs(db, officer, { period, cursor: first.nextCursor })).inputs.at(-1);
+  const selection = { period, status: later.status, collaboratorCode: ' func-01 ', reference: later.reference };
+  assert.deepEqual(await listPayrollInputs(db, officer, selection), { inputs: [later], nextCursor: null });
+  assert.deepEqual((await listPayrollInputs(db, officer, { ...selection, collaboratorCode: 'MISSING' })).inputs, []);
+  assert.deepEqual((await listPayrollInputs(db, officer, { ...selection, reference: 'MISSING' })).inputs, []);
+  assert.deepEqual((await listPayrollInputs(db, { ...officer, branchId: 'mg' }, selection)).inputs, []);
+  await assert.rejects(listPayrollInputs(db, officer, { ...selection, reference: '%' }), { code: 'INVALID_PAYROLL_SEARCH' });
   const otherBranch = await previewPayrollMonth(db, { ...officer, branchId: 'mg' }, { period });
   assert.deepEqual(otherBranch.counts, { APPROVED: 0, DRAFT: 0, SUBMITTED: 0, REJECTED: 0 });
 });

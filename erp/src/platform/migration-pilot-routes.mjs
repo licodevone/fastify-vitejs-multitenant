@@ -2,7 +2,8 @@ import { actOnOpeningStockBatch, createOpeningStockBatch, exportOpeningStockBatc
 import { fail } from './errors.mjs';
 import { createOpeningStockReconciliation, exportOpeningStockReconciliationQueue, exportOpeningStockReconciliations, listOpeningStockReconciliations,
   reviewOpeningStockReconciliation } from '../opening-stock/reconciliation.mjs';
-import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalances, listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
+import { actOnOpeningBalance, createOpeningBalance, exportOpeningBalanceDossier, exportOpeningBalances,
+  listCorrectedOpeningSources, listOpeningBalances } from '../accounting-opening/index.mjs';
 import { createAccessReview, decideAccessReview, exportAccessReview, exportAccessReviewRegistry, listAccessGrants, listAccessReviews } from '../access-review/index.mjs';
 import { actOnContact, createContact, exportContactRegistry, getContact, listContacts } from '../crm/contacts.mjs';
 import { actOnQuotation, convertQuotationToSale, createQuotation, exportQuotationRegistry, getQuotation, listQuotations, listQuotationsForSale } from '../crm/quotations.mjs';
@@ -50,7 +51,7 @@ import { createMaintenancePartAccountMapping, exportMaintenancePartAccountMappin
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from '../maintenance/part-reversals.mjs';
 import { exportMaintenanceAssetLinks, listEligibleFixedAssets, listMaintenanceAssetLinks, requestMaintenanceAssetLink,
   reviewMaintenanceAssetLink } from '../maintenance/asset-links.mjs';
-import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
+import { applyPayrollAction, createPayrollCategory, createPayrollInput, exportPayrollCategories, exportPayrollInput, getPayrollInput, listPayrollAssignments, listPayrollCategories, listPayrollInputs, previewPayrollMonth } from '../payroll/index.mjs';
 import { compareMaterialPolicy, exportMaterialPolicies, exportMaterialPolicyComparison, listMaterialPolicies, saveMaterialPolicy } from '../planning/policies.mjs';
 import { simulateManufacturingCapacity } from '../planning/capacity.mjs';
 import { backtestDemandForecast, exportDemandForecast, exportDemandForecastBacktest, previewDemandForecast } from '../planning/demand-forecast.mjs';
@@ -1297,6 +1298,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/accounting/opening-balances/corrected-sources', async request => listCorrectedOpeningSources(pool, requireActor(request)));
+  app.get('/api/accounting/opening-balances/:id/export', async (request, reply) => {
+    const report = await exportOpeningBalanceDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-abertura-contabil.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/accounting/opening-balances', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);
@@ -1410,8 +1416,14 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get('/api/payroll/assignments', async request => listPayrollAssignments(pool, requireActor(request, { payroll: true }), { period: request.query.period, cursor: request.query.cursor }));
   app.get('/api/payroll/inputs', async request => listPayrollInputs(pool, requireActor(request, { payroll: true }), {
     period: request.query.period, cursor: request.query.cursor, status: request.query.status,
+    reference: request.query.reference, collaboratorCode: request.query.collaboratorCode,
   }));
   app.get('/api/payroll/inputs/:id', async request => ({ input: await getPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id) }));
+  app.get('/api/payroll/inputs/:id/export', async (request, reply) => {
+    const report = await exportPayrollInput(pool, requireActor(request, { payroll: true }), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-apontamento-folha.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/payroll/preview', async request => ({ preview: await previewPayrollMonth(pool, requireActor(request, { payroll: true }), { period: request.query.period }) }));
   for (const [segment, key, create] of [['categories', 'category', createPayrollCategory], ['inputs', 'input', createPayrollInput]]) {
     app.post(`/api/payroll/${segment}`, async (request, reply) => {

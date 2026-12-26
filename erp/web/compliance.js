@@ -172,11 +172,14 @@ export function renderFiscalOutbound(container, { data, actor, api, element, fie
   const states = { DRAFT: "Em preparação", READY: "Revisado para simulação", CANCELLED: "Cancelado" };
   const renderRow = draft => {
     const actions = element("div", undefined, "filter");
-    const path = `${base}/${encodeURIComponent(draft.id)}/actions`;
+    const path = `${base}/${encodeURIComponent(draft.id)}`;
+    const dossier = element("a", "Baixar dossiê da preparação em JSON", "secondary");
+    dossier.href = `${path}/export`;
+    actions.append(dossier);
     if (actor.role === "fiscal_reviewer" && draft.status !== "CANCELLED") {
       for (const [action, title] of [["ready", "Revisar prontidão"], ["cancel", "Cancelar preparação"]]) {
         if (action === "ready" && draft.status !== "DRAFT") continue;
-        actions.append(button(title, () => openOperationalForm(title, `${path}/${action}`, [{ name: "reason", label: "Justificativa" }])));
+        actions.append(button(title, () => openOperationalForm(title, `${path}/actions/${action}`, [{ name: "reason", label: "Justificativa" }])));
       }
     }
     return [draft.invoiceId, draft.customer.name, accountingMoney(draft.invoiceTotalMinor, draft.currency), states[draft.status] ?? draft.status, actions];

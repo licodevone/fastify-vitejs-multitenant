@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftRegistry, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
+import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
+  listEligibleOutboundInvoices, listOutboundFiscalDrafts } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão e preserva o histórico', { skip: !url }, async t => {
@@ -70,10 +71,15 @@ test('preparação de saída deriva fatura e CNPJ do cadastro, segrega revisão 
   const ready = await act(reviewer, draft.id, 'ready');
   assert.equal(ready.status, 'READY');
   assert.equal(ready.verification, 'unverified');
+  assert.deepEqual(await exportOutboundFiscalDraftDossier(db, biller, draft.id.toUpperCase()), { schemaVersion: 1, draft: ready });
   const cancelled = await act(reviewer, draft.id, 'cancel');
   assert.equal(cancelled.status, 'CANCELLED');
   assert.equal(cancelled.reviewedBy, reviewer.id);
   assert.deepEqual(cancelled.lines, ready.lines);
+  assert.deepEqual(await exportOutboundFiscalDraftDossier(db, reviewer, draft.id), { schemaVersion: 1, draft: cancelled });
+  await assert.rejects(exportOutboundFiscalDraftDossier(db, remote, draft.id), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(exportOutboundFiscalDraftDossier(db, external, draft.id), { code: 'FISCAL_OUT_DRAFT_NOT_FOUND' });
+  await assert.rejects(exportOutboundFiscalDraftDossier(db, { ...biller, role: 'requester' }, draft.id), { code: 'FISCAL_OUT_ACCESS_DENIED' });
 
   const later = await create(biller, { invoiceId: 'FAT-2' });
   await save({ ...sale, returns: [{ invoiceId: 'FAT-2' }] });
