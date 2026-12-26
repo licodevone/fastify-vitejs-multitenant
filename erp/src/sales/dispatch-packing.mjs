@@ -37,17 +37,33 @@ function view(plan, sale) {
   return { ...plan, status: shipped ? 'SHIPPED' : plan.cancelledAt ? 'CANCELLED' : 'VERIFIED' };
 }
 
-export async function listDispatchPacking(db, actor, saleId) {
+async function readDispatchPacking(db, actor, saleId, { status, shipmentId, reference } = {}) {
   const params = scope(actor, saleId);
+  if (status !== undefined && !['SHIPPED', 'CANCELLED', 'VERIFIED'].includes(status)) {
+    fail(400, 'Informe uma situação válida da conferência de embalagem.', 'INVALID_DISPATCH_PACKING_STATUS');
+  }
+  const shipment = shipmentId === undefined ? undefined : requiredText(shipmentId, 'o identificador da expedição', 120);
+  const term = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência da conferência', 120);
   const sale = await getSale(db, params);
-  const { rows } = await db.query(`SELECT ${projection} FROM erp_dispatch_packing WHERE ${scopeCondition}
-    ORDER BY created_at DESC, id DESC LIMIT $4`, [...params, limit + 1]);
-  return { plans: rows.slice(0, limit).map(plan => view(plan, sale)), truncated: rows.length > limit };
+  const shippedIds = sale.shipments.map(shipment => shipment.dispatchPackingId).filter(Boolean);
+  const { rows } = await db.query(`WITH scoped AS (
+    SELECT ${projection}, CASE WHEN id = ANY($4::uuid[]) THEN 'SHIPPED'
+      WHEN cancelled_at IS NOT NULL THEN 'CANCELLED' ELSE 'VERIFIED' END AS status
+    FROM erp_dispatch_packing WHERE ${scopeCondition} AND ($5::text IS NULL OR shipment_id = $5)
+      AND ($6::text IS NULL OR strpos(lower(reference), lower($6)) > 0)
+  ) SELECT * FROM scoped WHERE ($7::text IS NULL OR status = $7)
+    ORDER BY "createdAt" DESC, id DESC LIMIT $8`, [...params, shippedIds, shipment ?? null, term ?? null, status ?? null, limit + 1]);
+  const filters = Object.fromEntries(Object.entries({ status, shipmentId: shipment, reference: term }).filter(([, value]) => value !== undefined));
+  return { filters, registry: { plans: rows.slice(0, limit), truncated: rows.length > limit } };
 }
 
-export async function exportDispatchPacking(db, actor, saleId) {
-  const registry = await listDispatchPacking(db, actor, saleId);
-  return { schemaVersion: 1, saleId: saleId.toLowerCase(), ...registry };
+export async function listDispatchPacking(db, actor, saleId, selection) {
+  return (await readDispatchPacking(db, actor, saleId, selection)).registry;
+}
+
+export async function exportDispatchPacking(db, actor, saleId, selection) {
+  const { filters, registry } = await readDispatchPacking(db, actor, saleId, selection);
+  return { schemaVersion: 1, saleId: saleId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...registry };
 }
 
 export async function createDispatchPacking(client, actor, saleId, payload = {}) {

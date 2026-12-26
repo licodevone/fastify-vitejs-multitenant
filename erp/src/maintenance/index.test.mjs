@@ -533,6 +533,18 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.deepEqual((await postingDraftQueue('APPROVED')).drafts.map(row => row.id), [approvedDraft.id]);
     assert.deepEqual((await postingDraftQueue('REJECTED')).drafts.map(row => row.id), [rejectedDraft.id]);
     assert.deepEqual((await postingDraftQueue('ALL')).drafts.map(row => row.id), [rejectedDraft.id, approvedDraft.id]);
+    const queueScope = { status: 'APPROVED', orderId: draft.orderId.toUpperCase(), sku: ` ${draft.sku} `,
+      period: draft.snapshot.accountingPeriod.date.slice(0, 7) };
+    const scopedQueue = await listMaintenancePartPostingDraftQueue(db, controller, queueScope);
+    assert.deepEqual(scopedQueue.drafts.map(row => row.id), [approvedDraft.id]);
+    assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, queueScope), {
+      schemaVersion: 1, filters: { ...queueScope, orderId: draft.orderId, sku: draft.sku }, ...scopedQueue,
+    });
+    assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, controller, { ...queueScope, period: '2099-01' })).drafts, []);
+    assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, controller, { ...queueScope, sku: 'OUTRO-SKU' })).drafts, []);
+    assert.deepEqual((await listMaintenancePartPostingDraftQueue(db, { ...controller, branchId: 'mg' }, queueScope)).drafts, []);
+    await assert.rejects(listMaintenancePartPostingDraftQueue(db, controller, { orderId: `${draft.orderId}\n` }),
+      { code: 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_QUEUE_FILTER' });
     for (const status of [undefined, 'APPROVED', 'REJECTED', 'ALL']) {
       assert.deepEqual(await exportMaintenancePartPostingDraftQueue(db, controller, { status }), {
         schemaVersion: 1, filters: { status: status ?? 'PENDING' }, ...await postingDraftQueue(status),

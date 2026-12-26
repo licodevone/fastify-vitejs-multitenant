@@ -187,7 +187,7 @@ function renderPanel(order, options) {
   output.setAttribute('aria-live', 'polite');
   panel.append(element('summary', order ? 'Propostas contábeis de peças' : 'Fila de propostas contábeis de peças'));
   let loading = false;
-  let status = 'PENDING';
+  let selection = new URLSearchParams({ status: 'PENDING' });
   const lookup = order ? null : renderOrderLookup(options);
 
   async function load() {
@@ -196,7 +196,7 @@ function renderPanel(order, options) {
     output.textContent = 'Consultando propostas contábeis…';
     try {
       const path = order ? pathFor(order.id) : basePath;
-      const query = order ? '' : `?${new URLSearchParams({ status })}`;
+      const query = order ? '' : `?${selection}`;
       const { drafts, truncated, eligibleRows = [] } = await api(path + query);
       output.replaceChildren();
       if (actor.role === 'maintenance_planner' && eligibleRows.length) {
@@ -220,11 +220,14 @@ function renderPanel(order, options) {
     const filters = element('form', undefined, 'filter');
     const submit = element('button', 'Consultar propostas', 'secondary');
     submit.type = 'submit';
-    filters.append(field('status', 'Situação da proposta', { choices: [...Object.entries(states), ['ALL', 'Todas']] }), submit);
+    filters.append(field('status', 'Situação da proposta', { choices: [...Object.entries(states), ['ALL', 'Todas']] }),
+      field('orderId', 'UUID da ordem', { optional: true, maxLength: 36 }),
+      field('sku', 'SKU completo', { optional: true, maxLength: 120 }),
+      field('period', 'Competência contábil', { type: 'month', optional: true }), submit);
     filters.addEventListener('submit', async event => {
       event.preventDefault();
       if (loading) return;
-      status = new FormData(filters).get('status');
+      selection = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
       submit.disabled = true;
       try { await load(); } finally { submit.disabled = false; }
     });

@@ -10,6 +10,7 @@ const readers = ['maintenance_planner', 'maintenance_technician', 'controller'];
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const pageSize = 100;
 const queueStatuses = new Set(['PENDING', 'APPROVED', 'REJECTED', 'ALL']);
+const queuePeriod = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
 const columns = `id, order_id AS "orderId", sku, snapshot, status, reason, created_by AS "createdBy",
   created_at AS "createdAt", reviewed_by AS "reviewedBy", reviewed_at AS "reviewedAt", review_reason AS "reviewReason"`;
 
@@ -149,18 +150,31 @@ export async function listMaintenancePartPostingDrafts(db, actor, orderId, { dra
     truncated: rows.length > pageSize, eligibleRows, ...selected };
 }
 
-export async function listMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING' } = {}) {
+async function readMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING', orderId, sku, period } = {}) {
   const keys = scope(actor, ['controller']);
   if (!queueStatuses.has(status)) fail(400, 'Informe uma situação válida para a fila de propostas.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_STATUS');
+  if ((orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId)))
+      || (period !== undefined && (typeof period !== 'string' || period.length !== 7 || !queuePeriod.test(period)))) {
+    fail(400, 'Informe um UUID de ordem e uma competência AAAA-MM válidos.', 'MAINTENANCE_PART_POSTING_DRAFT_INVALID_QUEUE_FILTER');
+  }
+  const selectedOrder = orderId?.toLowerCase();
+  const selectedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU completo', 120);
   const { rows } = await db.query(`SELECT ${columns} FROM erp_maintenance_part_posting_draft
     WHERE company_id = $1 AND branch_id = $2 AND ($3 = 'ALL' OR status = $3)
-    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1]);
-  return { drafts: rows.slice(0, pageSize), truncated: rows.length > pageSize };
+     AND ($5::uuid IS NULL OR order_id = $5) AND ($6::text IS NULL OR sku = $6)
+     AND ($7::date IS NULL OR (posting_date >= $7 AND posting_date < $7::date + interval '1 month'))
+    ORDER BY created_at, id LIMIT $4`, [...keys, status, pageSize + 1, selectedOrder ?? null, selectedSku ?? null, period === undefined ? null : `${period}-01`]);
+  const filters = { status, ...Object.fromEntries(Object.entries({ orderId: selectedOrder, sku: selectedSku, period }).filter(([, value]) => value !== undefined)) };
+  return { filters, report: { drafts: rows.slice(0, pageSize), truncated: rows.length > pageSize } };
 }
 
-export async function exportMaintenancePartPostingDraftQueue(db, actor, { status = 'PENDING' } = {}) {
-  const report = await listMaintenancePartPostingDraftQueue(db, actor, { status });
-  return { schemaVersion: 1, filters: { status }, ...report };
+export async function listMaintenancePartPostingDraftQueue(db, actor, selection) {
+  return (await readMaintenancePartPostingDraftQueue(db, actor, selection)).report;
+}
+
+export async function exportMaintenancePartPostingDraftQueue(db, actor, selection) {
+  const { filters, report } = await readMaintenancePartPostingDraftQueue(db, actor, selection);
+  return { schemaVersion: 1, filters, ...report };
 }
 
 export async function createMaintenancePartPostingDraft(client, actor, orderId, input = {}) {

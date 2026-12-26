@@ -164,11 +164,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const dispatchPackingPath = '/api/sales/:saleId/dispatch-packing';
   app.get(dispatchPackingPath, async request => {
     const actor = requireActor(request);
-    return transaction(pool, client => listDispatchPacking(client, actor, request.params.saleId), { consistentSnapshot: true });
+    return transaction(pool, client => listDispatchPacking(client, actor, request.params.saleId, request.query), { consistentSnapshot: true });
   });
   app.get(`${dispatchPackingPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
-    const report = await transaction(pool, client => exportDispatchPacking(client, actor, request.params.saleId), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportDispatchPacking(client, actor, request.params.saleId, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="conferencias-embalagem-expedicao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1122,13 +1122,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   const partPostingDraftPath = '/api/maintenance/orders/:id/part-posting-drafts';
   app.get('/api/maintenance/part-posting-drafts', async request => {
     const actor = requireActor(request);
-    const { status } = request.query;
-    return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor, { status }), { consistentSnapshot: true });
+    return transaction(pool, client => listMaintenancePartPostingDraftQueue(client, actor, request.query), { consistentSnapshot: true });
   });
   app.get('/api/maintenance/part-posting-drafts/export', async (request, reply) => {
     const actor = requireActor(request);
-    const { status } = request.query;
-    const report = await transaction(pool, client => exportMaintenancePartPostingDraftQueue(client, actor, { status }), { consistentSnapshot: true });
+    const report = await transaction(pool, client => exportMaintenancePartPostingDraftQueue(client, actor, request.query), { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="fila-propostas-partidas-pecas.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

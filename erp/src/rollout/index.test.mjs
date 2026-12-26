@@ -481,6 +481,18 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       const exported = await exportCutoverWindows(db, approver, id.toUpperCase());
       assert.deepEqual(exported, { schemaVersion: 1, waveId: id, ...result });
       assert.equal(exported.windows[0].communicationReference, 'AVISO-3');
+      const windowSelection = { status: 'RETURNED', reference: ' aviso-2 ', from: '2025-11-21', to: '2025-11-21' };
+      const selectedWindows = await listCutoverWindows(db, planner, id, windowSelection);
+      assert.deepEqual(selectedWindows, { windows: [result.windows[1]], effectiveWindowId: third.id, truncated: false });
+      assert.deepEqual(await exportCutoverWindows(db, approver, id, windowSelection), {
+        schemaVersion: 1, waveId: id, filters: { ...windowSelection, reference: 'aviso-2' }, ...selectedWindows,
+      });
+      assert.deepEqual(await listCutoverWindows(db, planner, id, { to: '2025-11-20' }), {
+        windows: [], effectiveWindowId: third.id, truncated: false,
+      });
+      await assert.rejects(listCutoverWindows(db, planner, id, { from: '2025-11-22', to: '2025-11-21' }),
+        { code: 'INVALID_CUTOVER_WINDOW_FILTER_DATES' });
+      await assert.rejects(listCutoverWindows(db, external, id, windowSelection), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportCutoverWindows(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportCutoverWindows(db, external, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
       await assert.rejects(exportCutoverWindows(db, { ...planner, role: 'controller' }, id),

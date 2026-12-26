@@ -49,6 +49,8 @@ Um aprovador independente do autor da janela e da onda pode confirmar ou devolve
 
 `GET /api/rollout/waves/:id/cutover-windows/export` baixa o registro de janelas comunicadas em JSON versionado com a referência da onda, o público, os instantes informados e os pareceres. O arquivo mantém a janela vigente, o indicador de truncamento e as permissões da consulta por empresa e filial.
 
+A consulta e o JSON aceitam filtros por situação (`status=PENDING|CONFIRMED|RETURNED`), trecho literal da referência do comunicado (`reference`) e datas da janela em UTC (`from` e `to`, em `AAAA-MM-DD`). A data inicial e a final são inclusivas no calendário. Uma janela entra no recorte quando ocupa parte do intervalo. `effectiveWindowId` sempre aponta para a janela vigente da onda, inclusive quando ela está fora do recorte.
+
 ## Suporte após o corte
 
 Após a autorização de corte, o planejamento pode abrir ocorrências na mesma empresa e filial da onda, inclusive depois de concluída. Cada referência é única na onda e identifica uma rejeição documental, uma divergência de conciliação, um problema de desempenho ou outra pendência operacional. O planejamento registra o início da tratativa e a resolução com justificativa e referência da evidência.

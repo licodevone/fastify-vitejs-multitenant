@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -61,7 +62,15 @@ async function getWindow(client, cutoverId, id) {
   return window;
 }
 
-export async function listCutoverWindows(db, actor, waveId) {
+async function readCutoverWindows(db, actor, waveId, { status, reference, from, to } = {}) {
+  const keys = scope(actor, waveId);
+  if (status !== undefined && !['PENDING', 'CONFIRMED', 'RETURNED'].includes(status)) {
+    fail(400, 'Informe uma situação válida para filtrar as janelas de corte.', 'INVALID_CUTOVER_WINDOW_FILTER_STATUS');
+  }
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
+    fail(400, 'Informe um intervalo válido de datas da janela de corte em UTC.', 'INVALID_CUTOVER_WINDOW_FILTER_DATES');
+  }
+  const search = reference === undefined ? undefined : requiredText(reference, 'a referência do comunicado', 160);
   const { rows } = await db.query(`SELECT ${fields}, effective.id AS "effectiveWindowId"
     FROM erp_rollout_wave wave
     LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
@@ -72,19 +81,31 @@ export async function listCutoverWindows(db, actor, waveId) {
       ORDER BY candidate.revision DESC LIMIT 1
     ) effective ON true
     LEFT JOIN LATERAL (
-      SELECT * FROM erp_rollout_cutover_window WHERE cutover_id = cutover.id ORDER BY revision DESC LIMIT $4
+      SELECT candidate.* FROM erp_rollout_cutover_window candidate
+      LEFT JOIN erp_rollout_cutover_window_review decision ON decision.window_id = candidate.id
+      WHERE candidate.cutover_id = cutover.id
+        AND ($5::text IS NULL OR COALESCE(decision.status, 'PENDING') = $5)
+        AND ($6::text IS NULL OR strpos(lower(candidate.communication_reference), lower($6)) > 0)
+        AND ($7::date IS NULL OR candidate.ends_at > ($7::date::timestamp AT TIME ZONE 'UTC'))
+        AND ($8::date IS NULL OR candidate.starts_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+      ORDER BY candidate.revision DESC LIMIT $4
     ) evidence ON true
     LEFT JOIN erp_rollout_cutover_window_review review ON review.window_id = evidence.id
     WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
-    ORDER BY evidence.revision DESC`, [...scope(actor, waveId), pageSize + 1]);
+    ORDER BY evidence.revision DESC`, [...keys, pageSize + 1, status ?? null, search ?? null, from ?? null, to ?? null]);
   if (!rows.length) fail(404, 'Onda de implantação não encontrada nesta filial.', 'ROLLOUT_WAVE_NOT_FOUND');
   const windows = rows[0].id ? rows.slice(0, pageSize).map(({ effectiveWindowId, ...window }) => window) : [];
-  return { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated: rows.length > pageSize };
+  const filters = Object.fromEntries(Object.entries({ status, reference: search, from, to }).filter(([, value]) => value !== undefined));
+  return { filters, report: { windows, effectiveWindowId: rows[0].effectiveWindowId, truncated: rows.length > pageSize } };
 }
 
-export async function exportCutoverWindows(db, actor, waveId) {
-  const report = await listCutoverWindows(db, actor, waveId);
-  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...report };
+export async function listCutoverWindows(db, actor, waveId, selection) {
+  return (await readCutoverWindows(db, actor, waveId, selection)).report;
+}
+
+export async function exportCutoverWindows(db, actor, waveId, selection) {
+  const { filters, report } = await readCutoverWindows(db, actor, waveId, selection);
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...(Object.keys(filters).length ? { filters } : {}), ...report };
 }
 
 export async function createCutoverWindow(client, actor, waveId, payload) {

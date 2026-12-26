@@ -408,9 +408,9 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { rehearsal };
   });
   const windowPath = '/api/rollout/waves/:id/cutover-windows';
-  app.get(windowPath, async request => listCutoverWindows(pool, requireActor(request), request.params.id));
+  app.get(windowPath, async request => listCutoverWindows(pool, requireActor(request), request.params.id, request.query));
   app.get(`${windowPath}/export`, async (request, reply) => {
-    const report = await exportCutoverWindows(pool, requireActor(request), request.params.id);
+    const report = await exportCutoverWindows(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Content-Disposition', 'attachment; filename="janelas-comunicacao-corte.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

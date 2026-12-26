@@ -407,15 +407,15 @@ function renderRolloutExceptions(path, issues, { exceptions, effectiveDecision, 
   return section;
 }
 
-async function renderCutoverWindows(wave, wavePath, { actor, api, element, button, makeTable, openOperationalForm }) {
+async function renderCutoverWindows(wave, wavePath, { actor, api, element, field, button, makeTable, openOperationalForm }) {
   const path = `${wavePath}/cutover-windows`;
   const section = element('section', undefined, 'accounting-section');
   section.append(element('h4', 'Janelas de corte comunicadas'));
   const active = ['IN_PROGRESS', 'PAUSED'].includes(wave.status);
   const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
   try {
-    const { windows, effectiveWindowId, truncated } = await api(path);
-    if (active && actor.role === 'rollout_planner' && !windows.some(row => row.status === 'PENDING')) {
+    const initial = await api(path);
+    if (active && actor.role === 'rollout_planner' && !initial.windows.some(row => row.status === 'PENDING')) {
       const timestamp = (name, label) => ({ name, label, options: { placeholder: '2026-12-20T20:00:00-03:00', maxLength: 35 } });
       section.append(button('Registrar janela comunicada', () => openOperationalForm('Registrar janela comunicada', path, [
         timestamp('startsAt', 'Início da janela'), timestamp('endsAt', 'Fim da janela'), timestamp('communicatedAt', 'Data e hora da comunicação'),
@@ -425,21 +425,48 @@ async function renderCutoverWindows(wave, wavePath, { actor, api, element, butto
     }
     const labels = { PENDING: 'Em revisão', CONFIRMED: 'Confirmada', RETURNED: 'Devolvida' };
     const dateTime = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', dateStyle: 'short', timeStyle: 'short' });
-    const rows = windows.map(row => {
-      const controls = element('div', undefined, 'filter');
-      if (active && row.status === 'PENDING' && actor.role === 'rollout_approver' && row.createdBy !== actor.id) {
-        for (const [decision, label] of [['confirm', 'Confirmar'], ['return', 'Devolver']]) controls.append(button(label,
-          () => openOperationalForm(`${label} janela`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision })));
-      }
-      return [row.revision, ...[row.startsAt, row.endsAt, row.communicatedAt].map(value => dateTime.format(new Date(value))), row.audience,
-        row.communicationReference, row.id === effectiveWindowId ? 'Confirmada e vigente' : labels[row.status], row.reviewReason ?? row.reason, controls];
+    const form = element('form', undefined, 'filter');
+    const submit = element('button', 'Consultar janelas', 'secondary');
+    submit.type = 'submit';
+    form.append(field('status', 'Situação da janela', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
+      field('reference', 'Trecho da referência do comunicado', { optional: true, maxLength: 160 }),
+      field('from', 'Data inicial da janela (UTC)', { optional: true, type: 'date' }),
+      field('to', 'Data final da janela (UTC)', { optional: true, type: 'date' }), submit);
+    const results = element('div');
+    const notice = element('p');
+    notice.setAttribute('role', 'status');
+    const download = element('a', 'Baixar janelas de corte em JSON', 'secondary');
+    function show({ windows, effectiveWindowId, truncated }, query = '') {
+      const rows = windows.map(row => {
+        const controls = element('div', undefined, 'filter');
+        if (active && row.status === 'PENDING' && actor.role === 'rollout_approver' && row.createdBy !== actor.id) {
+          for (const [decision, label] of [['confirm', 'Confirmar'], ['return', 'Devolver']]) controls.append(button(label,
+            () => openOperationalForm(`${label} janela`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], '', { decision })));
+        }
+        return [row.revision, ...[row.startsAt, row.endsAt, row.communicatedAt].map(value => dateTime.format(new Date(value))), row.audience,
+          row.communicationReference, row.id === effectiveWindowId ? 'Confirmada e vigente' : labels[row.status], row.reviewReason ?? row.reason, controls];
+      });
+      results.replaceChildren(rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
+        : element('p', 'Nenhuma janela neste recorte.'));
+      if (truncated) results.append(element('p', 'Exibindo as revisões mais recentes do recorte.'));
+      if (effectiveWindowId && !windows.some(row => row.id === effectiveWindowId)) results.append(element('p', 'A janela vigente está fora deste recorte.'));
+      download.href = `${path}/export${query}`;
+    }
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+      const query = params.size ? `?${params}` : '';
+      submit.disabled = true;
+      notice.textContent = 'Consultando janelas…';
+      try {
+        show(await api(`${path}${query}`), query);
+        notice.textContent = '';
+      } catch (error) { notice.textContent = error.message; }
+      finally { submit.disabled = false; }
     });
-    section.append(rows.length ? makeTable(['Revisão', 'Início (UTC)', 'Fim (UTC)', 'Comunicada em (UTC)', 'Público', 'Referência', 'Situação', 'Justificativa', 'Ações'], rows)
-      : element('p', 'Nenhuma janela comunicada registrada.'));
-    if (truncated) section.append(element('p', 'Exibindo as revisões mais recentes.'));
-    const download = element('a', 'Baixar janelas de corte comunicadas em JSON', 'secondary');
-    download.href = `${path}/export`;
-    section.append(download);
+    show(initial);
+    section.append(form, notice, results, download);
   } catch (error) { section.append(element('p', error.message)); }
   return section;
 }

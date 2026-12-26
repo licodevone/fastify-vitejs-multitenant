@@ -97,6 +97,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(supplierDeliveryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(supplierDeliveryDownload.json(), { schemaVersion: 1, ...supplierWorklist,
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 } });
+  const selectedDeliveryFilters = new URLSearchParams({ orderId: id.toUpperCase(), sku: 'CAIXA' });
+  const selectedDeliveryQueue = await get(`${supplierWorklistPath}&${selectedDeliveryFilters}`, controller);
+  assert.deepEqual(selectedDeliveryQueue.orders, [pendingDelivery]);
+  assert.deepEqual(await get(`${supplierDeliveryExportPath}&${selectedDeliveryFilters}`, controller), {
+    schemaVersion: 1, ...selectedDeliveryQueue, filters: { supplierId: null, status: 'UPCOMING', limit: 100, orderId: id, sku: 'CAIXA' },
+  });
+  assert.deepEqual((await get(`${supplierWorklistPath}&orderId=${id}&sku=OUTRO`, controller)).orders, []);
   const invoice = { invoiceId: 'NF-SINTETICA', items: [{ sku: 'CAIXA', quantity: 100, unitPriceMinor: 1200 }] };
   const blocked = await expectPurchase(command(accounts, 'invoice', invoice));
   assert.equal(blocked.invoices[0].status, 'BLOCKED');
@@ -1791,6 +1798,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(postingQueueFile.headers['content-disposition'], 'attachment; filename="fila-propostas-partidas-pecas.json"');
   assert.equal(postingQueueFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(postingQueueFile.json(), { schemaVersion: 1, filters: { status: 'APPROVED' }, ...approvedPostingDrafts });
+  const postingQueueDraft = confirmedPartPosting.json().draft;
+  const postingQueueFilters = { status: 'APPROVED', orderId: postingQueueDraft.orderId, sku: postingQueueDraft.sku,
+    period: postingQueueDraft.snapshot.accountingPeriod.date.slice(0, 7) };
+  const postingQueueQuery = new URLSearchParams(postingQueueFilters);
+  const filteredPostingQueue = await get(`${postingDraftQueuePath}?${postingQueueQuery}`, controller);
+  assert.deepEqual(filteredPostingQueue.drafts.map(row => row.id), [draftPartPostingId]);
+  assert.deepEqual(await get(`${postingDraftQueuePath}/export?${postingQueueQuery}`, controller), {
+    schemaVersion: 1, filters: postingQueueFilters, ...filteredPostingQueue,
+  });
   const { selectedDraft: approvedPartPosting, currentEvidence: approvedPartEvidence, postingReadiness: approvedReadiness } =
     await get(selectedPartPostingPath, controller);
   assert.equal(approvedReadiness.status, 'BLOCKED');
@@ -3614,6 +3630,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(windowDownload.headers['content-disposition'], 'attachment; filename="janelas-comunicacao-corte.json"');
   assert.equal(windowDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(windowDownload.json(), { schemaVersion: 1, waveId: wave.json().wave.id, ...windowRegistry });
+  const cutoverWindowFilters = { status: 'CONFIRMED', reference: 'comunicado-001', from: '2026-12-21', to: '2026-12-21' };
+  const cutoverWindowQuery = new URLSearchParams(cutoverWindowFilters);
+  assert.deepEqual(await get(`${windowPath}?${cutoverWindowQuery}`, rolloutPlanner), windowRegistry);
+  assert.deepEqual(await get(`${windowExportPath}?${cutoverWindowQuery}`, rolloutPlanner), {
+    schemaVersion: 1, waveId: wave.json().wave.id, filters: cutoverWindowFilters, ...windowRegistry,
+  });
   for (const action of ['pause', 'resume', 'conclude']) {
     const progressed = await post(rolloutApprover, `${wavePath}/actions/${action}`, { reason: 'Acompanhar ensaio após o registro da decisão' });
     assert.equal(progressed.statusCode, 200, progressed.payload);
@@ -4976,6 +4998,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(verifiedPacking.statusCode, 201, verifiedPacking.payload);
   assert.equal(verifiedPacking.json().plan.items[0].lotCode, lotSelection.lotCode);
+  assert.deepEqual((await get(`${dispatchPackingPath}?status=VERIFIED`, warehouse)).plans.map(row => row.id), [verifiedPacking.json().plan.id]);
   const shippedLot = await post(warehouse, `${lotSalePath}/ship`, shipment);
   assert.equal(shippedLot.statusCode, 200, shippedLot.payload);
   assert.equal(shippedLot.json().order.shipments[0].items[0].lotCode, lotSelection.lotCode);
@@ -4989,6 +5012,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(packingPlanFile.headers['content-disposition'], 'attachment; filename="conferencias-embalagem-expedicao.json"');
   assert.equal(packingPlanFile.headers['cache-control'], 'private, no-store');
   assert.deepEqual(packingPlanFile.json(), { schemaVersion: 1, saleId: lotSale.json().order.id, ...packingPlans });
+  const packingFilters = { status: 'SHIPPED', shipmentId: shipment.shipmentId, reference: 'check-kit' };
+  const packingQuery = new URLSearchParams(packingFilters);
+  const matchingPacking = await get(`${dispatchPackingPath}?${packingQuery}`, warehouse);
+  assert.deepEqual(matchingPacking.plans.map(row => row.id), [verifiedPacking.json().plan.id]);
+  assert.deepEqual(await get(`${packingPlanExportPath}?${packingQuery}`, warehouse), {
+    schemaVersion: 1, saleId: lotSale.json().order.id, filters: packingFilters, ...matchingPacking,
+  });
+  assert.deepEqual((await get(`${dispatchPackingPath}?${new URLSearchParams({ ...packingFilters, status: 'VERIFIED' })}`, warehouse)).plans, []);
+  assert.deepEqual((await get(`${dispatchPackingPath}?${new URLSearchParams({ ...packingFilters, shipmentId: 'KIT-EXP' })}`, warehouse)).plans, []);
+  assert.equal((await get(`${dispatchPackingPath}?status=OPEN`, warehouse, 400)).code, 'INVALID_DISPATCH_PACKING_STATUS');
   const lotPackagesPath = `/api/sales/${lotSale.json().order.id}/shipments/KIT-EXP-1/packages`;
   const packagedItem = { sku: 'KIT', lotCode: lotSelection.lotCode, quantity: 1 };
   assert.deepEqual((await get(lotPackagesPath, warehouse)).remainingItems, [packagedItem]);

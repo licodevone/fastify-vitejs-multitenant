@@ -128,6 +128,15 @@ test('coorte local por filial calcula tempos, atendimento por SKU e data pactuad
     filters: { supplierId: null, status: 'UPCOMING', limit: 100 },
   });
   assert.deepEqual((await exportSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { status: 'DUE_TODAY' })).orders, []);
+  const selected = await listSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 });
+  assert.deepEqual(selected, { ...worklist, orders: [worklist.orders[0]], truncated: false });
+  assert.equal(selected.orders[0].items.length, 2);
+  assert.deepEqual(await exportSupplierDeliveryWorklist(db, actor, { sku: ' B ', status: 'OVERDUE', orderId: incomplete.toUpperCase(), limit: 1 }), {
+    schemaVersion: 1, ...selected, filters: { supplierId: null, status: 'OVERDUE', limit: 1, orderId: incomplete, sku: 'B' },
+  });
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { orderId: tomorrow, sku: 'B' })).orders, []);
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, actor, { orderId: late, sku: 'A' })).orders, []);
+  assert.deepEqual((await listSupplierDeliveryWorklist(db, { ...actor, branchId: 'horizonte-mg' }, { orderId: incomplete, sku: 'B' })).orders, []);
 
   const capacitySupplier = randomUUID();
   const received = 2 ** 52;

@@ -50,6 +50,7 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
   CROSS JOIN LATERAL (SELECT purchase.snapshot->>'deliveryDueDate' AS day) due
   WHERE purchase.snapshot->>'status' IN ('APPROVED', 'PARTIALLY_RECEIVED')
     AND ($3::text IS NULL OR purchase.snapshot->'supplierPartner'->>'id' = $3)
+    AND ($6::uuid IS NULL OR purchase.id = $6)
 ), page AS (
   SELECT order_row.id, order_row."supplierId", order_row."supplierName", order_row."deliveryDueDate",
     order_row."deliveryStatus", details.items
@@ -67,10 +68,12 @@ WITH scope AS MATERIALIZED (${scopeQuery}), local_clock AS (
       LEFT JOIN received ON received.sku = item->>'sku'
     )
     SELECT jsonb_agg(jsonb_build_object('sku', sku, 'orderedQuantity', ordered::text,
-      'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items
+      'receivedQuantity', received::text, 'pendingQuantity', (ordered - received)::text) ORDER BY sku) AS items,
+      bool_or(sku = $7::text) AS matches_sku
     FROM quantities WHERE ordered > received
   ) details
   WHERE ($4::text IS NULL OR order_row."deliveryStatus" = $4) AND details.items IS NOT NULL
+    AND ($7::text IS NULL OR details.matches_sku)
   ORDER BY order_row."deliveryDueDate" NULLS LAST, order_row.id LIMIT $5
 )
 SELECT zone AS "timeZone", day AS "asOf",
@@ -142,23 +145,35 @@ export async function exportSupplierDeliveryPerformance(db, actor, { from, to, s
   } };
 }
 
-export async function listSupplierDeliveryWorklist(db, actor, { supplierId, status, limit = pageSize } = {}) {
+async function readSupplierDeliveryWorklist(db, actor, { supplierId, status, orderId, sku, limit = pageSize } = {}) {
   authorize(actor);
   validateSupplier(supplierId);
+  if (orderId !== undefined && (typeof orderId !== 'string' || orderId.length !== 36 || !uuid.test(orderId))) {
+    fail(400, 'Informe o UUID completo do pedido.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_ORDER');
+  }
+  if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
+    fail(400, 'Informe o SKU completo do item pendente.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_SKU');
+  }
+  const normalizedOrder = orderId?.toLowerCase();
+  const product = sku?.trim();
   const size = typeof limit === 'string' && /^[1-9]\d{0,2}$/.test(limit) ? Number(limit) : limit;
   if (status !== undefined && !pendingStatuses.has(status) || !Number.isInteger(size) || size < 1 || size > pageSize) {
     fail(400, 'Informe uma situação de prazo e um limite entre 1 e 100 válidos.', 'INVALID_SUPPLIER_DELIVERY_WORKLIST_FILTER');
   }
   const { rows: [report] } = await db.query(worklistQuery,
-    [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1]);
+    [actor.companyId, actor.branchId, supplierId?.toLowerCase() ?? null, status ?? null, size + 1, normalizedOrder ?? null, product ?? null]);
   if (!report) fail(404, 'Filial não encontrada.', 'SUPPLIER_DELIVERY_BRANCH_NOT_FOUND');
   const { orders, ...scope } = report;
-  return { ...scope, orders: orders.slice(0, size), truncated: orders.length > size };
+  const filters = { supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: size,
+    ...(normalizedOrder === undefined ? {} : { orderId: normalizedOrder }), ...(product === undefined ? {} : { sku: product }) };
+  return { filters, report: { ...scope, orders: orders.slice(0, size), truncated: orders.length > size } };
 }
 
-export async function exportSupplierDeliveryWorklist(db, actor, { supplierId, status, limit = pageSize } = {}) {
-  const report = await listSupplierDeliveryWorklist(db, actor, { supplierId, status, limit });
-  return { schemaVersion: 1, ...report, filters: {
-    supplierId: supplierId?.toLowerCase() ?? null, status: status ?? null, limit: Number(limit),
-  } };
+export async function listSupplierDeliveryWorklist(db, actor, selection) {
+  return (await readSupplierDeliveryWorklist(db, actor, selection)).report;
+}
+
+export async function exportSupplierDeliveryWorklist(db, actor, selection) {
+  const { report, filters } = await readSupplierDeliveryWorklist(db, actor, selection);
+  return { schemaVersion: 1, ...report, filters };
 }
