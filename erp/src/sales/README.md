@@ -6,6 +6,8 @@ A fila ordena as faturas pelo horário da última devolução do recorte, da mai
 
 O filtro `allocation` refina a parcela do teto da fatura destinada ao período: `AVAILABLE` seleciona faturas com parcela positiva, `DEFERRED` seleciona faturas elegíveis cuja parcela ficou zerada pela prioridade de devoluções anteriores e `UNKNOWN` seleciona faturas pendentes com teto sem evidência. O filtro considera a alocação calculada antes de totalizar e paginar a fila.
 
+`deferredEligibleRefundMinor` é a diferença exata entre o valor elegível no recorte e a parcela que resta após priorizar as devoluções anteriores. Quando falta evidência do teto, a parcela adiada na linha é `null`. O resumo por moeda soma somente parcelas conhecidas e apresenta `unknownCeilingInvoiceCount`, a quantidade de faturas sem essa evidência.
+
 A venda registra pedido, aprovação, reserva por posição, expedição, faturamento comercial interno, recebimento manual, devolução e reembolso. As quantidades são inteiras. O valor é inteiro em unidades mínimas da moeda do pedido. A fatura tem referência à expedição e a devolução referencia a fatura.
 
 `applySalesAction(order, action, payload, actor)` retorna o próximo agregado com os registros, eventos contábeis e efeitos de estoque. O chamador deve resolver o ator, consultar a disponibilidade real das posições e confirmar os novos efeitos de estoque junto com a gravação do pedido na mesma transação. Na reserva, informe `availableQuantity` a partir da posição bloqueada. Um efeito `RESERVE` aumenta o reservado, `RELEASE_RESERVED` baixa o reservado, `SHIP_RESERVED` baixa o físico e o reservado, e `RETURN` repõe físico. A disponibilidade é saldo físico menos reservas. Autorização por empresa e filial também se aplica à posição.

@@ -37,8 +37,9 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
     output.textContent = "Conferindo estrutura, roteiro e estoque…";
     try {
       const report = await api(`${path}/preview`, { lineNumber, reason });
+      const download = button("Baixar prévia em JSON", () => downloadJson(element, report, "previa-ordem-producao.json"));
       if (!report.ready) {
-        output.textContent = report.blocker.message;
+        output.replaceChildren(element("p", report.blocker.message), download);
         return;
       }
       const { draft, stock } = report;
@@ -53,7 +54,7 @@ function renderProductionConversion(path, sku, lineNumber, { api, element, field
             : [row.sku, row.quantity];
         })));
       if (stock) output.append(element("p", "Saldo agregado da filial. A disponibilidade por lote é conferida no consumo."));
-      output.append(button("Criar rascunho conferido", () => create(reason)));
+      output.append(download, button("Criar rascunho conferido", () => create(reason)));
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

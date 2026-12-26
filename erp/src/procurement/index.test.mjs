@@ -61,6 +61,27 @@ test('exporta o histórico da compra em ordem de registro com autoria e justific
   assert.deepEqual(exportPurchaseTimeline({ id: 'PO-LEGADO', status: 'DRAFT' }).timeline, []);
 });
 
+test('filtra histórico de compras por intervalo UTC inclusivo e por evento', () => {
+  const purchase = { id: 'PO-UTC', status: 'APPROVED', timeline: [
+    { id: 'T-1', action: 'receive', occurredAt: '2026-12-24T23:59:59.999Z' },
+    { id: 'T-2', action: 'receive', occurredAt: '2026-12-24T21:00:00-03:00' },
+    { id: 'T-3', action: 'invoice', occurredAt: '2026-12-25T18:00:00.000Z' },
+    { id: 'T-4', action: 'receive', occurredAt: '2026-12-25T23:59:59.999Z' },
+    { id: 'T-5', action: 'receive', occurredAt: '2026-12-26T00:00:00.000Z' },
+    { id: 'T-6', action: 'receive' },
+  ] };
+  const day = '2026-12-25';
+  const filters = { action: 'receive', from: day, to: day };
+  assert.deepEqual(exportPurchaseTimeline(purchase, filters), {
+    schemaVersion: 1, purchaseId: purchase.id, status: purchase.status, filters, timeZone: 'UTC',
+    timeline: [purchase.timeline[1], purchase.timeline[3]],
+  });
+  assert.deepEqual(exportPurchaseTimeline(purchase, { to: day }).timeline, purchase.timeline.slice(0, 4));
+  assert.deepEqual(exportPurchaseTimeline(purchase, { from: day }).timeline, purchase.timeline.slice(1, 5));
+  assert.throws(() => exportPurchaseTimeline(purchase, { from: '2026-02-30' }), { code: 'INVALID_PURCHASE_TIMELINE_DATES' });
+  assert.throws(() => exportPurchaseTimeline(purchase, { from: day, to: '2026-12-24' }), { code: 'INVALID_PURCHASE_TIMELINE_DATES' });
+});
+
 test('concilia recebimento parcial, divergência justificada, pagamentos e estornos', () => {
   let purchase = receipt(approved(), 'REC-80', 80);
   assert.equal(purchase.status, 'PARTIALLY_RECEIVED');

@@ -212,7 +212,10 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
           makeTable(["Moeda", "Direção", "Situação", "Linhas", "Valor"], receipt.summary.map(row => [row.currency,
             row.direction === "DEBIT" ? "Saída" : "Entrada", row.status === "NEW" ? "Nova" : "Repetida",
             row.count, accountingMoney(row.amountMinor, row.currency)])));
-        totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, { api, element, field, makeTable, accountingMoney }));
+        totals.append(renderBankImportReceiptDossier(`${path}/${encodeURIComponent(receipt.id)}`, {
+          api, element, field, button, makeTable, accountingMoney,
+          openPending: reference => openReceiptWorklist(receipt.id, reference),
+        }));
         const pending = receipt.unmatchedLineCount > 0
           ? button(`${receipt.unmatchedLineCount} pendência(s) do lote`, () => openReceiptWorklist(receipt.id))
           : receipt.unmatchedLineCount ?? "—";
@@ -243,7 +246,7 @@ function renderBankImportReceipts(base, { api, element, field, button, makeTable
   return details;
 }
 
-function renderBankImportReceiptDossier(path, { api, element, field, makeTable, accountingMoney }) {
+function renderBankImportReceiptDossier(path, { api, element, field, button, makeTable, accountingMoney, openPending }) {
   const details = element("details");
   const form = element("form", undefined, "filter");
   const statuses = { MATCHED: "Conciliada", UNMATCHED: "A conciliar", UNAVAILABLE: "Indisponível" };
@@ -275,6 +278,9 @@ function renderBankImportReceiptDossier(path, { api, element, field, makeTable, 
           statuses[line.reconciliationStatus], accountingMoney(line.amountMinor, line.currency),
         ])) : element("p", "Nenhuma linha neste recorte."));
       else output.append(element("p", "Este recibo foi registrado antes da trilha por linha."));
+      if (dossier.lines.some(line => line.reconciliationStatus === "UNMATCHED")) {
+        output.append(button("Abrir pendências deste recorte", () => openPending(dossier.filters?.reference ?? params.get("reference") ?? "")));
+      }
       download.href = `${path}/export${query}`;
       loaded = true;
     } catch (error) { output.textContent = error.message; }
@@ -424,12 +430,13 @@ function renderBankWorklist(context) {
     form, output);
   return {
     section,
-    openReceipt(id) {
+    openReceipt(id, reference = "") {
       form.reset();
       form.elements.namedItem("asOf").value = today;
-      const input = receiptField.querySelector("input");
-      input.value = id;
-      input.focus();
+      form.elements.namedItem("receiptId").value = id;
+      const input = form.elements.namedItem("reference");
+      input.value = reference;
+      (reference ? input : form.elements.namedItem("receiptId")).focus();
       void load();
     },
   };

@@ -430,12 +430,24 @@ export function applyPurchaseAction(purchase, action, payload, actor) {
   return next;
 }
 
-export function exportPurchaseTimeline(purchase, { action } = {}) {
+export function exportPurchaseTimeline(purchase, { action, from, to } = {}) {
   if (action !== undefined && !actionRoles.has(action)) {
     fail(400, 'Informe um tipo de evento válido para o histórico da compra.', 'INVALID_PURCHASE_TIMELINE_ACTION');
   }
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to))
+    || (from && to && from > to)) {
+    fail(400, 'Informe um intervalo válido de datas para o histórico da compra.', 'INVALID_PURCHASE_TIMELINE_DATES');
+  }
   const events = purchase.timeline ?? [];
+  const filters = Object.fromEntries(Object.entries({ action, from, to }).filter(([, value]) => value !== undefined));
+  const timeline = Object.keys(filters).length ? events.filter(event => {
+    if (action !== undefined && event.action !== action) return false;
+    if (!from && !to) return true;
+    const date = typeof event.occurredAt === 'string' ? new Date(event.occurredAt) : null;
+    if (!date || !Number.isFinite(date.valueOf())) return false;
+    const day = date.toISOString().slice(0, 10);
+    return (!from || day >= from) && (!to || day <= to);
+  }) : events;
   return { schemaVersion: 1, purchaseId: purchase.id, status: purchase.status,
-    ...(action === undefined ? {} : { filters: { action } }),
-    timeline: action === undefined ? events : events.filter(event => event.action === action) };
+    ...(Object.keys(filters).length ? { filters } : {}), ...(from || to ? { timeZone: 'UTC' } : {}), timeline };
 }

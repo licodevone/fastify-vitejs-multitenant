@@ -17,3 +17,5 @@ O campo `invoiceReview` separa notas vigentes (`OPEN`, `PARTIALLY_PAID`, `PAID`)
 `GET /api/purchases/:id/timeline/export` baixa o histórico de decisões e operações da compra. O JSON inclui `schemaVersion: 1`, `purchaseId`, a situação atual e os eventos na ordem de registro. A trilha preserva autoria, perfil, data, vínculos operacionais e justificativas quando registradas. A exportação usa o mesmo acesso por empresa e filial do detalhe da compra.
 
 A opção **Tipo de evento** filtra o histórico no painel e inclui o mesmo recorte no download. A API recebe o parâmetro opcional `action` com a ação exata, por exemplo `receive` para recebimentos ou `approve` para aprovações. O JSON inclui `filters.action` quando o filtro é aplicado e mantém a ordem de registro.
+
+Use `from` e `to` em `AAAA-MM-DD` para delimitar as datas UTC dos eventos. Os limites são opcionais, inclusivos e combináveis com `action`. O painel exibe os horários em UTC, e o arquivo inclui os limites em `filters` e o fuso em `timeZone`. Eventos sem data válida permanecem disponíveis na consulta sem recorte de datas.

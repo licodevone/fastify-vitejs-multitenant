@@ -127,6 +127,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, filters: { action: 'receive' },
     timeline: purchaseWithTimeline.timeline.filter(event => event.action === 'receive'),
   });
+  const firstTimelineReceipt = purchaseWithTimeline.timeline.find(event => event.action === 'receive');
+  const receiptDay = new Date(firstTimelineReceipt.occurredAt).toISOString().slice(0, 10);
+  const timelineFilters = { action: 'receive', from: receiptDay, to: receiptDay };
+  const datedPurchaseTimeline = `${purchaseTimelinePath}?${new URLSearchParams(timelineFilters)}`;
+  await get(datedPurchaseTimeline, otherBranch, 404);
+  assert.deepEqual(await get(datedPurchaseTimeline, accounts), {
+    schemaVersion: 1, purchaseId: id, status: purchaseWithTimeline.status, filters: timelineFilters, timeZone: 'UTC',
+    timeline: purchaseWithTimeline.timeline.filter(event => event.action === 'receive'
+      && new Date(event.occurredAt).toISOString().slice(0, 10) === receiptDay),
+  });
+  assert.equal((await get(`${purchaseTimelinePath}?from=2026-02-30`, accounts, 400)).code, 'INVALID_PURCHASE_TIMELINE_DATES');
   assert.deepEqual(blockedInvoiceReview.summary, { active: '0', blocked: '1', reversed: '0' });
   const blockedInvoiceItem = blockedInvoiceReview.items.find(row => row.sku === 'CAIXA');
   assert.equal(blockedInvoiceItem.receivedQuantity, '80');
@@ -2864,6 +2875,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(openInvoiceRefunds.summary[0].invoiceCount, '1');
   assert.equal(openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor,
     openInvoiceRefunds.invoices[0].eligibleRefundMinor);
+  assert.equal(openInvoiceRefunds.invoices[0].deferredEligibleRefundMinor, '0');
+  assert.equal(openInvoiceRefunds.summary[0].unknownCeilingInvoiceCount, '0');
   assert.equal(openInvoiceRefunds.summary[0].allocatedEligibleRefundMinor, openInvoiceRefunds.invoices[0].allocatedEligibleRefundMinor);
   assert.equal(openInvoiceRefunds.nextCursor, null);
   assert.equal((await get(`${invoiceRefundWorklistPath}${invoiceRefundQuery}&cursor=invalido`, treasury, 400)).code,

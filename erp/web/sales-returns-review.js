@@ -147,16 +147,18 @@ function renderSalesInvoiceRefundWorklist(context) {
     output.textContent = 'Consultando faturas…';
     try {
       const report = await api(`${path}?${params}`);
+      const eligibleMoney = (amount, currency) => amount == null ? 'Sem evidência' : accountingMoney(amount, currency);
       const values = row => [accountingMoney(row.residualCreditMinor, row.currency),
-        row.eligibleRefundMinor === null ? 'Sem evidência' : accountingMoney(row.eligibleRefundMinor, row.currency),
-        row.allocatedEligibleRefundMinor === null ? 'Sem evidência' : accountingMoney(row.allocatedEligibleRefundMinor, row.currency),
+        eligibleMoney(row.eligibleRefundMinor, row.currency), eligibleMoney(row.allocatedEligibleRefundMinor, row.currency),
+        eligibleMoney(row.deferredEligibleRefundMinor, row.currency),
         accountingMoney(row.pendingRefundMinor, row.currency), accountingMoney(row.reconciledRefundMinor, row.currency)];
       output.replaceChildren(element('p', `De ${report.from} a ${report.to} · ${report.timeZone}`));
       if (report.summary.length) output.append(element('p', 'A parcela após priorização desconta do teto o crédito das devoluções anteriores ao período.'),
-        makeTable(['Moeda', 'Faturas', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização', 'A conciliar', 'Conciliado'],
-        report.summary.map(row => [row.currency, row.invoiceCount, ...values(row)])));
+        makeTable(['Moeda', 'Faturas', 'Sem evidência do teto', 'Crédito residual', 'Elegível a reembolso', 'Parcela após priorização',
+          'Redução por prioridade', 'A conciliar', 'Conciliado'],
+        report.summary.map(row => [row.currency, row.invoiceCount, row.unknownCeilingInvoiceCount, ...values(row)])));
       output.append(report.invoices.length ? makeTable(['Pedido', 'Fatura', 'Última devolução', 'Crédito residual', 'Elegível a reembolso',
-        'Parcela após priorização', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
+        'Parcela após priorização', 'Redução por prioridade', 'A conciliar', 'Conciliado', 'Dossiê'], report.invoices.map(row => [
         row.orderId.slice(0, 8).toUpperCase(), row.invoiceId, row.lastReturnedOn, ...values(row),
         renderSalesInvoiceReturnsDossier(row, context),
       ])) : element('p', 'Nenhuma fatura com pendências neste recorte.'));

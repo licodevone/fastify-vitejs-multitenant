@@ -12,6 +12,8 @@ O dossiê de cada recibo está disponível em `GET /api/bank/statements/import-r
 
 O dossiê também mostra a referência do lançamento vinculado quando disponível. O filtro `reference` aceita até 120 caracteres e busca um trecho literal sem distinguir maiúsculas e minúsculas. Pode ser combinado com `reconciliationStatus`; os totais de conciliação e a exportação seguem a mesma seleção, com as repetições na ordem do arquivo. O objeto `receipt` permanece com as contagens e os totais originais do lote.
 
+Quando o dossiê exibe linhas a conciliar, a ação **Abrir pendências deste recorte** abre a fila com o mesmo recibo e trecho de referência. A fila consulta a situação vigente e mantém o download do dossiê no recorte original.
+
 Cada linha também mostra a situação atual de conciliação, separada da situação da importação. O filtro opcional `reconciliationStatus` aceita `MATCHED`, `UNMATCHED` e `UNAVAILABLE`. O resumo agrupa as posições do arquivo por moeda, direção e situação atual dentro do recorte. Um lançamento que aparece mais de uma vez no arquivo contribui em cada posição registrada. Contagens e valores são exportados como texto decimal.
 
 `POST /api/bank/statements/import-preview` permite à tesouraria conferir a importação com o mesmo JSON usado no registro. A resposta identifica empresa, filial e conta, classifica cada linha como nova, repetida ou divergente, e indica se a referência já aparece no arquivo ou no extrato registrado. Os totais cobrem as linhas declaradas por moeda, direção e situação e usam textos decimais exatos. Um rótulo de conta divergente ou uma referência com dados diferentes bloqueia o lote. A prévia lê a situação atual e a importação confere o lote na própria transação antes de gravá-lo.

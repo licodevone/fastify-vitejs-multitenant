@@ -3628,37 +3628,56 @@ function renderTimeline(purchase, labels = actionLabels, purchaseExportPath) {
     return section;
   }
   const timeline = element("ol", undefined, "timeline");
+  const utcDate = download && new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short", timeZone: "UTC" });
   const events = [...entries].reverse().map((entry) => {
     const event = element("li");
     const name = entry.actorName ?? entry.actorId ?? entry.actor?.name;
     const label = entry.targetType === "REFUND" ? (entry.action === "reconcile" ? "Conciliar reembolso" : "Desconciliar reembolso")
       : labels[entry.action] ?? entry.action ?? entry.type;
+    const date = typeof entry.occurredAt === "string" ? new Date(entry.occurredAt) : null;
+    const recorded = date && Number.isFinite(date.valueOf());
+    const displayedAt = utcDate ? (recorded ? `${utcDate.format(date)} UTC` : "") : activityDate(entry.occurredAt);
     event.append(element("strong", label),
-      element("small", [activityDate(entry.occurredAt), name, entry.targetId].filter(Boolean).join(" · ")));
+      element("small", [displayedAt, name, entry.targetId].filter(Boolean).join(" · ")));
     if (entry.reason) event.append(element("small", entry.reason));
-    return { action: entry.action, node: event };
+    return { action: entry.action, day: recorded ? date.toISOString().slice(0, 10) : "", node: event };
   });
   timeline.append(...events.map(({ node }) => node));
   if (download) {
     const actions = [...new Set(entries.map(entry => entry.action))].filter(action => Object.hasOwn(labels, action));
-    if (actions.length) {
-      const control = field("timelineAction", "Tipo de evento", { optional: true,
-        choices: [["", "Todos"], ...actions.map(action => [action, labels[action]])] });
-      const select = control.querySelector("select");
-      const feedback = element("p");
-      feedback.setAttribute("role", "status");
-      select.addEventListener("change", () => {
-        const action = select.value;
-        let visible = 0;
-        for (const event of events) {
-          event.node.hidden = Boolean(action && event.action !== action);
-          if (!event.node.hidden) visible++;
-        }
-        feedback.textContent = `${visible} evento(s) no recorte.`;
-        download.href = action ? `${purchaseExportPath}?${new URLSearchParams({ action })}` : purchaseExportPath;
-      });
-      section.append(control, feedback);
+    const control = field("timelineAction", "Tipo de evento", { optional: true,
+      choices: [["", "Todos"], ...actions.map(action => [action, labels[action]])] });
+    const fromControl = field("timelineFrom", "Data inicial (UTC)", { optional: true, type: "date" });
+    const toControl = field("timelineTo", "Data final (UTC)", { optional: true, type: "date" });
+    const select = control.querySelector("select");
+    const fromInput = fromControl.querySelector("input");
+    const toInput = toControl.querySelector("input");
+    const feedback = element("p");
+    feedback.setAttribute("role", "status");
+    function filterEvents() {
+      const { value: action } = select;
+      const { value: from } = fromInput;
+      const { value: to } = toInput;
+      download.hidden = Boolean(from && to && from > to);
+      if (download.hidden) {
+        feedback.textContent = "A data inicial precisa ser igual ou anterior à data final.";
+        return;
+      }
+      let visible = 0;
+      for (const event of events) {
+        const matchesAction = !action || event.action === action;
+        const matchesDates = (!from && !to) || (event.day && (!from || event.day >= from) && (!to || event.day <= to));
+        event.node.hidden = !matchesAction || !matchesDates;
+        if (!event.node.hidden) visible++;
+      }
+      feedback.textContent = `${visible} evento(s) no recorte.`;
+      const query = new URLSearchParams(Object.entries({ action, from, to }).filter(([, value]) => value));
+      download.href = query.size ? `${purchaseExportPath}?${query}` : purchaseExportPath;
     }
+    for (const input of [select, fromInput, toInput]) input.addEventListener("change", filterEvents);
+    const filters = element("div", undefined, "filter");
+    filters.append(control, fromControl, toControl);
+    section.append(filters, feedback);
   }
   section.append(timeline);
   if (download) section.append(download);

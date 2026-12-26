@@ -212,7 +212,8 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
 ), selected_cases AS (
-  SELECT * FROM cases
+  SELECT *, ("eligibleRefundMinor"::numeric - "allocatedEligibleRefundMinor"::numeric)::text AS "deferredEligibleRefundMinor"
+  FROM cases
   WHERE $12::text IS NULL
     OR ($12 = 'AVAILABLE' AND "allocatedEligibleRefundMinor"::numeric > 0)
     OR ($12 = 'DEFERRED' AND "eligibleRefundMinor"::numeric > 0 AND "allocatedEligibleRefundMinor"::numeric = 0)
@@ -228,6 +229,8 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
     sum("creditMinor"::numeric)::text AS "creditMinor", sum("residualCreditMinor"::numeric)::text AS "residualCreditMinor",
     coalesce(sum("eligibleRefundMinor"::numeric), 0)::text AS "eligibleRefundMinor",
     coalesce(sum("allocatedEligibleRefundMinor"::numeric), 0)::text AS "allocatedEligibleRefundMinor",
+    coalesce(sum("deferredEligibleRefundMinor"::numeric), 0)::text AS "deferredEligibleRefundMinor",
+    count(*) FILTER (WHERE "allocatedEligibleRefundMinor" IS NULL)::text AS "unknownCeilingInvoiceCount",
     sum("pendingRefundMinor"::numeric)::text AS "pendingRefundMinor",
     sum("reconciledRefundMinor"::numeric)::text AS "reconciledRefundMinor"
   FROM selected_cases GROUP BY currency
