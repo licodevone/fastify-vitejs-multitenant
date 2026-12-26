@@ -26,12 +26,7 @@ export function renderEvidenceAttestations(wavePath, { api, actor, element, butt
         const download = element('a', 'Baixar retrato JSON');
         download.href = `${itemPath}?download=1`;
         actions.append(download, renderEvidenceComparison(itemPath, item, item.id === latestConfirmed?.id, { api, element }));
-        if (actor.role === 'rollout_approver' && item.status === 'PENDING' && item.createdBy !== actor.id) {
-          for (const [decision, label] of [['confirm', 'Confirmar conferência'], ['return', 'Devolver']]) {
-            actions.append(button(label, () => openOperationalForm(label, `${itemPath}/review`, [reason],
-              'A decisão registra a revisão do retrato das evidências e das lacunas.', { decision })));
-          }
-        }
+        actions.append(...evidenceAttestationReviewActions(itemPath, item, { actor, button, openOperationalForm }));
         return [activityDate(item.createdAt), item.createdBy, item.reason, item.gaps.length,
           labels[item.status], item.reviewedBy ?? '—', item.reviewReason ?? '—', actions];
       });
@@ -49,7 +44,15 @@ export const sectionLabels = {
   EXCEPTIONS: 'Interrupção e retomada', SUMMARY: 'Resumo das ocorrências e dos ensaios',
 };
 
-function renderEvidenceComparison(path, attestation, open, { api, element }) {
+export function evidenceAttestationReviewActions(path, attestation, { actor, button, openOperationalForm }) {
+  if (actor.role !== 'rollout_approver' || attestation.status !== 'PENDING' || attestation.createdBy === actor.id) return [];
+  const reason = { name: 'reason', label: 'Justificativa', options: { maxLength: 400 } };
+  return [['confirm', 'Confirmar conferência'], ['return', 'Devolver']].map(([decision, label]) =>
+    button(label, () => openOperationalForm(label, `${path}/review`, [reason],
+      'A decisão registra a revisão do retrato das evidências e das lacunas.', { decision })));
+}
+
+export function renderEvidenceComparison(path, attestation, open, { api, element }) {
   const details = element('details');
   const title = element('summary', 'Comparar com o dossiê atual');
   const output = element('div');

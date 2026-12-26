@@ -99,7 +99,8 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
         WHERE anchor.company_id = $1 AND anchor.branch_id = $2 AND anchor.id = $3))
       ORDER BY wave.created_at DESC, wave.id DESC LIMIT $4
     ) SELECT wave.id AS "waveId", wave.name AS "waveName", wave.status AS "waveStatus",
-      confirmed.id AS "attestationId", confirmed.bundle, pending.id AS "pendingAttestationId"
+      confirmed.id AS "attestationId", confirmed.bundle, pending.id AS "pendingAttestationId",
+      pending.created_by AS "pendingCreatedBy"
     FROM page wave LEFT JOIN LATERAL (
       SELECT id, bundle FROM erp_rollout_evidence_attestation
       WHERE company_id = $1 AND branch_id = $2 AND wave_id = wave.id AND status = 'CONFIRMED'
@@ -124,7 +125,7 @@ export async function listEvidenceAttestationWorklist(client, actor, { cursor, w
     const frozen = { id: wave.attestationId, waveId: wave.waveId, status: 'CONFIRMED', bundle, gaps: bundle.gaps };
     const { status, changedSections, partialSections } = compareBundles(frozen, await getCutoverEvidenceBundle(client, actor, wave.waveId));
     summary.byStatus[status]++;
-    if (status !== 'CURRENT') entries.push({ ...wave, status, changedSections, partialSections });
+    if (status !== 'CURRENT' || wave.pendingAttestationId) entries.push({ ...wave, status, changedSections, partialSections });
   }
   return { entries, scannedCount: page.length, summary, nextCursor: rows.length > worklistPageSize ? page.at(-1).waveId : null,
     ...(waveStatus === undefined ? {} : { filters: { waveStatus } }) };

@@ -102,7 +102,7 @@ WITH bounds AS (
          source_lines, posted_lines
   FROM compared WHERE NOT source_exists OR NOT posted_exists OR cardinality(fields) > 0
   ORDER BY module, document_id, source_entry_id
-  LIMIT $4
+  LIMIT $4 OFFSET $5
 )
 SELECT EXISTS (SELECT 1 FROM bounds) AS configured, (SELECT to_jsonb(totals) FROM totals) AS summary,
        coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY module, "documentId", "sourceEntryId") FROM details), '[]') AS details
@@ -121,12 +121,16 @@ function compareLines(expected = [], actual = []) {
   return differences.sort((a, b) => a.number - b.number);
 }
 
-export async function reconcileLedger(db, actor, { period } = {}) {
+export async function reconcileLedger(db, actor, { period, offset = 0 } = {}) {
   if (!allowedRoles.has(actor.role)) fail(403, 'Perfil sem acesso à contabilidade.', 'ACCOUNTING_ACCESS_DENIED');
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
   }
-  const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`, detailLimit]);
+  const start = typeof offset === 'string' && /^(?:0|[1-9][0-9]{0,9})$/.test(offset) ? Number(offset) : offset;
+  if (!Number.isInteger(start) || start < 0 || start > 2147483647) {
+    fail(400, 'Informe uma posição válida para consultar as divergências.', 'INVALID_LEDGER_DIFFERENCE_OFFSET');
+  }
+  const { rows: [report] } = await db.query(reportQuery, [actor.companyId, actor.branchId, `${period}-01`, detailLimit, start]);
   if (!report.configured) fail(409, 'Configure o calendário contábil da empresa.', 'ACCOUNTING_POLICY_MISSING');
   const { summary, details } = report;
   const differenceCount = summary.missing + summary.extra + summary.mismatched;
@@ -134,7 +138,7 @@ export async function reconcileLedger(db, actor, { period } = {}) {
     ...entry,
     lineDifferences: compareLines(source_lines ?? [], posted_lines ?? []),
   }));
-  return { period, balanced: differenceCount === 0, summary, differences, truncated: differenceCount > details.length };
+  return { period, balanced: differenceCount === 0, summary, differences, truncated: differenceCount > start + details.length };
 }
 
 export async function exportLedgerReconciliation(db, actor, filter) {

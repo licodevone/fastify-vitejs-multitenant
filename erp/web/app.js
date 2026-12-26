@@ -2808,13 +2808,49 @@ function renderCompanyPeriodClosingReadiness(month) {
   function renderClosingLedgerDifferences(row) {
     if (!row.ledgerDifferences.length) return "—";
     const details = element("details");
-    details.append(element("summary", "Ver divergências do razão"),
-      makeTable(["Origem", "Documento", "Referência da partida", "Situação", "Campos divergentes"],
-        row.ledgerDifferences.map(item => [item.module, item.documentId, item.sourceEntryId,
-          differenceLabels[item.status] ?? item.status, item.fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—"])));
-    if (row.ledgerDifferencesTruncated) {
-      details.append(element("p", `Amostra de ${row.ledgerDifferences.length} divergências. Os totais abrangem toda a filial.`));
+    const content = element("div");
+    const notice = element("p");
+    notice.setAttribute("role", "status");
+    const branchPath = `${path}/branches/${encodeURIComponent(row.branchId)}/reconciliation`;
+    const pageQuery = offset => new URLSearchParams({ period: month, offset });
+    let loading = false;
+    async function loadPage(offset, control) {
+      if (loading) return;
+      loading = true;
+      control.disabled = true;
+      notice.textContent = "Consultando divergências da filial.";
+      try {
+        const report = await api(`${branchPath}?${pageQuery(offset)}`);
+        renderPage(report.differences, report.offset, report.nextOffset);
+        notice.textContent = `Filial com ${report.summary.missing + report.summary.extra + report.summary.mismatched} divergência(s).`;
+      } catch (error) {
+        notice.textContent = error.message;
+      } finally {
+        loading = false;
+        control.disabled = false;
+      }
     }
+    function renderPage(items, offset, nextOffset) {
+      const download = element("a", "Baixar divergências da página em JSON", "secondary");
+      download.href = `${branchPath}/export?${pageQuery(offset)}`;
+      const controls = element("div", undefined, "filter");
+      controls.append(download);
+      if (offset > 0) {
+        const first = button("Primeira página", () => loadPage(0, first));
+        controls.append(first);
+      }
+      if (nextOffset !== null) {
+        const next = button("Próximas divergências", () => loadPage(nextOffset, next));
+        controls.append(next);
+      }
+      content.replaceChildren(items.length
+        ? makeTable(["Origem", "Documento", "Referência da partida", "Situação", "Campos divergentes"],
+          items.map(item => [item.module, item.documentId, item.sourceEntryId,
+            differenceLabels[item.status] ?? item.status, item.fields.map(field => fieldLabels[field] ?? field).join(" · ") || "—"]))
+        : element("p", "Nenhuma divergência nesta página."), controls);
+    }
+    renderPage(row.ledgerDifferences, 0, row.ledgerDifferencesTruncated ? row.ledgerDifferences.length : null);
+    details.append(element("summary", "Ver divergências do razão"), notice, content);
     return details;
   }
   const consult = button("Consultar prontidão das filiais", async () => {

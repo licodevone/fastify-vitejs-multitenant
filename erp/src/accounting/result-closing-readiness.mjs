@@ -4,13 +4,17 @@ import { reconcileLedger } from './reconcile.mjs';
 
 const periodFormat = /^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/;
 
-export async function inspectCompanyResultClosing(db, actor, { period, lockBranches = false } = {}) {
+function requireCompanyClosingPeriod(actor, period) {
   if (actor.role !== 'accounting_manager') {
     fail(403, 'Somente a gestão contábil pode consultar o encerramento da empresa.', 'ACCOUNTING_ACCESS_DENIED');
   }
   if (typeof period !== 'string' || !periodFormat.test(period)) {
     fail(400, 'Informe o período no formato AAAA-MM.', 'INVALID_ACCOUNTING_PERIOD');
   }
+}
+
+export async function inspectCompanyResultClosing(db, actor, { period, lockBranches = false } = {}) {
+  requireCompanyClosingPeriod(actor, period);
 
   if (lockBranches === true) {
     // A company close acquires these locks before updating the period row, in the same order as ledger writers.
@@ -92,4 +96,16 @@ export async function inspectCompanyPeriodClosing(db, actor, { period } = {}) {
 export async function exportCompanyPeriodClosing(db, actor, { period } = {}) {
   const report = await inspectCompanyPeriodClosing(db, actor, { period });
   return { schemaVersion: 1, ...report };
+}
+
+export async function inspectBranchClosingReconciliation(db, actor, { period, branchId, offset = 0 } = {}) {
+  requireCompanyClosingPeriod(actor, period);
+  const { rows: [branch] } = await db.query(`
+    SELECT id AS "branchId", name AS "branchName"
+    FROM erp_branch WHERE company_id = $1 AND id = $2`, [actor.companyId, branchId]);
+  if (!branch) fail(404, 'Filial não encontrada na empresa.', 'ACCOUNTING_BRANCH_NOT_FOUND');
+
+  const report = await reconcileLedger(db, { ...actor, branchId: branch.branchId }, { period, offset });
+  const position = Number(offset);
+  return { ...branch, ...report, offset: position, nextOffset: report.truncated ? position + report.differences.length : null };
 }

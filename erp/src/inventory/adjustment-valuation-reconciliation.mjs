@@ -213,11 +213,16 @@ export async function listInventoryAdjustmentValuationReconciliationQueue(db, ac
   SELECT record.id, page.sequence::text, record.count_id AS "countId", page.sku,
     record.valuation_reference AS "valuationReference", record.status, record.created_by AS "createdBy",
     record.created_at AS "createdAt", record.reviewed_at AS "reviewedAt", page.mismatches,
+    json_build_object('movementId', record.movement_id::text, 'currency', record.currency,
+      'quantityDelta', record.quantity_delta::text, 'valueDeltaMinor', record.value_delta_minor::text) AS declared,
+    json_build_object('movementId', basis.movement_id::text, 'currency', basis.currency,
+      'quantityDelta', basis.quantity_delta::text, 'valueDeltaMinor', basis.value_delta_minor::text) AS documented,
     json_build_object('status', page.trace_status, 'movementConfirmed', page.movement_confirmed) AS "currentTrace",
     counts.summary, counts."totalsByCurrency"
   FROM counts
   LEFT JOIN page ON true
   LEFT JOIN erp_inventory_adjustment_valuation_reconciliation record ON record.id = page.id
+  LEFT JOIN erp_inventory_adjustment_valuation_basis basis ON basis.id = page.basis_id
   ORDER BY page.sequence DESC`, [...scope, filters.status, filters.sku,
     comparison === undefined ? null : comparison === 'MATCHED', filters.cursor, size + 1, mismatch ?? null,
     trace === undefined ? null : trace === 'CONFIRMED', direction ?? null, documentedCurrency || null]);

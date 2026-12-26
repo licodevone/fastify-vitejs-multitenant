@@ -1,4 +1,4 @@
-import { sectionLabels } from './rollout-evidence-attestations.js';
+import { evidenceAttestationReviewActions, renderEvidenceComparison, sectionLabels } from './rollout-evidence-attestations.js';
 
 const worklistPath = '/api/rollout/evidence-attestation-worklist';
 const statusLabels = {
@@ -53,7 +53,15 @@ export function renderEvidenceAttestationWorklist({ api, actor, element, field, 
           download.href = `${wavePath}/${encodeURIComponent(entry.attestationId)}?download=1`;
           actions.append(download);
         }
-        if (entry.pendingAttestationId) actions.append(element('span', 'Conferência pendente'));
+        if (entry.pendingAttestationId) {
+          const pendingPath = `${wavePath}/${encodeURIComponent(entry.pendingAttestationId)}`;
+          const pending = { status: 'PENDING', createdBy: entry.pendingCreatedBy };
+          const download = element('a', 'Baixar retrato pendente');
+          download.href = `${pendingPath}?download=1`;
+          actions.append(element('span', `Solicitação em revisão · ${pending.createdBy}`), download,
+            renderEvidenceComparison(pendingPath, pending, false, { api, element }),
+            ...evidenceAttestationReviewActions(pendingPath, pending, { actor, button, openOperationalForm }));
+        }
         else if (actor.role === 'rollout_planner') {
           actions.append(button('Solicitar conferência', () => openOperationalForm('Solicitar conferência do dossiê', wavePath,
             [{ name: 'reason', label: 'Justificativa', options: { maxLength: 400 } }], 'A solicitação preserva as evidências atuais para revisão independente.')));

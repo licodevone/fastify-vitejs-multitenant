@@ -1515,6 +1515,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(valuationQueue.totalsByCurrency, [{ currency: 'BRL', reconciliationCount: '1', basisCount: '1',
     shortageMinor: '2500', surplusMinor: '0' }]);
   assert.deepEqual(valuationQueue.reconciliations[0].currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: true });
+  assert.deepEqual(valuationQueue.reconciliations[0].declared, valuationQueue.reconciliations[0].documented);
+  assert.equal(typeof valuationQueue.reconciliations[0].documented.valueDeltaMinor, 'string');
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&comparison=MISMATCHED`, controller)).summary,
     { total: '0', matched: '0', mismatched: '0', byMismatch: noValuationMismatches, traceConfirmed: '0', traceUnconfirmed: '0' });
   assert.deepEqual((await get(`${valuationQueuePath}?sku=CAIXA&trace=UNCONFIRMED`, controller)).reconciliations, []);
@@ -2698,6 +2700,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(purchaseCandidates.matched, false);
   assert.ok(purchaseCandidates.candidates.some(row =>
     row.source === 'SUPPLIER_PAYMENT' && row.documentId === linkedPurchase.id && row.reference === 'P-EXTRATO'));
+  const candidateFilters = new URLSearchParams({ reference: 'p-extrato', documentId: linkedPurchase.id });
+  const filteredCandidatesPath = `${matchCandidatesPath(correctEntry)}?${candidateFilters}`;
+  assert.deepEqual((await get(filteredCandidatesPath, controller)).candidates.map(row => row.reference), ['P-EXTRATO']);
+  assert.equal((await get(`${matchCandidatesPath(correctEntry)}?documentId=invalid`, controller, 400)).code,
+    'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT');
   assert.deepEqual((await get(matchCandidatesPath(wrongEntry), controller)).candidates, []);
   for (const [reference, source] of [['RETORNO-RC-1', 'CUSTOMER_RECEIPT'], ['RETORNO-REEMB-1', 'CUSTOMER_REFUND']]) {
     const entry = bankEntries.find(row => row.reference === reference);
@@ -3699,6 +3706,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(companyClosingDownload.headers['content-disposition'], 'attachment; filename="prontidao-fechamento-2027-01.json"');
   assert.equal(companyClosingDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(companyClosingDownload.json(), { schemaVersion: 1, ...companyClosingReport });
+  const branchReconciliationPath = `${companyClosingPath}/branches/${reversedClosingBranch.branchId}/reconciliation`;
+  await get(`${branchReconciliationPath}?period=2027-01`, controller, 403);
+  await get(`${companyClosingPath}/branches/vertice-pr/reconciliation?period=2027-01`, localAccountingManager, 404);
+  const branchReconciliation = await get(`${branchReconciliationPath}?period=2027-01`, localAccountingManager);
+  assert.equal(branchReconciliation.branchId, reversedClosingBranch.branchId);
+  assert.equal(branchReconciliation.nextOffset, null);
+  assert.deepEqual(await get(`${branchReconciliationPath}/export?period=2027-01`, localAccountingManager),
+    { schemaVersion: 1, ...branchReconciliation });
   const blockedResultClosing = await post(localAccountingManager, '/api/accounting/periods/2027-01/actions/close', {
     reason: 'Tentativa de fechar após estorno de resultado',
   });

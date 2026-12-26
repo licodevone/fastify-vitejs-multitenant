@@ -102,7 +102,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const entries = (await worklist()).entries;
     assert.deepEqual(entries.find(row => row.waveId === id), {
       waveId: id, waveName: evidenceWave.name, waveStatus: 'DRAFT', status: 'OUTDATED', attestationId: frozen.id,
-      pendingAttestationId: pending.id, changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [],
+      pendingAttestationId: pending.id, pendingCreatedBy: planner.id,
+      changedSections: ['WAVE', 'CHECKLIST', 'PARALLEL_RUN'], partialSections: [],
     });
     assert.equal(entries.find(row => row.waveId === draft.id).status, 'NO_CONFIRMED_ATTESTATION');
   });
@@ -112,7 +113,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       { consistentSnapshot: true });
     await transaction(db, client => reviewEvidenceAttestation(client, approver, current.id, attestation.id,
       { decision: 'confirm', reason: 'Conferência da onda atual' }));
-    await transaction(db, client => createEvidenceAttestation(client, planner, current.id, { reason: 'Nova revisão de conferência' }),
+    const pending = await transaction(db, client => createEvidenceAttestation(client, planner, current.id, { reason: 'Nova revisão de conferência' }),
       { consistentSnapshot: true });
     const remote = await create(other, { name: 'Onda de outra filial' });
     const newer = [];
@@ -123,7 +124,11 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
       byStatus: { CURRENT: 1, OUTDATED: 0, INDETERMINATE: 0, NO_CONFIRMED_ATTESTATION: 9 }, pendingReview: 1,
     });
     assert.equal(page.nextCursor, current.id);
-    assert.deepEqual(page.entries.map(row => row.waveId), newer.toReversed().map(wave => wave.id));
+    assert.deepEqual(page.entries.map(row => row.waveId), [...newer.toReversed().map(wave => wave.id), current.id]);
+    assert.deepEqual(page.entries.at(-1), {
+      waveId: current.id, waveName: current.name, waveStatus: 'DRAFT', status: 'CURRENT', attestationId: attestation.id,
+      pendingAttestationId: pending.id, pendingCreatedBy: planner.id, changedSections: [], partialSections: [],
+    });
     const tail = await worklist({ cursor: page.nextCursor }, approver);
     assert.equal(tail.scannedCount, 2);
     assert.deepEqual(tail.summary, {
@@ -145,6 +150,12 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(worklist({ cursor: remote.id }), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(worklist({ cursor: 'inválido' }), { code: 'INVALID_EVIDENCE_ATTESTATION_CURSOR' });
     await assert.rejects(worklist({}, { ...planner, role: 'requester' }), { code: 'EVIDENCE_ATTESTATION_ACCESS_DENIED' });
+    const returned = await transaction(db, client => reviewEvidenceAttestation(client, approver, current.id, pending.id,
+      { decision: 'return', reason: 'Preservar a conferência já vigente' }));
+    assert.equal(returned.status, 'RETURNED');
+    const refreshed = await worklist();
+    assert.deepEqual(refreshed.entries.map(row => row.waveId), newer.toReversed().map(wave => wave.id));
+    assert.deepEqual(refreshed.summary, { byStatus: page.summary.byStatus, pendingReview: 0 });
   });
   await assert.rejects(act(approver, 'start'), { code: 'ROLLOUT_STATE_CONFLICT' });
   await assert.rejects(act(approver, 'approve'), { code: 'ROLLOUT_CHECKLIST_INCOMPLETE' });

@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { migrate, transaction } from '../platform/store.mjs';
 import { changePeriod, postJournalDelta } from './index.mjs';
-import { exportCompanyPeriodClosing, inspectCompanyPeriodClosing } from './result-closing-readiness.mjs';
+import { exportCompanyPeriodClosing, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing } from './result-closing-readiness.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const manager = { id: 'manager', companyId: 'horizonte', branchId: 'horizonte-sp', role: 'accounting_manager' };
@@ -87,4 +87,18 @@ test('diagnóstico reúne conciliação de todas as filiais da empresa e situaç
   assert.equal(limited.ledgerDifferences.length, 100);
   assert.equal(limited.ledgerDifferences[0].sourceEntryId, 'J-MISSING-000');
   assert.equal(limited.ledgerDifferencesTruncated, true);
+  const branchReport = (branchId, offset) => transaction(db,
+    client => inspectBranchClosingReconciliation(client, manager, { period, branchId, offset }), { consistentSnapshot: true });
+  const first = await branchReport(branch.branchId);
+  assert.deepEqual(first.differences, limited.ledgerDifferences);
+  assert.equal(first.nextOffset, 100);
+  const second = await branchReport(branch.branchId, String(first.nextOffset));
+  assert.equal(second.offset, 100);
+  assert.equal(second.nextOffset, null);
+  assert.equal(second.truncated, false);
+  assert.deepEqual(second.summary, first.summary);
+  assert.deepEqual(second.differences.map(item => item.sourceEntryId), ['J-MISSING-100']);
+  assert.deepEqual((await branchReport('horizonte-sp')).differences, []);
+  await assert.rejects(branchReport('vertice-pr'), { code: 'ACCOUNTING_BRANCH_NOT_FOUND' });
+  await assert.rejects(branchReport(branch.branchId, '-1'), { code: 'INVALID_LEDGER_DIFFERENCE_OFFSET' });
 });

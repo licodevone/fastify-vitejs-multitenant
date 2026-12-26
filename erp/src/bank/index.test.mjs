@@ -8,7 +8,7 @@ import { createPurchaseStore, idempotentMutation, transaction } from '../platfor
 import {
   exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
-  listBankStatementImportReceipts, matchBankStatementEntry,
+  listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
 } from './index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from './worklist.mjs';
@@ -409,6 +409,45 @@ test('reembolso concilia apenas débito livre com valor exato e retorna para a f
   assert.deepEqual(refunds.lines.map(line => line.reference), [refundId]);
   await bindPurchase();
   await assert.rejects(mutate(controller, 'reconcile'), { code: 'BANK_STATEMENT_ALREADY_MATCHED' });
+});
+
+test('candidatos de conciliação filtram o pedido e a referência literal antes do limite', { skip: !url }, async t => {
+  const { db, treasury, controller, remote } = await bankFixture(t);
+  const [{ id: statementEntryId }] = (await transaction(db, client => importBankStatement(client, treasury, {
+    accountCode: 'B01', accountLabel: 'Conta de teste',
+    entries: [{ reference: 'DEBITO', direction: 'DEBIT', currency: 'BRL', amountMinor: 100, postedOn: '2026-12-20' }],
+  }))).entries;
+  const common = { status: 'RECORDED', amountMinor: 100, occurredAt: '2026-12-20T12:00:00Z' };
+  const addOrder = async (branchId, payments) => {
+    const id = randomUUID();
+    await db.query('INSERT INTO erp_purchase (id, company_id, branch_id, snapshot) VALUES ($1,$2,$3,$4)',
+      [id, treasury.companyId, branchId, { supplier: 'Teste', currency: 'BRL', payments }]);
+    return id;
+  };
+  const crowded = await addOrder(treasury.branchId, Array.from({ length: 100 }, (_, position) => ({
+    ...common, id: `COMUM-${position}`,
+  })));
+  const reference = 'Pedido_100%';
+  const older = { ...common, occurredAt: '2026-12-10T12:00:00Z' };
+  const target = await addOrder(treasury.branchId, [{ ...older, id: reference }, { ...older, id: 'PedidoX100Y' }]);
+  await addOrder(remote.branchId, [{ ...older, id: reference }]);
+
+  const match = filters => listBankStatementMatchCandidates(db, controller, statementEntryId, filters);
+  const first = await match();
+  assert.equal(first.candidates.length, 100);
+  assert.equal(first.truncated, true);
+  assert.ok(first.candidates.every(row => row.documentId === crowded));
+  const byReference = await match({ reference: '  pedido_100%  ' });
+  assert.equal(byReference.truncated, false);
+  assert.deepEqual(byReference.candidates.map(row => [row.documentId, row.reference]), [[target, reference]]);
+  const byOrder = await match({ documentId: target.toUpperCase() });
+  assert.deepEqual(new Set(byOrder.candidates.map(row => row.reference)), new Set([reference, 'PedidoX100Y']));
+  assert.deepEqual(await match({ reference, documentId: target }), byReference);
+  assert.deepEqual((await match({ reference, documentId: crowded })).candidates, []);
+  await assert.rejects(match({ reference: '\0' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_REFERENCE' });
+  await assert.rejects(match({ documentId: 'invalid' }), { code: 'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT' });
+  await assert.rejects(listBankStatementMatchCandidates(db, remote, statementEntryId, { reference }),
+    { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
 });
 
 test('fila de conciliação valida autorização, data e filtros antes da consulta', async () => {

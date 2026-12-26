@@ -326,6 +326,8 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
         reconciliations: [{
           id: matching.id, countId: trace, sku: 'ABC-01', valuationReference: matching.valuationReference, status: 'APPROVED',
           mismatches: [], createdBy: manager.id, createdAt: matching.createdAt, reviewedAt: reviewed.reviewedAt,
+          declared: { movementId: matching.movementId, currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-18014398509481986' },
+          documented: { movementId: matching.movementId, currency: 'BRL', quantityDelta: '-2', valueDeltaMinor: '-18014398509481986' },
           currentTrace: { status: 'TRACE_CONFIRMED', movementConfirmed: true },
         }],
         summary: { total: '2', matched: '1', mismatched: '1', byMismatch: eachMismatch, traceConfirmed: '1', traceUnconfirmed: '1' },
@@ -336,6 +338,11 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
       const next = { limit: 1, sku: 'ABC-01', cursor: queue.nextCursor };
       const last = await listInventoryAdjustmentValuationReconciliationQueue(db, reviewer, next);
       assert.deepEqual(last.reconciliations.map(entry => [entry.id, entry.mismatches]), [[divergent.id, divergent.mismatches]]);
+      assert.deepEqual(last.reconciliations[0].declared, {
+        movementId: divergent.movementId, currency: divergent.currency,
+        quantityDelta: divergent.quantityDelta, valueDeltaMinor: divergent.valueDeltaMinor,
+      });
+      assert.deepEqual(last.reconciliations[0].documented, queue.reconciliations[0].documented);
       assert.deepEqual(last.reconciliations[0].currentTrace, { status: 'TRACE_CONFIRMED', movementConfirmed: false });
       assert.deepEqual(last.summary, queue.summary);
       assert.deepEqual(last.totalsByCurrency, queue.totalsByCurrency);

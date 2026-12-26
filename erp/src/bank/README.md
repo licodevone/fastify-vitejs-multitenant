@@ -42,4 +42,6 @@ Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamento
 
 A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para consultar documentos compatíveis com um lançamento da filial. A consulta considera pendências vigentes de mesma moeda, valor exato e direção compatível, com até 100 candidatos por tipo. Se houver mais candidatos, `truncated` indica o limite. A conciliação continua exigindo seleção do documento e revalida a disponibilidade ao confirmar.
 
+Para refinar a busca, combine `reference`, trecho literal do identificador de pagamento, recebimento ou reembolso, com `documentId`, UUID completo do pedido de compra ou venda. A pesquisa por referência ignora maiúsculas e minúsculas e trata `%` e `_` como caracteres comuns. Os filtros são opcionais e se aplicam antes do limite de candidatos.
+
 O extrato é declarado pelo operador. Conectores bancários, confirmação externa, conciliação de contralançamentos, transferência de fundos e cálculo de saldo bancário seguem pendentes.

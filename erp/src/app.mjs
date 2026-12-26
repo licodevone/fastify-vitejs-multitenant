@@ -7,7 +7,7 @@ import { createAccount, exportChartAccounts, listAccountHistory, listAccounts, r
 import { exportLedgerReconciliation, reconcileLedger } from './accounting/reconcile.mjs';
 import { createResultClosingProposal, exportResultClosingProposals, listResultClosingProposals, postResultClosingProposal, reverseResultClosingPosting,
   reviewResultClosingLaterMovements, reviewResultClosingProposal } from './accounting/result-closing-proposals.mjs';
-import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectCompanyPeriodClosing,
+import { exportCompanyPeriodClosing, exportCompanyResultClosingReadiness, inspectBranchClosingReconciliation, inspectCompanyPeriodClosing,
   inspectCompanyResultClosing } from './accounting/result-closing-readiness.mjs';
 import { exportHistoricalAnalytics, getHistoricalAnalytics, getOperationalAnalytics } from './analytics/index.mjs';
 import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOpportunity, listEligibleSalesOrders, listOpportunities } from './crm/index.mjs';
@@ -1271,6 +1271,20 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => exportCompanyPeriodClosing(client, actor, { period }), { consistentSnapshot: true });
     return reply.header('Content-Disposition', `attachment; filename="prontidao-fechamento-${report.period}.json"`)
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const branchClosingReconciliation = '/api/accounting/period-closing-readiness/branches/:branchId/reconciliation';
+  const loadBranchClosingReconciliation = request => {
+    const actor = requireActor(request);
+    const { period, offset } = request.query;
+    return transaction(pool, client => inspectBranchClosingReconciliation(client, actor,
+      { period, offset, branchId: request.params.branchId }), { consistentSnapshot: true });
+  };
+  app.get(branchClosingReconciliation, async (request, reply) =>
+    reply.header('Cache-Control', 'private, no-store').send(await loadBranchClosingReconciliation(request)));
+  app.get(`${branchClosingReconciliation}/export`, async (request, reply) => {
+    const report = await loadBranchClosingReconciliation(request);
+    return reply.header('Content-Disposition', `attachment; filename="conciliacao-fechamento-${report.period}.json"`)
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
   });
   app.post('/api/accounting/periods/:period/actions/:action', async request => {
     const actor = requireActor(request);

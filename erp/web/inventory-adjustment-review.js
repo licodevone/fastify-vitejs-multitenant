@@ -226,10 +226,20 @@ export function renderInventoryValuationReconciliationQueue(context) {
         dossier.href = `${countPath}/${encodeURIComponent(row.id)}/export`;
         const controls = element('div');
         controls.append(dossier, renderValuationReconciliations(countPath, { ...context, allowCreate: false }));
+        const comparison = element('details');
+        const { declared, documented } = row;
+        comparison.append(element('summary', row.mismatches.map(code => fields[code] ?? code).join(' · ') || 'Sem divergências'),
+          makeTable(['Campo', 'Declarado', 'Base documental'], [
+            ['Movimento', declared.movementId, documented.movementId],
+            ['Moeda', declared.currency, documented.currency],
+            ['Quantidade', declared.quantityDelta, documented.quantityDelta],
+            ['Valor', accountingMoney(declared.valueDeltaMinor, declared.currency),
+              accountingMoney(documented.valueDeltaMinor, documented.currency)],
+          ]));
         const trace = row.currentTrace.status === 'TRACE_CONFIRMED' && !row.currentTrace.movementConfirmed
           ? 'Movimento declarado difere do atual' : traceLabels[row.currentTrace.status];
         return [
-          row.sku, row.valuationReference, statuses[row.status], row.mismatches.map(code => fields[code] ?? code).join(' · ') || '—',
+          row.sku, row.valuationReference, statuses[row.status], comparison,
           trace, `${row.createdBy} · ${activityDate(row.createdAt)}`, row.reviewedAt ? activityDate(row.reviewedAt) : '—', controls,
         ];
       });

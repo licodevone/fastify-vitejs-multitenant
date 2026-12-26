@@ -96,22 +96,31 @@ export function renderBank(container, context) {
   if (actor.role === "treasury") header.after(renderBankImportPreview(base, context));
 }
 
-function renderBankMatchCandidates(entry, { api, button, element, openBankMatch }) {
+function renderBankMatchCandidates(entry, { api, button, element, field, openBankMatch }) {
   const kinds = [
     ["SUPPLIER_PAYMENT", "Conciliar pagamento", "DEBIT", "purchaseId", "paymentId"],
     ["CUSTOMER_RECEIPT", "Conciliar recebimento", "CREDIT", "saleId", "receiptId"],
     ["CUSTOMER_REFUND", "Conciliar reembolso", "REFUND", "saleId", "refundId"],
   ];
-  const actions = element("div");
+  const actions = element("details");
+  const form = element("form", undefined, "filter");
   const status = element("p");
   status.setAttribute("role", "status");
   const results = element("div", undefined, "filter");
-  const search = button("Buscar documentos pendentes", async () => {
+  const search = element("button", "Consultar candidatos");
+  search.type = "submit";
+  form.append(field("reference", "Referência do pagamento, recebimento ou reembolso", { optional: true, maxLength: 120 }),
+    field("documentId", "ID completo do pedido", { optional: true, maxLength: 36 }), search);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (search.disabled) return;
+    const query = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const suffix = query.size ? `?${query}` : "";
     search.disabled = true;
     status.textContent = "Consultando documentos…";
     results.replaceChildren();
     try {
-      const { matched, candidates, truncated } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates`);
+      const { matched, candidates, truncated } = await api(`/api/bank/statements/${encodeURIComponent(entry.id)}/match-candidates${suffix}`);
       if (matched) {
         status.textContent = "Lançamento já conciliado.";
         return;
@@ -125,12 +134,12 @@ function renderBankMatchCandidates(entry, { api, button, element, openBankMatch 
           () => openBankMatch(`${label} no lançamento ${entry.reference}`, entry.id, choices, direction)));
       }
       status.textContent = candidates.length
-        ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Consulta limitada a 100 por tipo." : ""}`
-        : "Nenhum documento pendente com a moeda e o valor do lançamento.";
+        ? `${candidates.length} candidato(s) por moeda e valor exatos.${truncated ? " Use os filtros para localizar outros candidatos. O limite é de 100 por tipo." : ""}`
+        : "Nenhum documento pendente no recorte consultado.";
     } catch (error) { status.textContent = error.message; }
     finally { search.disabled = false; }
   });
-  actions.append(search, status, results);
+  actions.append(element("summary", "Buscar documentos pendentes"), form, status, results);
   return actions;
 }
 

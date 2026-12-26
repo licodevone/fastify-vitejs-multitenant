@@ -377,11 +377,18 @@ export async function getBankStatementImportReceiptDossier(db, actor, receiptId,
     lines, reconciliationSummary };
 }
 
-export async function listBankStatementMatchCandidates(db, actor, statementEntryId) {
+export async function listBankStatementMatchCandidates(db, actor, statementEntryId, { reference, documentId } = {}) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId)) {
     fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   }
+  if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
+    fail(400, 'Informe até 120 caracteres da referência do documento.', 'INVALID_BANK_MATCH_CANDIDATE_REFERENCE');
+  }
+  if (documentId !== undefined && (typeof documentId !== 'string' || !uuid.test(documentId))) {
+    fail(400, 'Informe o identificador válido de um pedido.', 'INVALID_BANK_MATCH_CANDIDATE_DOCUMENT');
+  }
+  const term = reference?.trim().normalize('NFC') || null;
   const { rows: [report] } = await db.query(`
     WITH target AS (
       SELECT id, direction, currency, amount_minor, matched_purchase_id IS NOT NULL OR matched_sale_id IS NOT NULL AS matched
@@ -392,6 +399,7 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
         purchase.snapshot->>'supplier' AS counterparty, item->>'occurredAt' AS "occurredAt"
       FROM target JOIN erp_purchase purchase ON purchase.company_id = $1 AND purchase.branch_id = $2
         AND purchase.snapshot->>'currency' = target.currency
+        AND ($4::uuid IS NULL OR purchase.id = $4)
       CROSS JOIN LATERAL jsonb_array_elements(purchase.snapshot->'payments') item
       WHERE NOT target.matched AND target.direction = 'DEBIT' AND item->>'status' = 'RECORDED'
         AND item->>'amountMinor' = target.amount_minor::text
@@ -399,6 +407,7 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
       SELECT document.source, sale.id, item->>'id', sale.snapshot->>'customer', item->>'occurredAt'
       FROM target JOIN erp_sales_order sale ON sale.company_id = $1 AND sale.branch_id = $2
         AND sale.snapshot->>'currency' = target.currency
+        AND ($4::uuid IS NULL OR sale.id = $4)
       CROSS JOIN LATERAL (
         SELECT CASE WHEN target.direction = 'CREDIT' THEN 'CUSTOMER_RECEIPT' ELSE 'CUSTOMER_REFUND' END AS source,
           CASE WHEN target.direction = 'CREDIT' THEN sale.snapshot->'receipts' ELSE sale.snapshot->'refunds' END AS records
@@ -408,12 +417,12 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
         AND item->>'amountMinor' = target.amount_minor::text
     ), numbered AS (
       SELECT *, row_number() OVER (PARTITION BY source ORDER BY "occurredAt" DESC NULLS LAST, "documentId", reference) AS position
-      FROM candidates
+      FROM candidates WHERE $5::text IS NULL OR strpos(lower(reference), lower($5)) > 0
     )
     SELECT id AS "statementEntryId", matched, coalesce((
       SELECT jsonb_agg(to_jsonb(numbered) - 'position' ORDER BY source, position) FROM numbered WHERE position <= 100
     ), '[]') AS candidates, EXISTS (SELECT 1 FROM numbered WHERE position > 100) AS truncated
-    FROM target`, [actor.companyId, actor.branchId, statementEntryId]);
+    FROM target`, [actor.companyId, actor.branchId, statementEntryId, documentId ?? null, term]);
   if (!report) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   return report;
 }
