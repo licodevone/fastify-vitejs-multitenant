@@ -31,6 +31,8 @@ A gestão pode aditar um contrato que ainda esteja sem tomador por `POST /api/pr
 
 Os valores pendentes e aprovados ocupam o limite do contrato. A rejeição libera o valor e preserva a referência já utilizada. Solicitações concorrentes são serializadas por contrato. A consulta mostra valores acordado, em revisão, aprovado e disponível e os registros de medição. O fluxo registra o aceite interno da entrega. Faturamento e contabilização são etapas futuras.
 
+`GET /api/projects/:id/contract/measurements/:measurementId/export` baixa o dossiê da medição individual. O JSON inclui a referência da evidência, autoria, justificativa, decisão de revisão, resumo do contrato e marco vinculados e as últimas 100 preparações de cobrança associadas, com indicador de truncamento. O download está disponível na linha da medição e respeita os perfis e o escopo do contrato.
+
 `GET /api/projects/:id/contract/export` baixa o dossiê JSON versionado do projeto para gestão e controladoria da filial. O arquivo preserva as condições do contrato, os valores exatos e até as 100 medições mais recentes com suas referências, evidências e pareceres. O indicador de truncamento informa quando há outros registros. O saldo acumulado considera todas as medições do contrato.
 
 ## Preparação comercial de medições

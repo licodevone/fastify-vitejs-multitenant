@@ -7,7 +7,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock } from '../platform/stock.mjs';
 import { applyWorkOrderAction, createAsset, createWorkOrder, exportMaintenanceAssets, exportMaintenanceOrders, exportMaintenanceWorkOrder, exportMaintenanceWorkOrderWorklist,
   getWorkOrder, listAssets, listMaintenanceWorkOrderWorklist, listWorkOrders } from './index.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from './plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from './parts.mjs';
 import { createMaintenancePartReversal, exportMaintenancePartReversals, listMaintenancePartReversals, reviewMaintenancePartReversal } from './part-reversals.mjs';
@@ -240,6 +240,16 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     const page = await listMaintenancePlans(db, tech);
     assert.equal(page.plans.length, 2);
     assert.deepEqual(await exportMaintenancePlans(db, tech), { schemaVersion: 1, filters: { cursor: null }, ...page });
+    const selection = { status: 'ACTIVE', assetCode: ' m-01 ', dueFrom: '2020-07-01', dueTo: '2020-07-01' };
+    const selected = await listMaintenancePlans(db, tech, selection);
+    assert.deepEqual(selected.plans.map(plan => plan.id), [scheduled.id]);
+    assert.deepEqual(await exportMaintenancePlans(db, tech, selection), {
+      schemaVersion: 1, filters: { cursor: null, ...selection, assetCode: 'M-01' }, ...selected,
+    });
+    assert.deepEqual((await listMaintenancePlans(db, { ...tech, branchId: 'mg' }, selection)).plans, []);
+    await assert.rejects(listMaintenancePlans(db, tech, { dueFrom: '2020-07-02', dueTo: '2020-07-01' }), {
+      code: 'INVALID_MAINTENANCE_PLAN_DUE_RANGE',
+    });
     const cursor = page.plans[0].id;
     assert.deepEqual(await exportMaintenancePlans(db, tech, { cursor }), {
       schemaVersion: 1, filters: { cursor }, plans: [page.plans[1]], nextCursor: null,
@@ -274,7 +284,10 @@ test('opera ordens com isolamento, segregação de funções, reserva exclusiva 
     assert.equal(generated.workOrder.status, 'REQUESTED');
     assert.equal(generated.workOrder.type, 'preventive');
     assert.equal((await listWorkOrders(db, tech)).workOrders.length, 4);
-    const history = (await getMaintenancePlan(db, tech, scheduled.id)).history;
+    const detail = await getMaintenancePlan(db, tech, scheduled.id);
+    const { history } = detail;
+    assert.deepEqual(await exportMaintenancePlan(db, tech, scheduled.id.toUpperCase()), { schemaVersion: 1, plan: detail });
+    await assert.rejects(exportMaintenancePlan(db, { ...tech, branchId: 'mg' }, scheduled.id), { code: 'MAINTENANCE_PLAN_NOT_FOUND' });
     assert.deepEqual(history.map(({ action, version }) => [action, version]), [['generate', 4], ['resume', 3], ['pause', 2], ['create', 1]]);
     assert.equal(history[0].orderId, generated.workOrder.id);
     assert.equal(history[0].dueOn, '2020-07-01');

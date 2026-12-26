@@ -41,7 +41,7 @@ import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlert, 
 import { createOperationalErrorDetector } from './observability/detection.mjs';
 import { createIntegrationAlertMonitor, getIntegrationAlertCoverage, scanBranchIntegrationAlerts } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
-import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts,
+import { createProjectContract, createProjectMeasurement, exportProjectContract, exportProjectMeasurementDossier, listProjectContracts,
   linkProjectContractCustomer, reviewProjectMeasurement } from './projects/contracts.mjs';
 import { createInventoryAdjustmentPostingRule, listInventoryAdjustmentPostingRules, reviewInventoryAdjustmentPostingRule }
   from './inventory/adjustment-posting-rules.mjs';
@@ -408,6 +408,12 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const measurement = await idempotentMutation(pool, actor, idempotencyKey(request), { module: 'project-measurement', action: 'create', id, payload },
       client => createProjectMeasurement(client, actor, id, payload));
     return reply.code(201).send({ measurement });
+  });
+  app.get(`${contractPath}/measurements/:measurementId/export`, async (request, reply) => {
+    const { id, measurementId } = request.params;
+    const report = await exportProjectMeasurementDossier(pool, requireActor(request), id, measurementId);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-medicao-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(`${contractPath}/measurements/:measurementId/review`, async request => {
     const actor = requireActor(request);

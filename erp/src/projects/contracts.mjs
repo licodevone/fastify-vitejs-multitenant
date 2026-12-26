@@ -84,6 +84,30 @@ export async function exportProjectContract(db, actor, projectId) {
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report };
 }
 
+export async function exportProjectMeasurementDossier(db, actor, projectId, measurementId) {
+  const keys = scope(actor, projectId);
+  if (typeof measurementId !== 'string' || measurementId.length !== 36 || !uuid.test(measurementId)) {
+    fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  }
+  const { rows: [report] } = await db.query(`WITH measurement AS (
+    SELECT ${measurementColumns} FROM erp_project_measurement
+    WHERE company_id = $1 AND branch_id = $2 AND project_id = $3 AND id = $4
+  ) SELECT to_jsonb(measurement) AS measurement,
+    jsonb_build_object('id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
+      'agreedMinor', contract.agreed_minor::text) AS contract,
+    jsonb_build_object('id', milestone.id, 'name', milestone.name, 'dueDate', to_char(milestone.due_date, 'YYYY-MM-DD')) AS milestone,
+    ARRAY(SELECT jsonb_build_object('id', billing.id, 'reference', billing.reference, 'status', billing.status)
+      FROM erp_project_billing billing WHERE billing.company_id = $1 AND billing.branch_id = $2
+        AND billing.project_id = $3 AND billing.measurement_id = measurement.id
+      ORDER BY billing.created_at DESC, billing.id DESC LIMIT $5) AS billings
+    FROM measurement JOIN erp_project_contract contract ON contract.id = measurement."contractId"
+    JOIN erp_project_milestone milestone ON milestone.id = measurement."milestoneId"`, [...keys, measurementId, pageSize + 1]);
+  if (!report) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');
+  const { billings, ...dossier } = report;
+  return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...dossier,
+    billings: billings.slice(0, pageSize), billingsTruncated: billings.length > pageSize };
+}
+
 export async function createProjectContract(client, actor, projectId, { reference, agreedMinor, reason, customerId } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   const document = requiredText(reference, 'a referência do contrato', 120);

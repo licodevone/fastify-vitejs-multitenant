@@ -21,7 +21,7 @@ function allow(actor, write = false) {
 }
 
 function checkPlanId(id) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
 }
 
 function scoped(actor, id) {
@@ -44,26 +44,37 @@ async function writeEvent(client, actor, plan, action, reason, dueOn, orderId = 
   );
 }
 
-export async function listMaintenancePlans(db, actor, { cursor = null, status } = {}) {
+async function readMaintenancePlans(db, actor, { cursor = null, status, assetCode, dueFrom, dueTo } = {}) {
   allow(actor);
-  if (cursor !== null && (typeof cursor !== 'string' || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
+  if (cursor !== null && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) fail(400, 'Cursor inválido.', 'INVALID_CURSOR');
   if (status !== undefined && !['ACTIVE', 'PAUSED'].includes(status)) {
     fail(400, 'Informe uma situação válida para consultar os planos preventivos.', 'INVALID_MAINTENANCE_PLAN_STATUS');
+  }
+  const asset = assetCode === undefined ? undefined : boundedText(assetCode, 'o código do ativo').toUpperCase();
+  if (asset !== undefined && !assetCodeFormat.test(asset)) fail(400, 'Informe um código de ativo válido.', 'INVALID_MAINTENANCE_PLAN_ASSET');
+  if ((dueFrom !== undefined && !isBusinessDate(dueFrom)) || (dueTo !== undefined && !isBusinessDate(dueTo))
+      || (dueFrom && dueTo && dueFrom > dueTo)) {
+    fail(400, 'Informe um intervalo válido para o próximo vencimento.', 'INVALID_MAINTENANCE_PLAN_DUE_RANGE');
   }
   const { rows } = await db.query(
     `SELECT ${fields} FROM erp_maintenance_plan
      WHERE company_id = $1 AND branch_id = $2 AND ($3::uuid IS NULL OR id > $3)
        AND ($4::text IS NULL OR status = $4)
-     ORDER BY id LIMIT $5`, [...scoped(actor, cursor), status ?? null, pageSize + 1],
+       AND ($6::text IS NULL OR asset_code = $6)
+       AND ($7::date IS NULL OR next_due_on >= $7) AND ($8::date IS NULL OR next_due_on <= $8)
+     ORDER BY id LIMIT $5`, [...scoped(actor, cursor), status ?? null, pageSize + 1, asset ?? null, dueFrom ?? null, dueTo ?? null],
   );
   const plans = rows.slice(0, pageSize);
-  return { plans, nextCursor: rows.length > pageSize ? plans.at(-1).id : null };
+  const filters = { cursor, ...Object.fromEntries(Object.entries({ status, assetCode: asset, dueFrom, dueTo }).filter(([, value]) => value !== undefined)) };
+  return { filters, page: { plans, nextCursor: rows.length > pageSize ? plans.at(-1).id : null } };
 }
 
-export async function exportMaintenancePlans(db, actor, { cursor = null, status } = {}) {
-  const page = await listMaintenancePlans(db, actor, { cursor, status });
-  const filters = { cursor };
-  if (status !== undefined) filters.status = status;
+export async function listMaintenancePlans(db, actor, selection) {
+  return (await readMaintenancePlans(db, actor, selection)).page;
+}
+
+export async function exportMaintenancePlans(db, actor, selection) {
+  const { filters, page } = await readMaintenancePlans(db, actor, selection);
   return { schemaVersion: 1, filters, ...page };
 }
 
@@ -168,6 +179,10 @@ export async function getMaintenancePlan(db, actor, id) {
   );
   if (!plan) fail(404, 'Plano de manutenção não encontrado.', 'MAINTENANCE_PLAN_NOT_FOUND');
   return { ...plan, historyTruncated: plan.version > plan.history.length };
+}
+
+export async function exportMaintenancePlan(db, actor, id) {
+  return { schemaVersion: 1, plan: await getMaintenancePlan(db, actor, id) };
 }
 
 export async function createMaintenancePlan(client, actor, input) {

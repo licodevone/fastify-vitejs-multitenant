@@ -559,8 +559,8 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
         const { plan: detail } = await api(`${base}/${encodeURIComponent(plan.id)}`);
         const labels = { create: "Cadastro", generate: "Geração de ordem", pause: "Pausa", resume: "Retomada" };
         history.replaceChildren(element("h4", `Histórico de ${detail.assetCode} · ${detail.summary}`),
-          makeTable(["Ação", "Data", "Vencimento", "Responsável", "Registro"], detail.history.map(event => [
-            labels[event.action] ?? event.action, activityDate(event.occurredAt), event.dueOn ?? "—", event.actorId, event.reason ?? "—",
+          makeTable(["Ação", "Data", "Vencimento", "Responsável", "Ordem gerada", "Registro"], detail.history.map(event => [
+            labels[event.action] ?? event.action, activityDate(event.occurredAt), event.dueOn ?? "—", event.actorId, event.orderId ?? "—", event.reason ?? "—",
           ])));
         if (detail.historyTruncated) history.append(element("p", "Exibindo os 100 eventos mais recentes."));
       } catch (error) { history.textContent = error.message; }
@@ -569,7 +569,9 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
   function render(plans) {
     const rows = plans.map(plan => {
       const controls = element("div", undefined, "filter");
-      controls.append(historyButton(plan));
+      const dossier = element("a", "Baixar dossiê do plano em JSON", "secondary");
+      dossier.href = `${base}/${encodeURIComponent(plan.id)}/export`;
+      controls.append(historyButton(plan), dossier);
       if (planner) {
         const actions = plan.status === "ACTIVE" ? [["pause", "Pausar"]] : [["resume", "Retomar"]];
         if (plan.due) actions.unshift(["generate", "Gerar ordem"]);
@@ -590,16 +592,18 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar planos", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ["ACTIVE", "Ativo"], ["PAUSED", "Pausado"]] }), submit);
+  form.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ["ACTIVE", "Ativo"], ["PAUSED", "Pausado"]] }),
+    field("assetCode", "Código exato do ativo", { optional: true, maxLength: 60 }),
+    field("dueFrom", "Vencimento a partir de", { optional: true, type: "date" }),
+    field("dueTo", "Vencimento até", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
-  let status = "";
+  let filters = new URLSearchParams();
   let cursor = registry.nextCursor;
-  async function load(selectedStatus, nextCursor = null) {
+  async function load(selection, nextCursor = null) {
     if (submit.disabled) return;
     submit.disabled = more.disabled = true;
-    const params = new URLSearchParams();
-    if (selectedStatus) params.set("status", selectedStatus);
+    const params = new URLSearchParams(selection);
     if (nextCursor) params.set("cursor", nextCursor);
     const query = params.size ? `?${params}` : "";
     notice.textContent = "Consultando planos…";
@@ -610,17 +614,18 @@ export function renderMaintenancePlans(registry, assets, { actor, api, element, 
         history.replaceChildren();
       }
       appendPage(page.plans, query);
-      status = selectedStatus;
+      filters = selection;
       cursor = page.nextCursor;
       more.hidden = !cursor;
       notice.textContent = "";
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = more.disabled = false; }
   }
-  const more = button("Carregar mais planos", () => load(status, cursor));
+  const more = button("Carregar mais planos", () => load(filters, cursor));
   form.addEventListener("submit", event => {
     event.preventDefault();
-    void load(new FormData(form).get("status"));
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    void load(params);
   });
   more.hidden = !cursor;
   appendPage(registry.plans);

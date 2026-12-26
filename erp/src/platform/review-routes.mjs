@@ -5,7 +5,7 @@ import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote }
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestRegistry, getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
@@ -124,10 +124,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.post('/api/fx/conversions', async request => ({ conversion: await convertFx(pool, requireActor(request), bodyObject(request)) }));
 
   app.get('/api/regulatory/changes', async request => ({
-    changes: await listRegulatoryChanges(pool, requireActor(request), { status: request.query.status }),
+    changes: await listRegulatoryChanges(pool, requireActor(request), request.query),
   }));
   app.get('/api/regulatory/changes/export', async (request, reply) => {
-    const report = await exportRegulatoryRegistry(pool, requireActor(request), { status: request.query.status });
+    const report = await exportRegulatoryRegistry(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="mudancas-regulatorias.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -142,6 +142,11 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/regulatory/changes/:id', async request => ({ change: await getRegulatoryChange(pool, requireActor(request), request.params.id) }));
+  app.get('/api/regulatory/changes/:id/export', async (request, reply) => {
+    const report = await exportRegulatoryChangeDossier(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-mudanca-regulatoria.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/regulatory/changes', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

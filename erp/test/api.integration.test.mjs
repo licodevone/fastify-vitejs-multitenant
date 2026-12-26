@@ -2018,6 +2018,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(contractDownload.json(), { schemaVersion: 1, projectId: projectRes.json().project.id, ...projectContractRegistry });
   assert.equal(projectContractRegistry.contract.approvedMinor, '12500');
   assert.equal(projectContractRegistry.contract.availableMinor, '7500');
+  const individualMeasurementPath = `${projectMeasurementPath}/${requestedMeasurement.json().measurement.id}/export`;
+  const measurementDownload = await app.inject({ url: individualMeasurementPath, headers: { cookie: controller } });
+  assert.equal(measurementDownload.statusCode, 200, measurementDownload.payload);
+  assert.equal(measurementDownload.headers['content-disposition'], 'attachment; filename="dossie-medicao-projeto.json"');
+  assert.equal(measurementDownload.headers['cache-control'], 'private, no-store');
+  assert.equal(measurementDownload.json().measurement.evidenceReference, 'ACEITE-PARCIAL-01');
+  assert.equal(measurementDownload.json().measurement.reviewReason, 'Marco e evidência verificados');
+  assert.equal(measurementDownload.json().milestone.id, milestone.json().milestone.id);
+  assert.equal(measurementDownload.json().contract.id, projectContractRegistry.contract.id);
+  assert.deepEqual(measurementDownload.json().billings, []);
+  await get(individualMeasurementPath, projectMember, 403);
+  await get(`${projectMeasurementPath}/${randomUUID()}/export`, controller, 404);
   const projectBillingPath = `${projectUrl}/billing`;
   const billingMeasurementId = requestedMeasurement.json().measurement.id;
   const projectDeadlinesPath = '/api/projects/milestone-deadlines?days=90';
@@ -2083,6 +2095,9 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(preparedBilling.statusCode, 201, preparedBilling.payload);
   assert.equal(preparedBilling.json().draft.amountMinor, '12500');
+  assert.deepEqual((await get(individualMeasurementPath, controller)).billings, [
+    { id: preparedBilling.json().draft.id, reference: preparedBilling.json().draft.reference, status: 'PENDING' },
+  ]);
   const pendingBilling = await get(`${projectBillingPath}?status=PENDING`, projectManager);
   assert.deepEqual(pendingBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
   const billingReadinessPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/readiness`;
@@ -3160,6 +3175,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(releasedRefund.refunds[0].reconciliation, undefined);
   assert.equal(releasedRefund.refunds[0].reconciliationHistory[0].unmatchReason, refundLink.reason);
   assert.deepEqual(releasedRefund.journal, settledRefund.journal);
+  for (const [entry, type, documentId, orderId, expectedActions] of [
+    [correctEntry, 'PURCHASE_PAYMENT', 'P-EXTRATO', linkedPurchase.id, ['MATCHED', 'UNMATCHED', 'MATCHED']],
+    [creditEntry, 'SALE_RECEIPT', 'RC-1', refunded.id, ['MATCHED', 'UNMATCHED', 'MATCHED']],
+    [refundEntry, 'SALE_REFUND', 'REEMB-1', refunded.id, ['UNMATCHED', 'MATCHED']],
+  ]) {
+    const { reconciliationHistory } = await get(`${bankUrl}/${entry.id}`, treasury);
+    assert.deepEqual(reconciliationHistory.map(event => event.action), expectedActions);
+    assert.ok(reconciliationHistory.every(event => event.documentType === type && event.documentId === documentId
+      && event.orderId === orderId && event.actorId === 'horizonte-sp-controller'));
+  }
   const saleSettlementPath = `/api/sales/${refunded.id}/settlements`;
   const saleReceiptFile = await app.inject({ url: `${saleSettlementPath}/receipts/RC-1/export`, headers: { cookie: treasury } });
   assert.equal(saleReceiptFile.statusCode, 200, saleReceiptFile.payload);
@@ -3357,6 +3382,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(regulatoryRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(regulatoryRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'ACTIVATION_RECORDED' },
     ...recordedRegulatoryChanges, truncated: false });
+  const regulatoryRecorded = historyChange.json().change;
+  const regulatoryFilters = { status: 'ACTIVATION_RECORDED', jurisdiction: regulatoryRecorded.jurisdiction,
+    effectiveFrom: regulatoryRecorded.effectiveDate, effectiveTo: regulatoryRecorded.effectiveDate };
+  const regulatoryQuery = new URLSearchParams(regulatoryFilters);
+  const regulatoryScoped = await get(`${regulatoryUrl}?${regulatoryQuery}`, regulatoryAnalyst);
+  assert.deepEqual(regulatoryScoped.changes.map(change => change.id), [regulatoryRecorded.id]);
+  assert.deepEqual(await get(`${regulatoryUrl}/export?${regulatoryQuery}`, regulatoryAnalyst), {
+    schemaVersion: 1, filters: regulatoryFilters, ...regulatoryScoped, truncated: false,
+  });
+  const regulatoryDossier = await app.inject({ url: `${changePath}/export`, headers: { cookie: regulatoryAnalyst } });
+  assert.equal(regulatoryDossier.statusCode, 200, regulatoryDossier.payload);
+  assert.equal(regulatoryDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(regulatoryDossier.json(), { schemaVersion: 1, change: regulatoryRecorded });
+  await get(`${changePath}/export`, requester, 403);
   assert.ok(!(await get(`${regulatoryUrl}/deadlines`, regulatoryRelease)).changes.some(row => row.id === submittedChange.json().change.id));
   assert.ok(historyChange.json().change.history.some(event => event.actorId === 'horizonte-sp-regulatory_reviewer'));
 
@@ -4460,6 +4499,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!(await get(`${plansUrl}?status=PAUSED`, technician)).plans.some(row => row.id === maintenancePlan.id));
   assert.deepEqual(await get(`${preventivePlanExportPath}?status=ACTIVE`, technician),
     { schemaVersion: 1, filters: { cursor: null, status: 'ACTIVE' }, ...activePreventivePlans });
+  const preventivePlanFilters = { status: 'ACTIVE', assetCode: 'MONT-01', dueFrom: '2025-12-01', dueTo: '2025-12-01' };
+  const preventivePlanQuery = new URLSearchParams(preventivePlanFilters);
+  const selectedPreventivePlans = await get(`${plansUrl}?${preventivePlanQuery}`, technician);
+  assert.deepEqual(selectedPreventivePlans.plans.map(row => row.id), [maintenancePlan.id]);
+  assert.deepEqual(await get(`${preventivePlanExportPath}?${preventivePlanQuery}`, technician), {
+    schemaVersion: 1, filters: { cursor: null, ...preventivePlanFilters }, ...selectedPreventivePlans,
+  });
   assert.equal((await get(`${plansUrl}?status=INVALID`, technician, 400)).code, 'INVALID_MAINTENANCE_PLAN_STATUS');
   const coveragePath = `${plansUrl}/coverage?status=ACTIVE_PLAN`;
   await get(coveragePath, warehouse, 403);
@@ -4481,6 +4527,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(generated.json().plan.nextDueOn, '2025-12-16');
   assert.equal(generated.json().workOrder.type, 'preventive');
   const planDetail = await get(plansUrl + '/' + maintenancePlan.id, technician);
+  const planDossierPath = `${plansUrl}/${maintenancePlan.id}/export`;
+  const planDossierFile = await app.inject({ url: planDossierPath, headers: { cookie: technician } });
+  assert.equal(planDossierFile.statusCode, 200, planDossierFile.payload);
+  assert.equal(planDossierFile.headers['content-disposition'], 'attachment; filename="dossie-plano-preventivo.json"');
+  assert.equal(planDossierFile.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(planDossierFile.json(), { schemaVersion: 1, ...planDetail });
+  await get(planDossierPath, warehouse, 403);
   assert.ok(planDetail.plan.history.some(event => event.action === 'generate' && event.orderId === generated.json().workOrder.id));
   await get(`${plansUrl}/deadlines`, warehouse, 403);
   const maintenanceQueue = await get(`${plansUrl}/deadlines?days=15`, technician);

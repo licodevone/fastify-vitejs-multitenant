@@ -39,7 +39,28 @@ export function renderBank(container, context) {
     if (actor.role === "controller" && !matched) {
       control = renderBankMatchCandidates(entry, context, targetDocument);
     }
-    const dossier = bankEntryDossierLink(element, entry.id, entry.reference);
+    const dossier = element("div");
+    const history = element("details");
+    const evidence = element("div");
+    evidence.setAttribute("aria-live", "polite");
+    history.append(element("summary", "Histórico da conciliação"), evidence);
+    history.addEventListener("toggle", async () => {
+      if (!history.open || history.dataset.loading || history.dataset.loaded) return;
+      history.dataset.loading = "true";
+      evidence.textContent = "Consultando histórico…";
+      try {
+        const { reconciliationHistory: events, reconciliationHistoryTruncated: truncated } = await api(`${base}/${encodeURIComponent(entry.id)}`);
+        const types = { PURCHASE_PAYMENT: "Pagamento de compra", SALE_RECEIPT: "Recebimento de venda", SALE_REFUND: "Reembolso de venda" };
+        evidence.replaceChildren(events.length ? makeTable(["Ação", "Documento", "Pedido", "Responsável", "Data"], events.map(event => [
+          event.action === "MATCHED" ? "Conciliado" : "Desconciliado", `${types[event.documentType]} · ${event.documentId}`,
+          event.orderId, event.actorId, context.activityDate(event.occurredAt),
+        ])) : element("p", "Nenhum evento de conciliação registrado na trilha."));
+        if (truncated) evidence.append(element("p", "Exibindo os 100 eventos mais recentes."));
+        history.dataset.loaded = "true";
+      } catch (error) { evidence.textContent = error.message; }
+      finally { delete history.dataset.loading; }
+    });
+    dossier.append(history, bankEntryDossierLink(element, entry.id, entry.reference));
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
       accountingMoney(entry.amountMinor, entry.currency), control, dossier];
   };
@@ -568,13 +589,15 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
       history.replaceChildren(history.firstChild, result);
       try {
         const { change: detail } = await api(path);
-        result.replaceWith(makeTable(["Etapa", "Data", "Justificativa", "Evidência"], detail.history.map(event => [
-          actions[event.action] ?? "Registro", activityDate(event.occurredAt), event.reason ?? "—", event.evidenceReference ?? "—",
+        result.replaceWith(makeTable(["Etapa", "Data", "Responsável", "Justificativa", "Evidência"], detail.history.map(event => [
+          actions[event.action] ?? "Registro", activityDate(event.occurredAt), event.actorId, event.reason ?? "—", event.evidenceReference ?? "—",
         ])));
         history.dataset.loaded = "true";
       } catch (error) { result.textContent = error.message; }
     });
-    tools.append(history);
+    const dossier = element("a", "Baixar dossiê da mudança em JSON", "secondary");
+    dossier.href = `${path}/export`;
+    tools.append(history, dossier);
     const available = actor.role === "regulatory_analyst" ? ({ DRAFT: ["revise", "prepare"], PREPARED: ["simulate"], SIMULATED: ["submit"] })[change.status] :
       actor.role === "regulatory_reviewer" && change.status === "IN_REVIEW" ? ["request_changes", "approve"] :
       actor.role === "regulatory_release" && change.status === "APPROVED" ? ["record_activation"] : [];
@@ -590,7 +613,10 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar mudanças", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação da mudança", { optional: true, choices: [["", "Todas"], ...Object.entries(names)] }), submit);
+  filters.append(field("status", "Situação da mudança", { optional: true, choices: [["", "Todas"], ...Object.entries(names)] }),
+    field("jurisdiction", "Código da jurisdição", { optional: true, maxLength: 40, placeholder: "BR ou BR-SP" }),
+    field("effectiveFrom", "Vigência a partir de", { optional: true, type: "date" }),
+    field("effectiveTo", "Vigência até", { optional: true, type: "date" }), submit);
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const results = element("div");
@@ -604,8 +630,8 @@ export function renderRegulatory(container, { data, actor, api, element, field, 
   filters.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando mudanças…";
     try {

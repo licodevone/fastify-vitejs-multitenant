@@ -28,6 +28,8 @@ O planejador cadastra um plano para um ativo da filial com resumo do serviço, p
 
 `GET /api/maintenance/plans/export` baixa uma página do cadastro em JSON com `schemaVersion: 1`, `filters.cursor`, `plans` e `nextCursor`. Quando informado, `filters.status` identifica a situação aplicada. A consulta usa as permissões da listagem e os filtros da página exibida no painel. Os dados são consultados novamente no momento do download.
 
+A consulta e o JSON também aceitam código exato do ativo (`assetCode`) e limites inclusivos da data do próximo vencimento (`dueFrom` e `dueTo`). Os filtros são combináveis e se aplicam antes do limite. `GET /api/maintenance/plans/:id/export` baixa o dossiê individual do plano, com seu histórico de eventos, autoria, justificativas, identificadores das ordens geradas e o indicador de truncamento.
+
 A data de vencimento segue o fuso definido na criação. Filiais de Portugal usam Europe/Lisbon. As outras seguem o fuso da política contábil da empresa, com America/Sao_Paulo para filiais brasileiras sem política e UTC para as demais. A ordem gerada vence na meia-noite local da data prevista, convertida para UTC.
 
 O planejador informa a versão atual e a justificativa para pausar, retomar ou gerar uma ordem preventiva. Cada comando de geração cria uma ordem solicitada para a ocorrência vencida mais antiga e avança o plano a partir dessa data. Pausa e retomada preservam a data prevista. Ocorrências acumuladas são tratadas uma por vez. A geração acontece apenas mediante comando. Um técnico pode iniciar a ordem pelos controles existentes.

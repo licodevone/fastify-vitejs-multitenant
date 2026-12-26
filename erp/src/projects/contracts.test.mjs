@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
-import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts, reviewProjectMeasurement } from './contracts.mjs';
+import { createProjectContract, createProjectMeasurement, exportProjectContract, exportProjectMeasurementDossier, listProjectContracts,
+  reviewProjectMeasurement } from './contracts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -19,7 +20,8 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql']) {
+  for (const file of ['../platform/001-initial.sql', './014-projects.sql', '../master-data/005-master-data.sql', './104-project-contracts.sql',
+    './106-project-billing.sql', './177-project-contract-customer.sql', './178-project-contract-customer-amendments.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
@@ -78,6 +80,24 @@ test('medições preservam evidência, escopo, revisão independente e limite ac
   assert.equal(dossier.measurements.length, 100);
   assert.equal(dossier.contract.approvedMinor, contract.agreedMinor);
   assert.equal(dossier.measurements[0].reviewedBy, reviewer.id);
+  const billingId = randomUUID();
+  await db.query(`INSERT INTO erp_project_billing (id, company_id, branch_id, project_id, measurement_id, reference, reason, created_by)
+    VALUES ($1, $2, $3, $4, $5, 'COBRANCA-01', 'Preparação vinculada', $6)`,
+  [billingId, manager.companyId, manager.branchId, project.id, replacement.id, manager.id]);
+  const individual = await exportProjectMeasurementDossier(db, reviewer, project.id.toUpperCase(), replacement.id);
+  assert.equal(individual.projectId, project.id);
+  assert.deepEqual(individual.contract, { id: snapshot.contract.id, reference: contract.reference, currency: 'EUR', agreedMinor: contract.agreedMinor });
+  assert.deepEqual(individual.milestone, { id: milestone.id, name: milestone.name, dueDate: '2027-04-15' });
+  assert.equal(individual.measurement.amountMinor, contract.agreedMinor);
+  assert.equal(individual.measurement.evidenceReference, base.evidenceReference);
+  assert.equal(individual.measurement.reviewedBy, reviewer.id);
+  assert.deepEqual(individual.billings, [{ id: billingId, reference: 'COBRANCA-01', status: 'PENDING' }]);
+  assert.equal(individual.billingsTruncated, false);
+  assert.deepEqual((await exportProjectMeasurementDossier(db, reviewer, project.id, first.id)).billings, []);
+  await assert.rejects(exportProjectMeasurementDossier(db, { ...reviewer, branchId: 'other' }, project.id, replacement.id),
+    { code: 'PROJECT_MEASUREMENT_NOT_FOUND' });
+  await assert.rejects(exportProjectMeasurementDossier(db, { ...reviewer, role: 'warehouse' }, project.id, replacement.id),
+    { code: 'PROJECT_CONTRACT_ACCESS_DENIED' });
   await assert.rejects(db.query('UPDATE erp_project_measurement SET evidence_reference = $2 WHERE id = $1',
     [replacement.id, 'NOVA-EVIDENCIA']), { code: '55000' });
   await assert.rejects(db.query('DELETE FROM erp_project_contract WHERE project_id = $1', [project.id]), { code: '55000' });

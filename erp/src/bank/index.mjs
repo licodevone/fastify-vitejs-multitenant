@@ -168,13 +168,20 @@ export async function getBankStatementEntryDossier(db, actor, id) {
           ORDER BY line.ordinal) FROM jsonb_array_elements(receipt.line_evidence) WITH ORDINALITY AS line(evidence, ordinal)
           WHERE line.evidence->>'statementEntryId' = target.id::text))
       FROM receipts receipt ORDER BY receipt.sequence DESC
-    ) AS receipts FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1]);
+    ) AS receipts, ARRAY(
+      SELECT jsonb_build_object('id', event.id::text, 'action', event.action, 'documentType', event.document_type,
+        'orderId', event.order_id, 'documentId', event.document_id, 'actorId', event.actor_id, 'occurredAt', event.occurred_at)
+      FROM erp_bank_statement_reconciliation_event event WHERE event.statement_entry_id = target.id
+      ORDER BY event.id DESC LIMIT $4
+    ) AS history FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1]);
   if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
   const entry = expose(row);
   const importReceipts = row.receipts.slice(0, receiptLimit).map(receipt => ({ ...receipt, importedAt: new Date(receipt.importedAt) }));
   return { schemaVersion: 1, entry,
     reconciliationStatus: entry.matchedPurchaseId || entry.matchedSaleId ? 'MATCHED' : 'UNMATCHED',
-    importReceipts, importReceiptsTruncated: row.receipts.length > receiptLimit };
+    importReceipts, importReceiptsTruncated: row.receipts.length > receiptLimit,
+    reconciliationHistory: row.history.slice(0, receiptLimit).map(event => ({ ...event, occurredAt: new Date(event.occurredAt) })),
+    reconciliationHistoryTruncated: row.history.length > receiptLimit };
 }
 
 function readBankStatementImport(payload) {
@@ -500,6 +507,13 @@ export async function listBankStatementMatchCandidates(db, actor, statementEntry
   return report;
 }
 
+async function recordReconciliationEvent(client, actor, statementEntryId, action, documentType, orderId, documentId) {
+  await client.query(
+    `INSERT INTO erp_bank_statement_reconciliation_event (statement_entry_id, action, document_type, order_id, document_id, actor_id)
+     VALUES ($1, $2, $3, $4, $5, $6)`, [statementEntryId, action, documentType, orderId, documentId, actor.id],
+  );
+}
+
 export async function matchBankStatementEntry(client, actor, { statementEntryId, purchase, paymentId }) {
   authorize(actor, ['controller']);
   if (typeof statementEntryId !== 'string' || !uuid.test(statementEntryId) || !purchase
@@ -522,6 +536,7 @@ export async function matchBankStatementEntry(client, actor, { statementEntryId,
        matched_at = clock_timestamp() WHERE company_id = $1 AND branch_id = $2 AND id = $3
      RETURNING *, to_char(posted_on, 'YYYY-MM-DD') AS posted_text`, [...scope, purchase.id, payment.id, actor.id],
   );
+  await recordReconciliationEvent(client, actor, statementEntryId, 'MATCHED', 'PURCHASE_PAYMENT', purchase.id, payment.id);
   return expose({ ...matched, account_code: row.account_code, account_label: row.account_label });
 }
 
@@ -558,6 +573,7 @@ export async function matchSaleBankStatementEntry(client, actor, { statementEntr
      RETURNING id AS "statementEntryId", ${matchedColumn} AS "${documentField}",
        sale_matched_by AS "matchedBy", sale_matched_at AS "matchedAt"`, [...scope, order.id, document.id, actor.id],
   );
+  await recordReconciliationEvent(client, actor, statementEntryId, 'MATCHED', isRefund ? 'SALE_REFUND' : 'SALE_RECEIPT', order.id, document.id);
   return { ...matched, matchedAt: matched.matchedAt.toISOString() };
 }
 
@@ -578,6 +594,7 @@ export async function unmatchSaleBankStatementEntry(client, actor, { statementEn
     fail(409, isRefund ? 'O extrato não confirma o vínculo atual do reembolso.'
       : 'O extrato não confirma o vínculo atual do recebimento.', 'BANK_STATEMENT_MATCH_CHANGED');
   }
+  await recordReconciliationEvent(client, actor, statementEntryId, 'UNMATCHED', isRefund ? 'SALE_REFUND' : 'SALE_RECEIPT', saleId, refundId ?? receiptId);
 }
 
 export async function unmatchPurchaseBankStatementEntry(client, actor, { statementEntryId, purchaseId, paymentId }) {
@@ -592,6 +609,7 @@ export async function unmatchPurchaseBankStatementEntry(client, actor, { stateme
     [actor.companyId, actor.branchId, statementEntryId, purchaseId, paymentId],
   );
   if (!result.rowCount) fail(409, 'O extrato não confirma o vínculo atual do pagamento.', 'BANK_STATEMENT_MATCH_CHANGED');
+  await recordReconciliationEvent(client, actor, statementEntryId, 'UNMATCHED', 'PURCHASE_PAYMENT', purchaseId, paymentId);
   await client.query(
     `DELETE FROM erp_external_reference
      WHERE company_id = $1 AND kind = 'reconcile' AND issuer = '' AND external_id = $2 AND purchase_id = $3`,

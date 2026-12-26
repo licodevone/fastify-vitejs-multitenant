@@ -26,7 +26,7 @@ async function bankFixture(t) {
   await admin.query(`CREATE SCHEMA ${schema}`);
   for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './022-bank-statement.sql',
     './034-sale-bank-reconciliation.sql', './109-sale-refund-bank-reconciliation.sql', './186-bank-statement-import-receipts.sql',
-    './187-bank-statement-import-receipt-lines.sql']) {
+    './187-bank-statement-import-receipt-lines.sql', './188-bank-statement-reconciliation-events.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa'), ('other','Outra empresa');
@@ -99,6 +99,7 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   const dossierEntryId = first.entries[0].id;
   const dossier = await getBankStatementEntryDossier(db, treasury, dossierEntryId.toUpperCase());
   assert.equal(dossier.reconciliationStatus, 'UNMATCHED');
+  assert.deepEqual(dossier.reconciliationHistory, []);
   assert.equal(dossier.entry.id, dossierEntryId);
   assert.equal(dossier.entry.amountMinor, base.amountMinor);
   assert.equal(dossier.importReceiptsTruncated, false);
@@ -218,6 +219,9 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(matchedEntryDossier.reconciliationStatus, 'MATCHED');
   assert.equal(matchedEntryDossier.entry.matchedPaymentId, 'PAY-1');
   assert.equal(matchedEntryDossier.entry.matchedBy, controller.id);
+  const auditEvent = ({ action, documentType, orderId, documentId, actorId }) => ({ action, documentType, orderId, documentId, actorId });
+  const paymentEvidence = { documentType: 'PURCHASE_PAYMENT', orderId: purchase.id, documentId: 'PAY-1', actorId: controller.id };
+  assert.deepEqual(matchedEntryDossier.reconciliationHistory.map(auditEvent), [{ ...paymentEvidence, action: 'MATCHED' }]);
   assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'MATCHED' }), {
     receipts: [{ ...singleEntry.receipt, reconciliationStatus: 'MATCHED', unmatchedLineCount: '0' }],
     truncated: false, nextCursor: null,
@@ -247,6 +251,13 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     { code: 'INVALID_BANK_STATEMENT_RECEIPT_RECONCILIATION_STATUS' });
   await transaction(db, client => unmatchPurchaseBankStatementEntry(client, controller,
     { statementEntryId, purchaseId: purchase.id, paymentId: 'PAY-1' }));
+  const releasedDossier = await getBankStatementEntryDossier(db, treasury, statementEntryId);
+  assert.equal(releasedDossier.reconciliationStatus, 'UNMATCHED');
+  assert.deepEqual(releasedDossier.reconciliationHistory.map(auditEvent), [
+    { ...paymentEvidence, action: 'UNMATCHED' }, { ...paymentEvidence, action: 'MATCHED' },
+  ]);
+  assert.equal(releasedDossier.reconciliationHistoryTruncated, false);
+  await assert.rejects(db.query('DELETE FROM erp_bank_statement_reconciliation_event WHERE statement_entry_id = $1', [statementEntryId]), /immutable/);
   assert.deepEqual(await getBankStatementImportReceiptDossier(db, controller, first.receipt.id), firstDossier);
   assert.deepEqual(await listBankReconciliationWorklist(db, controller, scopedWorklist), scopedReport);
 

@@ -1724,6 +1724,9 @@ function renderProjectContract(project) {
           ], "A medição reserva saldo do contrato para revisão da controladoria.")));
         const rows = measurements.map(record => {
           const controls = element("div", undefined, "filter");
+          const dossier = element("a", "Baixar dossiê da medição em JSON", "secondary");
+          dossier.href = `${path}/measurements/${encodeURIComponent(record.id)}/export`;
+          controls.append(dossier);
           if (actor.role === "controller" && record.status === "PENDING" && record.createdBy !== actor.id) {
             for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
               () => openOperationalForm(`${label} medição`, `${path}/measurements/${encodeURIComponent(record.id)}/review`, [reason], "", { decision })));

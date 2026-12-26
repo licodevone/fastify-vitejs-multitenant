@@ -50,6 +50,8 @@ Use `from` e `to` no formato AAAA-MM-DD para definir um intervalo inclusivo de l
 
 Tesouraria e controladoria podem baixar o dossiê JSON diretamente nas linhas de extrato da fila de conciliação. O arquivo usa as permissões e o escopo da consulta do lançamento.
 
+A trilha do lançamento registra as novas conciliações e desconciliações na mesma transação da alteração do vínculo. O painel e o dossiê exibem até 100 eventos, com ação, tipo e identificador do documento, pedido, autoria e horário. O campo `reconciliationHistoryTruncated` indica histórico adicional. Operações anteriores à migração continuam representadas pelo vínculo vigente e pelos registros dos documentos de origem.
+
 Use `documentId` com o UUID do pedido de compra ou venda para conferir pagamentos, recebimentos e reembolsos daquele pedido na filial. O filtro aplica-se às linhas, aos totais e às faixas de idade. A exportação inclui `filters.documentId` com o UUID normalizado.
 
 A controladoria pode usar `GET /api/bank/statements/:id/match-candidates` para consultar documentos compatíveis com um lançamento da filial. A consulta considera pendências vigentes de mesma moeda, valor exato e direção compatível, com até 100 candidatos por tipo. Se houver mais candidatos, `truncated` indica o limite. A conciliação continua exigindo seleção do documento e revalida a disponibilidade ao confirmar.

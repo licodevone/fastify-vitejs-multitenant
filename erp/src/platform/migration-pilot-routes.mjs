@@ -38,7 +38,7 @@ import { actOnManufacturingRouting, createManufacturingRouting, exportManufactur
 import { actOnRouteStep, exportRouteExecution, exportRouteExecutionWorklist, getRouteExecution, listRouteExecutionWorklist, recordRouteExecution } from '../production/route-execution.mjs';
 import { actOnProductionLotQuality, actOnProductionLotStock, exportProductionLotReversalEvidence, exportProductionLotStockQueue, getProductionLotQuality, getProductionLotReversalEvidence, getProductionLotStock,
   listProductionLotStockQueue, recordProductionLotExpiry } from '../production/lot-stock.mjs';
-import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
+import { applyMaintenancePlanAction, createMaintenancePlan, exportMaintenancePlan, exportMaintenancePlanCoverage, exportMaintenancePlanDeadlines, exportMaintenancePlans,
   getMaintenancePlan, getMaintenancePlanCoverage, listMaintenancePlanDeadlines, listMaintenancePlans } from '../maintenance/plans.mjs';
 import { actOnMaintenancePart, exportMaintenanceParts, listMaintenanceParts, reserveMaintenancePart } from '../maintenance/parts.mjs';
 import { getMaintenancePartCostEvidence } from '../maintenance/part-cost-evidence.mjs';
@@ -1077,10 +1077,9 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { request: linkRequest };
   });
 
-  const maintenancePlanFilters = ({ query }) => ({ cursor: query.cursor, status: query.status });
-  app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), maintenancePlanFilters(request)));
+  app.get('/api/maintenance/plans', async request => listMaintenancePlans(pool, requireActor(request), request.query));
   app.get('/api/maintenance/plans/export', async (request, reply) => {
-    const report = await exportMaintenancePlans(pool, requireActor(request), maintenancePlanFilters(request));
+    const report = await exportMaintenancePlans(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="planos-preventivos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
@@ -1097,6 +1096,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/maintenance/plans/:id', async request => ({ plan: await getMaintenancePlan(pool, requireActor(request), request.params.id) }));
+  app.get('/api/maintenance/plans/:id/export', async (request, reply) => {
+    const report = await exportMaintenancePlan(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-plano-preventivo.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
   app.post('/api/maintenance/plans', async (request, reply) => {
     const actor = requireActor(request);
     const payload = bodyObject(request);

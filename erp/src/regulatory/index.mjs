@@ -26,7 +26,7 @@ function authorize(actor, role) {
 }
 
 function identifier(id) {
-  if (typeof id !== 'string' || !uuid.test(id)) fail(400, 'Informe uma mudança regulatória válida.', 'INVALID_REGULATORY_IDENTIFIER');
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) fail(400, 'Informe uma mudança regulatória válida.', 'INVALID_REGULATORY_IDENTIFIER');
   return id;
 }
 
@@ -89,17 +89,28 @@ async function event(client, id, actor, action, previous, next, reason = null, e
   );
 }
 
-async function readRegulatoryRegistry(db, actor, { status } = {}) {
+async function readRegulatoryRegistry(db, actor, { status, jurisdiction, effectiveFrom, effectiveTo } = {}) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a mudança regulatória.', 'INVALID_REGULATORY_STATUS');
   }
+  const code = jurisdiction === undefined ? undefined : normalizeJurisdiction(jurisdiction);
+  if ((effectiveFrom !== undefined && !isBusinessDate(effectiveFrom)) || (effectiveTo !== undefined && !isBusinessDate(effectiveTo))
+      || (effectiveFrom && effectiveTo && effectiveFrom > effectiveTo)) {
+    fail(400, 'Informe um intervalo válido de vigência para as mudanças.', 'INVALID_REGULATORY_EFFECTIVE_WINDOW');
+  }
   const { rows } = await db.query(
     `SELECT ${columns} FROM erp_regulatory_change c WHERE company_id = $1 AND branch_id = $2
      AND ($3::text IS NULL OR c.status = $3)
-     ORDER BY updated_at DESC, id DESC LIMIT $4`, [actor.companyId, actor.branchId, status ?? null, registryLimit + 1],
+     AND ($5::text IS NULL OR c.jurisdiction = $5)
+     AND ($6::date IS NULL OR c.effective_date >= $6) AND ($7::date IS NULL OR c.effective_date <= $7)
+     ORDER BY updated_at DESC, id DESC LIMIT $4`, [
+      actor.companyId, actor.branchId, status ?? null, registryLimit + 1, code ?? null, effectiveFrom ?? null, effectiveTo ?? null,
+    ],
   );
-  return { filters: { status: status ?? null }, changes: rows.slice(0, registryLimit).map(serialize), truncated: rows.length > registryLimit };
+  const filters = { status: status ?? null,
+    ...Object.fromEntries(Object.entries({ jurisdiction: code, effectiveFrom, effectiveTo }).filter(([, value]) => value !== undefined)) };
+  return { filters, changes: rows.slice(0, registryLimit).map(serialize), truncated: rows.length > registryLimit };
 }
 
 export async function listRegulatoryChanges(db, actor, selection) {
@@ -177,6 +188,10 @@ export async function getRegulatoryChange(db, actor, id) {
   );
   if (!row) fail(404, 'Mudança regulatória não encontrada nesta filial.', 'REGULATORY_CHANGE_NOT_FOUND');
   return { ...serialize(row), history: row.history };
+}
+
+export async function exportRegulatoryChangeDossier(db, actor, id) {
+  return { schemaVersion: 1, change: await getRegulatoryChange(db, actor, id) };
 }
 
 export async function createRegulatoryChange(client, actor, payload) {

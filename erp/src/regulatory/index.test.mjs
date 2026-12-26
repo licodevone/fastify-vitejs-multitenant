@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
+import { actOnRegulatoryChange, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -150,6 +150,20 @@ test('mudança por filial preserva revisões, evidências e papéis segregados',
     assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, activation), {
       schemaVersion: 1, filters: activation, changes: await listRegulatoryChanges(db, reviewer, activation), truncated: false,
     });
+    const recorded = await getRegulatoryChange(db, reviewer, registered.id);
+    const window = { ...activation, jurisdiction: recorded.jurisdiction.toLowerCase(), effectiveFrom: recorded.effectiveDate,
+      effectiveTo: recorded.effectiveDate };
+    const selected = await listRegulatoryChanges(db, reviewer, window);
+    assert.deepEqual(selected.map(row => row.id), [registered.id]);
+    assert.deepEqual(await exportRegulatoryRegistry(db, reviewer, window), {
+      schemaVersion: 1, filters: { ...window, jurisdiction: recorded.jurisdiction }, changes: selected, truncated: false,
+    });
+    assert.deepEqual(await listRegulatoryChanges(db, reviewer, { ...window, jurisdiction: 'PT' }), []);
+    assert.deepEqual(await listRegulatoryChanges(db, other, window), []);
+    await assert.rejects(listRegulatoryChanges(null, reviewer, { effectiveFrom: '2027-01-02', effectiveTo: '2027-01-01' }),
+      { code: 'INVALID_REGULATORY_EFFECTIVE_WINDOW' });
+    assert.deepEqual(await exportRegulatoryChangeDossier(db, reviewer, registered.id), { schemaVersion: 1, change: recorded });
+    await assert.rejects(exportRegulatoryChangeDossier(db, other, registered.id), { code: 'REGULATORY_CHANGE_NOT_FOUND' });
     assert.deepEqual(await exportRegulatoryRegistry(db, reviewer), {
       schemaVersion: 1, filters: { status: null }, changes: await listRegulatoryChanges(db, reviewer), truncated: true,
     });
