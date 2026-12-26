@@ -58,7 +58,7 @@ import { cancelProductionSlot, createProductionResource, exportProductionCalenda
   simulateProductionSchedule, suggestProductionSlot } from '../planning/resource-schedule.mjs';
 import { convertPurchaseSuggestion, convertReplenishmentSuggestion, createReplenishmentProposal, createSelectedReplenishmentProposal,
   exportReplenishmentProposals, exportReplenishmentPurchaseProposals, listReplenishmentProposals, listReplenishmentPurchaseProposals,
-  getReplenishmentReplacementChain, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
+  getReplenishmentReplacementChain, getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal,
   reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
@@ -975,6 +975,12 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     const actor = requireActor(request);
     const { id } = request.params;
     const report = await transaction(pool, client => recheckSelectedReplenishmentProposal(client, actor, id), { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/planning/proposals/selection-review', async (request, reply) => {
+    const actor = requireActor(request);
+    const payload = bodyObject(request);
+    const report = await transaction(pool, client => getReplenishmentSelectionReviewBatch(client, actor, payload), { consistentSnapshot: true });
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   const replacementChainPath = '/api/planning/proposals/:id/replacement-chain';

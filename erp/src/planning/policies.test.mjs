@@ -14,7 +14,7 @@ import {
 } from './policies.mjs';
 import {
   convertPurchaseSuggestion, convertReplenishmentSuggestion, createSelectedReplenishmentProposal, getReplenishmentReplacementChain, listReplenishmentProposals,
-  recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
+  getReplenishmentSelectionReviewBatch, recheckSelectedReplenishmentProposal, replaceSelectedReplenishmentProposal, reviewReplenishmentProposal,
 } from './proposals.mjs';
 
 const database = process.env.ERP_TEST_DATABASE_URL;
@@ -377,6 +377,10 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
       await client.query('SET TRANSACTION READ ONLY');
       return recheckSelectedReplenishmentProposal(client, actor, id);
     }, { consistentSnapshot: true });
+    const recheckBatch = (actor, proposalIds) => transaction(pool, async client => {
+      await client.query('SET TRANSACTION READ ONLY');
+      return getReplenishmentSelectionReviewBatch(client, actor, { proposalIds });
+    }, { consistentSnapshot: true });
     const review = (actor, id, decision = 'approve') => {
       const payload = { decision, reason: 'Revisão independente do planejamento' };
       return idempotentMutation(pool, actor, randomUUID(), { id, payload },
@@ -393,6 +397,18 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(unchanged.winnerChanged, false);
     assert.equal(unchanged.suggestionsChanged, false);
     assert.equal((await recheck(planner, generatedProposal.id)).status, 'MATCH');
+    const unchangedBatch = await recheckBatch(manager, [generatedProposal.id.toUpperCase(), proposal.id]);
+    assert.deepEqual(unchangedBatch.summary, { total: 2, match: 2, changed: 0, unavailable: 0 });
+    assert.deepEqual(unchangedBatch.proposals.map(row => row.id), [generatedProposal.id, proposal.id]);
+    assert.ok(unchangedBatch.proposals.every(row => row.selectionStatus === 'MATCH' && !Object.hasOwn(row, 'plan')));
+    await assert.rejects(getReplenishmentSelectionReviewBatch(null, { ...planner, role: 'requester' }, { proposalIds: [proposal.id] }),
+      { code: 'REPLENISHMENT_ACCESS_DENIED' });
+    for (const proposalIds of [[], [proposal.id, proposal.id.toUpperCase()], Array.from({ length: 6 }, () => randomUUID()), ['invalid']]) {
+      await assert.rejects(getReplenishmentSelectionReviewBatch(null, planner, { proposalIds }),
+        { code: 'INVALID_REPLENISHMENT_SELECTION_REVIEW_BATCH' });
+    }
+    await assert.rejects(recheckBatch(otherBranch, [proposal.id, generatedProposal.id]), { code: 'REPLENISHMENT_NOT_FOUND' });
+    await assert.rejects(recheckBatch(planner, [proposal.id, randomUUID()]), { code: 'REPLENISHMENT_NOT_FOUND' });
     const reviews = await Promise.allSettled([review(manager, generatedProposal.id), review(manager, generatedProposal.id)]);
     assert.equal(reviews.filter(result => result.status === 'fulfilled' && result.value.status === 'APPROVED').length, 1);
     assert.equal(reviews.find(result => result.status === 'rejected')?.reason.code, 'REPLENISHMENT_ALREADY_REVIEWED');
@@ -538,6 +554,14 @@ test('políticas guardam histórico, isolam filiais e selecionam versões vigent
     assert.equal(pendingReplacement.plan.selection.replacesProposalId, pendingOriginal.id);
     await assert.rejects(review(manager, pendingOriginal.id), { code: 'REPLENISHMENT_ALREADY_REPLACED' });
     assert.equal((await review(manager, pendingOriginal.id, 'reject')).status, 'REJECTED');
+    const mixedBatch = await recheckBatch(planner, [pendingOriginal.id, proposal.id, legacyId, manualId]);
+    assert.deepEqual(mixedBatch.summary, { total: 4, match: 0, changed: 1, unavailable: 3 });
+    assert.deepEqual(mixedBatch.proposals.map(row => [row.selectionStatus, row.reason, row.recalculatedStatus]), [
+      ['UNAVAILABLE', 'PROPOSAL_REPLACED', null],
+      ['CHANGED', null, 'TIE'],
+      ['UNAVAILABLE', 'ORIGINAL_INPUTS_UNAVAILABLE', null],
+      ['UNAVAILABLE', 'NOT_SELECTED_PROPOSAL', null],
+    ]);
 
     await pool.query("UPDATE erp_product SET active = false WHERE company_id = 'horizonte' AND sku = 'CX-01'");
     const rejected = await recheck(planner, proposal.id);

@@ -17,21 +17,37 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
   const progress = { NO_REFUND: 'Sem reembolso', PARTIAL: 'Reembolso parcial', FULL: 'Reembolso integral' };
   const reconciliation = { NO_REFUND: 'Sem reembolso', PENDING: 'A conciliar', PARTIAL: 'Conciliação parcial', RECONCILED: 'Conciliado' };
   let loaded = false;
+  let current;
+  let cursor;
+  const next = button('Próxima página', () => {
+    const params = new URLSearchParams(current);
+    params.set('cursor', cursor);
+    void load(params);
+  });
+  next.hidden = true;
 
-  async function load() {
-    if (submit.disabled) return;
-    submit.disabled = true;
-    output.textContent = 'Consultando devoluções…';
+  function loadFirstPage() {
     const params = new URLSearchParams();
     for (const [key, value] of new FormData(form)) if (value.trim()) params.set(key, value.trim().toUpperCase());
+    return load(params);
+  }
+
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = next.disabled = true;
+    output.textContent = 'Consultando devoluções…';
     try {
-      const { from, to, timeZone, summary, orderSummary, returns, truncated } = await api(`${path}?${params}`);
+      const { from, to, timeZone, summary, orderSummary, returns, truncated, nextCursor } = await api(`${path}?${params}`);
       output.replaceChildren(element('p', `De ${from} a ${to} · ${timeZone}`));
-      if (!returns.length) output.append(element('p', 'Nenhuma devolução no recorte.'));
+      if (summary.length) {
+        const totals = summary.map(row => [row.currency, row.returnCount,
+          ...[row.creditMinor, row.residualCreditMinor, row.pendingRefundMinor, row.reconciledRefundMinor]
+            .map(amount => accountingMoney(amount, row.currency))]);
+        output.append(makeTable(['Moeda', 'Devoluções', 'Créditos registrados', 'Crédito residual',
+          'Reembolsos sem conciliação confirmada', 'Reembolsos conciliados'], totals));
+      }
+      if (!returns.length) output.append(element('p', 'Nenhuma devolução nesta página.'));
       else {
-        output.append(makeTable(['Moeda', 'Devoluções', 'Créditos registrados', 'Crédito residual', 'Reembolsos sem conciliação confirmada', 'Reembolsos conciliados'],
-          summary.map(row => [row.currency, row.returnCount, ...[row.creditMinor, row.residualCreditMinor, row.pendingRefundMinor, row.reconciledRefundMinor]
-            .map(amount => accountingMoney(amount, row.currency))])));
         const orderTotals = element('details');
         orderTotals.append(element('summary', 'Situação por pedido desta página'),
           makeTable(['Pedido', 'Moeda', 'Sem reembolso', 'Parcial', 'Integral', 'Crédito residual'], orderSummary.map(row => [
@@ -52,7 +68,7 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
           const orderButton = button(row.orderId.slice(0, 8).toUpperCase(), () => {
             orderInput.value = row.orderId;
             orderInput.focus();
-            void load();
+            void loadFirstPage();
           }, 'table-button');
           orderButton.setAttribute('aria-label', `Filtrar devoluções do pedido ${row.orderId}`);
           return [row.returnedOn, orderButton, row.invoiceId, row.returnId,
@@ -63,20 +79,26 @@ export function renderSalesReturnsReview({ api, element, field, button, makeTabl
         output.append(element('p', 'O valor elegível de cada devolução usa o teto compartilhado da fatura. Consulte cada devolução antes de registrar o reembolso.'),
           makeTable(['Data', 'Pedido', 'Fatura', 'Devolução', 'Crédito', 'Crédito residual', 'Elegível a reembolso', 'Reembolso', 'Conciliação', 'Evidências'], rows));
       }
-      if (truncated) output.append(element('p', 'A tabela exibe as devoluções mais recentes. Os totais cobrem todo o recorte.'));
+      if (truncated) output.append(element('p', 'Há outras devoluções neste recorte. Os totais por moeda cobrem todas as páginas.'));
       params.set('from', from);
       params.set('to', to);
       const download = element('a', 'Baixar conferência em JSON', 'secondary');
       download.href = `${path}/export?${params}`;
       download.download = 'conferencia-devolucoes-reembolsos.json';
       output.append(download);
+      current = params;
+      cursor = nextCursor;
+      next.hidden = !cursor;
       loaded = true;
-    } catch (error) { output.textContent = error.message; }
-    finally { submit.disabled = false; }
+    } catch (error) {
+      output.textContent = error.message;
+      next.hidden = true;
+    }
+    finally { submit.disabled = next.disabled = false; }
   }
 
-  section.addEventListener('toggle', () => { if (section.open && !loaded) void load(); });
-  form.addEventListener('submit', event => { event.preventDefault(); void load(); });
-  section.append(element('summary', 'Conferência de devoluções e reembolsos'), form, output);
+  section.addEventListener('toggle', () => { if (section.open && !loaded) void loadFirstPage(); });
+  form.addEventListener('submit', event => { event.preventDefault(); void loadFirstPage(); });
+  section.append(element('summary', 'Conferência de devoluções e reembolsos'), form, output, next);
   return section;
 }

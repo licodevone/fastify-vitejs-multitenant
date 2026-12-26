@@ -3,6 +3,31 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   const section = element("section", undefined, "accounting-section");
   section.append(element("h3", "Propostas de reposição"));
   const status = { PENDING: "Em revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const selectedForReview = new Set();
+  const batchResult = element("div");
+  batchResult.setAttribute("aria-live", "polite");
+  const checkBatch = button("Conferir até cinco propostas selecionadas", async () => {
+    checkBatch.disabled = true;
+    submit.disabled = true;
+    batchResult.textContent = "Recalculando a seleção das propostas…";
+    try {
+      const { proposals, summary } = await api(`${base}/selection-review`, { proposalIds: [...selectedForReview] });
+      const labels = { MATCH: "Sem alterações", CHANGED: "Seleção ou sugestões alteradas", UNAVAILABLE: "Recálculo indisponível" };
+      const reasons = { PROPOSAL_REPLACED: "Proposta substituída", PROPOSAL_REJECTED: "Proposta rejeitada",
+        NOT_SELECTED_PROPOSAL: "Proposta manual", ORIGINAL_INPUTS_UNAVAILABLE: "Premissas originais indisponíveis",
+        RECALCULATION_REJECTED: "Cenário rejeitado no recálculo" };
+      batchResult.replaceChildren(element("p", `${summary.total} conferidas · ${summary.match} sem alterações · ${summary.changed} alteradas · ${summary.unavailable} indisponíveis`),
+        makeTable(["Proposta", "Conferência", "Vencedor registrado", "Vencedor atual", "Motivo"], proposals.map(row => [
+          row.reference, labels[row.selectionStatus], row.recordedSelectedId ?? "—",
+          row.recalculatedSelectedId ?? (row.recalculatedStatus === "TIE" ? "Empate" : row.recalculatedStatus === "INFEASIBLE" ? "Sem vencedor viável" : "—"),
+          reasons[row.reason] ?? "—",
+        ])));
+    } catch (error) { batchResult.textContent = error.message; }
+    finally {
+      checkBatch.disabled = !selectedForReview.size;
+      submit.disabled = false;
+    }
+  });
   const proposalRow = proposal => {
     const evidence = element("details");
     evidence.append(element("summary", "Ver cenário e sugestões"), element("p", proposal.reason), element("h4", "Demanda informada"),
@@ -82,6 +107,21 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       evidence.append(check, diagnostic);
     }
     const controls = element("div", undefined, "filter");
+    if (!proposal.replacementProposalId && proposal.plan.selection?.replay && proposal.status !== "REJECTED") {
+      const choice = field("proposalSelection", `Conferir ${proposal.reference} em lote`, { type: "checkbox", optional: true });
+      const input = choice.querySelector("input");
+      input.addEventListener("change", () => {
+        if (input.checked && selectedForReview.size === 5) {
+          input.checked = false;
+          batchResult.textContent = "Selecione até cinco propostas.";
+          return;
+        }
+        if (input.checked) selectedForReview.add(proposal.id);
+        else selectedForReview.delete(proposal.id);
+        if (!submit.disabled) checkBatch.disabled = !selectedForReview.size;
+      });
+      controls.append(choice);
+    }
     if (actor.role === "manufacturing_manager" && proposal.status === "PENDING") {
       for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) {
         if (decision === "approve" && proposal.replacementProposalId) continue;
@@ -105,6 +145,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   notice.setAttribute("role", "status");
   const output = element("div");
   function show({ proposals, truncated, total }, params = new URLSearchParams()) {
+    selectedForReview.clear();
+    checkBatch.disabled = true;
+    batchResult.replaceChildren();
     output.replaceChildren(proposals.length
       ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], proposals.map(proposalRow))
       : element("p", "Nenhuma proposta neste recorte da filial."));
@@ -113,6 +156,9 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
     const download = element("a", "Baixar este recorte de propostas em JSON", "secondary");
     const query = params.size ? `?${params}` : "";
     download.href = `${base}/export${query}`;
+    if (proposals.some(row => !row.replacementProposalId && row.plan.selection?.replay && row.status !== "REJECTED")) {
+      output.prepend(checkBatch, batchResult);
+    }
     output.append(download);
   }
   filters.addEventListener("submit", async event => {

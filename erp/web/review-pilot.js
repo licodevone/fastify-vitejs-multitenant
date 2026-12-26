@@ -65,7 +65,14 @@ export function renderBank(container, context) {
   const output = element("div");
   const notice = element("p");
   notice.setAttribute("role", "status");
-  function show({ entries, summary, truncated }, params = new URLSearchParams()) {
+  let current = new URLSearchParams();
+  let cursor;
+  const next = button("Próxima página", () => {
+    const params = new URLSearchParams(current);
+    params.set("cursor", cursor);
+    void loadPage(params);
+  });
+  function show({ entries, summary, truncated, nextCursor }, params = new URLSearchParams()) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
       summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
@@ -77,13 +84,13 @@ export function renderBank(container, context) {
     const download = element("a", "Baixar extratos em JSON", "secondary");
     download.href = params.size ? `${base}/export?${params}` : `${base}/export`;
     output.append(download);
+    current = params;
+    cursor = nextCursor;
+    next.hidden = !cursor;
   }
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadPage(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    if (params.has("accountCode")) params.set("accountCode", params.get("accountCode").toUpperCase());
-    submit.disabled = true;
+    submit.disabled = next.disabled = true;
     notice.textContent = "Consultando extratos…";
     try {
       const registry = await api(params.size ? `${base}?${params}` : base);
@@ -92,11 +99,17 @@ export function renderBank(container, context) {
     } catch (error) {
       notice.textContent = error.message;
     } finally {
-      submit.disabled = false;
+      submit.disabled = next.disabled = false;
     }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    if (params.has("accountCode")) params.set("accountCode", params.get("accountCode").toUpperCase());
+    void loadPage(params);
   });
   show(data.statementRegistry);
-  container.replaceChildren(header, form, notice, output, renderBankWorklist(context));
+  container.replaceChildren(header, form, notice, output, next, renderBankWorklist(context));
 }
 
 function renderBankWorklist({ api, element, field, makeTable, accountingMoney }) {

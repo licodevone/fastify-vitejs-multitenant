@@ -22,6 +22,8 @@ O filtro `exception=REFUND_DUE` seleciona devoluções com valor elegível para 
 
 `orderId` filtra pelo UUID completo de um pedido da filial. Os totais de devoluções, créditos e reembolsos incluem todas as devoluções do pedido que atendem aos filtros, inclusive as que ficam além do limite da tabela.
 
+A consulta e a exportação aceitam `cursor`. Envie o `nextCursor` devolvido quando houver outra página, preservando os filtros e as datas efetivas `from` e `to` do relatório. A ordem é do horário mais recente para o mais antigo, com desempate crescente pelo UUID do pedido e pelo ID da devolução. O cursor preserva a precisão do horário até microssegundos. O resumo por moeda cobre todo o recorte, e o resumo de cada pedido da página inclui todas as suas devoluções nesse recorte.
+
 `GET /api/sales/returns-review/export` baixa a conferência em JSON versionado, com o mesmo escopo e permissões e os mesmos filtros `from`, `to`, `currency`, `exception`, `orderId` e `limit`. O arquivo consulta os dados no momento do download e preserva os valores exatos, os resumos do recorte e o indicador de truncamento.
 
 Cada volume de uma expedição registra referência única na expedição, tipo, autoria, justificativa e itens. O estoque registra os volumes pela quantidade expedida de cada SKU e lote, incluindo o saldo expedido sem lote. A consulta informa o saldo da expedição ainda sem embalagem registrada. A embalagem preserva o registro físico original da expedição e serve como evidência interna, incluindo após devoluções. A rotina não gera movimentação de estoque nem altera documentos fiscais.

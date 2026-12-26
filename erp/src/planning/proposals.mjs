@@ -294,6 +294,43 @@ export async function recheckSelectedReplenishmentProposal(client, actor, id) {
   return evaluateProposalSelection(client, actor, proposal);
 }
 
+export async function getReplenishmentSelectionReviewBatch(client, actor, { proposalIds } = {}) {
+  authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
+  if (!Array.isArray(proposalIds) || proposalIds.length < 1 || proposalIds.length > 5
+    || [...proposalIds].some(id => typeof id !== 'string' || !uuid.test(id))) {
+    fail(400, 'Informe de uma a cinco propostas de reposição válidas.', 'INVALID_REPLENISHMENT_SELECTION_REVIEW_BATCH');
+  }
+  const ids = proposalIds.map(id => id.toLowerCase());
+  if (new Set(ids).size !== ids.length) {
+    fail(400, 'Informe propostas diferentes para a conferência em lote.', 'INVALID_REPLENISHMENT_SELECTION_REVIEW_BATCH');
+  }
+  const { rows } = await client.query(
+    `SELECT id, reference, status, scenario, plan, replacement_proposal_id
+     FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2 AND id = ANY($3::uuid[])`,
+    [actor.companyId, actor.branchId, ids],
+  );
+  if (rows.length !== ids.length) fail(404, 'Proposta de reposição não localizada.', 'REPLENISHMENT_NOT_FOUND');
+
+  const byId = new Map(rows.map(proposal => [proposal.id, proposal]));
+  const proposals = [];
+  const summary = { total: ids.length, match: 0, changed: 0, unavailable: 0 };
+  for (const id of ids) {
+    const proposal = byId.get(id);
+    const reason = proposal.replacement_proposal_id ? 'PROPOSAL_REPLACED'
+      : proposal.status === 'REJECTED' ? 'PROPOSAL_REJECTED' : null;
+    const report = reason ? { status: 'UNAVAILABLE', reason } : await evaluateProposalSelection(client, actor, proposal);
+    summary[report.status.toLowerCase()]++;
+    proposals.push({
+      id, reference: proposal.reference, status: proposal.status, selectionStatus: report.status, reason: report.reason,
+      recordedSelectedId: proposal.plan.selection?.selectedId ?? null,
+      recalculatedSelectedId: report.recalculated?.selectedId ?? null,
+      recalculatedStatus: report.recalculated?.status ?? null,
+      winnerChanged: report.winnerChanged ?? null, suggestionsChanged: report.suggestionsChanged ?? null,
+    });
+  }
+  return { schemaVersion: 1, proposals, summary };
+}
+
 async function evaluateProposalSelection(client, actor, proposal) {
   const selection = proposal.plan.selection;
   const result = {

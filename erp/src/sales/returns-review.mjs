@@ -4,6 +4,28 @@ import { fail } from '../platform/errors.mjs';
 const roles = new Set(['controller', 'sales_manager', 'treasury']);
 const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
+
+function readCursor(value) {
+  if (value === undefined) return [null, null, null];
+  if (typeof value === 'string' && /^[A-Za-z0-9_-]{1,1200}$/.test(value)) {
+    try {
+      const bytes = Buffer.from(value, 'base64url');
+      const position = JSON.parse(bytes.toString('utf8'));
+      if (Array.isArray(position) && position.length === 3 && bytes.toString('base64url') === value) {
+        const [instant, orderId, returnId] = position;
+        const date = typeof instant === 'string' && cursorInstant.exec(instant)?.[1];
+        if (date && isBusinessDate(date) && typeof orderId === 'string' && uuid.test(orderId)
+          && typeof returnId === 'string' && returnId.trim().length > 0 && returnId.length <= 120 && !returnId.includes('\0')) {
+          return position;
+        }
+      }
+    } catch {
+      // Fall through to the validation error for a malformed cursor.
+    }
+  }
+  fail(400, 'Informe um cursor de devolução válido.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+}
 
 const query = `WITH scope AS (
   SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
@@ -73,6 +95,7 @@ const query = `WITH scope AS (
 ), page AS (
   SELECT order_id AS "orderId", document->>'id' AS "returnId", document->>'invoiceId' AS "invoiceId", currency,
     occurred_at AS "occurredAt", to_char(occurred_at AT TIME ZONE zone, 'YYYY-MM-DD') AS "returnedOn",
+    to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorAt",
     document->>'amountMinor' AS "creditMinor", document->>'reason' AS reason,
     progress AS "refundProgress", reconciliation_status AS "refundReconciliationStatus", residual::text AS "residualCreditMinor",
     eligible::text AS "eligibleRefundMinor",
@@ -82,6 +105,8 @@ const query = `WITH scope AS (
       'lotCode', item->>'lotCode', 'quantity', item->>'quantity') ORDER BY ordinal), '[]') AS rows
     FROM jsonb_array_elements(document->'items') WITH ORDINALITY AS detail(item, ordinal)
   ) items
+  WHERE $9::timestamptz IS NULL OR occurred_at < $9
+    OR (occurred_at = $9 AND (order_id, document->>'id') > ($10::uuid, $11::text))
   ORDER BY occurred_at DESC, order_id, document->>'id' LIMIT $6
 )
 SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS "to", zone AS "timeZone",
@@ -91,7 +116,7 @@ SELECT to_char(since, 'YYYY-MM-DD') AS "from", to_char(through, 'YYYY-MM-DD') AS
   coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY "occurredAt" DESC, "orderId", "returnId") FROM page), '[]') AS returns
 FROM bounds`;
 
-export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, limit = 50 } = {}) {
+export async function listSalesReturnsReview(db, actor, { from, to, currency, exception, orderId, cursor, limit = 50 } = {}) {
   if (!roles.has(actor?.role) || !actor.companyId || !actor.branchId) {
     fail(403, 'Perfil sem acesso à conferência de devoluções.', 'SALES_RETURN_REVIEW_ACCESS_DENIED');
   }
@@ -105,13 +130,21 @@ export async function listSalesReturnsReview(db, actor, { from, to, currency, ex
       'SALES_RETURN_REVIEW_INVALID_FILTER');
   }
   const normalizedOrderId = orderId?.toLowerCase();
+  const position = readCursor(cursor);
   const { rows: [report] } = await db.query(query, [actor.companyId, actor.branchId, from ?? null, to ?? null, currency ?? null, size + 1,
-    exception ?? null, normalizedOrderId ?? null]);
+    exception ?? null, normalizedOrderId ?? null, ...position]);
   if (!report) fail(404, 'Filial não encontrada.', 'SALES_RETURN_REVIEW_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas em ordem.', 'SALES_RETURN_REVIEW_INVALID_FILTER');
+  const page = report.returns.slice(0, size);
+  const truncated = report.returns.length > size;
+  const last = page.at(-1);
+  const nextCursor = truncated
+    ? Buffer.from(JSON.stringify([last.cursorAt, last.orderId, last.returnId])).toString('base64url')
+    : null;
   return { ...report, ...(exception === undefined ? {} : { exception }),
     ...(normalizedOrderId === undefined ? {} : { orderId: normalizedOrderId }),
-    returns: report.returns.slice(0, size), truncated: report.returns.length > size };
+    ...(cursor === undefined ? {} : { cursor }),
+    returns: page.map(({ cursorAt, ...row }) => row), truncated, nextCursor };
 }
 
 export async function exportSalesReturnsReview(db, actor, filters) {

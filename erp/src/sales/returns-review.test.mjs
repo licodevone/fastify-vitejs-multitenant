@@ -16,6 +16,9 @@ test('conferência de devoluções valida perfil e filtros antes da leitura', as
   await assert.rejects(exportSalesReturnsReview(null, actor, { limit: 101 }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { exception: 'PARTIAL' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
   await assert.rejects(listSalesReturnsReview(null, actor, { orderId: 'PED-1' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  await assert.rejects(listSalesReturnsReview(null, actor, { cursor: 'invalido' }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
+  const invalidInstant = Buffer.from(JSON.stringify(['2026-02-30T00:00:00.000000Z', randomUUID(), 'DEV-1'])).toString('base64url');
+  await assert.rejects(listSalesReturnsReview(null, actor, { cursor: invalidInstant }), { code: 'SALES_RETURN_REVIEW_INVALID_FILTER' });
 });
 
 test('confere reembolsos com extrato, separa moedas e mantém valores exatos além da página', { skip: !url }, async t => {
@@ -88,6 +91,15 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.deepEqual(orderReport.orderSummary, report.orderSummary);
   assert.deepEqual(orderReport.summary, report.orderSummary.map(({ orderId, ...totals }) => totals));
   assert.deepEqual(await exportSalesReturnsReview(db, actor, orderFilters), { schemaVersion: 1, ...orderReport });
+  const orderNextFilters = { ...orderFilters, cursor: orderReport.nextCursor };
+  const orderNext = await listSalesReturnsReview(db, actor, orderNextFilters);
+  assert.equal(orderNext.cursor, orderReport.nextCursor);
+  assert.equal(orderNext.nextCursor, null);
+  assert.equal(orderNext.truncated, false);
+  assert.deepEqual(orderNext.returns.map(row => row.returnId), [secondReturn.id]);
+  assert.deepEqual(orderNext.summary, orderReport.summary);
+  assert.deepEqual(orderNext.orderSummary, orderReport.orderSummary);
+  assert.deepEqual(await exportSalesReturnsReview(db, actor, orderNextFilters), { schemaVersion: 1, ...orderNext });
   for (const orderId of [otherBranchOrder, otherCompanyOrder, randomUUID()]) {
     const empty = await listSalesReturnsReview(db, actor, { ...orderFilters, orderId });
     assert.deepEqual(empty.returns, []);
@@ -124,4 +136,26 @@ test('confere reembolsos com extrato, separa moedas e mantém valores exatos al�
   assert.equal(onlyPending.truncated, false);
   assert.deepEqual(await exportSalesReturnsReview(db, actor, pendingFilters), { schemaVersion: 1, ...pending });
   assert.deepEqual((await listSalesReturnsReview(db, actor, { from: '2026-12-20', to: '2026-12-20' })).returns, []);
+
+  const precise = '2026-12-21T12:00:00.123456Z';
+  await addSale(actor, 'BRL', [
+    { ...document, id: 'B', occurredAt: precise }, { ...document, id: 'A', occurredAt: precise },
+    { ...document, id: 'C', occurredAt: '2026-12-21T12:00:00.123455Z' },
+  ]);
+  await addSale(actor, 'BRL', [{ ...document, id: 'A', occurredAt: precise }]);
+  const preciseFilters = { from: '2026-12-21', to: '2026-12-21', currency: 'BRL' };
+  const preciseFull = await listSalesReturnsReview(db, actor, preciseFilters);
+  const pages = [];
+  const key = row => [row.orderId, row.returnId];
+  let cursor;
+  for (let i = 0; i < preciseFull.returns.length; i++) {
+    const page = await listSalesReturnsReview(db, actor, { ...preciseFilters, cursor, limit: 1 });
+    assert.equal(page.returns.length, 1);
+    assert.deepEqual(page.summary, preciseFull.summary);
+    assert.deepEqual(page.orderSummary, preciseFull.orderSummary.filter(row => row.orderId === page.returns[0].orderId));
+    pages.push(...page.returns);
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(pages.map(key), preciseFull.returns.map(key));
+  assert.equal(cursor, null);
 });

@@ -910,6 +910,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(replacementChainFile.statusCode, 200, replacementChainFile.payload);
   assert.equal(replacementChainFile.headers['content-disposition'], 'attachment; filename="historico-reapresentacoes-reposicao.json"');
   assert.deepEqual(replacementChainFile.json(), replacementChain);
+  const batchSelectionPath = '/api/planning/proposals/selection-review';
+  const selectionBatchInput = { proposalIds: [originalSelectionId, replacement.id] };
+  assert.equal((await post(requester, batchSelectionPath, selectionBatchInput)).statusCode, 403);
+  const selectionBatch = await post(productionManager, batchSelectionPath, selectionBatchInput);
+  assert.equal(selectionBatch.statusCode, 200, selectionBatch.payload);
+  assert.deepEqual(selectionBatch.json().summary, { total: 2, match: 1, changed: 0, unavailable: 1 });
+  assert.deepEqual(selectionBatch.json().proposals.map(row => [row.id, row.selectionStatus, row.reason]),
+    [[originalSelectionId, 'UNAVAILABLE', 'PROPOSAL_REPLACED'], [replacement.id, 'MATCH', null]]);
+  assert.equal((await post(planner, batchSelectionPath, { proposalIds: [replacement.id, randomUUID()] })).statusCode, 404);
   const policyHistory = await app.inject({ url: policyUrl + '?sku=CAIXA&limit=1', headers: { cookie: planner } });
   assert.equal(policyHistory.statusCode, 200, policyHistory.payload);
   assert.equal(policyHistory.json().policies[0].version, 1);
@@ -2634,6 +2643,18 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     schemaVersion: 1, filters: { accountCode: 'TES-01', reference: null, status: 'MATCHED', from: '2026-12-20', to: '2026-12-20' },
     ...matchedBankRegistry,
   });
+  const bankPageQuery = '?accountCode=TES-01&from=2026-12-20&to=2026-12-20&limit=1';
+  const bankFirstPage = await get(`${bankUrl}${bankPageQuery}`, controller);
+  assert.equal(bankFirstPage.entries.length, 1);
+  assert.ok(bankFirstPage.nextCursor);
+  const bankPageTwoQuery = `${bankPageQuery}&cursor=${encodeURIComponent(bankFirstPage.nextCursor)}`;
+  const bankSecondPage = await get(`${bankUrl}${bankPageTwoQuery}`, controller);
+  assert.equal(bankSecondPage.entries.length, 1);
+  assert.notEqual(bankFirstPage.entries[0].id, bankSecondPage.entries[0].id);
+  assert.deepEqual(bankSecondPage.summary, bankFirstPage.summary);
+  assert.deepEqual(await get(`${bankUrl}/export${bankPageTwoQuery}`, controller), { schemaVersion: 1,
+    filters: { accountCode: 'TES-01', reference: null, status: null, from: '2026-12-20', to: '2026-12-20', cursor: bankFirstPage.nextCursor, limit: 1 },
+    ...bankSecondPage });
   const creditEntry = bankEntries.find(row => row.reference === 'RETORNO-RC-1');
   const settledSale = await saleAction(controller, 'reconcile', {
     receiptId: 'RC-1', statementEntryId: creditEntry.id, reason: 'Crédito da venda conferido no extrato',
@@ -2707,6 +2728,8 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(scopedOrderReturns.orderId, refunded.id);
   assert.ok(scopedOrderReturns.returns.length > 0 && scopedOrderReturns.returns.every(row => row.orderId === refunded.id));
   assert.deepEqual(scopedOrderReturns.orderSummary, [refundOrderSummary]);
+  assert.equal(scopedOrderReturns.nextCursor, null);
+  assert.equal((await get(`${returnsReviewPath}&cursor=invalido`, treasury, 400)).code, 'SALES_RETURN_REVIEW_INVALID_FILTER');
   assert.deepEqual((await get(`${returnsReviewPath}&orderId=${randomUUID()}`, treasury)).orderSummary, []);
   assert.deepEqual(await get(`${returnsExportPath}&orderId=${refunded.id}`, treasury), { schemaVersion: 1, ...scopedOrderReturns });
   const settledReturns = await get(reconciliationExceptionsPath, treasury);

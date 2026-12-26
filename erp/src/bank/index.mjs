@@ -52,7 +52,7 @@ const records = `SELECT entry.*, to_char(entry.posted_on, 'YYYY-MM-DD') AS poste
     JOIN erp_bank_statement_account account ON account.company_id = entry.company_id AND account.branch_id = entry.branch_id
       AND account.id = entry.account_id`;
 
-async function statementRegistry(db, actor, { accountCode, reference, status, from, to } = {}) {
+async function statementRegistry(db, actor, { accountCode, reference, status, from, to, cursor, limit } = {}) {
   authorize(actor, ['treasury', 'controller']);
   if (accountCode !== undefined) code(accountCode);
   if (reference !== undefined && (typeof reference !== 'string' || reference.trim().length > 120 || /[\u0000-\u001f\u007f]/.test(reference))) {
@@ -65,8 +65,17 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
       || (from !== undefined && to !== undefined && from > to)) {
     fail(400, 'Informe um intervalo válido de datas do extrato, no formato AAAA-MM-DD.', 'INVALID_BANK_STATEMENT_DATE_RANGE');
   }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 47 || cursor[10] !== ':'
+      || !isBusinessDate(cursor.slice(0, 10)) || !uuid.test(cursor.slice(11)))) {
+    fail(400, 'Informe um cursor válido para a consulta do extrato.', 'INVALID_BANK_STATEMENT_CURSOR');
+  }
+  const pageSize = limit === undefined ? 100 : typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100 || (typeof limit === 'string' && limit !== String(pageSize))) {
+    fail(400, 'Informe um limite entre 1 e 100 linhas.', 'INVALID_BANK_STATEMENT_LIMIT');
+  }
   const term = reference?.trim().normalize('NFC') || null;
-  const pageSize = 100;
+  const cursorDate = cursor?.slice(0, 10) ?? null;
+  const cursorId = cursor?.slice(11).toLowerCase() ?? null;
   const { rows: [{ entries, summary }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
@@ -82,22 +91,28 @@ async function statementRegistry(db, actor, { accountCode, reference, status, fr
        SELECT currency, direction, status, count(*)::text AS count, sum(amount_minor)::text AS "amountMinor"
        FROM filtered GROUP BY currency, direction, status
      ), page AS (
-       SELECT * FROM filtered ORDER BY posted_on DESC, id DESC LIMIT $8
+       SELECT * FROM filtered WHERE $9::date IS NULL OR (posted_on, id) < ($9::date, $10::uuid)
+       ORDER BY posted_on DESC, id DESC LIMIT $8
      )
      SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
        coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, direction, status) FROM totals), '[]') AS summary`,
-    [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null, pageSize + 1],
+    [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null, pageSize + 1, cursorDate, cursorId],
   );
+  const page = entries.slice(0, pageSize);
+  const truncated = entries.length > pageSize;
+  const last = page.at(-1);
   return {
     filters: { accountCode: accountCode ?? null, reference: term, status: status ?? null,
-      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) },
+      ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }),
+      ...(cursor === undefined ? {} : { cursor: `${cursorDate}:${cursorId}` }), ...(limit === undefined ? {} : { limit: pageSize }) },
     report: {
-      entries: entries.slice(0, pageSize).map(entry => {
+      entries: page.map(entry => {
         const row = expose(entry);
         return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt) };
       }),
       summary,
-      truncated: entries.length > pageSize,
+      truncated,
+      nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },
   };
 }

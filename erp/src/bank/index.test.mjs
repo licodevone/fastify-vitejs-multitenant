@@ -74,6 +74,15 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
     { currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '100', amountMinor: String(BigInt(base.amountMinor) * 100n) },
     { currency: 'EUR', direction: 'CREDIT', status: 'UNMATCHED', count: '1', amountMinor: '30' },
   ]);
+  const last = registry.entries.at(-1);
+  assert.equal(registry.nextCursor, `${last.postedOn}:${last.id}`);
+  const oldest = await readBankStatementRegistry(db, controller, { accountCode: 'B01', cursor: registry.nextCursor });
+  assert.equal(oldest.entries.length, 2);
+  assert.ok(oldest.entries.every(row => row.postedOn === '2026-12-19'));
+  assert.ok(oldest.entries.some(row => row.id === expected.id));
+  assert.equal(oldest.nextCursor, null);
+  assert.equal(oldest.truncated, false);
+  assert.deepEqual(oldest.summary, registry.summary);
 
   const filters = { ...query, status: 'MATCHED' };
   const matched = await readBankStatementRegistry(db, treasury, filters);
@@ -84,7 +93,7 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
     schemaVersion: 1, filters: { ...filters, reference: filters.reference.trim() }, ...matched,
   });
   for (const isolated of [remote, external]) {
-    assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false });
+    assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false, nextCursor: null });
   }
   const datedFilters = { ...filters, from: '2026-12-19', to: '2026-12-19' };
   assert.deepEqual(await readBankStatementRegistry(db, treasury, datedFilters), matched);
@@ -97,6 +106,29 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   assert.deepEqual(since.summary, [registry.summary[1]]);
   const until = await readBankStatementRegistry(db, controller, { accountCode: 'B01', to: '2026-12-19' });
   assert.deepEqual(until.summary, [registry.summary[0], registry.summary[2]]);
+  const pageFilters = { accountCode: 'B01', to: '2026-12-19', limit: '1' };
+  const first = await readBankStatementRegistry(db, controller, pageFilters);
+  assert.deepEqual(first.entries, until.entries.slice(0, 1));
+  assert.ok(first.truncated && first.nextCursor);
+  const secondFilters = { ...pageFilters, cursor: first.nextCursor.toUpperCase() };
+  const second = await readBankStatementRegistry(db, controller, secondFilters);
+  assert.deepEqual(second.entries, until.entries.slice(1));
+  assert.deepEqual(second.summary, first.summary);
+  assert.equal(second.truncated, false);
+  assert.equal(second.nextCursor, null);
+  assert.deepEqual(await exportBankStatementRegistry(db, controller, secondFilters), {
+    schemaVersion: 1, filters: { accountCode: 'B01', reference: null, status: null, to: '2026-12-19', limit: 1, cursor: first.nextCursor },
+    ...second,
+  });
+  const [tail] = second.entries;
+  const exhausted = await readBankStatementRegistry(db, controller, { ...pageFilters, cursor: `${tail.postedOn}:${tail.id}` });
+  assert.deepEqual(exhausted, { entries: [], summary: until.summary, truncated: false, nextCursor: null });
+  for (const cursor of [null, '', expected.id, `2026-02-30:${expected.id}`, `2026-12-19:${expected.id.slice(1)}\n`]) {
+    await assert.rejects(readBankStatementRegistry(null, controller, { cursor }), { code: 'INVALID_BANK_STATEMENT_CURSOR' });
+  }
+  for (const limit of [null, '', 0, '101', 1.5, '01', '1\n']) {
+    await assert.rejects(readBankStatementRegistry(null, controller, { limit }), { code: 'INVALID_BANK_STATEMENT_LIMIT' });
+  }
   for (const dates of [{ from: '2026-02-30' }, { to: '' }, { from: '2026-12-20', to: '2026-12-19' }]) {
     await assert.rejects(readBankStatementRegistry(null, controller, dates), { code: 'INVALID_BANK_STATEMENT_DATE_RANGE' });
   }
