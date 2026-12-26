@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from './adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './adjustment-review.mjs';
 
 const actor = { companyId: 'test', branchId: 'main', role: 'controller' };
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -15,6 +15,21 @@ test('conferência de ajustes valida acesso e recorte antes da consulta', async 
   for (const filters of [{ from: '2026-02-30' }, { from: '2026-12-20', to: '2026-12-19' }, { sku: '\0SKU' }, { limit: '101' }, { status: 'INVALID' }]) {
     await assert.rejects(listInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
     await assert.rejects(exportInventoryAdjustmentReview(db, actor, filters), { code: 'INVALID_INVENTORY_ADJUSTMENT_FILTERS' });
+  }
+});
+
+test('prévia de valoração valida acesso, contagem e premissas antes da consulta', async () => {
+  const db = { query: () => assert.fail('consulta inesperada') };
+  const id = randomUUID();
+  const input = { currency: 'BRL', unitCostMinor: '1' };
+  await assert.rejects(previewInventoryAdjustmentValuation(db, { ...actor, role: 'warehouse' }, id, input),
+    { code: 'INVENTORY_ADJUSTMENT_ACCESS_DENIED' });
+  await assert.rejects(previewInventoryAdjustmentValuation(db, actor, 'contagem', input),
+    { code: 'INVALID_INVENTORY_ADJUSTMENT_ID' });
+  for (const assumptions of [null, { ...input, currency: 'BRL1' }, ...['-1', '1.5', '0'.repeat(30), 9007199254740992]
+    .map(unitCostMinor => ({ ...input, unitCostMinor }))]) {
+    await assert.rejects(previewInventoryAdjustmentValuation(db, actor, id, assumptions),
+      { code: 'INVALID_INVENTORY_ADJUSTMENT_VALUATION' });
   }
 });
 
@@ -72,6 +87,19 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
   assert.deepEqual(report.adjustments.at(-1).postingReadiness, {
     status: 'BLOCKED', period: '2026-12', periodStatus: 'OPEN', blockers: ['STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
   });
+  const assumptions = { currency: ' brl ', unitCostMinor: '9007199254740993' };
+  assert.deepEqual(await previewInventoryAdjustmentValuation(db, actor, trace, assumptions), {
+    schemaVersion: 1, mode: 'SCENARIO', currency: 'BRL', unitCostMinor: '9007199254740993', quantityDelta: '-2',
+    valueDeltaMinor: '-18014398509481986', adjustment: report.adjustments.at(-1),
+  });
+  assert.equal((await previewInventoryAdjustmentValuation(db, actor, trace, { ...assumptions, unitCostMinor: 0 })).valueDeltaMinor, '0');
+  await assert.rejects(previewInventoryAdjustmentValuation(db, { ...actor, branchId: 'other' }, trace, assumptions),
+    { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+  await assert.rejects(previewInventoryAdjustmentValuation(db, { ...actor, companyId: 'foreign' }, trace, assumptions),
+    { code: 'INVENTORY_ADJUSTMENT_NOT_FOUND' });
+  for (const id of [noDifference, missing, diverging]) {
+    await assert.rejects(previewInventoryAdjustmentValuation(db, actor, id, assumptions), { code: 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED' });
+  }
   assert.deepEqual(report.adjustments.find(row => row.countId === noDifference).postingReadiness, {
     status: 'NOT_REQUIRED', period: '2026-12', periodStatus: 'OPEN', blockers: [],
   });
@@ -105,6 +133,9 @@ test('conferência de ajustes distingue movimento ausente, divergente, confirmad
     status: 'BLOCKED', period: '2026-11', periodStatus: 'CLOSED',
     blockers: ['ACCOUNTING_PERIOD_CLOSED', 'STOCK_VALUATION_REQUIRED', 'POSTING_RULE_REQUIRED'],
   });
+  const pastPreview = await previewInventoryAdjustmentValuation(db, lisbon, closed.countId, { currency: 'EUR', unitCostMinor: '199' });
+  assert.equal(pastPreview.valueDeltaMinor, '597');
+  assert.deepEqual(pastPreview.adjustment.postingReadiness, closed.postingReadiness);
   await count('2026-10-14T01:00:00Z', 12, [['9007199254741000', 2]]);
   const { adjustments: [unregistered] } = await listInventoryAdjustmentReview(db, actor, { from: '2026-10-13', to: '2026-10-14' });
   assert.equal(unregistered.postingReadiness.period, '2026-10');

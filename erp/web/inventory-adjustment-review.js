@@ -1,3 +1,5 @@
+import { downloadJson } from './migration-pilot.js';
+
 export function renderInventoryAdjustmentReview({ api, element, field, makeTable, activityDate }) {
   const path = '/api/stock/inventory-adjustments';
   const section = element('section', undefined, 'accounting-section');
@@ -21,6 +23,37 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
     POSTING_RULE_REQUIRED: 'Regra de contabilização pendente',
   };
 
+  function valuationScenario(countId) {
+    const scenario = element('form', undefined, 'filter');
+    const calculate = element('button', 'Simular valoração', 'secondary');
+    calculate.type = 'submit';
+    const result = element('div');
+    result.setAttribute('aria-live', 'polite');
+    scenario.append(field('currency', 'Moeda do cenário', { maxLength: 3 }),
+      field('unitCostMinor', 'Custo unitário em unidades monetárias mínimas', { maxLength: 26 }), calculate);
+    scenario.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (calculate.disabled) return;
+      calculate.disabled = true;
+      result.textContent = 'Calculando cenário…';
+      try {
+        const fields = new FormData(scenario);
+        const report = await api(`${path}/${encodeURIComponent(countId)}/valuation-preview`, {
+          currency: fields.get('currency').trim().toUpperCase(),
+          unitCostMinor: fields.get('unitCostMinor').trim(),
+        });
+        const download = element('button', 'Baixar cenário em JSON', 'secondary');
+        download.type = 'button';
+        download.addEventListener('click', () => downloadJson(element, report, 'cenario-valoracao-ajuste.json'));
+        result.replaceChildren(element('p', `Variação simulada de ${report.valueDeltaMinor} unidades monetárias mínimas em ${report.currency}.`), download);
+      } catch (error) { result.textContent = error.message; }
+      finally { calculate.disabled = false; }
+    });
+    const section = element('section');
+    section.append(scenario, result);
+    return section;
+  }
+
   async function load() {
     if (submit.disabled) return;
     submit.disabled = true;
@@ -37,6 +70,7 @@ export function renderInventoryAdjustmentReview({ api, element, field, makeTable
         if (row.movements.length) details.append(makeTable(['Movimento', 'SKU', 'Data', 'Ajuste físico', 'Ajuste de reserva'],
           row.movements.map(move => [move.id, move.sku, activityDate(move.occurredAt), move.onHandDelta, move.reservedDelta])));
         if (BigInt(row.movementCount) > BigInt(row.movements.length)) details.append(element('p', `Exibindo ${row.movements.length} de ${row.movementCount} movimentos.`));
+        if (row.status === 'TRACE_CONFIRMED') details.append(valuationScenario(row.countId));
         const { period, blockers } = row.postingReadiness;
         const posting = blockers.length ? [period, ...blockers.map(code => postingBlockers[code] ?? code)].filter(Boolean).join(' · ')
           : 'Sem lançamento a preparar';

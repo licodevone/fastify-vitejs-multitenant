@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { createProjectBilling, exportProjectBilling, listProjectBilling, reviewProjectBilling } from './billing.mjs';
+import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, reviewProjectBilling } from './billing.mjs';
 import { createProjectContract, createProjectMeasurement, reviewProjectMeasurement } from './contracts.mjs';
 import { addProjectMilestone, createProject } from './index.mjs';
 
@@ -56,6 +56,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   assert.equal(proposals.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_CONFLICT');
   assert.equal(pending.status, 'PENDING');
   assert.equal(pending.amountMinor, amountMinor);
+  await assert.rejects(getProjectBillingReadiness(db, manager, project.id, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
   assert.deepEqual((await listProjectBilling(db, manager, project.id)).eligibleMeasurements, []);
   assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'PENDING' })).drafts.map(row => row.id), [pending.id]);
   assert.deepEqual(await listProjectBilling(db, manager, project.id, { status: 'APPROVED' }), {
@@ -63,6 +64,7 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   });
   await assert.rejects(decide(pending, 'approve', { ...reviewer, id: manager.id }), { code: 'PROJECT_BILLING_SEGREGATION' });
   assert.equal((await decide(pending, 'reject')).status, 'REJECTED');
+  await assert.rejects(getProjectBillingReadiness(db, manager, project.id, pending.id), { code: 'PROJECT_BILLING_NOT_APPROVED' });
   assert.deepEqual((await listProjectBilling(db, manager, project.id, { status: 'APPROVED', period: '2027-11' })).eligibleMeasurements,
     [{ id: measurement.id, reference: measurement.reference, currency: 'EUR', amountMinor }]);
   await assert.rejects(prepare(pending.reference.toLowerCase()), { code: 'PROJECT_BILLING_CONFLICT' });
@@ -71,6 +73,31 @@ test('preparação comercial usa a medição aprovada uma vez e preserva decisõ
   const reviews = await Promise.allSettled([decide(replacement, 'approve'), decide(replacement, 'approve')]);
   assert.equal(reviews.find(result => result.status === 'fulfilled').value.status, 'APPROVED');
   assert.equal(reviews.find(result => result.status === 'rejected').reason.code, 'PROJECT_BILLING_ALREADY_REVIEWED');
+  const readiness = await transaction(db, client => getProjectBillingReadiness(client, manager, project.id, replacement.id),
+    { consistentSnapshot: true });
+  assert.equal(readiness.schemaVersion, 1);
+  assert.deepEqual(readiness.draft, reviews.find(result => result.status === 'fulfilled').value);
+  assert.equal(readiness.contract.reference, 'CONTRATO-01');
+  assert.equal(readiness.contract.currency, 'EUR');
+  assert.equal(readiness.contract.agreedMinor, amountMinor);
+  assert.equal(readiness.measurement.id, measurement.id);
+  assert.equal(readiness.measurement.milestoneId, milestone.id);
+  assert.equal(readiness.measurement.measuredOn, '2027-10-30');
+  assert.equal(readiness.measurement.amountMinor, amountMinor);
+  assert.equal(readiness.measurement.evidenceReference, 'ACEITE-01');
+  assert.equal(readiness.measurement.reviewedBy, reviewer.id);
+  assert.equal(readiness.measurement.reviewReason, 'Aceite conferido');
+  assert.equal(readiness.readiness.fiscal.status, 'BLOCKED');
+  assert.deepEqual(readiness.readiness.fiscal.blockers.map(row => row.code), ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+  assert.equal(readiness.readiness.accounting.status, 'BLOCKED');
+  assert.deepEqual(readiness.readiness.accounting.blockers.map(row => row.code), ['ACCOUNTING_SOURCE_NOT_INTEGRATED']);
+  await assert.rejects(getProjectBillingReadiness(db, { ...reviewer, branchId: 'other' }, project.id, replacement.id),
+    { code: 'PROJECT_BILLING_NOT_FOUND' });
+  await assert.rejects(getProjectBillingReadiness(db, { ...reviewer, companyId: 'other' }, project.id, replacement.id),
+    { code: 'PROJECT_BILLING_NOT_FOUND' });
+  await assert.rejects(getProjectBillingReadiness(db, reviewer, randomUUID(), replacement.id), { code: 'PROJECT_BILLING_NOT_FOUND' });
+  await assert.rejects(getProjectBillingReadiness(db, { ...reviewer, role: 'sales' }, project.id, replacement.id),
+    { code: 'PROJECT_BILLING_ACCESS_DENIED' });
   await assert.rejects(prepare('FAT-04'), { code: 'PROJECT_BILLING_CONFLICT' });
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id)).drafts.map(row => row.status), ['APPROVED', 'REJECTED']);
   assert.deepEqual((await listProjectBilling(db, reviewer, project.id, { status: 'APPROVED' })).drafts.map(row => row.id), [replacement.id]);

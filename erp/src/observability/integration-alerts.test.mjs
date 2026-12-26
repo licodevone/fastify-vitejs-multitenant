@@ -4,9 +4,16 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createOperationalAlert, listOperationalAlerts } from './alerts.mjs';
-import { detectIntegrationAlerts } from './integration-alerts.mjs';
+import { detectIntegrationAlerts, getIntegrationAlertCoverage } from './integration-alerts.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
+
+test('diagnóstico de cobertura exige perfil técnico ou controladoria e escopo de filial', async () => {
+  const actor = { id: 'user', companyId: 'co', branchId: 'main', role: 'requester' };
+  await assert.rejects(getIntegrationAlertCoverage(null, actor), { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
+  await assert.rejects(getIntegrationAlertCoverage(null, { ...actor, role: 'controller', branchId: '' }),
+    { code: 'OPERATIONAL_ALERT_ACCESS_DENIED' });
+});
 
 test('evidências persistidas geram alertas por filial, sem duplicatas ou exposição de dados de origem', { skip: !url }, async t => {
   const schema = `erp_integ_alert_${randomUUID().replaceAll('-', '')}`;
@@ -74,9 +81,27 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
 
   await assert.rejects(createOperationalAlert(db, actor, { reference: `auto-integration:nfe-preview:${preview}`, category: 'INTEGRATION',
     severity: 'MEDIUM', summary: 'Manual', evidenceReference: 'REF' }), { code: 'OPERATIONAL_ALERT_AUTOMATIC_REFERENCE' });
+  const evidenceCounts = (source, eligible, materialized, pending) => ({ source, eligible, materialized, pending });
+  const coverage = await getIntegrationAlertCoverage(db, actor);
+  assert.ok(Date.parse(coverage.from) < Date.parse(coverage.to));
+  assert.deepEqual(coverage.sources, [
+    evidenceCounts('NFE_PREVIEW', '1', '0', '1'),
+    evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
+    evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '0', '1'),
+  ]);
   const scanCounts = await Promise.all([detectIntegrationAlerts(db), detectIntegrationAlerts(db)]);
   assert.equal(scanCounts[0] + scanCounts[1], 4);
   assert.equal(await detectIntegrationAlerts(db), 0);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, role: 'controller' })).sources, [
+    evidenceCounts('NFE_PREVIEW', '1', '1', '0'),
+    evidenceCounts('MASTER_IMPORT', '0', '0', '0'),
+    evidenceCounts('OPENING_STOCK_RECONCILIATION', '1', '1', '0'),
+  ]);
+  assert.deepEqual((await getIntegrationAlertCoverage(db, { ...actor, companyId: 'external' })).sources, [
+    evidenceCounts('NFE_PREVIEW', '0', '0', '0'),
+    evidenceCounts('MASTER_IMPORT', '1', '1', '0'),
+    evidenceCounts('OPENING_STOCK_RECONCILIATION', '0', '0', '0'),
+  ]);
   for (const [companyId, branchId, evidenceReferences] of [
     ['co', 'main', [`NFE-PREVIEW:${preview}`, `OPENING-STOCK-RECONCILIATION:${mismatch}`]],
     ['co', 'other', [`MASTER-IMPORT:${rejected}`]],
@@ -115,6 +140,8 @@ test('evidências persistidas geram alertas por filial, sem duplicatas ou exposi
     WHERE company_id = 'co' AND branch_id = 'other' AND evidence_reference = ANY($1)
     ORDER BY reference`, [[oldestPending, newestPending].map(id => `MASTER-IMPORT:${id}`)]);
   assert.deepEqual((await edgeAlerts()).rows, [{ reference: `MASTER-IMPORT:${oldestPending}` }]);
+  const remaining = await getIntegrationAlertCoverage(db, { ...actor, branchId: 'other' });
+  assert.deepEqual(remaining.sources.find(row => row.source === 'MASTER_IMPORT'), evidenceCounts('MASTER_IMPORT', '252', '251', '1'));
   assert.equal(await detectIntegrationAlerts(db), 1);
   assert.equal((await edgeAlerts()).rowCount, 2);
   assert.equal(await detectIntegrationAlerts(db), 0);

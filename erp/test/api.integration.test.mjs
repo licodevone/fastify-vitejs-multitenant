@@ -681,6 +681,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.ok(!inventoryTrace.postingReadiness.blockers.includes('PHYSICAL_TRACE_UNCONFIRMED'));
   assert.equal(String(inventoryTrace.expectedDelta), '-2');
   assert.equal(inventoryTrace.movements.length, 1);
+  const valuationPath = `/api/stock/inventory-adjustments/${count.id}/valuation-preview`;
+  const valuationInput = { currency: 'BRL', unitCostMinor: '9007199254740993' };
+  assert.equal((await post(warehouse, valuationPath, valuationInput)).statusCode, 403);
+  const valuationPreview = await post(controller, valuationPath, valuationInput);
+  assert.equal(valuationPreview.statusCode, 200, valuationPreview.payload);
+  assert.equal(valuationPreview.headers['cache-control'], 'private, no-store');
+  assert.equal(valuationPreview.json().valueDeltaMinor, '-18014398509481986');
+  assert.equal(valuationPreview.json().adjustment.countId, count.id);
   const filteredTrace = await get(`${adjustmentReviewPath}&status=TRACE_CONFIRMED&limit=1`, controller);
   assert.ok(filteredTrace.adjustments.some(row => row.countId === count.id));
   assert.equal(filteredTrace.summary.total, filteredTrace.summary.traceConfirmed);
@@ -1565,12 +1573,23 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(preparedBilling.json().draft.amountMinor, '12500');
   const pendingBilling = await get(`${projectBillingPath}?status=PENDING`, projectManager);
   assert.deepEqual(pendingBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
+  const billingReadinessPath = `${projectBillingPath}/${preparedBilling.json().draft.id}/readiness`;
+  await get(billingReadinessPath, controller, 409);
   const reviewedProjectBilling = await post(controller, `${projectBillingPath}/${preparedBilling.json().draft.id}/review`, {
     decision: 'approve', reason: 'Medição e valor comercial verificados',
   });
   assert.equal(reviewedProjectBilling.statusCode, 200, reviewedProjectBilling.payload);
   const approvedBilling = await get(`${projectBillingPath}?status=APPROVED`, controller);
   assert.deepEqual(approvedBilling.drafts.map(row => row.id), [preparedBilling.json().draft.id]);
+  await get(`${billingReadinessPath}/export`, projectMember, 403);
+  const billingReadiness = await get(billingReadinessPath, controller);
+  assert.equal(billingReadiness.measurement.amountMinor, '12500');
+  assert.deepEqual(billingReadiness.readiness.fiscal.blockers.map(row => row.code),
+    ['CUSTOMER_NOT_LINKED', 'FISCAL_OPERATION_NOT_LINKED']);
+  const readinessDownload = await app.inject({ url: `${billingReadinessPath}/export`, headers: { cookie: controller } });
+  assert.equal(readinessDownload.statusCode, 200, readinessDownload.payload);
+  assert.equal(readinessDownload.headers['content-disposition'], 'attachment; filename="prontidao-cobranca-projeto.json"');
+  assert.deepEqual(readinessDownload.json(), billingReadiness);
   const billingExportPath = `${projectBillingPath}/export?status=APPROVED`;
   await get(billingExportPath, projectMember, 403);
   const billingDownload = await app.inject({ url: billingExportPath, headers: { cookie: controller } });
@@ -4283,6 +4302,20 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ]);
   const operationalAlertsPath = '/api/ops/alerts';
   const technicalActor = await login('horizonte-sp-operations');
+  const integrationCoveragePath = `${operationalAlertsPath}/integration-coverage`;
+  await get(integrationCoveragePath, warehouse, 403);
+  const integrationCoverage = await get(integrationCoveragePath, technicalActor);
+  assert.deepEqual(integrationCoverage.sources.map(row => row.source),
+    ['NFE_PREVIEW', 'MASTER_IMPORT', 'OPENING_STOCK_RECONCILIATION']);
+  for (const { eligible, materialized, pending } of integrationCoverage.sources) {
+    assert.equal(BigInt(eligible), BigInt(materialized) + BigInt(pending));
+  }
+  const integrationCoverageDownload = await app.inject({
+    url: `${integrationCoveragePath}/export`, headers: { cookie: controller },
+  });
+  assert.equal(integrationCoverageDownload.statusCode, 200, integrationCoverageDownload.payload);
+  assert.equal(integrationCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-alertas-integracao.json"');
+  assert.equal(integrationCoverageDownload.json().schemaVersion, 1);
   const metricsHistoryPath = '/api/ops/metrics/history?hours=1';
   const metricsHistory = await get(metricsHistoryPath, technicalActor);
   assert.equal(metricsHistory.hours, 1);

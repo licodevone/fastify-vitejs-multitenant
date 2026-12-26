@@ -14,7 +14,7 @@ import { actOnOpportunity, createOpportunity, exportOpportunityRegistry, getOppo
 import { parseNfePreview } from './fiscal/nfe.mjs';
 import { getIncomingNfe, listIncomingNfe, registerIncomingNfe } from './fiscal/incoming-document.mjs';
 import { applyInventoryCountAction, exportInventoryCounts, listInventoryCounts, openInventoryCount } from './inventory/index.mjs';
-import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview } from './inventory/adjustment-review.mjs';
+import { exportInventoryAdjustmentReview, listInventoryAdjustmentReview, previewInventoryAdjustmentValuation } from './inventory/adjustment-review.mjs';
 import { CAPABILITIES, LocalizationRegistry, syntheticRules, isValidBrazilianCnpj } from './localization/index.mjs';
 import { isValidPortugueseNif, normalizePortugueseNif } from './localization/portugal.mjs';
 import { actOnBillOfMaterials, createBillOfMaterials, exportBillOfMaterialsRegistry, listBillsOfMaterials } from './manufacturing/index.mjs';
@@ -36,11 +36,11 @@ import { registerReviewRoutes } from './platform/review-routes.mjs';
 import { createMetrics } from './platform/metrics.mjs';
 import { actOnOperationalAlert, createOperationalAlert, exportOperationalAlert, exportOperationalAlerts, listOperationalAlerts } from './observability/alerts.mjs';
 import { createOperationalErrorDetector } from './observability/detection.mjs';
-import { createIntegrationAlertMonitor } from './observability/integration-alerts.mjs';
+import { createIntegrationAlertMonitor, getIntegrationAlertCoverage } from './observability/integration-alerts.mjs';
 import { createOperationalMetricsHistory } from './observability/metrics-history.mjs';
 import { createProjectContract, createProjectMeasurement, exportProjectContract, listProjectContracts,
   reviewProjectMeasurement } from './projects/contracts.mjs';
-import { createProjectBilling, exportProjectBilling, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
+import { createProjectBilling, exportProjectBilling, getProjectBillingReadiness, listProjectBilling, reviewProjectBilling } from './projects/billing.mjs';
 import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
@@ -237,6 +237,15 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   const alertActor = request => requireActor(request, { operations: readSession(request).actor?.role === 'operations' });
   const alertFilters = ({ query }) => ({ status: query.status, category: query.category, severity: query.severity });
   app.get(alertPath, async request => listOperationalAlerts(pool, alertActor(request), alertFilters(request)));
+  app.get(`${alertPath}/integration-coverage`, async (request, reply) => {
+    const report = await getIntegrationAlertCoverage(pool, alertActor(request));
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${alertPath}/integration-coverage/export`, async (request, reply) => {
+    const report = await getIntegrationAlertCoverage(pool, alertActor(request));
+    return reply.header('Content-Disposition', 'attachment; filename="cobertura-alertas-integracao.json"')
+      .header('Cache-Control', 'private, no-store').send({ schemaVersion: 1, ...report });
+  });
   app.get(`${alertPath}/export`, async (request, reply) => {
     const report = await exportOperationalAlerts(pool, alertActor(request), alertFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="alertas-operacionais.json"')
@@ -392,6 +401,20 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await transaction(pool, client => exportProjectBilling(client, actor, request.params.id, { status, period }),
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="preparacoes-cobranca-projeto.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  const billingReadiness = async request => {
+    const actor = requireActor(request);
+    const { id, billingId } = request.params;
+    return transaction(pool, client => getProjectBillingReadiness(client, actor, id, billingId), { consistentSnapshot: true });
+  };
+  app.get(`${billingPath}/:billingId/readiness`, async (request, reply) => {
+    const report = await billingReadiness(request);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${billingPath}/:billingId/readiness/export`, async (request, reply) => {
+    const report = await billingReadiness(request);
+    return reply.header('Content-Disposition', 'attachment; filename="prontidao-cobranca-projeto.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(billingPath, async (request, reply) => {
@@ -647,6 +670,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportInventoryAdjustmentReview(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="ajustes-inventario.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.post('/api/stock/inventory-adjustments/:id/valuation-preview', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await previewInventoryAdjustmentValuation(pool, actor, request.params.id, bodyObject(request));
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/inventory/counts', async (request, reply) => {
     const actor = requireActor(request);

@@ -1517,6 +1517,26 @@ function renderProjectBilling(project) {
         ], "A preparação usa o valor integral da medição aprovada.")));
       const rows = drafts.map(row => {
         const controls = element("div", undefined, "filter");
+        if (row.status === "APPROVED") {
+          const readinessPath = `${path}/${encodeURIComponent(row.id)}/readiness`;
+          const diagnostic = element("div");
+          diagnostic.setAttribute("role", "status");
+          const consult = button("Conferir prontidão", async () => {
+            consult.disabled = true;
+            diagnostic.textContent = "Consultando prontidão…";
+            try {
+              const { readiness } = await api(readinessPath);
+              diagnostic.replaceChildren(makeTable(["Etapa", "Pendências"], [
+                ["Emissão fiscal", readiness.fiscal.blockers.map(blocker => blocker.description).join(" · ") || "—"],
+                ["Contabilização", readiness.accounting.blockers.map(blocker => blocker.description).join(" · ") || "—"],
+              ]));
+            } catch (error) { diagnostic.textContent = error.message; }
+            finally { consult.disabled = false; }
+          });
+          const download = element("a", "Baixar dossiê em JSON", "secondary");
+          download.href = `${readinessPath}/export`;
+          controls.append(consult, download, diagnostic);
+        }
         if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
             () => openOperationalForm(`${label} preparação`, `${path}/${encodeURIComponent(row.id)}/review`, [reason], "", { decision })));
@@ -2061,7 +2081,33 @@ function renderOperationalAlerts(container) {
   });
   container.replaceChildren(header, filter, result);
   display(state.operationalAlerts);
-  container.append(renderOperationalMetricsHistory());
+  container.append(renderIntegrationAlertCoverage(), renderOperationalMetricsHistory());
+}
+
+function renderIntegrationAlertCoverage() {
+  const path = "/api/ops/alerts/integration-coverage";
+  const section = element("section", undefined, "accounting-section");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const labels = { NFE_PREVIEW: "Pré-entrada de NF-e", MASTER_IMPORT: "Importação cadastral",
+    OPENING_STOCK_RECONCILIATION: "Conferência do estoque inicial" };
+  const consult = button("Consultar cobertura", async () => {
+    consult.disabled = true;
+    output.textContent = "Consultando cobertura…";
+    try {
+      const { from, to, sources } = await api(path);
+      output.replaceChildren(element("p", `${activityDate(from)} a ${activityDate(to)}`),
+        makeTable(["Fonte", "Evidências elegíveis", "Alertas registrados", "Aguardando alerta"],
+          sources.map(row => [labels[row.source] ?? row.source, row.eligible, row.materialized, row.pending])));
+    } catch (error) { output.textContent = error.message; }
+    finally { consult.disabled = false; }
+  });
+  const download = element("a", "Baixar cobertura em JSON", "secondary");
+  download.href = `${path}/export`;
+  const controls = element("div", undefined, "filter");
+  controls.append(consult, download);
+  section.append(element("h3", "Cobertura dos alertas de integração"), controls, output);
+  return section;
 }
 
 function renderOperationalMetricsHistory() {

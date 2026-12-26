@@ -67,6 +67,53 @@ export async function exportProjectBilling(db, actor, projectId, { status, perio
     filters: { status: status ?? null, ...(period === undefined ? {} : { period }) }, ...report };
 }
 
+export async function getProjectBillingReadiness(db, actor, projectId, billingId) {
+  const keys = scope(actor, projectId);
+  const draft = await findDraft(db, keys, billingId);
+  if (draft.status !== 'APPROVED') {
+    fail(409, 'A conferência exige uma preparação de cobrança aprovada.', 'PROJECT_BILLING_NOT_APPROVED');
+  }
+  const { rows: [{ contract, measurement }] } = await db.query(
+    `SELECT json_build_object(
+       'id', contract.id, 'reference', contract.reference, 'currency', contract.currency,
+       'agreedMinor', contract.agreed_minor::text
+     ) AS contract, json_build_object(
+       'id', measurement.id, 'reference', measurement.reference, 'milestoneId', measurement.milestone_id,
+       'measuredOn', measurement.measured_on::text, 'amountMinor', measurement.amount_minor::text,
+       'evidenceReference', measurement.evidence_reference, 'status', measurement.status,
+       'reason', measurement.reason, 'createdBy', measurement.created_by, 'createdAt', measurement.created_at,
+       'reviewedBy', measurement.reviewed_by, 'reviewedAt', measurement.reviewed_at, 'reviewReason', measurement.review_reason
+     ) AS measurement
+     FROM erp_project_measurement measurement
+     JOIN erp_project_contract contract ON contract.company_id = measurement.company_id
+       AND contract.branch_id = measurement.branch_id AND contract.project_id = measurement.project_id
+       AND contract.id = measurement.contract_id
+     WHERE measurement.company_id = $1 AND measurement.branch_id = $2
+       AND measurement.project_id = $3 AND measurement.id = $4`, [...keys, draft.measurementId],
+  );
+  return {
+    schemaVersion: 1,
+    draft,
+    contract,
+    measurement,
+    readiness: {
+      fiscal: {
+        status: 'BLOCKED',
+        blockers: [
+          { code: 'CUSTOMER_NOT_LINKED', description: 'O contrato do projeto não possui vínculo com o tomador.' },
+          { code: 'FISCAL_OPERATION_NOT_LINKED', description: 'A cobrança do projeto não possui vínculo com uma operação fiscal.' },
+        ],
+      },
+      accounting: {
+        status: 'BLOCKED',
+        blockers: [
+          { code: 'ACCOUNTING_SOURCE_NOT_INTEGRATED', description: 'A cobrança do projeto ainda não é uma origem integrada ao razão.' },
+        ],
+      },
+    },
+  };
+}
+
 export async function createProjectBilling(client, actor, projectId, { measurementId, reference, reason } = {}) {
   const keys = scope(actor, projectId, ['project_manager']);
   if (typeof measurementId !== 'string' || !uuid.test(measurementId)) fail(404, 'Medição não encontrada neste projeto.', 'PROJECT_MEASUREMENT_NOT_FOUND');

@@ -3,6 +3,8 @@ import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'accounting_manager']);
 const statuses = new Set(['ZERO_DIFFERENCE', 'MISSING_MOVEMENT', 'TRACE_CONFIRMED', 'DIVERGENT']);
+const validCountId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const validMinorAmount = /^(0|[1-9]\d{0,25})$/;
 const calendarBlockers = {
   POLICY_MISSING: 'ACCOUNTING_POLICY_MISSING',
   PERIOD_MISSING: 'ACCOUNTING_PERIOD_MISSING',
@@ -24,8 +26,14 @@ function withPostingReadiness({ accountingPeriod, accountingPeriodStatus, ...adj
   } };
 }
 
+function requireAdjustmentAccess(actor) {
+  if (!actor?.companyId || !actor.branchId || !roles.has(actor.role)) {
+    fail(403, 'Perfil sem acesso à conferência de ajustes.', 'INVENTORY_ADJUSTMENT_ACCESS_DENIED');
+  }
+}
+
 export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, status, limit = 50 } = {}) {
-  if (!roles.has(actor?.role)) fail(403, 'Perfil sem acesso à conferência de ajustes.', 'INVENTORY_ADJUSTMENT_ACCESS_DENIED');
+  requireAdjustmentAccess(actor);
   const code = typeof sku === 'string' ? sku.trim() : '';
   const pageSize = typeof limit === 'string' && /^[1-9][0-9]{0,2}$/.test(limit) ? Number(limit) : limit;
   if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)
@@ -33,6 +41,10 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
     || (status !== undefined && !statuses.has(status)) || !Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
     fail(400, 'Informe datas em ordem, um SKU válido, uma situação de rastreio válida e um limite de 1 a 100.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   }
+  return readAdjustmentReview(db, actor, { from, to, code, pageSize, status });
+}
+
+async function readAdjustmentReview(db, actor, { from, to, code, pageSize, status, countId }) {
   const { rows: [report] } = await db.query(`WITH scope AS (
       SELECT CASE WHEN branch.jurisdiction = 'PT' OR branch.jurisdiction LIKE 'PT-%' THEN 'Europe/Lisbon'
                ELSE coalesce(policy.time_zone, CASE WHEN branch.jurisdiction = 'BR' OR branch.jurisdiction LIKE 'BR-%'
@@ -51,8 +63,11 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
              count_row.counted_quantity::text AS "countedQuantity", count_row.counted_quantity - count_row.expected_on_hand AS delta
       FROM erp_inventory_count count_row CROSS JOIN bounds
       WHERE count_row.company_id = $1 AND count_row.branch_id = $2 AND count_row.status = 'APPROVED'
-        AND count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
-        AND count_row.decided_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
+        AND ($8::uuid IS NOT NULL OR (
+          count_row.decided_at >= (bounds.first_day::timestamp AT TIME ZONE bounds.zone)
+          AND count_row.decided_at < ((bounds.last_day + 1)::timestamp AT TIME ZONE bounds.zone)
+        ))
+        AND ($8::uuid IS NULL OR count_row.id = $8)
         AND ($5::text IS NULL OR count_row.sku = $5)
     ), classified AS (
       SELECT candidate."countId", candidate.sku, candidate."approvedAt", candidate."approvedOn", candidate."approvedBy", candidate.reason,
@@ -101,7 +116,7 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
              'traceConfirmed', count(*) FILTER (WHERE status = 'TRACE_CONFIRMED')::text,
              'divergent', count(*) FILTER (WHERE status = 'DIVERGENT')::text) FROM filtered) AS summary,
            coalesce((SELECT jsonb_agg(to_jsonb(details) ORDER BY "approvedAt" DESC, "countId" DESC) FROM details), '[]') AS adjustments
-    FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1, status ?? null]);
+    FROM bounds`, [actor.companyId, actor.branchId, from ?? null, to ?? null, code || null, pageSize + 1, status ?? null, countId ?? null]);
   if (!report) fail(404, 'Filial não encontrada no escopo do perfil.', 'INVENTORY_ADJUSTMENT_BRANCH_NOT_FOUND');
   if (report.from > report.to) fail(400, 'Informe datas válidas em ordem.', 'INVALID_INVENTORY_ADJUSTMENT_FILTERS');
   const { adjustments, ...period } = report;
@@ -111,4 +126,25 @@ export async function listInventoryAdjustmentReview(db, actor, { from, to, sku, 
 export async function exportInventoryAdjustmentReview(db, actor, filters) {
   const report = await listInventoryAdjustmentReview(db, actor, filters);
   return { schemaVersion: 1, ...report };
+}
+
+export async function previewInventoryAdjustmentValuation(db, actor, countId, input) {
+  requireAdjustmentAccess(actor);
+  if (typeof countId !== 'string' || !validCountId.test(countId)) {
+    fail(400, 'Informe uma contagem válida.', 'INVALID_INVENTORY_ADJUSTMENT_ID');
+  }
+  const currency = typeof input?.currency === 'string' ? input.currency.trim().toUpperCase() : '';
+  const amount = input?.unitCostMinor;
+  const unitCostMinor = Number.isSafeInteger(amount) ? String(amount) : amount;
+  if (!/^[A-Z]{3}$/.test(currency) || typeof unitCostMinor !== 'string' || !validMinorAmount.test(unitCostMinor)) {
+    fail(400, 'Informe a moeda e um custo unitário não negativo em unidades monetárias mínimas.', 'INVALID_INVENTORY_ADJUSTMENT_VALUATION');
+  }
+  const { adjustments: [adjustment] } = await readAdjustmentReview(db, actor, { countId, pageSize: 1 });
+  if (!adjustment) fail(404, 'Contagem aprovada não encontrada nesta filial.', 'INVENTORY_ADJUSTMENT_NOT_FOUND');
+  if (adjustment.status !== 'TRACE_CONFIRMED') {
+    fail(409, 'A prévia exige uma diferença com movimento físico conferido.', 'INVENTORY_ADJUSTMENT_TRACE_REQUIRED');
+  }
+  const quantityDelta = adjustment.expectedDelta;
+  const valueDeltaMinor = (BigInt(quantityDelta) * BigInt(unitCostMinor)).toString();
+  return { schemaVersion: 1, mode: 'SCENARIO', currency, unitCostMinor, quantityDelta, valueDeltaMinor, adjustment };
 }

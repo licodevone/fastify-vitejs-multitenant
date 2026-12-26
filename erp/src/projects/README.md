@@ -37,6 +37,8 @@ A gestão pode preparar um registro comercial a partir de uma medição aprovada
 
 `GET /api/projects/:id/billing/export` baixa a mesma consulta em JSON versionado para a gestão de projetos e a controladoria da filial. O arquivo registra o projeto, os filtros aplicados às preparações, as medições elegíveis e a indicação de truncamento das listas. Ao omitir filtros, o arquivo inclui `status: null` e omite a propriedade `period`. Valores em unidades monetárias mínimas permanecem em texto e acompanham a moeda do contrato.
 
+`GET /api/projects/:id/billing/:billingId/readiness` reúne a preparação aprovada, o contrato e a medição com autoria, decisão, evidência e valores exatos. A mesma consulta pode ser baixada em JSON versionado pelo sufixo `/export`. Preparações pendentes ou rejeitadas retornam conflito. O diagnóstico fiscal identifica a falta de vínculo com o tomador e com a operação fiscal. O diagnóstico contábil registra que a cobrança de projetos ainda não é uma origem integrada ao razão. A consulta é somente leitura.
+
 `GET /api/projects/:id/billing` aceita o filtro opcional `status` com `PENDING`, `APPROVED` ou `REJECTED`. O filtro se aplica à lista de preparações antes do limite de 100 registros e preserva a seleção de medições elegíveis.
 
 ## Custos indiretos documentados
