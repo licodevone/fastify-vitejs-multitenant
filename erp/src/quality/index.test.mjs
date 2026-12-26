@@ -8,7 +8,7 @@ import { transaction } from '../platform/store.mjs';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { actOnProductionOrder, createProductionOrder } from '../production/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage, listInspections,
-  previewInspection, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
+  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment } from './index.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from './specifications.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
@@ -92,6 +92,10 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
   assert.equal(tested.producedQuantity, 10);
   assert.equal(tested.treatment.status, 'OPEN');
   assert.equal(tested.treatment.pendingDays, 1);
+  const firstDay = tested.inspectedAt.toISOString().slice(0, 10);
+  const usageAtFailure = await readInspectionSpecificationUsage(db, inspector, { inspectedFrom: firstDay, inspectedTo: firstDay });
+  assert.deepEqual(usageAtFailure.summary, { inspectionCount: '1', failedInspectionCount: '1', inspectedQuantity: '5',
+    defectiveQuantity: '1', pendingTreatmentCount: '1', groupCount: '1' });
   assert.deepEqual((await listInspections(db, inspector, { pendingDays: '0' })).map(row => row.id), [tested.id]);
   await assert.rejects(listInspections(null, inspector, { pendingDays: '-1' }), { code: 'INVALID_QUALITY_PENDING_DAYS' });
   const pendingSelection = { pendingDays: '1', limit: '1' };
@@ -220,6 +224,22 @@ test('inspeção de ordem concluída, tratamento auditável e isolamento por fil
 
     const strict = await create(inspector, { minSampleQuantity: 4, maxDefectiveQuantity: 0 });
     assert.equal((await decide(manager, strict.id)).revision, 2);
+    const usageFilters = { sku: ' AA ', inspectedFrom: firstDay, inspectedTo: observed.inspectedAt.toISOString().slice(0, 10) };
+    const usage = await readInspectionSpecificationUsage(db, manager, usageFilters);
+    assert.equal(usage.filters.sku, 'AA');
+    assert.deepEqual(usage.summary, { inspectionCount: '3', failedInspectionCount: '1', inspectedQuantity: '13',
+      defectiveQuantity: '2', pendingTreatmentCount: '0', groupCount: '2' });
+    assert.deepEqual(usage.groups.map(row => [row.sku, row.specificationId, row.revision, row.minSampleQuantity, row.maxDefectiveQuantity]),
+      [['AA', null, null, '1', '0'], ['AA', specification.id, 1, '3', '1']]);
+    const beyond = await readInspectionSpecificationUsage(db, manager, { ...usageFilters, offset: '100' });
+    assert.deepEqual(beyond.groups, []);
+    assert.deepEqual(beyond.summary, usage.summary);
+    assert.equal(beyond.nextOffset, null);
+    assert.deepEqual((await readInspectionSpecificationUsage(db, other, usageFilters)).groups, []);
+    assert.deepEqual((await readInspectionSpecificationUsage(db, external, usageFilters)).groups, []);
+    await assert.rejects(readInspectionSpecificationUsage(null, planner, usageFilters), { code: 'QUALITY_ACCESS_DENIED' });
+    await assert.rejects(readInspectionSpecificationUsage(null, manager, { ...usageFilters, inspectedFrom: '2000-01-01' }),
+      { code: 'INVALID_QUALITY_INSPECTION_DATES' });
     assert.deepEqual(await compareInspectionSpecification(db, manager, observed.id), {
       schemaVersion: 1, inspectionId: observed.id, sku: 'AA', inspectedQuantity: 3, defectiveQuantity: 1, comparison: 'REVISED',
       recorded: { specificationId: specification.id, revision: 1, minSampleQuantity: 3, maxDefectiveQuantity: 1, result: 'PASS' },

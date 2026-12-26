@@ -333,6 +333,7 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
   const result = element("div");
   const path = `${loadPath}/freight-estimates`;
   const labels = { DRAFT: "Aguardando revisão", APPROVED: "Aprovada", REJECTED: "Rejeitada" };
+  const loadStatusLabels = { DRAFT: "Rascunho", RELEASED: "Liberada", CANCELLED: "Cancelada" };
   const dispatcher = actor.role === "transport_dispatcher" && load.status !== "CANCELLED";
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar estimativas", "secondary");
@@ -372,6 +373,43 @@ function renderFreightEstimates(load, loadPath, { actor, api, element, field, bu
       const download = element("a", "Baixar estimativas de frete em JSON", "secondary");
       download.href = `${path}/export${query}`;
       result.append(download);
+      if (estimates[0]?.revision > 1) {
+        const compare = element("details");
+        const comparisonForm = element("form", undefined, "filter");
+        const compareSubmit = element("button", "Comparar revisões", "secondary");
+        compareSubmit.type = "submit";
+        const comparisonOutput = element("div");
+        comparisonOutput.setAttribute("aria-live", "polite");
+        const current = estimates[0].revision;
+        comparisonForm.append(field("fromRevision", "Revisão inicial", { type: "number", min: 1, value: current - 1 }),
+          field("toRevision", "Revisão final", { type: "number", min: 2, value: current }), compareSubmit);
+        compare.append(element("summary", "Comparação de estimativas"), comparisonForm, comparisonOutput);
+        comparisonForm.addEventListener("submit", async event => {
+          event.preventDefault();
+          if (compareSubmit.disabled) return;
+          compareSubmit.disabled = true;
+          comparisonOutput.textContent = "Comparando estimativas…";
+          const selection = new URLSearchParams(new FormData(comparisonForm));
+          const endpoint = `${path}/comparison?${selection}`;
+          try {
+            const { before, after, variation, distanceChangeKm } = await api(endpoint);
+            const amounts = [["Base", "baseMinor"], ["Tarifa por quilômetro", "perKmMinor"], ["Parcela da distância", "distanceMinor"],
+              ["Pedágios", "tollsMinor"], ["Adicionais", "surchargeMinor"], ["Total", "totalMinor"]];
+            const rows = [["Situação da estimativa", labels[before.status], labels[after.status], "—"],
+              ["Situação registrada da carga", loadStatusLabels[before.loadSnapshot.status], loadStatusLabels[after.loadSnapshot.status], "—"],
+              ["Distância (km)", before.distanceKm, after.distanceKm, distanceChangeKm],
+              ...amounts.map(([label, key]) => [label, accountingMoney(before[key], before.currency),
+                accountingMoney(after[key], after.currency), variation ? accountingMoney(variation[key], after.currency) : "—"])];
+            comparisonOutput.replaceChildren(makeTable(["Item", `Revisão ${before.revision}`, `Revisão ${after.revision}`, "Variação"], rows));
+            if (!variation) comparisonOutput.append(element("p", "As duas estimativas usam moedas diferentes."));
+            const link = element("a", "Baixar comparação em JSON", "secondary");
+            link.href = `${endpoint}&download=1`;
+            comparisonOutput.append(link);
+          } catch (error) { comparisonOutput.textContent = error.message; }
+          finally { compareSubmit.disabled = false; }
+        });
+        result.append(compare);
+      }
       if (dispatcher && !(drafts?.estimates ?? estimates).some(item => item.status === "DRAFT")) {
         const moneyField = (name, label) => ({ name, label, minor: true, options: { inputMode: "decimal", value: "0,00" } });
         result.prepend(button("Criar estimativa", () => openOperationalForm("Estimar frete da carga", path, [

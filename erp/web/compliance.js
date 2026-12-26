@@ -388,28 +388,40 @@ export function renderPrivacy(container, { data, actor, api, element, field, but
   const feedback = element("p");
   feedback.setAttribute("role", "status");
   const output = element("div");
-  function show(requests, query = "") {
-    const download = element("a", "Baixar resumo de solicitações em JSON", "secondary");
-    download.href = `${base}/export${query}`;
+  function show({ requests, total, nextCursor }, params) {
+    const download = element("a", "Baixar resumo desta página em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
     output.replaceChildren(requests.length
       ? makeTable(["Referência", "Tipo", "Recebida em", "Prazo atribuído", "Situação do prazo", "Situação", "Decisão", "Ações"], requests.map(renderRow))
       : element("p", "Nenhuma solicitação neste recorte da filial."), download);
-    feedback.textContent = requests.length === 100 ? "Exibindo até 100 solicitações." : "";
+    feedback.textContent = `${total} solicitações no recorte.`;
+    if (params.has("cursor")) output.append(button("Primeira página", () => {
+      const first = new URLSearchParams(params);
+      first.delete("cursor");
+      void load(first);
+    }));
+    if (nextCursor) output.append(button("Próxima página", () => {
+      const next = new URLSearchParams(params);
+      next.set("cursor", nextCursor);
+      void load(next);
+    }));
   }
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     feedback.textContent = "Consultando solicitações…";
     try {
-      const { requests } = await api(base + query);
-      show(requests, query);
+      show(await api(`${base}?${params}`), params);
     } catch (error) { feedback.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", "50");
+    void load(params);
   });
-  show(data.requests);
+  show(data, new URLSearchParams({ limit: "50" }));
   container.replaceChildren(header, element("p", "A trilha interna registra decisões. A resposta e eventuais ações sobre dados ocorrem pelo processo autorizado."),
     filters, feedback, output);
 }

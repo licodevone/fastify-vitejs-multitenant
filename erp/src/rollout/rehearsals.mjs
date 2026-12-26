@@ -110,6 +110,31 @@ export async function exportCutoverRehearsals(db, actor, waveId, filters) {
   return { schemaVersion: 1, waveId: waveId.toLowerCase(), ...registry };
 }
 
+export async function compareCutoverRehearsal(db, actor, waveId, rehearsalId) {
+  const params = [...scope(actor, waveId), identifier(rehearsalId)];
+  const { rows } = await db.query(`SELECT ${fields}
+    FROM erp_rollout_wave wave
+    LEFT JOIN erp_rollout_parallel_cutover cutover ON cutover.wave_id = wave.id
+    LEFT JOIN erp_rollout_cutover_rehearsal selected ON selected.cutover_id = cutover.id AND selected.id = $4
+    LEFT JOIN LATERAL (
+      SELECT candidate.* FROM erp_rollout_cutover_rehearsal candidate
+      WHERE candidate.cutover_id = cutover.id
+        AND (candidate.created_at, candidate.id) <= (selected.created_at, selected.id)
+      ORDER BY candidate.created_at DESC, candidate.id DESC LIMIT 2
+    ) evidence ON true
+    LEFT JOIN erp_rollout_cutover_rehearsal_review review ON review.rehearsal_id = evidence.id
+    WHERE wave.company_id = $1 AND wave.branch_id = $2 AND wave.id = $3
+    ORDER BY evidence.created_at DESC, evidence.id DESC`, params);
+  if (!rows.length) waveNotFound();
+  const [current, previous = null] = rows;
+  if (!current.id) fail(404, 'Ensaio de implantação não encontrado nesta onda.', 'ROLLOUT_REHEARSAL_NOT_FOUND');
+  const references = previous ? ['backupReference', 'restorationReference'].filter(field => previous[field] !== current[field])
+    .map(field => ({ field, before: previous[field], after: current[field] })) : [];
+  const variation = previous ? Object.fromEntries(['baselineCount', 'restoredCount', 'targetMinutes', 'elapsedMinutes']
+    .map(field => [field, String(BigInt(current[field]) - BigInt(previous[field]))])) : null;
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), current, previous, variation, references };
+}
+
 export async function createCutoverRehearsal(client, actor, waveId, payload) {
   const params = scope(actor, waveId, 'rollout_planner');
   const { reference, backupReference, restorationReference, baselineCount, restoredCount, targetMinutes, elapsedMinutes, reason } = payload ?? {};

@@ -34,6 +34,8 @@ Cada estimativa registra a situação da carga, a transportadora e as expediçõ
 
 `GET /api/transport/loads/:id/freight-estimates` aceita `status=DRAFT|APPROVED|REJECTED` antes do limite da lista. `GET /api/transport/loads/:id/freight-estimates/export` baixa o mesmo recorte em JSON com `schemaVersion: 1`, `loadId`, `estimates` e `truncated`, incluindo `filters.status` quando informado. O arquivo mantém as revisões, a composição do valor em unidades monetárias mínimas, o retrato da carga, a autoria e a decisão da revisão, com os mesmos perfis e escopo da consulta.
 
+`GET /api/transport/loads/:id/freight-estimates/comparison?fromRevision=1&toRevision=2` compara duas revisões registradas da mesma carga, independentemente do limite da lista. A consulta preserva a evidência de cada revisão e mostra a diferença de distância e as variações monetárias exatas, calculadas como revisão final menos inicial. `variation` é nulo quando as moedas são diferentes. O painel oferece `download=1` para baixar a comparação em JSON.
+
 ## Contratação interna de frete
 
 O perfil de despacho solicita a contratação com a revisão mais recente da estimativa aprovada, uma referência interna e uma justificativa. A carga precisa estar liberada, com transportadora ativa e todas as expedições aguardando despacho. A contratação preserva a estimativa exata e a sua composição, além da moeda e das expedições capturadas.

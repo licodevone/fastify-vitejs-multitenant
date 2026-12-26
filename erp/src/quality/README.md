@@ -34,6 +34,8 @@ O inspetor pode simular o resultado no painel ou em `POST /api/quality/inspectio
 
 `GET /api/quality/inspections/:id/specification-comparison` compara os critérios registrados na inspeção com a revisão vigente do mesmo SKU na filial. A simulação usa a amostra original e retorna `PASS`, `FAIL` ou `INSUFFICIENT_SAMPLE`. Quando falta especificação vigente, aplica o padrão de uma unidade de amostra e zero defeitos tolerados. O painel diferencia resultado histórico e simulado e permite baixar a comparação em JSON com `download=1`.
 
+`GET /api/quality/inspections/specification-usage` agrupa as inspeções pelo SKU e pela revisão registrada, incluindo o critério padrão. `inspectedFrom` e `inspectedTo` são obrigatórios, inclusivos, em UTC e limitados a 366 dias. `sku` é opcional e exato. A consulta mostra inspeções, reprovações, unidades inspecionadas, unidades com defeito e tratamentos atualmente pendentes. Os totais de todo o recorte são exatos em texto. A página tem até 100 grupos. Use `nextOffset` como `offset` para avançar e `download=1` para baixar a mesma página.
+
 ## Bloqueio físico de lote contado
 
 O inspetor pode bloquear o saldo identificado de um lote de fabricação já contado. A referência de inspeção é opcional e, quando informada, deve pertencer à ordem que originou o lote. Se a inspeção vinculada falhou, a liberação exige tratamento corretivo resolvido. A gerência da qualidade registra a liberação com identidade distinta da pessoa que bloqueou o lote.

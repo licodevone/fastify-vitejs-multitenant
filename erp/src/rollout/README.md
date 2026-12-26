@@ -39,6 +39,8 @@ Cada onda admite um ensaio pendente por vez. Um aprovador com identidade distint
 
 Na tela, na consulta e no JSON, os ensaios podem ser filtrados por situação da revisão (`status=PENDING|CONFIRMED|RETURNED`), resultado da recuperação (`outcome=WITHIN_TARGET|OUTSIDE_TARGET`) e referência exata (`reference`, sem distinção de maiúsculas). Os filtros atuam antes do limite e a exportação registra o recorte aplicado.
 
+`GET /api/rollout/waves/:id/rehearsals/:rehearsalId/comparison` compara um ensaio com o registro imediatamente anterior na mesma autorização, por data de criação e identificador. Mostra os resultados e decisões dos dois ensaios, as referências de backup e restauração que mudaram e a variação exata, em texto, das contagens e dos tempos. `previous` e `variation` são nulos para o primeiro ensaio. As diferenças comparam as medições declaradas em cada registro. O painel oferece a consulta por ensaio e o mesmo arquivo JSON com `download=1`.
+
 ## Janela de corte e registro de comunicação
 
 Após a autorização interna, o planejamento registra início, término, público e referência da comunicação feita à operação. As datas aceitam ISO 8601 com fuso explícito e são armazenadas como instantes. A comunicação deve ocorrer até o início da janela e até o momento do registro. A aplicação documenta a comunicação declarada pelo operador. A equipe realiza a comunicação por seus canais operacionais.

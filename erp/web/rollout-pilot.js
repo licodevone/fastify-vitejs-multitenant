@@ -750,6 +750,8 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
       const { rehearsals, truncated } = await api(`${path}${query}`);
       const rows = rehearsals.map(row => {
         const controls = element('div', undefined, 'filter');
+        controls.append(renderRehearsalComparison(`${path}/${encodeURIComponent(row.id)}/comparison`,
+          { api, element, makeTable, labels }));
         if (actor.role === 'rollout_approver' && active && row.status === 'PENDING' && row.createdBy !== actor.id) {
           const decisions = row.restoredWithinTarget ? [['confirm', 'Confirmar'], ['return', 'Devolver']] : [['return', 'Devolver']];
           for (const [decision, label] of decisions) controls.append(button(label, () => openOperationalForm(
@@ -777,4 +779,37 @@ async function renderRehearsals(wave, wavePath, { actor, api, element, field, bu
   });
   await loadRehearsals();
   return section;
+}
+
+function renderRehearsalComparison(path, { api, element, makeTable, labels }) {
+  const panel = element('details');
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Comparar com ensaio anterior'), result);
+  let loading = false;
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || loading) return;
+    loading = true;
+    result.textContent = 'Comparando evidências dos ensaios…';
+    try {
+      const { current, previous, variation } = await api(path);
+      const download = element('a', 'Baixar comparação em JSON', 'secondary');
+      download.href = `${path}?download=1`;
+      if (!previous) {
+        result.replaceChildren(element('p', 'Este foi o primeiro ensaio registrado para esta autorização de virada.'), download);
+        return;
+      }
+      const metrics = [['baselineCount', 'Contagem de referência'], ['restoredCount', 'Contagem restaurada'],
+        ['targetMinutes', 'Prazo (min)'], ['elapsedMinutes', 'Duração (min)']];
+      result.replaceChildren(makeTable(['Indicador', previous.reference, current.reference, 'Variação'], [
+        ...metrics.map(([field, label]) => [label, previous[field], current[field], variation[field]]),
+        ['Meta de recuperação', ...[previous, current].map(row => row.restoredWithinTarget ? 'Atingida' : 'Não atingida'), '—'],
+        ['Situação da revisão', labels[previous.status], labels[current.status], '—'],
+        ['Cópia de segurança', previous.backupReference, current.backupReference, '—'],
+        ['Restauração', previous.restorationReference, current.restorationReference, '—'],
+      ]), download);
+    } catch (error) { result.textContent = error.message; }
+    finally { loading = false; }
+  });
+  return panel;
 }

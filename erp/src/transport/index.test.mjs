@@ -8,7 +8,7 @@ import { applySalesAction } from '../sales/index.mjs';
 import { actOnTransportRecord, createTransportRecord, exportTransportRecordRegistry, getTransportRecord,
   listEligibleShipments, listTransportCarriers, listTransportRecords } from './index.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from './loads.mjs';
-import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
+import { compareFreightEstimates, createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from './freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from './freight-contracts.mjs';
 import { exportCarrierPerformance, getCarrierPerformance, getCarrierPerformanceDispatches } from './carrier-performance.mjs';
 import { exportTransportLoadDeadlines, getTransportLoadDeadlineEvidence, listTransportLoadDeadlines } from './load-deadlines.mjs';
@@ -269,6 +269,27 @@ test('transporte usa expedição real do agregado, evita duplicação e mantém 
     const next = await estimate(dispatcher, { ...estimateData, baseMinor: 100 });
     assert.equal(next.revision, 2);
     assert.equal(next.loadSnapshot.status, 'RELEASED');
+    const comparisonFilters = { fromRevision: '1', toRevision: '2' };
+    const comparison = await compareFreightEstimates(db, receiver, load.id.toUpperCase(), comparisonFilters);
+    assert.equal(comparison.loadId, load.id);
+    assert.equal(comparison.before.id, draft.id);
+    assert.equal(comparison.before.loadSnapshot.status, 'DRAFT');
+    assert.deepEqual(comparison.after, next);
+    assert.equal(comparison.distanceChangeKm, 0);
+    assert.deepEqual(comparison.variation, { baseMinor: '-9007199254740893', distanceMinor: '0',
+      perKmMinor: '0', tollsMinor: '0', surchargeMinor: '0', totalMinor: '-9007199254740893' });
+    await assert.rejects(compareFreightEstimates(db, other, load.id, comparisonFilters), { code: 'TRANSPORT_FREIGHT_NOT_FOUND' });
+    await assert.rejects(compareFreightEstimates(null, receiver, load.id, { fromRevision: '2', toRevision: '1' }),
+      { code: 'INVALID_TRANSPORT_FREIGHT_REVISION_RANGE' });
+    const rollbackComparison = new Error('Descartar estimativa em outra moeda');
+    await assert.rejects(transaction(db, async client => {
+      await reviewFreightEstimate(client, receiver, load.id, next.id, { decision: 'reject', reason: 'Teste de moeda' });
+      await createFreightEstimate(client, dispatcher, load.id, { ...estimateData, currency: 'USD' });
+      const differentCurrencies = await compareFreightEstimates(client, receiver, load.id, { fromRevision: 1, toRevision: 3 });
+      assert.equal(differentCurrencies.variation, null);
+      assert.equal(differentCurrencies.after.currency, 'USD');
+      throw rollbackComparison;
+    }), error => error === rollbackComparison);
     const approvedPage = await listFreightEstimates(db, receiver, load.id, { status: 'APPROVED' });
     assert.deepEqual(approvedPage.estimates.map(row => row.id), [draft.id]);
     assert.deepEqual((await listFreightEstimates(db, receiver, load.id, { status: 'DRAFT' })).estimates.map(row => row.id), [next.id]);

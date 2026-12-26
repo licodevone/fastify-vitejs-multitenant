@@ -64,7 +64,7 @@ async function event(client, id, actor, action, previous, next, effective, { evi
   );
 }
 
-async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo, targetStatus }, projection, limit) {
+async function readPrivacyRequests(db, actor, { status, requestType, requestId, targetFrom, targetTo, targetStatus, limit, cursor }, projection) {
   authorize(actor);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para a consulta.', 'INVALID_PRIVACY_STATUS');
@@ -80,6 +80,12 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
     fail(400, 'Informe uma situação válida para o prazo atribuído.', 'INVALID_PRIVACY_TARGET_STATUS');
   }
   const id = requestId === undefined ? undefined : identifier(requestId, 'o identificador interno do pedido').toLowerCase();
+  const size = typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit ?? pageSize;
+  if (!Number.isInteger(size) || size < 1 || size > pageSize) {
+    fail(400, 'Informe um tamanho de página entre 1 e 100.', 'INVALID_PRIVACY_PAGE_LIMIT');
+  }
+  const anchor = cursor === undefined ? undefined : identifier(cursor, 'o cursor da página').toLowerCase();
+  const paged = limit !== undefined || cursor !== undefined;
   const { rows } = await db.query(
     `WITH local_clock AS (
        SELECT (statement_timestamp() AT TIME ZONE CASE
@@ -88,8 +94,10 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
            THEN 'America/Sao_Paulo' ELSE 'UTC' END) END)::date AS today
        FROM erp_branch branch LEFT JOIN erp_accounting_policy policy ON policy.company_id = branch.company_id
        WHERE branch.company_id = $1 AND branch.id = $2
-     )
-     SELECT ${projection}, deadline.target_status FROM erp_privacy_request r CROSS JOIN local_clock
+     ), anchor AS (
+       SELECT id, created_at FROM erp_privacy_request WHERE company_id = $1 AND branch_id = $2 AND id = $10::uuid
+     ), filtered AS (
+     SELECT r.*, deadline.target_status FROM erp_privacy_request r CROSS JOIN local_clock
      CROSS JOIN LATERAL (
        SELECT CASE WHEN r.target_date IS NULL THEN 'NO_TARGET'
          WHEN r.status = 'CLOSED' AND r.closure_date > r.target_date THEN 'CLOSED_AFTER_TARGET'
@@ -103,25 +111,42 @@ async function readPrivacyRequests(db, actor, { status, requestType, requestId, 
      AND ($6::uuid IS NULL OR r.id = $6)
      AND ($7::date IS NULL OR r.target_date >= $7) AND ($8::date IS NULL OR r.target_date <= $8)
      AND ($9::text IS NULL OR deadline.target_status = $9)
-     ORDER BY r.updated_at DESC, r.id DESC LIMIT $5`, [
-      actor.companyId, actor.branchId, status ?? null, requestType ?? null, limit, id ?? null, targetFrom ?? null, targetTo ?? null, targetStatus ?? null,
+     ), page AS (
+       SELECT ${projection}, r.target_status, CASE WHEN $11::boolean THEN r.created_at ELSE r.updated_at END AS paging_at
+       FROM filtered r WHERE $10::uuid IS NULL OR (r.created_at, r.id) < (SELECT created_at, id FROM anchor)
+       ORDER BY paging_at DESC, r.id DESC LIMIT $5
+     )
+     SELECT page.*, meta.total, ($10::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS cursor_found
+     FROM (SELECT CASE WHEN $11::boolean THEN (SELECT count(*)::text FROM filtered) END AS total) meta LEFT JOIN page ON true
+     ORDER BY page.paging_at DESC, page.id DESC`, [
+      actor.companyId, actor.branchId, status ?? null, requestType ?? null, size + 1, id ?? null, targetFrom ?? null, targetTo ?? null,
+      targetStatus ?? null, anchor ?? null, paged,
     ],
   );
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_PRIVACY_PAGE_CURSOR');
   const filters = { status: status ?? null, requestType: requestType ?? null,
-    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus }).filter(([, value]) => value !== undefined)) };
-  return { rows, filters };
+    ...Object.fromEntries(Object.entries({ requestId: id, targetFrom, targetTo, targetStatus, cursor: anchor }).filter(([, value]) => value !== undefined)),
+    ...(limit === undefined ? {} : { limit: size }) };
+  const truncated = rows.length > size;
+  const page = rows[0].id ? rows.slice(0, size) : [];
+  return { rows: page, filters, truncated,
+    ...(paged ? { pagination: { total: rows[0].total, nextCursor: truncated ? page.at(-1).id : null } } : {}) };
 }
 
 export async function listPrivacyRequests(db, actor, selection = {}) {
-  const { rows } = await readPrivacyRequests(db, actor, selection, columns, pageSize);
-  return rows.map(serialize);
+  return (await listPrivacyRequestPage(db, actor, selection)).requests;
+}
+
+export async function listPrivacyRequestPage(db, actor, selection = {}) {
+  const { rows, pagination } = await readPrivacyRequests(db, actor, selection, columns);
+  return { requests: rows.map(serialize), ...pagination };
 }
 
 export async function exportPrivacyRequestRegistry(db, actor, selection = {}) {
-  const { rows, filters } = await readPrivacyRequests(db, actor, selection, registryColumns, pageSize + 1);
+  const { rows, filters, truncated, pagination } = await readPrivacyRequests(db, actor, selection, registryColumns);
   return {
     schemaVersion: 1, filters,
-    requests: rows.slice(0, pageSize).map(registryRow), truncated: rows.length > pageSize,
+    requests: rows.map(registryRow), truncated, ...pagination,
   };
 }
 

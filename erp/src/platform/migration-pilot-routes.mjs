@@ -74,7 +74,7 @@ import { compareReplenishmentReplacement, convertPurchaseSuggestion, convertRepl
   previewReplenishmentSuggestion, reviewReplenishmentProposal } from '../planning/proposals.mjs';
 import { actOnQualitySpecification, createQualitySpecification, exportQualitySpecifications, listQualitySpecifications } from '../quality/specifications.mjs';
 import { actOnTransportLoad, createTransportLoad, exportTransportLoadRegistry, getTransportLoad, listEligibleTransportLoadRecords, listTransportLoads } from '../transport/loads.mjs';
-import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
+import { compareFreightEstimates, createFreightEstimate, exportFreightEstimates, listFreightEstimates, reviewFreightEstimate } from '../transport/freight.mjs';
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts, readFreightContractCoverage } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { compareTransportFiscalPreview, createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
@@ -833,6 +833,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
       { consistentSnapshot: true });
     return reply.header('Content-Disposition', 'attachment; filename="estimativas-frete.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/transport/loads/:id/freight-estimates/comparison', async (request, reply) => {
+    const report = await compareFreightEstimates(pool, requireActor(request), request.params.id, request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-estimativas-frete.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/transport/loads/:id/freight-contracts', async request => listFreightContracts(
     pool, requireActor(request), request.params.id, { status: request.query.status },

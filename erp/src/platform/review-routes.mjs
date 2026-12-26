@@ -6,13 +6,13 @@ import { compareFxCoverage, convertFx, createFxQuote, exportFxQuoteDossier, expo
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
-  getPrivacyRequest, listPrivacyRequests } from '../privacy/index.mjs';
+  getPrivacyRequest, listPrivacyRequestPage } from '../privacy/index.mjs';
 import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryChange, exportRegulatoryChangeDossier, exportRegulatoryDeadlines, exportRegulatoryRegistry, getRegulatoryChange,
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
   listRolloutWaves } from '../rollout/index.mjs';
 import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
-import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
+import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from '../rollout/exceptions.mjs';
@@ -282,9 +282,10 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     return { draft };
   });
 
-  app.get('/api/privacy/requests', async request => ({
-    requests: await listPrivacyRequests(pool, requireActor(request, { privacy: true }), request.query),
-  }));
+  app.get('/api/privacy/requests', async (request, reply) => {
+    const report = await listPrivacyRequestPage(pool, requireActor(request, { privacy: true }), request.query);
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get('/api/privacy/requests/export', async (request, reply) => {
     const report = await exportPrivacyRequestRegistry(pool, requireActor(request, { privacy: true }), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="solicitacoes-privacidade.json"')
@@ -489,6 +490,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportCutoverRehearsals(pool, requireActor(request), request.params.id, rehearsalFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="ensaios-corte-retorno.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${rehearsalPath}/:rehearsalId/comparison`, async (request, reply) => {
+    const { id, rehearsalId } = request.params;
+    const report = await compareCutoverRehearsal(pool, requireActor(request), id, rehearsalId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-ensaios-corte-retorno.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post(rehearsalPath, async (request, reply) => {
     const actor = requireActor(request);

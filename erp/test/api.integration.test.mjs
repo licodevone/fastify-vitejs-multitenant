@@ -1784,6 +1784,14 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const inspected = inspection.json().inspection;
   assert.equal(inspected.result, 'FAIL');
   assert.equal(inspected.specification.id, specificationId);
+  const usageDay = new Date(inspected.inspectedAt).toISOString().slice(0, 10);
+  const specificationUsagePath = `${qualityUrl}/specification-usage?inspectedFrom=${usageDay}&inspectedTo=${usageDay}&sku=KIT`;
+  await get(specificationUsagePath, requester, 403);
+  const specificationUsage = await get(specificationUsagePath, inspector);
+  assert.ok(specificationUsage.groups.some(row => row.specificationId === specificationId && row.pendingTreatmentCount === '1'));
+  const specificationUsageFile = await app.inject({ url: `${specificationUsagePath}&download=1`, headers: { cookie: inspector } });
+  assert.equal(specificationUsageFile.headers['content-disposition'], 'attachment; filename="uso-especificacoes-inspecoes.json"');
+  assert.deepEqual(specificationUsageFile.json(), specificationUsage);
   const specComparisonPath = `${qualityUrl}/${inspected.id}/specification-comparison`;
   await get(specComparisonPath, requester, 403);
   const specComparison = await get(specComparisonPath, inspector);
@@ -4493,6 +4501,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     ...requestBody, externalReference: randomUUID(), requestType: 'RECTIFICATION', targetDate: '2026-12-26',
   });
   assert.equal(correctionRequest.statusCode, 201, correctionRequest.payload);
+  const privacyFirstPage = await get(`${privacyUrl}?limit=1`, privacyIntake);
+  assert.ok(privacyFirstPage.nextCursor);
+  const privacyPageQuery = `limit=1&cursor=${privacyFirstPage.nextCursor}`;
+  const privacySecondPage = await get(`${privacyUrl}?${privacyPageQuery}`, privacyIntake);
+  const privacyPagedFile = await get(`${privacyUrl}/export?${privacyPageQuery}`, privacyIntake);
+  assert.equal(privacySecondPage.total, privacyFirstPage.total);
+  assert.equal(privacyPagedFile.nextCursor, privacySecondPage.nextCursor);
+  assert.notEqual(privacySecondPage.requests[0].id, privacyFirstPage.requests[0].id);
+  assert.deepEqual(privacyPagedFile.requests.map(row => row.id), privacySecondPage.requests.map(row => row.id));
   const correctionQueue = await get(`${privacyUrl}?status=RECEIVED&requestType=RECTIFICATION`, privacyIntake);
   assert.deepEqual(correctionQueue.requests.map(row => row.id), [correctionRequest.json().request.id]);
   const privacyRegistryExport = `${privacyUrl}/export?status=RECEIVED&requestType=RECTIFICATION`;
@@ -4753,6 +4770,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(confirmedRehearsal.statusCode, 200, confirmedRehearsal.payload);
   assert.equal(confirmedRehearsal.json().rehearsal.status, 'CONFIRMED');
+  const rehearsalComparisonPath = `${rehearsalPath}/${rehearsalId}/comparison`;
+  await get(rehearsalComparisonPath, requester, 403);
+  const rehearsalComparison = await get(rehearsalComparisonPath, rolloutPlanner);
+  assert.equal(rehearsalComparison.current.id, rehearsalId);
+  assert.equal(rehearsalComparison.previous, null);
+  assert.equal(rehearsalComparison.variation, null);
+  const rehearsalComparisonFile = await app.inject({ url: `${rehearsalComparisonPath}?download=1`, headers: { cookie: rolloutPlanner } });
+  assert.equal(rehearsalComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-ensaios-corte-retorno.json"');
+  assert.deepEqual(rehearsalComparisonFile.json(), rehearsalComparison);
   const rehearsalRegistry = await get(rehearsalPath, rolloutPlanner);
   assert.equal(rehearsalRegistry.rehearsals[0].restoredCount, '9007199254740993');
   const rehearsalExportPath = `${rehearsalPath}/export`;
@@ -6262,6 +6288,19 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     { schemaVersion: 1, filters: { status: 'CONFIRMED' }, loadId: stagedLoad.json().load.id, ...confirmedContracts });
   const blockedLoadCancellation = await post(dispatcher, loadUrl + '/actions/cancel', { reason: 'Teste de dependência da contratação' });
   assert.equal(blockedLoadCancellation.statusCode, 409, blockedLoadCancellation.payload);
+  const revisedFreightEstimate = await post(dispatcher, freightPath, {
+    currency: 'BRL', baseMinor: 1250, distanceKm: 5, perKmMinor: 200, tollsMinor: 250, surchargeMinor: 50,
+    reason: 'Comparar alteração da tarifa base',
+  });
+  assert.equal(revisedFreightEstimate.statusCode, 201, revisedFreightEstimate.payload);
+  const freightComparisonPath = `${freightPath}/comparison?fromRevision=1&toRevision=2`;
+  await get(freightComparisonPath, requester, 403);
+  const freightComparison = await get(freightComparisonPath, dispatcher);
+  assert.equal(freightComparison.variation.totalMinor, '250');
+  assert.equal(freightComparison.distanceChangeKm, 0);
+  const freightComparisonFile = await app.inject({ url: `${freightComparisonPath}&download=1`, headers: { cookie: deliveryReceiver } });
+  assert.equal(freightComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-estimativas-frete.json"');
+  assert.deepEqual(freightComparisonFile.json(), freightComparison);
 
   const ticketsUrl = '/api/crm/service-tickets';
   const servicePolicy = await post(crmManager, '/api/crm/service-levels', { version: 0, targetMinutes: 120, reason: 'Meta inicial da filial' });

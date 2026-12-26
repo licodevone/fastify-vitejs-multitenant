@@ -119,6 +119,55 @@ export async function compareInspectionSpecification(db, actor, id) {
   };
 }
 
+export async function readInspectionSpecificationUsage(db, actor, { inspectedFrom, inspectedTo, sku, offset = '0' } = {}) {
+  authorize(actor);
+  if (!isBusinessDate(inspectedFrom) || !isBusinessDate(inspectedTo) || inspectedFrom > inspectedTo
+      || Date.parse(inspectedTo) - Date.parse(inspectedFrom) > 365 * 86_400_000) {
+    fail(400, 'Informe um intervalo de até 366 dias de inspeção em UTC.', 'INVALID_QUALITY_INSPECTION_DATES');
+  }
+  const selectedSku = inspectionSku(sku);
+  const position = Number(offset);
+  if (String(position) !== offset || !Number.isInteger(position) || position < 0 || position > 2147483647) {
+    fail(400, 'Informe um deslocamento de página válido.', 'INVALID_QUALITY_USAGE_OFFSET');
+  }
+  const aggregates = `count(*)::text AS "inspectionCount", count(*) FILTER (WHERE result = 'FAIL')::text AS "failedInspectionCount",
+    coalesce(sum(inspected_quantity), 0)::text AS "inspectedQuantity",
+    coalesce(sum(defective_quantity), 0)::text AS "defectiveQuantity",
+    count(*) FILTER (WHERE treatment_status IN ('OPEN', 'ASSIGNED'))::text AS "pendingTreatmentCount"`;
+  const { rows: [report] } = await db.query(`WITH selected AS (
+      SELECT i.sku, i.specification_id, i.specification_revision, i.min_sample_quantity, i.max_defective_quantity,
+        i.result, i.inspected_quantity, i.defective_quantity, t.status AS treatment_status
+      FROM erp_quality_inspection i LEFT JOIN erp_quality_treatment t ON t.inspection_id = i.id
+      WHERE i.company_id = $1 AND i.branch_id = $2 AND ($3::text IS NULL OR i.sku = $3)
+        AND i.inspected_at >= ($4::date::timestamp AT TIME ZONE 'UTC')
+        AND i.inspected_at < (($5::date + 1)::timestamp AT TIME ZONE 'UTC')
+    ), grouped AS (
+      SELECT sku, specification_id AS "specificationId", specification_revision AS revision,
+        coalesce(min_sample_quantity, 1)::text AS "minSampleQuantity",
+        coalesce(max_defective_quantity, 0)::text AS "maxDefectiveQuantity", ${aggregates}
+      FROM selected GROUP BY sku, specification_id, specification_revision, min_sample_quantity, max_defective_quantity
+    ), page AS (
+      SELECT * FROM grouped ORDER BY sku, revision NULLS FIRST, "specificationId", "minSampleQuantity", "maxDefectiveQuantity"
+      OFFSET $6 LIMIT $7
+    ), summary AS (
+      SELECT ${aggregates}, (SELECT count(*)::text FROM grouped) AS "groupCount" FROM selected
+    )
+    SELECT to_jsonb(summary) AS summary, ARRAY(SELECT to_jsonb(page) FROM page ORDER BY sku, revision NULLS FIRST,
+      "specificationId", "minSampleQuantity", "maxDefectiveQuantity") AS groups FROM summary`,
+  [actor.companyId, actor.branchId, selectedSku ?? null, inspectedFrom, inspectedTo, position, inspectionLimit]);
+  const next = position + report.groups.length;
+  return { schemaVersion: 1, filters: { inspectedFrom, inspectedTo, sku: selectedSku ?? null, offset: position },
+    pageSize: inspectionLimit, ...report,
+    nextOffset: BigInt(next) < BigInt(report.summary.groupCount) ? next : null };
+}
+
+function inspectionSku(sku) {
+  if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
+    fail(400, 'Informe o SKU completo da inspeção.', 'INVALID_QUALITY_INSPECTION_SKU');
+  }
+  return sku?.trim();
+}
+
 async function readInspectionList(db, actor, {
   productionOrderId, inspectionId, result, sku, treatmentStatus, treatmentOwnerId, inspectedFrom, inspectedTo, pendingDays, limit, cursor,
 } = {}) {
@@ -129,9 +178,7 @@ async function readInspectionList(db, actor, {
   if (treatmentStatus !== undefined && !['OPEN', 'ASSIGNED', 'RESOLVED'].includes(treatmentStatus)) {
     fail(400, 'Informe uma situação válida para filtrar o tratamento corretivo.', 'INVALID_QUALITY_TREATMENT_STATUS');
   }
-  if (sku !== undefined && (typeof sku !== 'string' || !sku.trim() || sku.trim().length > 120 || sku.includes('\0'))) {
-    fail(400, 'Informe o SKU completo da inspeção.', 'INVALID_QUALITY_INSPECTION_SKU');
-  }
+  const selectedSku = inspectionSku(sku);
   if (treatmentOwnerId !== undefined && (typeof treatmentOwnerId !== 'string' || !treatmentOwnerId.trim()
       || treatmentOwnerId.trim().length > 120 || treatmentOwnerId.includes('\0'))) {
     fail(400, 'Informe a identificação completa do responsável pelo tratamento.', 'INVALID_QUALITY_TREATMENT_OWNER_FILTER');
@@ -165,7 +212,7 @@ async function readInspectionList(db, actor, {
     productionOrderId: productionOrderId === undefined ? null : identifier(productionOrderId),
     result: result ?? null,
     ...(inspectionId === undefined ? {} : { inspectionId: identifier(inspectionId).toLowerCase() }),
-    ...(sku === undefined ? {} : { sku: sku.trim() }),
+    ...(selectedSku === undefined ? {} : { sku: selectedSku }),
     ...(treatmentStatus === undefined ? {} : { treatmentStatus }),
     ...(treatmentOwnerId === undefined ? {} : { treatmentOwnerId: treatmentOwnerId.trim() }),
     ...(inspectedFrom === undefined ? {} : { inspectedFrom }),

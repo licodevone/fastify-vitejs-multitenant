@@ -402,7 +402,7 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.complianceData = { drafts, invoices };
   } else if (["regras-fiscais", "privacidade"].includes(view)) {
-    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests");
+    const data = await api(view === "regras-fiscais" ? "/api/tax-rules" : "/api/privacy/requests?limit=50");
     if (version !== state.selectionVersion) return;
     state.complianceData = data;
   } else if (["servicos-fiscais", "implantacao"].includes(view)) {
@@ -1550,7 +1550,7 @@ function renderQuality(container) {
   updateNavigation();
   container.replaceChildren(heading, ...tools, form, status, results, navigation, renderQualitySpecifications(specifications, {
       actor: state.actor, api, element, field, button, makeTable, openOperationalForm,
-    }));
+    }), renderQualitySpecificationUsage());
   if (["quality_inspector", "quality_manager"].includes(state.actor.role)) container.append(renderProductionLotQuality(inspections, {
     actor: state.actor, api, element, field, button, makeTable, openOperationalForm, activityDate,
   }));
@@ -1561,6 +1561,52 @@ function renderQuality(container) {
   container.append(renderSupplierCorrectiveActions({
     api, actor: state.actor, personas: state.personas, element, button, field, makeTable, openOperationalForm, activityDate,
   }));
+}
+
+function renderQualitySpecificationUsage() {
+  const path = "/api/quality/inspections/specification-usage";
+  const panel = element("details");
+  const form = element("form", undefined, "filter");
+  const output = element("div");
+  output.setAttribute("aria-live", "polite");
+  const today = new Date().toISOString().slice(0, 10);
+  const submit = element("button", "Consultar uso", "secondary");
+  submit.type = "submit";
+  form.append(field("inspectedFrom", "Inspecionadas a partir de (UTC)", { type: "date", value: today.slice(0, 7) + "-01" }),
+    field("inspectedTo", "Inspecionadas até (UTC)", { type: "date", value: today }),
+    field("sku", "SKU completo", { optional: true, maxLength: 120 }), submit);
+  const labels = ["Inspeções", "Reprovadas", "Unidades inspecionadas", "Unidades com defeito", "Tratamentos pendentes"];
+  const values = row => [row.inspectionCount, row.failedInspectionCount, row.inspectedQuantity, row.defectiveQuantity, row.pendingTreatmentCount];
+  async function load(params) {
+    if (submit.disabled) return;
+    submit.disabled = true;
+    output.textContent = "Consultando especificações usadas…";
+    try {
+      const { groups, summary, filters, nextOffset, pageSize } = await api(`${path}?${params}`);
+      output.replaceChildren(makeTable(labels, [values(summary)]));
+      if (groups.length) output.append(makeTable(["SKU", "Revisão aplicada", "Amostra mínima", "Tolerância", ...labels],
+        groups.map(row => [row.sku, row.revision ?? "Padrão", row.minSampleQuantity, row.maxDefectiveQuantity, ...values(row)])));
+      else output.append(element("p", "Nenhuma inspeção nesta página."));
+      const download = element("a", "Baixar página em JSON", "secondary");
+      download.href = `${path}?${params}&download=1`;
+      output.append(download);
+      const goTo = position => {
+        const page = new URLSearchParams(params);
+        page.set("offset", position);
+        void load(page);
+      };
+      if (filters.offset) output.append(button("Página anterior", () => goTo(Math.max(0, filters.offset - pageSize))));
+      if (nextOffset !== null) output.append(button("Próxima página", () => goTo(nextOffset)));
+    } catch (error) { output.textContent = error.message; }
+    finally { submit.disabled = false; }
+  }
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const entries = [...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value);
+    void load(new URLSearchParams(entries));
+  });
+  panel.append(element("summary", "Uso das especificações nas inspeções"), form, output);
+  return panel;
 }
 
 function renderMaintenance(container) {

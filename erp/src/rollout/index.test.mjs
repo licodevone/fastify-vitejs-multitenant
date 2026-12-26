@@ -6,7 +6,7 @@ import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
 import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
-import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
+import { compareCutoverRehearsal, createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
 import { createRolloutException, exportRolloutExceptionDossier, exportRolloutExceptions, listRolloutExceptions, reviewRolloutException } from './exceptions.mjs';
@@ -491,7 +491,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(recordRehearsal({ reference: 'ensaio-1' }), { code: 'ROLLOUT_REHEARSAL_DUPLICATE_REFERENCE' });
 
     await waveAction(approver, 'pause');
-    const overdue = await recordRehearsal({ reference: 'ENSAIO-2', elapsedMinutes: 31 });
+    const overdue = await recordRehearsal({ reference: 'ENSAIO-2', elapsedMinutes: 31, backupReference: 'BACKUP-2' });
     await assert.rejects(reviewRehearsal(overdue.id), { code: 'ROLLOUT_REHEARSAL_TARGET_NOT_MET' });
     await reviewRehearsal(overdue.id, 'return');
     const creationRace = await Promise.allSettled(['ENSAIO-3', 'ENSAIO-4'].map(reference => recordRehearsal({ reference })));
@@ -505,6 +505,16 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const { rehearsals } = await listCutoverRehearsals(db, approver, id);
     assert.deepEqual(rehearsals.map(item => item.status), ['CONFIRMED', 'RETURNED', 'RETURNED']);
     assert.equal(rehearsals[0].reviewedBy, approver.id);
+    const comparison = await compareCutoverRehearsal(db, approver, id, overdue.id);
+    assert.equal(comparison.waveId, id);
+    assert.equal(comparison.current.id, overdue.id);
+    assert.equal(comparison.previous.id, failed.id);
+    assert.deepEqual(comparison.variation, { baselineCount: '0', restoredCount: '1', targetMinutes: '0', elapsedMinutes: '1' });
+    assert.deepEqual(comparison.references, [{ field: 'backupReference', before: failed.backupReference, after: 'BACKUP-2' }]);
+    assert.deepEqual(await compareCutoverRehearsal(db, planner, id, failed.id),
+      { schemaVersion: 1, waveId: id, current: rehearsals[2], previous: null, variation: null, references: [] });
+    await assert.rejects(compareCutoverRehearsal(db, other, id, passed.id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
+    await assert.rejects(compareCutoverRehearsal(db, planner, id, randomUUID()), { code: 'ROLLOUT_REHEARSAL_NOT_FOUND' });
     const exportedRehearsals = await exportCutoverRehearsals(db, planner, id.toUpperCase());
     assert.deepEqual(exportedRehearsals, { schemaVersion: 1, waveId: id, rehearsals, truncated: false });
     assert.equal(exportedRehearsals.rehearsals[0].baselineCount, '9007199254740993');

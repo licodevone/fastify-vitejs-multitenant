@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry, getPrivacyRequest,
-  listPrivacyRequests } from './index.mjs';
+  listPrivacyRequestPage, listPrivacyRequests } from './index.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 test('registro exige etapas independentes e conserva somente referências opacas e datas declaradas', { skip: !url }, async t => {
@@ -102,6 +102,20 @@ test('registro exige etapas independentes e conserva somente referências opacas
   const unfiltered = await listPrivacyRequests(db, closer);
   assert.equal(unfiltered.length, 100);
   assert.ok(unfiltered.every(row => row.status === 'RECEIVED'));
+  const pageSelection = { status: 'RECEIVED', limit: '50' };
+  const first = await listPrivacyRequestPage(db, closer, pageSelection);
+  const second = await listPrivacyRequestPage(db, closer, { ...pageSelection, cursor: first.nextCursor });
+  const third = await listPrivacyRequestPage(db, closer, { ...pageSelection, cursor: second.nextCursor });
+  assert.deepEqual([first, second, third].map(page => [page.total, page.requests.length]), [['101', 50], ['101', 50], ['101', 1]]);
+  assert.equal(third.nextCursor, null);
+  assert.equal(new Set([first, second, third].flatMap(page => page.requests.map(row => row.id))).size, 101);
+  const exportedPage = await exportPrivacyRequestRegistry(db, closer, { ...pageSelection, cursor: first.nextCursor });
+  assert.deepEqual(exportedPage.requests.map(row => row.id), second.requests.map(row => row.id));
+  assert.equal(exportedPage.total, '101');
+  assert.equal(exportedPage.nextCursor, second.nextCursor);
+  assert.doesNotMatch(JSON.stringify(exportedPage), /externalReference|createdBy/);
+  await assert.rejects(listPrivacyRequestPage(db, other, { ...pageSelection, cursor: first.nextCursor }), { code: 'INVALID_PRIVACY_PAGE_CURSOR' });
+  await assert.rejects(listPrivacyRequestPage(null, closer, { limit: '101' }), { code: 'INVALID_PRIVACY_PAGE_LIMIT' });
   const closedRequests = await listPrivacyRequests(db, closer, { status: 'CLOSED' });
   assert.deepEqual(closedRequests.map(row => row.id).sort(), [closed.id, finished.id].sort());
   const { id: branchRequestId } = await create(other, { ...input, externalReference: randomUUID() });

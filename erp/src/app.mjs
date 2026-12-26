@@ -33,7 +33,7 @@ import { actOnProductionOrder, createProductionOrder, exportProductionLotDossier
 import { exportProductionInputCostPreview, previewProductionInputCost } from './production/input-cost-preview.mjs';
 import { addProjectMilestone, createProject, exportProjectPortfolio, listProjects, reviewProjectTime, submitProjectTime } from './projects/index.mjs';
 import { assignCorrectiveTreatment, compareInspectionSpecification, exportQualityInspections, getInspection, listInspectableOrders, listInspectionPage,
-  previewInspection, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
+  previewInspection, readInspectionSpecificationUsage, recordInspection, resolveCorrectiveTreatment } from './quality/index.mjs';
 import { fail } from './platform/errors.mjs';
 import { registerEnterpriseRoutes } from './platform/enterprise-routes.mjs';
 import { registerFinancialPilotRoutes } from './platform/financial-pilot-routes.mjs';
@@ -1340,6 +1340,11 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
     const report = await exportQualityInspections(pool, requireActor(request), inspectionFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="inspecoes-producao.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/quality/inspections/specification-usage', async (request, reply) => {
+    const report = await readInspectionSpecificationUsage(pool, requireActor(request), request.query);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="uso-especificacoes-inspecoes.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/quality/inspections/:id', async request => ({ inspection: await getInspection(pool, requireActor(request), request.params.id) }));
   app.get('/api/quality/inspections/:id/specification-comparison', async (request, reply) => {

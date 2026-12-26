@@ -83,6 +83,32 @@ export async function exportFreightEstimates(db, actor, loadId, { status } = {})
   return { schemaVersion: 1, loadId: loadId.toLowerCase(), ...(status ? { filters: { status } } : {}), ...report };
 }
 
+function revisionNumber(value) {
+  const number = typeof value === 'string' && /^[1-9][0-9]{0,9}$/.test(value) && value === String(Number(value))
+    ? Number(value) : value;
+  if (!Number.isInteger(number) || number < 1 || number > 2147483647) {
+    fail(400, 'Informe os números das revisões da estimativa.', 'INVALID_TRANSPORT_FREIGHT_REVISION_RANGE');
+  }
+  return number;
+}
+
+export async function compareFreightEstimates(db, actor, value, { fromRevision, toRevision } = {}) {
+  const scope = scoped(actor, ['transport_dispatcher', 'transport_receiver']);
+  const loadId = id(value, 'load').toLowerCase();
+  const from = revisionNumber(fromRevision);
+  const to = revisionNumber(toRevision);
+  if (from >= to) fail(400, 'A revisão final deve ser posterior à inicial.', 'INVALID_TRANSPORT_FREIGHT_REVISION_RANGE');
+  const { rows: [before, after] } = await db.query(
+    `${selectEstimates} WHERE estimate.company_id = $1 AND estimate.branch_id = $2 AND estimate.load_id = $3
+      AND estimate.revision IN ($4, $5) ORDER BY estimate.revision`, [...scope, loadId, from, to],
+  );
+  if (!before || !after) fail(404, 'Revisão da estimativa não encontrada nesta carga.', 'TRANSPORT_FREIGHT_NOT_FOUND');
+  const parts = ['baseMinor', 'distanceMinor', 'perKmMinor', 'tollsMinor', 'surchargeMinor', 'totalMinor'];
+  const variation = before.currency === after.currency
+    ? Object.fromEntries(parts.map(key => [key, String(BigInt(after[key]) - BigInt(before[key]))])) : null;
+  return { schemaVersion: 1, loadId, before, after, variation, distanceChangeKm: after.distanceKm - before.distanceKm };
+}
+
 export async function createFreightEstimate(client, actor, loadId, payload = {}) {
   const scope = scoped(actor, ['transport_dispatcher']);
   const { currency, distanceKm } = payload;
