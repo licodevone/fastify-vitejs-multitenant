@@ -249,6 +249,20 @@ test('congela sugestões, separa revisão, isola filiais e grava exatamente uma 
     assert.equal(unfiltered.total, '104');
     assert.equal(unfiltered.proposals.length, 100);
     assert.ok(unfiltered.proposals.every(row => row.status === 'PENDING'));
+    const firstPage = await listReplenishmentProposals(pool, manager, { limit: '50' });
+    const secondSelection = { limit: '50', cursor: firstPage.nextCursor.toUpperCase() };
+    const secondPage = await listReplenishmentProposals(pool, manager, secondSelection);
+    const finalPage = await listReplenishmentProposals(pool, manager, { limit: '50', cursor: secondPage.nextCursor });
+    const pages = [firstPage, secondPage, finalPage];
+    assert.deepEqual(pages.map(page => [page.proposals.length, page.total, page.truncated]),
+      [[50, '104', true], [50, '104', true], [4, '104', false]]);
+    assert.equal(finalPage.nextCursor, null);
+    assert.equal(new Set(pages.flatMap(page => page.proposals.map(proposal => proposal.id))).size, 104);
+    assert.deepEqual(await exportReplenishmentProposals(pool, manager, secondSelection), {
+      schemaVersion: 1, filters: { status: null, limit: 50, cursor: firstPage.nextCursor }, ...secondPage,
+    });
+    await assert.rejects(listReplenishmentProposals(pool, remote, secondSelection), { code: 'INVALID_REPLENISHMENT_CURSOR' });
+    await assert.rejects(listReplenishmentProposals(pool, manager, { limit: '101' }), { code: 'INVALID_REPLENISHMENT_LIMIT' });
     const reviewed = await listReplenishmentProposals(pool, planner, { status: success.value.status });
     assert.equal(reviewed.truncated, false);
     assert.ok(reviewed.proposals.some(row => row.id === original.id));

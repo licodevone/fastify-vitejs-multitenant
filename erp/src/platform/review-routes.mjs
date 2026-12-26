@@ -2,7 +2,7 @@ import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBank
   listBankReconciliationEvents, listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport,
   readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
-import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
+import { compareFxCoverage, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from '../fx/index.mjs';
 import { actOnOutboundFiscalDraft, createOutboundFiscalDraft, exportOutboundFiscalDraftDossier, exportOutboundFiscalDraftRegistry,
   inspectOutboundFiscalDraft, listEligibleOutboundInvoices, listOutboundFiscalDrafts } from '../fiscal-out/index.mjs';
 import { actOnPrivacyRequest, createPrivacyRequest, exportPrivacyRequestDossier, exportPrivacyRequestRegistry,
@@ -11,7 +11,7 @@ import { actOnRegulatoryChange, compareRegulatoryReviewCycles, createRegulatoryC
   listRegulatoryChanges, listRegulatoryDeadlines } from '../regulatory/index.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness,
   listRolloutWaves } from '../rollout/index.mjs';
-import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
+import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from '../rollout/parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from '../rollout/rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from '../rollout/cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from '../rollout/support.mjs';
@@ -112,6 +112,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/fx/coverage', async (request, reply) => {
     const report = await readFxCoverage(pool, requireActor(request), request.query);
     if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="cobertura-cambial.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/fx/coverage/comparison', async (request, reply) => {
+    const actor = requireActor(request);
+    const report = await transaction(pool, client => compareFxCoverage(client, actor, request.query), { consistentSnapshot: true });
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-fontes-cambiais.json"');
     return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/fx/quotes/export', async (request, reply) => {
@@ -445,6 +451,12 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
     const report = await exportParallelRun(pool, requireActor(request), request.params.id, parallelRunFilters(request));
     return reply.header('Content-Disposition', 'attachment; filename="operacao-paralela.json"')
       .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get('/api/rollout/waves/:id/parallel-run/observations/:observationId/comparison', async (request, reply) => {
+    const { id, observationId } = request.params;
+    const report = await compareParallelObservation(pool, requireActor(request), id, observationId);
+    if (request.query.download === '1') reply.header('Content-Disposition', 'attachment; filename="comparacao-revisoes-operacao-paralela.json"');
+    return reply.header('Cache-Control', 'private, no-store').send(report);
   });
   app.post('/api/rollout/waves/:id/parallel-run/observations', async (request, reply) => {
     const actor = requireActor(request);

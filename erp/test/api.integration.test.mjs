@@ -1316,6 +1316,17 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSearchQuery}`, planner), {
     schemaVersion: 1, filters: { status: null, ...proposalSearch }, ...proposalSearchResult,
   });
+  const proposalPageQuery = 'status=PENDING&limit=1';
+  const proposalFirstPage = await get(`/api/planning/proposals?${proposalPageQuery}`, planner);
+  assert.equal(proposalFirstPage.proposals.length, 1);
+  assert.ok(proposalFirstPage.nextCursor);
+  const proposalSecondQuery = `${proposalPageQuery}&cursor=${proposalFirstPage.nextCursor}`;
+  const proposalSecondPage = await get(`/api/planning/proposals?${proposalSecondQuery}`, planner);
+  assert.equal(proposalSecondPage.total, proposalFirstPage.total);
+  assert.notEqual(proposalSecondPage.proposals[0].id, proposalFirstPage.proposals[0].id);
+  assert.deepEqual(await get(`/api/planning/proposals/export?${proposalSecondQuery}`, planner), {
+    schemaVersion: 1, filters: { status: 'PENDING', limit: 1, cursor: proposalFirstPage.nextCursor }, ...proposalSecondPage,
+  });
   const replacementChainPath = `/api/planning/proposals/${replacement.id}/replacement-chain`;
   await get(replacementChainPath, requester, 403);
   const replacementChain = await get(replacementChainPath, planner);
@@ -4019,6 +4030,12 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const invoiceRefundExportQuery = `${invoiceRefundQuery}&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
   assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${invoiceRefundExportQuery}`, treasury),
     { schemaVersion: 1, ...openInvoiceRefunds });
+  const unknownCeilingQuery = `?orderId=${refunded.id}&exception=CEILING_UNKNOWN&from=${openInvoiceRefunds.from}&to=${openInvoiceRefunds.to}`;
+  const unknownCeiling = await get(`${invoiceRefundWorklistPath}${unknownCeilingQuery}`, treasury);
+  assert.equal(unknownCeiling.exception, 'CEILING_UNKNOWN');
+  assert.deepEqual(unknownCeiling.invoices, []);
+  assert.deepEqual(await get(`${invoiceRefundWorklistPath}/export${unknownCeilingQuery}`, treasury),
+    { schemaVersion: 1, ...unknownCeiling });
   const partialRefundQuery = `${invoiceRefundExportQuery}&allocation=PARTIAL`;
   const partialInvoiceRefunds = await get(`${invoiceRefundWorklistPath}${partialRefundQuery}`, treasury);
   assert.equal(partialInvoiceRefunds.allocation, 'PARTIAL');
@@ -4169,6 +4186,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(fxCoverageDownload.statusCode, 200, fxCoverageDownload.payload);
   assert.equal(fxCoverageDownload.headers['content-disposition'], 'attachment; filename="cobertura-cambial.json"');
   assert.deepEqual(fxCoverageDownload.json(), fxCoverage);
+  const sourceComparisonPath = `/api/fx/coverage/comparison?${fxCoverageQuery}&compareSource=Fonte%20sem%20cota%C3%A7%C3%A3o`;
+  await get(sourceComparisonPath, requester, 403);
+  const fxSourceComparison = await get(sourceComparisonPath, fxChecker);
+  assert.equal(fxSourceComparison.summary.primaryOnly, 1);
+  assert.equal(fxSourceComparison.days[0].primary.approvedQuote.id, updatedFxId);
+  assert.equal(fxSourceComparison.days[0].difference, null);
+  const fxSourceComparisonFile = await app.inject({ url: `${sourceComparisonPath}&download=1`, headers: { cookie: fxChecker } });
+  assert.equal(fxSourceComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-fontes-cambiais.json"');
+  assert.deepEqual(fxSourceComparisonFile.json(), fxSourceComparison);
 
   const regulatoryUrl = '/api/regulatory/changes';
   const submittedChange = await post(regulatoryAnalyst, regulatoryUrl, { title: 'Alteração sintética de leiaute', jurisdiction: 'BR',
@@ -4685,6 +4711,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(divergentParallel.observations, []);
   assert.deepEqual(divergentParallel.readiness, slicedParallel.readiness);
   const firstParallelPage = await get(`${parallelRunPath}?limit=1`, rolloutApprover);
+  const observationComparisonPath = `${parallelRunPath}/observations/${firstParallelPage.observations[0].id}/comparison`;
+  await get(observationComparisonPath, requester, 403);
+  const observationComparison = await get(observationComparisonPath, rolloutApprover);
+  assert.equal(observationComparison.current.id, firstParallelPage.observations[0].id);
+  assert.equal(observationComparison.previous, null);
+  assert.deepEqual(observationComparison.metrics, []);
+  const observationComparisonFile = await app.inject({ url: `${observationComparisonPath}?download=1`, headers: { cookie: rolloutApprover } });
+  assert.equal(observationComparisonFile.headers['content-disposition'], 'attachment; filename="comparacao-revisoes-operacao-paralela.json"');
+  assert.deepEqual(observationComparisonFile.json(), observationComparison);
   assert.deepEqual(firstParallelPage.observations.map(row => row.businessDate), ['2026-12-19']);
   assert.equal(firstParallelPage.summary.total, '2');
   const secondParallelQuery = `limit=1&cursor=${firstParallelPage.nextCursor}`;

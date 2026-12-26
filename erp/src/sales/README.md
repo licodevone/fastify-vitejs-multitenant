@@ -36,6 +36,8 @@ O crédito residual é o saldo da devolução após todos os reembolsos registra
 
 O filtro `exception=REFUND_DUE` seleciona devoluções com valor elegível para reembolso. O filtro `exception=RECONCILIATION_PENDING` seleciona devoluções com reembolso registrado e ainda sem conciliação confirmada, inclusive quando a referência ao extrato não confere. Uma devolução pode atender aos dois critérios. A consulta e o download em JSON indicam o filtro aplicado e calculam os totais no recorte filtrado antes do limite da página.
 
+`exception=CEILING_UNKNOWN` encontra devoluções com crédito residual e fatura vinculada cujo teto de reembolso está sem evidência. O filtro está disponível na conferência de devoluções, na fila por fatura e no dossiê individual, com os mesmos recortes em JSON. Inclui casos ainda sem reembolso registrado. Os valores elegíveis permanecem indisponíveis até existir evidência do teto.
+
 `orderId` filtra pelo UUID completo de um pedido da filial. Os totais de devoluções, créditos e reembolsos incluem todas as devoluções do pedido que atendem aos filtros, inclusive as que ficam além do limite da tabela.
 
 A consulta e a exportação aceitam `cursor`. Envie o `nextCursor` devolvido quando houver outra página, preservando os filtros e as datas efetivas `from` e `to` do relatório. A ordem é do horário mais recente para o mais antigo, com desempate crescente pelo UUID do pedido e pelo ID da devolução. O cursor preserva a precisão do horário até microssegundos. O resumo por moeda cobre todo o recorte, e o resumo de cada pedido da página inclui todas as suas devoluções nesse recorte.

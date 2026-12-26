@@ -298,7 +298,7 @@ async function loadView() {
     const [{ bills }, { orders }, policyRegistry, proposalRegistry, { routings }, productionResources] = await Promise.all([
       state.actor.role === "production_operator" ? { bills: [] } : api("/api/manufacturing/boms"), api("/api/production/orders"),
       canPlanMaterials() ? api("/api/planning/policies") : { policies: [] },
-      canPlanMaterials() ? api("/api/planning/proposals") : { proposals: [] },
+      canPlanMaterials() ? api("/api/planning/proposals?limit=50") : { proposals: [] },
       canPlanMaterials() ? api("/api/manufacturing/routings") : { routings: [] },
       canPlanMaterials() ? api("/api/planning/resources") : { resources: [] },
     ]);

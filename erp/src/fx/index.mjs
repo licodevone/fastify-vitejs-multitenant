@@ -230,6 +230,43 @@ export async function readFxCoverage(db, actor, input = {}) {
     summary: { days: days.length, counts, pendingReplacements }, days };
 }
 
+function rateDifference(before, after) {
+  const factor = 10n ** 12n;
+  const toScaled = rate => {
+    const { coefficient, scale } = rateDecimal(rate);
+    return coefficient * 10n ** BigInt(12 - scale);
+  };
+  const difference = toScaled(after) - toScaled(before);
+  const absolute = difference < 0n ? -difference : difference;
+  const decimals = String(absolute % factor).padStart(12, '0').replace(/0+$/, '');
+  return `${difference < 0n ? '-' : ''}${absolute / factor}${decimals ? `.${decimals}` : ''}`;
+}
+
+export async function compareFxCoverage(db, actor, input = {}) {
+  readPermission(actor);
+  const source = label(input.source, 'a fonte de referência', 120);
+  const compareSource = label(input.compareSource, 'a fonte comparada', 120);
+  if (source === compareSource) fail(400, 'Selecione fontes de cotação distintas.', 'INVALID_FX_COMPARISON_SOURCE');
+  const primary = await readFxCoverage(db, actor, { ...input, source });
+  const secondary = await readFxCoverage(db, actor, { ...input, source: compareSource });
+  const summary = { comparable: 0, equalRates: 0, differentRates: 0, primaryOnly: 0, secondaryOnly: 0, neither: 0 };
+  const days = primary.days.map((day, index) => {
+    const compared = secondary.days[index];
+    const { rateDate, ...primaryDay } = day;
+    const { approvedQuote, latestVersion, status } = compared;
+    let difference = null;
+    if (day.approvedQuote && approvedQuote) {
+      summary.comparable += 1;
+      difference = rateDifference(day.approvedQuote.rate, approvedQuote.rate);
+      summary[difference === '0' ? 'equalRates' : 'differentRates'] += 1;
+    } else if (day.approvedQuote) summary.primaryOnly += 1;
+    else if (approvedQuote) summary.secondaryOnly += 1;
+    else summary.neither += 1;
+    return { rateDate, primary: primaryDay, secondary: { approvedQuote, latestVersion, status }, difference };
+  });
+  return { schemaVersion: 1, filters: { ...primary.filters, compareSource }, summary, days };
+}
+
 export async function convertFx(db, actor, input) {
   readPermission(actor);
   const selected = series(actor, input);

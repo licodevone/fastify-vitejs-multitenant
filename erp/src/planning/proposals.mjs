@@ -46,7 +46,7 @@ function scenarioRows(rows, fields) {
   }
 }
 
-async function readReplenishmentProposals(db, actor, { status, replacement, reference, sku } = {}) {
+async function readReplenishmentProposals(db, actor, { status, replacement, reference, sku, cursor, limit } = {}) {
   authorize(actor, ['manufacturing_planner', 'manufacturing_manager']);
   if (status !== undefined && !statuses.has(status)) {
     fail(400, 'Informe uma situação válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_STATUS');
@@ -54,11 +54,24 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
   if (replacement !== undefined && !replacementStatuses.has(replacement)) {
     fail(400, 'Informe uma situação de substituição válida para as propostas de reposição.', 'INVALID_REPLENISHMENT_REPLACEMENT');
   }
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length !== 36 || !uuid.test(cursor))) {
+    fail(400, 'Informe um cursor válido para as propostas.', 'INVALID_REPLENISHMENT_CURSOR');
+  }
+  const size = limit === undefined ? 100
+    : typeof limit === 'string' && limit === String(Number(limit)) ? Number(limit) : limit;
+  if (!Number.isInteger(size) || size < 1 || size > 100) {
+    fail(400, 'Informe um limite de 1 a 100 propostas.', 'INVALID_REPLENISHMENT_LIMIT');
+  }
+  const anchorId = cursor?.toLowerCase();
+  const paged = cursor !== undefined || limit !== undefined;
   const replaced = replacement === undefined ? null : replacement === 'REPLACED';
   const referenceTerm = reference === undefined ? undefined : requiredText(reference, 'o trecho da referência', 100);
   const suggestedSku = sku === undefined ? undefined : requiredText(sku, 'o SKU sugerido', 120);
   const { rows } = await db.query(
-    `WITH matching AS (
+    `WITH anchor AS (
+       SELECT id, created_at FROM erp_replenishment_proposal
+       WHERE company_id = $1 AND branch_id = $2 AND id = $7::uuid
+     ), matching AS (
        SELECT id, status, created_at
        FROM erp_replenishment_proposal WHERE company_id = $1 AND branch_id = $2
          AND ($3::text IS NULL OR status = $3)
@@ -66,11 +79,13 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
          AND ($5::text IS NULL OR strpos(lower(reference), lower($5)) > 0)
          AND ($6::text IS NULL OR plan->'suggestions' @> jsonb_build_array(jsonb_build_object('sku', $6::text)))
      ), page AS (
-       SELECT id AS page_id FROM matching ORDER BY (status = 'PENDING') DESC, created_at DESC, id DESC LIMIT 101
+       SELECT id AS page_id FROM matching
+       WHERE $7::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM anchor)
+       ORDER BY (NOT $9::boolean AND status = 'PENDING') DESC, created_at DESC, id DESC LIMIT $8
      ), totals AS (
        SELECT count(*)::text AS total FROM matching
      )
-     SELECT ${columns}, totals.total, ARRAY(
+     SELECT ${columns}, totals.total, ($7::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor)) AS "cursorFound", ARRAY(
        SELECT jsonb_build_object('lineNumber', conversion.line_number, 'productionOrderId', conversion.production_order_id,
          'createdBy', conversion.created_by, 'createdAt', conversion.created_at, 'reason', conversion.reason)
        FROM erp_replenishment_production_conversion conversion
@@ -80,14 +95,18 @@ async function readReplenishmentProposals(db, actor, { status, replacement, refe
      FROM totals LEFT JOIN page ON true
      LEFT JOIN erp_replenishment_proposal proposal ON proposal.id = page.page_id
        AND proposal.company_id = $1 AND proposal.branch_id = $2
-     ORDER BY (proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
-    [actor.companyId, actor.branchId, status ?? null, replaced, referenceTerm ?? null, suggestedSku ?? null],
+     ORDER BY (NOT $9::boolean AND proposal.status = 'PENDING') DESC, proposal.created_at DESC, proposal.id DESC`,
+    [actor.companyId, actor.branchId, status ?? null, replaced, referenceTerm ?? null, suggestedSku ?? null, anchorId ?? null, size + 1, paged],
   );
-  const [{ total }] = rows;
+  const [{ total, cursorFound }] = rows;
+  if (!cursorFound) fail(400, 'Informe um cursor da filial consultada.', 'INVALID_REPLENISHMENT_CURSOR');
   const proposals = rows.filter(row => row.id !== null);
-  const registry = { proposals: proposals.slice(0, 100).map(({ total: _total, replacementProposalId, ...proposal }) =>
-    replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated: proposals.length > 100, total };
-  const filters = Object.fromEntries(Object.entries({ status: status ?? null, replacement, reference: referenceTerm, sku: suggestedSku })
+  const truncated = proposals.length > size;
+  const registry = { proposals: proposals.slice(0, size).map(({ total: _total, cursorFound: _cursorFound, replacementProposalId, ...proposal }) =>
+    replacementProposalId ? { ...proposal, replacementProposalId } : proposal), truncated, total,
+    ...(paged ? { nextCursor: truncated ? proposals[size - 1].id : null } : {}) };
+  const filters = Object.fromEntries(Object.entries({ status: status ?? null, replacement, reference: referenceTerm, sku: suggestedSku,
+    cursor: anchorId, limit: limit === undefined ? undefined : size })
     .filter(([, value]) => value !== undefined));
   return { registry, filters };
 }

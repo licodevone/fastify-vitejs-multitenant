@@ -677,7 +677,8 @@ export function renderFx(container, { data, actor, api, element, button, field, 
   const coverageStates = { AVAILABLE: "Aprovação utilizável", PENDING: "Em revisão", REJECTED: "Rejeitada sem aprovação anterior",
     MISSING: "Sem cotação" };
   coverageForm.append(field("baseCurrency", "Moeda de origem", { maxLength: 3 }),
-    field("quoteCurrency", "Moeda de destino", { maxLength: 3 }), field("source", "Fonte", { maxLength: 120 }),
+    field("quoteCurrency", "Moeda de destino", { maxLength: 3 }), field("source", "Fonte de referência", { maxLength: 120 }),
+    field("compareSource", "Segunda fonte para comparação", { maxLength: 120, optional: true }),
     field("rateFrom", "Data inicial da cobertura", { type: "date" }), field("rateTo", "Data final da cobertura", { type: "date" }),
     coverageSubmit);
   function coverageQuote(quote, caption) {
@@ -698,9 +699,23 @@ export function renderFx(container, { data, actor, api, element, button, field, 
     coverageSubmit.disabled = true;
     coverageResult.textContent = "Consultando cobertura de cotações…";
     try {
-      const { days, summary } = await api(`/api/fx/coverage?${query}`);
+      const compare = Boolean(query.get("compareSource"));
+      if (!compare) query.delete("compareSource");
+      const path = compare ? "/api/fx/coverage/comparison" : "/api/fx/coverage";
+      const { days, summary, filters } = await api(`${path}?${query}`);
       const download = element("a", "Baixar cobertura em JSON", "secondary");
-      download.href = `/api/fx/coverage?${query}&download=1`;
+      download.href = `${path}?${query}&download=1`;
+      if (compare) {
+        const counts = [["Taxas iguais", summary.equalRates], ["Taxas diferentes", summary.differentRates],
+          [`Aprovação só em ${filters.source}`, summary.primaryOnly], [`Aprovação só em ${filters.compareSource}`, summary.secondaryOnly],
+          ["Nenhuma aprovação disponível", summary.neither]];
+        const quoteCell = row => row.approvedQuote ? coverageQuote(row.approvedQuote, row.approvedQuote.rate) : coverageStates[row.status];
+        coverageResult.replaceChildren(makeTable(["Situação", "Dias"], counts),
+          makeTable(["Data", filters.source, filters.compareSource, "Segunda taxa menos a primeira"], days.map(row => [
+            row.rateDate, quoteCell(row.primary), quoteCell(row.secondary), row.difference ?? "—",
+          ])), download);
+        return;
+      }
       const counts = Object.entries(coverageStates).map(([status, label]) => [label, summary.counts[status]]);
       counts.push(["Com aprovação e nova versão em revisão", summary.pendingReplacements]);
       coverageResult.replaceChildren(makeTable(["Situação", "Dias"], counts),

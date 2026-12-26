@@ -1,5 +1,5 @@
 const exceptionChoices = [['', 'Todas'], ['REFUND_DUE', 'Elegível a reembolso'],
-  ['RECONCILIATION_PENDING', 'Reembolso a conciliar']];
+  ['RECONCILIATION_PENDING', 'Reembolso a conciliar'], ['CEILING_UNKNOWN', 'Crédito residual com teto sem evidência']];
 
 export function renderSalesReturnsReview({ api, element, field, button, makeTable, accountingMoney }) {
   const path = '/api/sales/returns-review';

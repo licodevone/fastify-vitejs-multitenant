@@ -125,6 +125,8 @@ A operação paralela aceita `from` e `to` como datas de negócio inclusivas e `
 
 A consulta da operação paralela e a exportação aceitam `limit` de 1 a 100. Envie `nextCursor` como `cursor` com os filtros da página anterior. O cursor identifica uma observação da própria onda e conserva a posição por data de negócio e revisão mesmo se a observação de referência sair do recorte. A resposta inclui contagens exatas da seleção integral por situação da revisão e presença de divergência, antes do cursor. O painel permite avançar e baixar a página em JSON.
 
+`GET /api/rollout/waves/:id/parallel-run/observations/:observationId/comparison` compara a observação selecionada com a revisão imediatamente anterior da mesma data de negócio. A primeira revisão retorna `previous: null`. O painel e `?download=1` mostram as referências alteradas, as métricas incluídas, removidas ou alteradas e suas variações exatas de contagem e diferença. A consulta preserva o escopo da filial e os registros históricos.
+
 A lista e o JSON também aceitam `reconciliation=MATCHED` para observações cujas métricas coincidem e `reconciliation=DIVERGENT` para observações com pelo menos uma diferença. O filtro combina com data, situação e revisão. A lista identifica o resultado de cada conciliação e a prontidão mantém o escopo da onda inteira.
 
 ## Prontidão para conclusão da onda

@@ -2,7 +2,7 @@ import { isBusinessDate } from '../platform/business-date.mjs';
 import { fail } from '../platform/errors.mjs';
 
 const roles = new Set(['controller', 'sales_manager', 'treasury']);
-const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING']);
+const exceptions = new Set(['REFUND_DUE', 'RECONCILIATION_PENDING', 'CEILING_UNKNOWN']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const cursorInstant = /^([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{6}Z$/;
 const invoiceWorklistCursorScope = 1;
@@ -95,7 +95,7 @@ function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::tex
     WHERE refund->>'returnId' = document->>'id'
   ) totals
 ), classified AS (
-  SELECT reviewed.*, balance.residual, invoice.refundable,
+  SELECT reviewed.*, balance.residual, invoice.refundable, invoice.found AS invoice_found,
     CASE WHEN invoice.refundable IS NOT NULL THEN least(balance.residual, invoice.refundable) END AS eligible,
     CASE WHEN pending + reconciled = 0 THEN 'NO_REFUND'
          WHEN balance.residual > 0 THEN 'PARTIAL' ELSE 'FULL' END AS progress,
@@ -106,7 +106,7 @@ function reviewedQuery(invoiceId, returnId = 'NULL::text', refundId = 'NULL::tex
     SELECT ${residualCredit('document', 'pending + reconciled')} AS residual
   ) balance
   LEFT JOIN LATERAL (
-    SELECT (row->>'refundableMinor')::numeric AS refundable FROM jsonb_array_elements(reviewed.invoices) row
+    SELECT (row->>'refundableMinor')::numeric AS refundable, true AS found FROM jsonb_array_elements(reviewed.invoices) row
     WHERE row->>'id' = document->>'invoiceId' LIMIT 1
   ) invoice ON true
 )`;
@@ -121,7 +121,8 @@ const query = `${reviewedQuery('$12::text', '$16::text', '$17::text')}, invoice_
 ), scoped AS MATERIALIZED (
   SELECT *, ($7::text IS NULL
     OR ($7 = 'REFUND_DUE' AND eligible > 0)
-    OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0))
+    OR ($7 = 'RECONCILIATION_PENDING' AND pending > 0)
+    OR ($7 = 'CEILING_UNKNOWN' AND invoice_found AND refundable IS NULL AND residual > 0))
     AND ($13::date IS NULL OR occurred_at < ($13::date::timestamp AT TIME ZONE zone))
     AND ($14::date IS NULL OR occurred_at >= ($14::date::timestamp AT TIME ZONE zone))
     AND ($15::date IS NULL OR occurred_at < (($15::date + 1)::timestamp AT TIME ZONE zone)) AS included
@@ -196,7 +197,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
     count(*) AS return_count, sum((document->>'amountMinor')::numeric) AS credit,
     sum(residual) AS residual, least(sum(residual), max(refundable)) AS eligible,
     sum(pending) AS pending, sum(reconciled) AS reconciled, max(refundable) AS refundable,
-    count(refundable) > 0 AS ceiling_known
+    count(refundable) > 0 AS ceiling_known, bool_or(invoice_found) AS invoice_found
   FROM classified
   WHERE document->>'invoiceId' IS NOT NULL
   GROUP BY order_id, document->>'invoiceId', currency, zone
@@ -226,6 +227,7 @@ const invoiceWorklistQuery = `${reviewedQuery('NULL::text')}, invoice_groups AS 
   ) prior
   WHERE (($7::text IS NULL OR $7 = 'REFUND_DUE') AND ceiling_known AND eligible > 0)
      OR (($7::text IS NULL OR $7 = 'RECONCILIATION_PENDING') AND pending > 0)
+     OR ($7 = 'CEILING_UNKNOWN' AND invoice_found AND NOT ceiling_known AND residual > 0)
 ), selected_cases AS (
   SELECT *, ("eligibleRefundMinor"::numeric - "allocatedEligibleRefundMinor"::numeric)::text AS "deferredEligibleRefundMinor"
   FROM cases

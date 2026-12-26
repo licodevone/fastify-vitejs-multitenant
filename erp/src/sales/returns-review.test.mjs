@@ -385,6 +385,32 @@ test('confere reembolsos com extrato, separa moedas e mantÃ©m valores exatos alÃ
   assert.equal(unknownAllocation.summary[0].unknownCeilingInvoiceCount, '1');
   assert.equal(unknownAllocation.summary[0].partialAllocationInvoiceCount, '0');
   assert.equal(unknownAllocation.summary[0].invoiceCount, '1');
+  const openCredit = { ...unknownCeiling, id: 'DEV-NO-CEILING', occurredAt: '2025-01-06T09:00:00Z' };
+  const missingInvoice = { ...openCredit, id: 'DEV-NO-INVOICE', invoiceId: 'FAT-MISSING' };
+  const settledCredit = { ...openCredit, id: 'DEV-SETTLED' };
+  const noCeilingOrder = await addSale(actor, 'BRL', [openCredit, missingInvoice, settledCredit],
+    [{ ...refund, returnId: settledCredit.id, amountMinor: 70 }], [invoiceD]);
+  const noCeilingWindow = { from: '2025-01-06', to: '2025-01-06' };
+  const noCeilingFilters = { ...noCeilingWindow, orderId: noCeilingOrder, exception: 'CEILING_UNKNOWN', limit: 1 };
+  const noCeiling = await listSalesInvoiceRefundWorklist(db, actor, noCeilingFilters);
+  assert.deepEqual(noCeiling.invoices.map(row => [row.invoiceId, row.residualCreditMinor, row.eligibleRefundMinor, row.pendingRefundMinor]),
+    [[invoiceD.id, '70', null, '70']]);
+  assert.equal(noCeiling.summary[0].unknownCeilingInvoiceCount, '1');
+  assert.deepEqual(await exportSalesInvoiceRefundWorklist(db, actor, noCeilingFilters), { schemaVersion: 1, ...noCeiling });
+  const noCeilingReturns = await exportSalesReturnsReview(db, actor, noCeilingFilters);
+  assert.deepEqual(noCeilingReturns.returns.map(row => row.returnId), [openCredit.id]);
+  assert.equal(noCeilingReturns.summary[0].residualCreditMinor, '70');
+  assert.equal(noCeilingReturns.truncated, false);
+  const noCeilingDossier = await getSalesInvoiceReturnsDossier(db, actor, noCeilingOrder, invoiceD.id,
+    { ...noCeilingWindow, exception: 'CEILING_UNKNOWN' });
+  assert.deepEqual(noCeilingDossier.returns.map(row => [row.returnId, row.allocatedRefundMinor]), [[openCredit.id, null]]);
+  assert.equal(noCeilingDossier.summary.returnCount, '1');
+  assert.equal(noCeilingDossier.invoiceSummary.returnCount, '2');
+  const noPendingOrder = await addSale(actor, 'BRL', [openCredit], [], [invoiceD]);
+  const noPendingFilters = { ...noCeilingFilters, orderId: noPendingOrder };
+  assert.deepEqual((await listSalesInvoiceRefundWorklist(db, actor, { ...noPendingFilters, exception: undefined })).invoices, []);
+  assert.equal((await listSalesInvoiceRefundWorklist(db, actor, noPendingFilters)).invoices[0].pendingRefundMinor, '0');
+  assert.deepEqual((await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, noPendingFilters)).invoices, []);
   const outOfScope = await listSalesInvoiceRefundWorklist(db, { ...actor, branchId: 'mg' }, worklistFilters);
   assert.deepEqual(outOfScope.invoices, []);
   assert.deepEqual(outOfScope.summary, []);

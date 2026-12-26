@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { idempotentMutation, transaction } from '../platform/store.mjs';
 import { actOnRolloutWave, createRolloutWave, exportRolloutWaveRegistry, getRolloutWave, getWaveClosureReadiness, listRolloutWaves, ROLLOUT_CRITERIA } from './index.mjs';
-import { authorizeParallelCutover, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
+import { authorizeParallelCutover, compareParallelObservation, createParallelObservation, exportParallelRun, getParallelRun, reviewParallelObservation } from './parallel-run.mjs';
 import { createCutoverRehearsal, exportCutoverRehearsals, listCutoverRehearsals, reviewCutoverRehearsal } from './rehearsals.mjs';
 import { createCutoverWindow, exportCutoverWindows, listCutoverWindows, reviewCutoverWindow } from './cutover-windows.mjs';
 import { actOnRolloutSupportIssue, createRolloutSupportIssue, exportRolloutSupport, listRolloutSupport } from './support.mjs';
@@ -299,9 +299,9 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     for (const criterion of ROLLOUT_CRITERIA) await waveAction(planner, 'record_evidence', { criterion, evidenceReference: `PAR-${criterion}` });
     await waveAction(approver, 'approve');
     await waveAction(approver, 'start');
-    const observe = (businessDate, erpCount, actor = planner) => transaction(db, client => createParallelObservation(client, actor, id, {
-      businessDate, legacyReference: 'LEG-001', erpReference: 'ERP-001', reason: 'Comparação de controles',
-      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount }],
+    const observe = (businessDate, erpCount, actor = planner, extraCheck, erpReference = 'ERP-001') => transaction(db, client => createParallelObservation(client, actor, id, {
+      businessDate, legacyReference: 'LEG-001', erpReference, reason: 'Comparação de controles',
+      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount }, ...(extraCheck ? [extraCheck] : [])],
     }));
     const review = (observationId, actor = approver) => transaction(db, client =>
       reviewParallelObservation(client, actor, id, observationId, { decision: 'approve', reason: 'Conferência independente' }));
@@ -342,7 +342,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(recordIssue(), { code: 'ROLLOUT_SUPPORT_CUTOVER_REQUIRED' });
     await assert.rejects(getParallelRun(db, other, id), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(observe('9999-12-31', 1), { code: 'INVALID_PARALLEL_RUN_DATE' });
-    const mismatch = await observe('2025-11-14', '9007199254740994');
+    const mismatch = await observe('2025-11-14', '9007199254740994', planner, { metric: 'Notas', legacyCount: 5, erpCount: 5 });
     assert.equal(mismatch.checks[0].difference, '1');
     const parallelSnapshot = await transaction(db, client => createEvidenceAttestation(client, planner, id,
       { reason: 'Preservar diferença da operação paralela' }), { consistentSnapshot: true });
@@ -366,8 +366,23 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     await assert.rejects(getParallelRun(null, approver, id, { reconciliation: 'PENDING' }), { code: 'INVALID_PARALLEL_RUN_FILTERS' });
     await assert.rejects(exportParallelRun(db, other, id, parallelFilters), { code: 'ROLLOUT_WAVE_NOT_FOUND' });
     await assert.rejects(authorizeCutover(), { code: 'PARALLEL_RUN_CUTOVER_NOT_READY' });
-    const corrected = await observe('2025-11-14', '9007199254740993');
+    const corrected = await observe('2025-11-14', '9007199254740993', planner, { metric: 'Pedidos', legacyCount: 3, erpCount: 3 }, 'ERP-002');
     assert.equal(corrected.revision, 2);
+    const correction = await compareParallelObservation(db, approver, id, corrected.id);
+    assert.equal(correction.current.id, corrected.id);
+    assert.equal(correction.previous.id, mismatch.id);
+    assert.deepEqual(correction.metrics, [
+      { metric: corrected.checks[0].metric, status: 'CHANGED',
+        before: mismatch.checks[0], after: corrected.checks[0], variation: { legacyCount: '0', erpCount: '-1', difference: '-1' } },
+      { metric: 'Pedidos', status: 'ADDED', before: null, after: corrected.checks[1], variation: null },
+      { metric: 'Notas', status: 'REMOVED', before: mismatch.checks[1], after: null, variation: null },
+    ]);
+    assert.deepEqual(correction.references, [{ field: 'erpReference', before: 'ERP-001', after: 'ERP-002' }]);
+    const firstRevision = await compareParallelObservation(db, planner, id, second.id);
+    assert.equal(firstRevision.previous, null);
+    assert.deepEqual(firstRevision.metrics, []);
+    await assert.rejects(compareParallelObservation(db, other, id, corrected.id), { code: 'PARALLEL_RUN_OBSERVATION_NOT_FOUND' });
+    await assert.rejects(compareParallelObservation(db, approver, id, id), { code: 'PARALLEL_RUN_OBSERVATION_NOT_FOUND' });
     const pendingCorrection = await getParallelRun(db, approver, id);
     const firstPage = await getParallelRun(db, approver, id, { limit: '1' });
     assert.deepEqual(firstPage.observations.map(row => row.id), [second.id]);
@@ -410,7 +425,8 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     const mismatchedObservation = parallelComparison.changes.find(change => change.id === mismatch.id);
     assert.deepEqual(mismatchedObservation.before, {
       reference: '2025-11-14', status: 'PENDING', details: { revision: 1, legacyReference: 'LEG-001', erpReference: 'ERP-001' },
-      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount: '9007199254740994', difference: '1' }],
+      checks: [{ metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount: '9007199254740994', difference: '1' },
+        { metric: 'Notas', legacyCount: '5', erpCount: '5', difference: '0' }],
       checksTruncated: false,
     });
     assert.equal(mismatchedObservation.after.status, 'APPROVED');
@@ -419,6 +435,7 @@ test('onda exige evidências, mantém escopo e separa decisões do planejamento'
     assert.equal(correctedObservation.after.details.revision, 2);
     assert.deepEqual(correctedObservation.after.checks, [
       { metric: 'Compras em centavos BRL', legacyCount: '9007199254740993', erpCount: '9007199254740993', difference: '0' },
+      { metric: 'Pedidos', legacyCount: '3', erpCount: '3', difference: '0' },
     ]);
     const reviews = await Promise.allSettled([review(corrected.id), review(corrected.id)]);
     assert.equal(reviews.filter(result => result.status === 'fulfilled').length, 1);

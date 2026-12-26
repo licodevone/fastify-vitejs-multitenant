@@ -49,13 +49,58 @@ function formatChecks(checks) {
   const metrics = new Set();
   return checks.map(item => {
     const metric = text(item?.metric, 'a métrica e sua unidade', 120);
-    const key = metric.toLocaleLowerCase('pt-BR').normalize('NFC');
+    const key = metricKey(metric);
     if (metrics.has(key)) fail(400, 'Cada métrica deve aparecer uma única vez por observação.', 'PARALLEL_RUN_DUPLICATE_METRIC');
     metrics.add(key);
     const legacyCount = exactCount(item.legacyCount);
     const erpCount = exactCount(item.erpCount);
     return { metric, legacyCount: String(legacyCount), erpCount: String(erpCount), difference: String(erpCount - legacyCount) };
   });
+}
+
+function metricKey(metric) {
+  return metric.toLocaleLowerCase('pt-BR').normalize('NFC');
+}
+
+export async function compareParallelObservation(db, actor, waveId, observationId) {
+  const params = [...scope(actor), identifier(waveId), identifier(observationId)];
+  const { rows: [current, previous] } = await db.query(
+    `WITH selected AS (
+       SELECT o.* FROM erp_rollout_parallel_observation o
+       JOIN erp_rollout_wave wave ON wave.id = o.wave_id AND wave.company_id = $1 AND wave.branch_id = $2
+       WHERE wave.id = $3 AND o.id = $4
+     ), revisions AS (
+       SELECT * FROM selected
+       UNION ALL
+       (SELECT prior.* FROM erp_rollout_parallel_observation prior JOIN selected
+         ON prior.wave_id = selected.wave_id AND prior.business_date = selected.business_date
+        WHERE prior.revision < selected.revision ORDER BY prior.revision DESC LIMIT 1)
+     )
+     SELECT ${observationFields} FROM revisions o
+     LEFT JOIN erp_rollout_parallel_review r ON r.observation_id = o.id
+     ORDER BY o.revision DESC`, params);
+  if (!current) fail(404, 'Observação da operação paralela não encontrada.', 'PARALLEL_RUN_OBSERVATION_NOT_FOUND');
+  const metrics = [];
+  const references = [];
+  if (previous) {
+    const earlier = new Map(previous.checks.map(row => [metricKey(row.metric), row]));
+    for (const after of current.checks) {
+      const key = metricKey(after.metric);
+      const before = earlier.get(key);
+      earlier.delete(key);
+      if (!before) metrics.push({ metric: after.metric, status: 'ADDED', before: null, after, variation: null });
+      else if (before.legacyCount !== after.legacyCount || before.erpCount !== after.erpCount) {
+        const variation = Object.fromEntries(['legacyCount', 'erpCount', 'difference']
+          .map(field => [field, String(BigInt(after[field]) - BigInt(before[field]))]));
+        metrics.push({ metric: after.metric, status: 'CHANGED', before, after, variation });
+      }
+    }
+    for (const before of earlier.values()) metrics.push({ metric: before.metric, status: 'REMOVED', before, after: null, variation: null });
+    for (const field of ['legacyReference', 'erpReference']) {
+      if (previous[field] !== current[field]) references.push({ field, before: previous[field], after: current[field] });
+    }
+  }
+  return { schemaVersion: 1, waveId: waveId.toLowerCase(), current, previous: previous ?? null, metrics, references };
 }
 
 const runSnapshot = `

@@ -15,3 +15,5 @@ O resultado inclui o identificador, a versão, a taxa e os dados de revisão. Pa
 ## Cobertura diária da cotação
 
 `GET /api/fx/coverage` recebe `baseCurrency`, `quoteCurrency`, `source`, `rateFrom` e `rateTo`. O painel e o JSON mostram até 366 dias corridos inclusive, com a aprovação utilizável e a última versão por data. Cotações ausentes, sem aprovação e em revisão ou rejeitadas têm estados próprios. Uma aprovação anterior permanece utilizável enquanto uma nova versão aguarda revisão ou quando a nova versão é rejeitada. O resumo conta dias por situação e separa aprovações com substituição em revisão. O painel abre os dossiês e baixa o mesmo recorte por `download=1`.
+
+`GET /api/fx/coverage/comparison` aceita os filtros da cobertura e `compareSource`, uma segunda fonte distinta. Para o mesmo par e data, mostra a aprovação utilizável de cada fonte e a diferença decimal exata, calculada como a segunda taxa menos a primeira. A diferença fica nula quando falta uma aprovação. O resumo separa cobertura exclusiva, ausência nas duas fontes e taxas iguais ou diferentes. Baixe o mesmo relatório por `download=1`.

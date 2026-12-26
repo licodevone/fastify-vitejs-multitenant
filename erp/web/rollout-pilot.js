@@ -339,6 +339,41 @@ export function renderRollout(container, { data, actor, api, element, field, but
   container.append(filters, notice, download, results);
 }
 
+function renderParallelRevisionComparison(path, { api, element, makeTable }) {
+  const panel = element('details');
+  const result = element('div');
+  result.setAttribute('aria-live', 'polite');
+  panel.append(element('summary', 'Comparar com a revisão anterior'), result);
+  const statuses = { ADDED: 'Incluída', REMOVED: 'Removida', CHANGED: 'Alterada' };
+  const fields = { legacyReference: 'Legado', erpReference: 'ERP' };
+  panel.addEventListener('toggle', async () => {
+    if (!panel.open || panel.dataset.loading || panel.dataset.loaded) return;
+    panel.dataset.loading = 'true';
+    result.textContent = 'Consultando a revisão anterior…';
+    try {
+      const { current, previous, metrics, references } = await api(path);
+      result.replaceChildren(element('p', previous
+        ? `Revisão ${previous.revision} → ${current.revision} · ${current.businessDate}`
+        : 'Esta observação é a primeira revisão da data.'));
+      if (metrics.length) {
+        const values = row => row ? `${row.legacyCount} / ${row.erpCount} / ${row.difference}` : '—';
+        result.append(makeTable(['Métrica', 'Mudança', 'Anterior (Legado / ERP / Diferença)',
+          'Selecionada (Legado / ERP / Diferença)', 'Variação (Legado / ERP / Diferença)'], metrics.map(row =>
+          [row.metric, statuses[row.status], values(row.before), values(row.after), values(row.variation)])));
+      }
+      if (references.length) result.append(makeTable(['Referência', 'Anterior', 'Selecionada'],
+        references.map(row => [fields[row.field], row.before, row.after])));
+      if (previous && !metrics.length && !references.length) result.append(element('p', 'As métricas e referências permanecem iguais.'));
+      const download = element('a', 'Baixar comparação de revisões em JSON', 'secondary');
+      download.href = `${path}?download=1`;
+      result.append(download);
+      panel.dataset.loaded = 'true';
+    } catch (error) { result.textContent = error.message; }
+    finally { delete panel.dataset.loading; }
+  });
+  return panel;
+}
+
 function renderParallelRun(wave, wavePath, { actor, api, element, field, button, makeTable, openOperationalForm, activityDate }) {
   const path = `${wavePath}/parallel-run`;
   const details = element('details');
@@ -385,6 +420,9 @@ function renderParallelRun(wave, wavePath, { actor, api, element, field, button,
         evidence.append(element('summary', 'Ver comparação'), makeTable(['Métrica', 'Legado', 'ERP', 'Diferença'], row.checks.map(check => [
           check.metric, check.legacyCount, check.erpCount, check.difference,
         ])));
+        if (row.revision > 1) evidence.append(renderParallelRevisionComparison(
+          `${path}/observations/${encodeURIComponent(row.id)}/comparison`, { api, element, makeTable },
+        ));
         if (actor.role === 'rollout_approver' && inProgress && row.status === 'PENDING' && !cutover) {
           const decisions = matched ? [['approve', 'Aprovar'], ['reject', 'Rejeitar']]
             : [['reject', 'Rejeitar']];

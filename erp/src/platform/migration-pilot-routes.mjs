@@ -1046,7 +1046,8 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
     return { review };
   });
 
-  const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku });
+  const proposalFilters = ({ query }) => ({ status: query.status, replacement: query.replacement, reference: query.reference, sku: query.sku,
+    cursor: query.cursor, limit: query.limit });
   app.get('/api/planning/proposals', async request => listReplenishmentProposals(pool, requireActor(request), proposalFilters(request)));
   app.get('/api/planning/proposals/export', async (request, reply) => {
     const report = await exportReplenishmentProposals(pool, requireActor(request), proposalFilters(request));

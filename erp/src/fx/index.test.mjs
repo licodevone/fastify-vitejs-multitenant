@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
-import { convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from './index.mjs';
+import { compareFxCoverage, convertFx, createFxQuote, exportFxQuoteDossier, exportFxQuotes, listFxQuotes, readFxCoverage, reviewFxQuote } from './index.mjs';
 
 const testUrl = process.env.ERP_TEST_DATABASE_URL;
 const maker = { id: 'make', companyId: 'a', role: 'fx_maker' };
@@ -159,6 +159,21 @@ test('versiona, aprova e converte com precisão, vigência e segregação por em
     ['2026-04-04', 'MISSING', undefined, undefined],
   ]);
   assert.equal(coverage.days[0].approvedQuote.rate, '0.000000000001');
+  const compareSource = 'Fonte alternativa do piloto';
+  const alternative = await create(maker, { ...quoteInput, source: compareSource, rate: '999999999999.999999999999' });
+  await review(checker, alternative.id, 'approve');
+  const alternativeFollowing = await create(maker, { ...quoteInput, source: compareSource, rateDate: '2026-04-02' });
+  await review(checker, alternativeFollowing.id, 'approve');
+  const sourceComparison = await compareFxCoverage(db, checker, { ...selection, compareSource });
+  assert.deepEqual(sourceComparison.summary, { comparable: 1, equalRates: 0, differentRates: 1, primaryOnly: 0, secondaryOnly: 1, neither: 2 });
+  assert.equal(sourceComparison.days[0].difference, '999999999999.999999999998');
+  assert.equal(sourceComparison.days[0].primary.latestVersion.id, replacement.id);
+  assert.equal(sourceComparison.days[0].primary.approvedQuote.id, third.id);
+  assert.equal(sourceComparison.days[1].difference, null);
+  const inverse = await compareFxCoverage(db, checker, { ...selection, source: compareSource, compareSource: selection.source });
+  assert.equal(inverse.days[0].difference, '-999999999999.999999999998');
+  await assert.rejects(compareFxCoverage(null, checker, { ...selection, compareSource: quoteInput.source }), { code: 'INVALID_FX_COMPARISON_SOURCE' });
+  assert.equal((await compareFxCoverage(db, { ...checker, companyId: 'b' }, { ...selection, compareSource })).summary.neither, 4);
   await review(checker, replacement.id, 'reject');
   const afterRejection = await readFxCoverage(db, maker, selection);
   assert.equal(afterRejection.days[0].approvedQuote.id, third.id);

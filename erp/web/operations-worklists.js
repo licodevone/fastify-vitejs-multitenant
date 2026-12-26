@@ -242,7 +242,8 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
-  function show({ proposals, truncated, total }, params = new URLSearchParams()) {
+  const pageSize = "50";
+  function show({ proposals, nextCursor, total }, params = new URLSearchParams({ limit: pageSize })) {
     selectedForReview.clear();
     checkBatch.disabled = true;
     batchResult.replaceChildren();
@@ -250,30 +251,43 @@ export function renderReplenishmentProposals(registry, { actor, api, element, fi
       ? makeTable(["Referência", "Data de referência", "Situação", "Sugestões", "Parecer", "Ações"], proposals.map(proposalRow))
       : element("p", "Nenhuma proposta neste recorte da filial."));
     notice.textContent = `${proposals.length} de ${total} proposta(s) no recorte.`;
-    if (truncated) output.append(element("p", "A consulta exibe até 100 propostas do recorte."));
-    const download = element("a", "Baixar este recorte de propostas em JSON", "secondary");
-    const query = params.size ? `?${params}` : "";
-    download.href = `${base}/export${query}`;
+    const navigation = element("div", undefined, "filter");
+    const download = element("a", "Baixar página de propostas em JSON", "secondary");
+    download.href = `${base}/export?${params}`;
+    navigation.append(download);
+    if (params.has("cursor")) navigation.append(button("Primeira página", () => {
+      const selection = new URLSearchParams(params);
+      selection.delete("cursor");
+      void loadPage(selection);
+    }));
+    if (nextCursor) navigation.append(button("Próxima página", () => {
+      const selection = new URLSearchParams(params);
+      selection.set("cursor", nextCursor);
+      void loadPage(selection);
+    }));
     if (proposals.some(row => !row.replacementProposalId && row.plan.selection?.replay && row.status !== "REJECTED")) {
       output.prepend(checkBatch, batchResult);
     }
-    output.append(download);
+    output.append(navigation);
   }
-  filters.addEventListener("submit", async event => {
-    event.preventDefault();
+  async function loadPage(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
-    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando propostas…";
     try {
-      const result = await api(base + query);
+      const result = await api(`${base}?${params}`);
       show(result, params);
     } catch (error) {
       notice.textContent = error.message;
     } finally {
       submit.disabled = false;
     }
+  }
+  filters.addEventListener("submit", event => {
+    event.preventDefault();
+    const params = new URLSearchParams([...new FormData(filters)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    params.set("limit", pageSize);
+    void loadPage(params);
   });
   show(registry);
   section.append(filters, notice, output);
