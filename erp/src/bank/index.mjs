@@ -147,6 +147,36 @@ export async function listBankStatementEntries(db, actor, filters) {
   return entries;
 }
 
+export async function getBankStatementEntryDossier(db, actor, id) {
+  authorize(actor, ['treasury', 'controller']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
+    fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  }
+  const receiptLimit = 100;
+  const { rows: [row] } = await db.query(`
+    WITH target AS (${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND entry.id = $3),
+    receipts AS (
+      SELECT receipt.id, receipt.sequence, receipt.imported_by, receipt.imported_at, receipt.line_evidence
+      FROM target JOIN erp_bank_statement_import_receipt receipt ON receipt.company_id = target.company_id
+        AND receipt.branch_id = target.branch_id AND receipt.account_id = target.account_id
+      WHERE receipt.line_evidence @> jsonb_build_array(jsonb_build_object('statementEntryId', target.id))
+      ORDER BY receipt.sequence DESC LIMIT $4
+    )
+    SELECT target.*, ARRAY(
+      SELECT jsonb_build_object('id', receipt.id, 'importedBy', receipt.imported_by, 'importedAt', receipt.imported_at,
+        'positions', (SELECT jsonb_agg(jsonb_build_object('lineNumber', line.evidence->'lineNumber', 'status', line.evidence->'status')
+          ORDER BY line.ordinal) FROM jsonb_array_elements(receipt.line_evidence) WITH ORDINALITY AS line(evidence, ordinal)
+          WHERE line.evidence->>'statementEntryId' = target.id::text))
+      FROM receipts receipt ORDER BY receipt.sequence DESC
+    ) AS receipts FROM target`, [actor.companyId, actor.branchId, id, receiptLimit + 1]);
+  if (!row) fail(404, 'Lançamento não encontrado na filial.', 'BANK_STATEMENT_ENTRY_NOT_FOUND');
+  const entry = expose(row);
+  const importReceipts = row.receipts.slice(0, receiptLimit).map(receipt => ({ ...receipt, importedAt: new Date(receipt.importedAt) }));
+  return { schemaVersion: 1, entry,
+    reconciliationStatus: entry.matchedPurchaseId || entry.matchedSaleId ? 'MATCHED' : 'UNMATCHED',
+    importReceipts, importReceiptsTruncated: row.receipts.length > receiptLimit };
+}
+
 function readBankStatementImport(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)
     || Object.keys(payload).some(key => !['accountCode', 'accountLabel', 'entries'].includes(key))) {

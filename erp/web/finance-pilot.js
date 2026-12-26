@@ -556,7 +556,11 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   const filters = element("form", undefined, "filter");
   const submit = element("button", "Consultar planos", "secondary");
   submit.type = "submit";
-  filters.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }), submit);
+  filters.append(field("status", "Situação do plano", { optional: true, choices: [["", "Todas"], ...Object.entries(statuses)] }),
+    field("currency", "Moeda", { optional: true, maxLength: 3 }),
+    field("reference", "Trecho da referência", { optional: true, maxLength: 120 }),
+    field("from", "Horizonte a partir de", { type: "date", optional: true }),
+    field("to", "Horizonte até", { type: "date", optional: true }), submit);
   details.append(element("summary", "Planos de liquidez da filial"), filters, output, projectionOutput);
   let version = 0;
 
@@ -623,8 +627,12 @@ export function renderLiquidityPlans({ actor, asOf, api, element, field, button,
   }
   async function loadPlans() {
     if (submit.disabled) return;
-    const status = new FormData(filters).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(filters)) {
+      const input = value.trim();
+      if (input) params.set(key, key === "currency" ? input.toUpperCase() : input);
+    }
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     output.textContent = "Consultando planos…";
     try {

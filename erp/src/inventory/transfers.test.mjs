@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { listStock, moveStock } from '../platform/stock.mjs';
 import { transaction } from '../platform/store.mjs';
-import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers } from './transfers.mjs';
+import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers } from './transfers.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -45,6 +45,11 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
   assert.equal(order.status, 'DRAFT');
   assert.equal(await count(main, 'A'), 5);
   assert.deepEqual((await listStockTransfers(db, target)).transfers, []);
+  assert.deepEqual(await exportStockTransfer(db, controller, order.id.toUpperCase()), { schemaVersion: 1, transfer: order });
+  await assert.rejects(exportStockTransfer(db, target, order.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
+  await assert.rejects(exportStockTransfer(null, main, 'inválido'), { code: 'INVALID_STOCK_TRANSFER' });
+  await assert.rejects(exportStockTransfer(null, main, `${order.id}\n`), { code: 'INVALID_STOCK_TRANSFER' });
+  await assert.rejects(exportStockTransfer(null, { ...main, role: 'requester' }, order.id), { code: 'STOCK_TRANSFER_ACCESS_DENIED' });
   await assert.rejects(create({ reference: 'trans-01' }), { code: 'STOCK_TRANSFER_DUPLICATE_REFERENCE' });
   await assert.rejects(act(target, order.id, 'receive'), { code: 'STOCK_TRANSFER_NOT_FOUND' });
   await assert.rejects(act(outside, order.id, 'dispatch'), { code: 'STOCK_TRANSFER_NOT_FOUND' });
@@ -93,6 +98,10 @@ test('transferência baixa na origem e recebe no destino uma única vez sob conc
     assert.equal(first.status, 'IN_TRANSIT');
     assert.deepEqual(first.receivedItems, [{ sku: 'A', quantity: 1 }]);
     assert.deepEqual(first.remainingItems, [{ sku: 'A', quantity: 2 }, { sku: 'B', quantity: 2 }]);
+    assert.deepEqual(await exportStockTransfer(db, target, draft.id), { schemaVersion: 1, transfer: first });
+    assert.deepEqual(await exportStockTransfer(db, controller, draft.id), { schemaVersion: 1, transfer: first });
+    await assert.rejects(exportStockTransfer(db, other, draft.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
+    await assert.rejects(exportStockTransfer(db, outside, draft.id), { code: 'STOCK_TRANSFER_NOT_FOUND' });
     await assert.rejects(act(target, draft.id, 'receive', { ...detail, receiptReference: 'cheg-01' }), { code: 'STOCK_TRANSFER_DUPLICATE_RECEIPT_REFERENCE' });
     await assert.rejects(act(target, draft.id, 'receive', { receiptReference: 'EXCESSO', items: [{ sku: 'A', quantity: 1 }, { sku: 'B', quantity: 3 }] }),
       { code: 'STOCK_TRANSFER_RECEIPT_EXCEEDS_REMAINDER' });

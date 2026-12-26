@@ -96,6 +96,27 @@ test('revisão preserva a concessão original, controla acesso e registra só um
     { schemaVersion: 1, filters: { status: 'REVIEWED' }, reviews: reviewedPage.reviews.map(minimized), truncated: false });
   assert.deepEqual(await exportAccessReviewRegistry(db, requester),
     { schemaVersion: 1, filters: { status: null }, reviews: all.reviews.map(minimized), truncated: true });
+  const opened = next.createdAt.toISOString().slice(0, 10);
+  const previousDay = new Date(next.createdAt.getTime() - 86_400_000).toISOString().slice(0, 10);
+  const exact = { id: next.id.toUpperCase(), status: 'REVIEWED', decision: 'investigate', openedFrom: opened, openedTo: opened };
+  assert.deepEqual(await listAccessReviews(db, reviewer, exact), { reviews: reviewedPage.reviews.slice(0, 1), truncated: false });
+  assert.deepEqual(await exportAccessReviewRegistry(db, reviewer, exact), {
+    schemaVersion: 1, filters: { ...exact, id: next.id }, reviews: [minimized(reviewedPage.reviews[0])], truncated: false,
+  });
+  assert.deepEqual(await listAccessReviews(db, reviewer, { decision: 'investigate' }),
+    { reviews: reviewedPage.reviews.slice(0, 1), truncated: false });
+  assert.deepEqual(await listAccessReviews(db, reviewer, { ...exact, openedFrom: undefined, openedTo: previousDay }), { reviews: [], truncated: false });
+  assert.deepEqual(await listAccessReviews(db, reviewer, { ...exact, status: 'PENDING' }), { reviews: [], truncated: false });
+  assert.deepEqual(await listAccessReviews(db, remote, exact), { reviews: [], truncated: false });
+  for (const [filters, code] of [
+    [{ decision: 'INVALID' }, 'INVALID_ACCESS_REVIEW_DECISION_FILTER'],
+    [{ id: 'incompleto' }, 'INVALID_ACCESS_REVIEW_ID_FILTER'],
+    [{ id: `${next.id}\n` }, 'INVALID_ACCESS_REVIEW_ID_FILTER'],
+    [{ openedFrom: opened, openedTo: previousDay }, 'INVALID_ACCESS_REVIEW_OPENED_WINDOW'],
+    [{ openedFrom: '2025-02-29' }, 'INVALID_ACCESS_REVIEW_OPENED_WINDOW'],
+  ]) {
+    await assert.rejects(listAccessReviews(null, reviewer, filters), { code });
+  }
   for (const actor of [remote, { ...reviewer, companyId: 'vertice' }]) {
     assert.deepEqual(await exportAccessReviewRegistry(db, actor, { status: 'REVIEWED' }),
       { schemaVersion: 1, filters: { status: 'REVIEWED' }, reviews: [], truncated: false });

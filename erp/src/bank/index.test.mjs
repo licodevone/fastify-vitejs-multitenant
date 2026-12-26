@@ -6,7 +6,7 @@ import pg from 'pg';
 import { createSalesStore } from '../platform/sales-store.mjs';
 import { createPurchaseStore, idempotentMutation, transaction } from '../platform/store.mjs';
 import {
-  exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier,
+  exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier,
   importBankStatement, listBankStatementEntries,
   listBankStatementImportReceipts, listBankStatementMatchCandidates, matchBankStatementEntry,
   previewBankStatementImport, readBankStatementRegistry, unmatchPurchaseBankStatementEntry,
@@ -96,6 +96,21 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
   assert.equal(repeat.receipt.repeated, 3);
   assert.deepEqual((await getBankStatementImportReceiptDossier(db, treasury, repeat.receipt.id)).lines,
     firstDossier.lines.map(line => ({ ...line, status: 'REPEATED' })));
+  const dossierEntryId = first.entries[0].id;
+  const dossier = await getBankStatementEntryDossier(db, treasury, dossierEntryId.toUpperCase());
+  assert.equal(dossier.reconciliationStatus, 'UNMATCHED');
+  assert.equal(dossier.entry.id, dossierEntryId);
+  assert.equal(dossier.entry.amountMinor, base.amountMinor);
+  assert.equal(dossier.importReceiptsTruncated, false);
+  assert.deepEqual(dossier.importReceipts.map(({ id, importedBy, positions }) => ({ id, importedBy, positions })), [
+    { id: repeat.receipt.id, importedBy: treasury.id, positions: [{ lineNumber: 1, status: 'REPEATED' }, { lineNumber: 3, status: 'REPEATED' }] },
+    { id: first.receipt.id, importedBy: treasury.id, positions: [{ lineNumber: 1, status: 'NEW' }, { lineNumber: 3, status: 'REPEATED' }] },
+  ]);
+  for (const isolated of [remote, external]) {
+    await assert.rejects(getBankStatementEntryDossier(db, isolated, dossierEntryId), { code: 'BANK_STATEMENT_ENTRY_NOT_FOUND' });
+  }
+  await assert.rejects(getBankStatementEntryDossier(null, { ...treasury, role: 'buyer' }, dossierEntryId),
+    { code: 'BANK_STATEMENT_ACCESS_DENIED' });
   await importEntries([{ ...base, reference: 'B2' }], randomUUID(), { accountCode: 'B02', accountLabel: 'Outra conta' });
   await assert.rejects(importEntries([{ ...base, reference: 'L3' }, { ...base, reference: 'L1', amountMinor: 1 }]),
     { code: 'BANK_STATEMENT_ENTRY_CONFLICT' });
@@ -199,6 +214,10 @@ test('recibos de importação preservam autoria, precisão, escopo e idempotênc
     [purchase.id, purchase.companyId, purchase.branchId, purchase]);
   const statementEntryId = first.entries[0].id;
   await transaction(db, client => matchBankStatementEntry(client, controller, { statementEntryId, purchase, paymentId: 'PAY-1' }));
+  const matchedEntryDossier = await getBankStatementEntryDossier(db, controller, statementEntryId);
+  assert.equal(matchedEntryDossier.reconciliationStatus, 'MATCHED');
+  assert.equal(matchedEntryDossier.entry.matchedPaymentId, 'PAY-1');
+  assert.equal(matchedEntryDossier.entry.matchedBy, controller.id);
   assert.deepEqual(await listBankStatementImportReceipts(db, controller, { reconciliationStatus: 'MATCHED' }), {
     receipts: [{ ...singleEntry.receipt, reconciliationStatus: 'MATCHED', unmatchedLineCount: '0' }],
     truncated: false, nextCursor: null,

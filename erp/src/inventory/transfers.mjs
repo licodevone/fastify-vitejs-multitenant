@@ -94,6 +94,14 @@ export async function exportStockTransfers(db, actor, { status } = {}) {
   return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
 }
 
+export async function exportStockTransfer(db, actor, id) {
+  const params = scope(actor, ['warehouse', 'controller']);
+  if (typeof id !== 'string' || id.length !== 36 || !uuid.test(id)) {
+    fail(400, 'Informe um identificador válido para a transferência.', 'INVALID_STOCK_TRANSFER');
+  }
+  return { schemaVersion: 1, transfer: await getTransfer(db, params, id) };
+}
+
 function itemKey({ sku, lotCode }) { return JSON.stringify([sku, lotCode ?? null]); }
 
 function transferItems(input) {

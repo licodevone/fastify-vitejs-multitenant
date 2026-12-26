@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { fail } from '../platform/errors.mjs';
+import { isBusinessDate } from '../platform/business-date.mjs';
 import { personas } from '../platform/organization.mjs';
 
 const requester = 'access_review_requester';
@@ -50,26 +51,44 @@ export function listAccessGrants(_db, actor) {
   return { grants: personas.filter(persona => persona.companyId === actor.companyId && persona.branchId === actor.branchId).map(snapshot) };
 }
 
-async function readAccessReviewRegistry(db, actor, status, projection, serialize) {
+async function readAccessReviewRegistry(db, actor, { status, decision, id, openedFrom, openedTo } = {}, projection, serialize) {
   authorize(actor);
   if (status !== undefined && !['PENDING', 'REVIEWED'].includes(status)) {
     fail(400, 'Informe uma situação válida para a revisão de acesso.', 'INVALID_ACCESS_REVIEW_STATUS');
   }
+  if (decision !== undefined && !decisions.includes(decision)) {
+    fail(400, 'Informe um parecer válido para filtrar a revisão de acesso.', 'INVALID_ACCESS_REVIEW_DECISION_FILTER');
+  }
+  if (id !== undefined && (typeof id !== 'string' || id.length !== 36 || !uuid.test(id))) {
+    fail(400, 'Informe o UUID completo da revisão de acesso.', 'INVALID_ACCESS_REVIEW_ID_FILTER');
+  }
+  if ((openedFrom !== undefined && !isBusinessDate(openedFrom)) || (openedTo !== undefined && !isBusinessDate(openedTo))
+      || (openedFrom !== undefined && openedTo !== undefined && openedFrom > openedTo)) {
+    fail(400, 'Informe um intervalo válido de datas de abertura em UTC.', 'INVALID_ACCESS_REVIEW_OPENED_WINDOW');
+  }
   const pending = status === undefined ? null : status === 'PENDING';
+  const normalizedId = id?.toLowerCase();
   const { rows } = await db.query(
     `SELECT ${projection} FROM erp_access_review WHERE company_id = $1 AND branch_id = $2
        AND ($3::boolean IS NULL OR (decision IS NULL) = $3)
-     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $4`, [...scope(actor), pending, pageSize + 1]);
-  return { reviews: rows.slice(0, pageSize).map(serialize), truncated: rows.length > pageSize };
+       AND ($5::text IS NULL OR decision = $5) AND ($6::uuid IS NULL OR id = $6)
+       AND ($7::date IS NULL OR created_at >= ($7::date::timestamp AT TIME ZONE 'UTC'))
+       AND ($8::date IS NULL OR created_at < (($8::date + 1)::timestamp AT TIME ZONE 'UTC'))
+     ORDER BY (decision IS NULL) DESC, created_at DESC, id DESC LIMIT $4`,
+    [...scope(actor), pending, pageSize + 1, decision ?? null, normalizedId ?? null, openedFrom ?? null, openedTo ?? null]);
+  const filters = { status: status ?? null, ...Object.fromEntries(Object.entries({ decision, id: normalizedId, openedFrom, openedTo })
+    .filter(([, value]) => value !== undefined)) };
+  return { filters, reviews: rows.slice(0, pageSize).map(serialize), truncated: rows.length > pageSize };
 }
 
-export async function listAccessReviews(db, actor, { status } = {}) {
-  return readAccessReviewRegistry(db, actor, status, columns, expose);
+export async function listAccessReviews(db, actor, selection) {
+  const { reviews, truncated } = await readAccessReviewRegistry(db, actor, selection, columns, expose);
+  return { reviews, truncated };
 }
 
-export async function exportAccessReviewRegistry(db, actor, { status } = {}) {
-  const registry = await readAccessReviewRegistry(db, actor, status, registryColumns, withStatus);
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function exportAccessReviewRegistry(db, actor, selection) {
+  const registry = await readAccessReviewRegistry(db, actor, selection, registryColumns, withStatus);
+  return { schemaVersion: 1, ...registry };
 }
 
 export async function exportAccessReview(db, actor, id) {

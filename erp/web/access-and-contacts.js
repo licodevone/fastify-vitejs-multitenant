@@ -36,7 +36,11 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar revisões", "secondary");
   submit.type = "submit";
-  form.append(field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ["PENDING", "Pendentes"], ["REVIEWED", "Revisadas"]] }), submit);
+  form.append(field("status", "Situação da revisão", { optional: true, choices: [["", "Todas"], ["PENDING", "Pendentes"], ["REVIEWED", "Revisadas"]] }),
+    field("decision", "Parecer", { optional: true, choices: [["", "Todos"], ...Object.entries(decisionLabels)] }),
+    field("id", "UUID da revisão", { optional: true, maxLength: 36 }),
+    field("openedFrom", "Abertas a partir de (UTC)", { optional: true, type: "date" }),
+    field("openedTo", "Abertas até (UTC)", { optional: true, type: "date" }), submit);
   const notice = element("p");
   notice.setAttribute("role", "status");
   const output = element("div");
@@ -51,8 +55,8 @@ export function renderAccessReviews(container, { actor, grants, registry, person
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const status = new FormData(form).get("status");
-    const query = status ? `?${new URLSearchParams({ status })}` : "";
+    const params = new URLSearchParams([...new FormData(form)].map(([key, value]) => [key, value.trim()]).filter(([, value]) => value));
+    const query = params.size ? `?${params}` : "";
     submit.disabled = true;
     notice.textContent = "Consultando revisões…";
     try {

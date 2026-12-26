@@ -1070,6 +1070,9 @@ export function renderStockTransfers({ actor, api, element, field, button, makeT
       ]);
       const rows = transfers.map(transfer => {
         const controls = element("div", undefined, "filter");
+        const evidence = element("a", "Baixar dossiê da transferência em JSON", "secondary");
+        evidence.href = `${path}/${encodeURIComponent(transfer.id)}/export`;
+        controls.append(evidence);
         if (warehouse && transfer.status === "DRAFT" && transfer.originBranchId === actor.branchId) {
           for (const action of ["dispatch", "cancel"]) controls.append(button(labels[action], () => openOperationalForm(`${labels[action]} transferência`,
             `${path}/${encodeURIComponent(transfer.id)}/actions/${action}`, [reason])));

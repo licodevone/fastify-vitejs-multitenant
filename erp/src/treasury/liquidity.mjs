@@ -49,20 +49,39 @@ async function getPlan(db, parameters, id, lock = false) {
   return plan;
 }
 
-export async function listLiquidityPlans(db, actor, { status } = {}) {
+async function readLiquidityPlanRegistry(db, actor, { status, currency, reference, from, to } = {}) {
   const parameters = scope(actor);
   if (status !== undefined && !['PENDING', 'APPROVED', 'REJECTED'].includes(status)) {
     fail(400, 'Informe uma situação válida para os planos de liquidez.', 'INVALID_LIQUIDITY_PLAN_STATUS');
   }
+  if (currency !== undefined && (typeof currency !== 'string' || !/^[A-Z]{3}$/.test(currency) || currency.length !== 3)) {
+    fail(400, 'Informe uma moeda de três letras.', 'INVALID_LIQUIDITY_PLAN_CURRENCY');
+  }
+  if ((from !== undefined && !isBusinessDate(from)) || (to !== undefined && !isBusinessDate(to)) || (from && to && from > to)) {
+    fail(400, 'Informe um intervalo válido para o horizonte dos planos.', 'INVALID_LIQUIDITY_PLAN_RANGE');
+  }
+  const search = reference === undefined ? undefined : requiredText(reference, 'a referência do plano', 120);
   const { rows } = await db.query(`${selectPlan}
     AND ($3::text IS NULL OR COALESCE(review.status, 'PENDING') = $3)
-    ORDER BY plan.created_at DESC, plan.id DESC LIMIT $4`, [...parameters, status ?? null, listLimit + 1]);
-  return { plans: rows.slice(0, listLimit), truncated: rows.length > listLimit };
+    AND ($5::text IS NULL OR plan.currency = $5)
+    AND ($6::text IS NULL OR strpos(lower(plan.reference), lower($6)) > 0)
+    AND ($7::date IS NULL OR plan.through_date >= $7)
+    AND ($8::date IS NULL OR plan.as_of <= $8)
+    ORDER BY plan.created_at DESC, plan.id DESC LIMIT $4`, [
+    ...parameters, status ?? null, listLimit + 1, currency ?? null, search ?? null, from ?? null, to ?? null,
+  ]);
+  const filters = Object.fromEntries(Object.entries({ status: status ?? null, currency, reference: search, from, to })
+    .filter(([, value]) => value !== undefined));
+  return { filters, registry: { plans: rows.slice(0, listLimit), truncated: rows.length > listLimit } };
 }
 
-export async function exportLiquidityPlanRegistry(db, actor, { status } = {}) {
-  const registry = await listLiquidityPlans(db, actor, { status });
-  return { schemaVersion: 1, filters: { status: status ?? null }, ...registry };
+export async function listLiquidityPlans(db, actor, selection) {
+  return (await readLiquidityPlanRegistry(db, actor, selection)).registry;
+}
+
+export async function exportLiquidityPlanRegistry(db, actor, selection) {
+  const { filters, registry } = await readLiquidityPlanRegistry(db, actor, selection);
+  return { schemaVersion: 1, filters, ...registry };
 }
 
 export async function createLiquidityPlan(client, actor, { reference, currency, asOf, through, openingMinor, minimumMinor, reason } = {}) {

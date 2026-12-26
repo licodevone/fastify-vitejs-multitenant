@@ -4,7 +4,7 @@ Cada revisão preserva a identificação, o papel e, quando aplicável, a alçad
 
 O perfil solicitante abre a revisão. Os perfis revisores podem recomendar manter, retirar ou investigar a concessão. O titular e o solicitante ficam impedidos de tomar a decisão, mesmo quando possuem um perfil de revisão. Uma nova revisão exige outra referência. A lista mostra até 100 revisões, priorizando as pendentes.
 
-`GET /api/access-review/reviews` aceita o filtro opcional `status` com os valores `PENDING` e `REVIEWED`. A consulta aplica a situação antes do limite de 100 registros e preserva as permissões e o escopo da filial. O painel oferece os mesmos filtros e inicia com todas as situações.
+`GET /api/access-review/reviews` aceita filtros combináveis por situação (`status=PENDING|REVIEWED`), parecer (`decision=retain|remove|investigate`), UUID completo da revisão (`id`) e intervalo inclusivo de abertura em UTC (`openedFrom` e `openedTo`, em `AAAA-MM-DD`). A consulta aplica os filtros antes do limite de 100 registros e preserva as permissões e o escopo da filial. O painel oferece os mesmos filtros e inicia com todas as situações.
 
 `GET /api/access-review/reviews/export` baixa um resumo JSON versionado da última consulta do painel. O arquivo inclui o filtro, o indicador de truncamento e apenas identificador da revisão, situação, decisão e datas de abertura e decisão. O resumo omite identificação de pessoas, dados da concessão e campos de texto livre.
 

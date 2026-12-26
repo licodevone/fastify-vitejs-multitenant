@@ -32,8 +32,11 @@ export function renderBank(container, context) {
     if (actor.role === "controller" && !matched) {
       control = renderBankMatchCandidates(entry, context, targetDocument);
     }
+    const dossier = element("a", "Baixar dossiê JSON", "secondary");
+    dossier.href = `${base}/${encodeURIComponent(entry.id)}/export`;
+    dossier.setAttribute("aria-label", `Baixar dossiê JSON do lançamento ${entry.reference}`);
     return [entry.accountCode, entry.postedOn, entry.reference, entry.direction === "DEBIT" ? "Saída" : "Entrada",
-      accountingMoney(entry.amountMinor, entry.currency), control];
+      accountingMoney(entry.amountMinor, entry.currency), control, dossier];
   };
   const form = element("form", undefined, "filter");
   const submit = element("button", "Consultar extratos", "secondary");
@@ -64,7 +67,7 @@ export function renderBank(container, context) {
       summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
         row.status === "MATCHED" ? "Conciliado" : "A conciliar", row.count, accountingMoney(row.amountMinor, row.currency)])));
     output.append(entries.length
-      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação"], entries.map(entry => entryRow(entry, targetDocument)))
+      ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"], entries.map(entry => entryRow(entry, targetDocument)))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));
     if (truncated) output.append(element("p", "O resumo inclui as linhas além do limite exibido."));
     const download = element("a", "Baixar extratos em JSON", "secondary");

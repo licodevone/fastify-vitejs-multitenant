@@ -27,7 +27,8 @@ import { cancelDispatchPacking, createDispatchPacking, exportDispatchPacking, li
 import { createShipmentPackage, exportShipmentPackages, listShipmentPackages } from '../sales/packaging.mjs';
 import { assignStockLocation, createStockLocation, exportStockLocationCoverage, exportStockLocationHistory, listStockLocationCoverage,
   exportStockLocationRegistry, listStockLocationHistory, listStockLocations } from '../inventory/locations.mjs';
-import { actOnStockTransfer, createStockTransfer, exportStockTransfers, listStockTransfers, listTransferredLotCustody } from '../inventory/transfers.mjs';
+import { actOnStockTransfer, createStockTransfer, exportStockTransfer, exportStockTransfers, listStockTransfers,
+  listTransferredLotCustody } from '../inventory/transfers.mjs';
 import { exportTransferredLotTrace, getTransferredLotTrace } from '../inventory/transferred-lot-trace.mjs';
 import { exportCustodyReconciliation, listCustodyReconciliation } from '../inventory/custody-reconciliation.mjs';
 import { buildCrossBorderPreflight, listCrossBorderSources } from '../localization/cross-border.mjs';
@@ -275,6 +276,11 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   app.get(`${stockTransferPath}/export`, async (request, reply) => {
     const report = await exportStockTransfers(pool, requireActor(request), { status: request.query.status });
     return reply.header('Content-Disposition', 'attachment; filename="transferencias-estoque.json"')
+      .header('Cache-Control', 'private, no-store').send(report);
+  });
+  app.get(`${stockTransferPath}/:id/export`, async (request, reply) => {
+    const report = await exportStockTransfer(pool, requireActor(request), request.params.id);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-transferencia-estoque.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });
   app.get('/api/stock/transferred-lots', async request => listTransferredLotCustody(pool, requireActor(request), { sku: request.query.sku }));
@@ -899,10 +905,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
 
   app.get('/api/access-review/grants', async request => listAccessGrants(pool, requireActor(request, { accessReview: true })));
   app.get('/api/access-review/reviews', async request => listAccessReviews(
-    pool, requireActor(request, { accessReview: true }), { status: request.query.status },
+    pool, requireActor(request, { accessReview: true }), request.query,
   ));
   app.get('/api/access-review/reviews/export', async (request, reply) => {
-    const report = await exportAccessReviewRegistry(pool, requireActor(request, { accessReview: true }), { status: request.query.status });
+    const report = await exportAccessReviewRegistry(pool, requireActor(request, { accessReview: true }), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="registro-recertificacao-acessos.json"')
       .header('Cache-Control', 'private, no-store').send(report);
   });

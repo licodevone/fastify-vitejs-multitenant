@@ -28,6 +28,8 @@ A consulta `GET /api/bank/statements` aceita os filtros opcionais `accountCode`,
 
 O campo `summary` contabiliza todas as linhas do recorte antes da paginação, separadas por moeda, direção e situação. Quantidade de linhas e total em unidades monetárias mínimas são enviados como texto decimal exato. `GET /api/bank/statements/export` baixa a mesma página, totais, cursor seguinte e indicação de truncamento em JSON, com os filtros efetivos e `schemaVersion: 1`.
 
+Tesouraria e controle podem consultar o dossiê de um lançamento da filial em `GET /api/bank/statements/:id`. O JSON contém o lançamento, a conciliação vigente e até 100 recibos recentes com evidência registrada do lançamento. Cada recibo identifica todas as posições correspondentes no arquivo, inclusive repetições. `importReceiptsTruncated` sinaliza quando há mais recibos documentados. O painel baixa o mesmo dossiê em `GET /api/bank/statements/:id/export`.
+
 O controle pode desfazer a conciliação de recebimentos e reembolsos de vendas com versão e justificativa. O lançamento importado volta a ficar disponível, e o vínculo anterior permanece no histórico do documento. O razão preserva o lançamento financeiro original.
 
 A fila de pendências reúne lançamentos de extrato sem vínculo, recebimentos e reembolsos de clientes sem conciliação e pagamentos de fornecedores ainda registrados e pendentes. A data de referência inclui registros com data efetiva até aquele dia e define a idade em dias corridos. Recebimentos, reembolsos e pagamentos usam o fuso contábil cadastrado para a empresa. O extrato mantém a data bancária informada na importação. A situação de conciliação corresponde à consulta atual, inclusive quando a data de referência é anterior.

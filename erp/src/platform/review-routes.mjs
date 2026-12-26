@@ -1,4 +1,4 @@
-import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementImportReceiptDossier, importBankStatement,
+import { exportBankStatementImportReceipts, exportBankStatementRegistry, getBankStatementEntryDossier, getBankStatementImportReceiptDossier, importBankStatement,
   listBankStatementImportReceipts, listBankStatementMatchCandidates, previewBankStatementImport, readBankStatementRegistry } from '../bank/index.mjs';
 import { exportBankReconciliationWorklist, listBankReconciliationWorklist } from '../bank/worklist.mjs';
 import { convertFx, createFxQuote, exportFxQuotes, listFxQuotes, reviewFxQuote } from '../fx/index.mjs';
@@ -42,6 +42,15 @@ export function registerReviewRoutes(app, pool, { requireActor, bodyObject, idem
   app.get('/api/bank/statements/:id/match-candidates', async (request, reply) => {
     const report = await listBankStatementMatchCandidates(pool, requireActor(request), request.params.id, request.query);
     return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
+  const entryDossier = request => getBankStatementEntryDossier(pool, requireActor(request), request.params.id);
+  app.get('/api/bank/statements/:id', async (request, reply) => {
+    return reply.header('Cache-Control', 'private, no-store').send(await entryDossier(request));
+  });
+  app.get('/api/bank/statements/:id/export', async (request, reply) => {
+    const dossier = await entryDossier(request);
+    return reply.header('Content-Disposition', 'attachment; filename="dossie-lancamento-bancario.json"')
+      .header('Cache-Control', 'private, no-store').send(dossier);
   });
   app.get('/api/bank/statements/export', async (request, reply) => {
     const report = await exportBankStatementRegistry(pool, requireActor(request), bankStatementFilters(request));

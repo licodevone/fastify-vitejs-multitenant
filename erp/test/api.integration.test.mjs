@@ -680,6 +680,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(liquidityRegistryDownload.headers['cache-control'], 'private, no-store');
   assert.deepEqual(liquidityRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'APPROVED' },
     ...approvedLiquidityPlans, truncated: false });
+  const liquidityFilters = { status: 'APPROVED', currency: 'BRL', reference: 'liquidez-01', from: '2026-12-21', to: '2026-12-21' };
+  const liquidityQuery = new URLSearchParams(liquidityFilters);
+  const filteredLiquidityPlans = await get(`${liquidityPath}?${liquidityQuery}`, treasury);
+  assert.deepEqual(filteredLiquidityPlans.plans.map(row => row.id), [liquidityDraft.json().plan.id]);
+  assert.deepEqual(await get(`${liquidityPath}/export?${liquidityQuery}`, treasury), {
+    schemaVersion: 1, filters: liquidityFilters, ...filteredLiquidityPlans,
+  });
   const liquidityReport = await get(`${liquidityRecordPath}/projection`, treasury);
   const { projection: cashProjection } = liquidityReport;
   const liquidityDownload = await app.inject({ url: liquidityExportPath, headers: { cookie: treasury } });
@@ -2804,6 +2811,16 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankImport.statusCode, 201, bankImport.payload);
   const bankEntries = bankImport.json().imported.entries;
   const originalImportReceipt = bankImport.json().imported.receipt;
+  const entryDossierPath = `${bankUrl}/${bankEntries[0].id}`;
+  const entryDossier = await get(entryDossierPath, controller);
+  assert.equal(entryDossier.reconciliationStatus, 'UNMATCHED');
+  assert.deepEqual(entryDossier.importReceipts, [{ id: originalImportReceipt.id, importedBy: originalImportReceipt.importedBy,
+    importedAt: originalImportReceipt.importedAt, positions: [{ lineNumber: 1, status: 'NEW' }] }]);
+  const entryDossierDownload = await app.inject({ url: `${entryDossierPath}/export`, headers: { cookie: treasury } });
+  assert.equal(entryDossierDownload.headers['content-disposition'], 'attachment; filename="dossie-lancamento-bancario.json"');
+  assert.equal(entryDossierDownload.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(entryDossierDownload.json(), entryDossier);
+  await get(entryDossierPath, requester, 403);
   assert.equal(originalImportReceipt.accountCode, 'TES-01');
   assert.equal(originalImportReceipt.inserted, submittedStatement.entries.length);
   assert.deepEqual((await post(treasury, bankUrl, submittedStatement, statementImportKey)).json().imported.receipt, originalImportReceipt);
@@ -4356,6 +4373,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   ));
   assert.deepEqual(accessRegistryDownload.json(), { schemaVersion: 1, filters: { status: 'REVIEWED' },
     reviews: minimizedAccessReviews, truncated: reviewedAccessQueue.truncated });
+  const accessOpened = review.createdAt.slice(0, 10);
+  const accessSelection = { status: 'REVIEWED', decision: 'remove', id: review.id, openedFrom: accessOpened, openedTo: accessOpened };
+  const accessSearch = new URLSearchParams(accessSelection);
+  assert.deepEqual(await get(`${accessUrl}?${accessSearch}`, accessReviewer), { reviews: [decision.json().review], truncated: false });
+  assert.deepEqual(await get(`${accessUrl}/export?${accessSearch}`, accessReviewer), {
+    schemaVersion: 1, filters: accessSelection, reviews: minimizedAccessReviews.filter(row => row.id === review.id), truncated: false,
+  });
   assert.equal(decision.json().review.grant.approvalLimitMinor, approverGrant.approvalLimitMinor);
   const reviewedAccessPath = `${accessUrl}/${review.id}/export`;
   await get(reviewedAccessPath, controller, 403);
@@ -4957,7 +4981,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   });
   assert.equal(transferCreated.statusCode, 201, transferCreated.payload);
   const transferId = transferCreated.json().transfer.id;
+  const transferDossierPath = `${transferPath}/${transferId}/export`;
   assert.ok(!(await get(transferPath, receivingWarehouse)).transfers.some(item => item.id === transferId));
+  await get(transferDossierPath, receivingWarehouse, 404);
+  await get(transferDossierPath, requester, 403);
   const dispatchedTransfer = await post(warehouse, `${transferPath}/${transferId}/actions/dispatch`, { reason: 'Separado e despachado' });
   assert.equal(dispatchedTransfer.statusCode, 200, dispatchedTransfer.payload);
   assert.equal(dispatchedTransfer.json().transfer.status, 'IN_TRANSIT');
@@ -4969,6 +4996,11 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(firstReceipt.statusCode, 200, firstReceipt.payload);
   assert.equal(firstReceipt.json().transfer.status, 'IN_TRANSIT');
   assert.deepEqual(firstReceipt.json().transfer.remainingItems, [{ sku: 'CAIXA', quantity: 1 }]);
+  const transferDossier = await app.inject({ url: transferDossierPath, headers: { cookie: receivingWarehouse } });
+  assert.equal(transferDossier.statusCode, 200, transferDossier.payload);
+  assert.equal(transferDossier.headers['content-disposition'], 'attachment; filename="dossie-transferencia-estoque.json"');
+  assert.equal(transferDossier.headers['cache-control'], 'private, no-store');
+  assert.deepEqual(transferDossier.json(), { schemaVersion: 1, ...firstReceipt.json() });
   assert.equal(await quantityAtDestination(), destinationBefore + 1);
   const receivedTransfer = await post(receivingWarehouse, `${transferPath}/${transferId}/actions/receive`, { reason: 'Volume conferido' });
   assert.equal(receivedTransfer.statusCode, 200, receivedTransfer.payload);
