@@ -383,7 +383,9 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
     const path = `${base}/${encodeURIComponent(preview.id)}`;
     const dossier = element('a', 'Baixar dossiê da prévia em JSON', 'secondary');
     dossier.href = `${path}/export`;
-    actions.append(dossier, renderTransportFiscalComparison(path, { api, element, makeTable }));
+    const identity = element('details');
+    identity.append(element('summary', 'Ver UUID da prévia'), element('p', preview.id));
+    actions.append(dossier, identity, renderTransportFiscalComparison(path, { api, element, makeTable }));
     if (actor.role === 'transport_fiscal_reviewer' && preview.status === 'DRAFT' && preview.isLatest) {
       for (const [decision, label] of [['APPROVED', 'Aprovar conferência'], ['RETURNED', 'Devolver']]) actions.append(button(label,
         () => openOperationalForm(label, `${path}/review`, [{ name: 'reason', label: 'Justificativa' }], '', { decision })));
@@ -397,32 +399,49 @@ export function renderTransportFiscal(container, { data, actor, api, element, fi
   submit.type = 'submit';
   form.append(field('status', 'Situação da prévia', { optional: true, choices: [['', 'Todas'], ...Object.entries(labels)] }),
     field('model', 'Modelo', { optional: true, choices: [['', 'Todos'], ['CTE', 'CT-e'], ['MDFE', 'MDF-e']] }),
-    field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }), submit);
+    field('revision', 'Versão da prévia', { optional: true, choices: [['', 'Todas'], ['LATEST', 'Mais recentes'], ['SUPERSEDED', 'Substituídas']] }),
+    field('previewId', 'UUID da prévia', { optional: true, maxLength: 36 }), submit);
   const output = element('div');
   const notice = element('p');
   notice.setAttribute('role', 'status');
-  function show(previews, query = '') {
-    const download = element('a', 'Baixar este recorte de prévias em JSON', 'secondary');
+  function show({ previews, nextCursor }, params = new URLSearchParams()) {
+    const query = params.size ? `?${params}` : '';
+    const download = element('a', 'Baixar esta página de prévias em JSON', 'secondary');
     download.href = `${base}/export${query}`;
     output.replaceChildren(previews.length
       ? makeTable(['Expedição', 'Modelo', 'Versão', 'Transportadora', 'Origem', 'Situação', 'Ações'], previews.map(renderRow))
-      : element('p', 'Nenhuma pré-conferência neste recorte da filial.'), download);
-    notice.textContent = previews.length === 100 ? 'Exibindo até 100 prévias.' : '';
+      : element('p', 'Nenhuma pré-conferência neste recorte da filial.'));
+    const controls = element('div', undefined, 'filter');
+    if (params.has('cursor')) {
+      const first = new URLSearchParams(params);
+      first.delete('cursor');
+      controls.append(button('Primeira página', () => load(first)));
+    }
+    if (nextCursor) {
+      const next = new URLSearchParams(params);
+      next.set('cursor', nextCursor);
+      controls.append(button('Próximas prévias', () => load(next)));
+    }
+    controls.append(download);
+    output.append(controls);
+    notice.textContent = nextCursor ? 'Há mais prévias neste recorte.' : '';
   }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
+  async function load(params) {
     if (submit.disabled) return;
-    const params = new URLSearchParams([...new FormData(form)].filter(([, value]) => value));
     const query = params.size ? `?${params}` : '';
     submit.disabled = true;
     notice.textContent = 'Consultando prévias…';
     try {
-      const { previews } = await api(base + query);
-      show(previews, query);
+      show(await api(base + query), params);
     } catch (error) { notice.textContent = error.message; }
     finally { submit.disabled = false; }
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const entries = [...new FormData(form)].map(([key, value]) => [key, value.trim()]);
+    void load(new URLSearchParams(entries.filter(([, value]) => value)));
   });
-  show(data.previews);
+  show(data);
   container.replaceChildren(header, element('p', 'A conferência preserva os dados da operação de transporte. Nenhum documento fiscal é emitido.'),
     form, notice, output,
     renderFiscalLoadPacket(data.loads, { api, element, field, button, makeTable }));

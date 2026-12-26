@@ -1426,5 +1426,34 @@ test('ordens congelam a estrutura e concluem com consumo atÃ´mico, saldo disponÃ
     assert.equal(competing.filter(item => item.status === 'fulfilled').length, 1);
     assert.equal(competing.find(item => item.status === 'rejected').reason.statusCode, 409);
     assert.equal((await getProductionLotStock(db, controller, source)).lotAvailable, '0');
+
+    const finishedLot = { sku: 'LEG', lotCode };
+    await transaction(db, client => actOnProductionLotStock(client, controller, {
+      ...finishedLot, action: 'initialize', quantity: 1, reason,
+    }));
+    const reverseSource = () => transaction(db, client => actOnProductionOrder(client, manager, sourceOrderId, 'reverse-output', {
+      reportId: counted.reportId, reason,
+    }));
+    await assert.rejects(reverseSource(), { code: 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE' });
+    const reverseFinished = () => transaction(db, client => actOnProductionOrder(client, manager, destination.orderId, 'reverse-output', {
+      reportId: destination.reportId, reason,
+    }));
+    const attempts = await Promise.allSettled([reverseFinished(), reverseFinished()]);
+    const reversed = attempts.find(item => item.status === 'fulfilled').value;
+    assert.equal(reversed.status, 'RELEASED');
+    assert.equal(reversed.remainingQuantity, 1);
+    assert.equal(attempts.find(item => item.status === 'rejected').reason.code, 'PRODUCTION_OUTPUT_ALREADY_REVERSED');
+    const sourceAfterReversal = await getProductionLotStock(db, controller, source);
+    assert.equal(sourceAfterReversal.lotAvailable, '2');
+    assert.equal((await getProductionLotStock(db, controller, finishedLot)).quantity, '0');
+    const returned = sourceAfterReversal.events.filter(item => item.action === 'production_input_return');
+    assert.equal(returned.length, 1);
+    assert.equal(returned[0].id, reversed.reports[0].reversal.id);
+    assert.equal(returned[0].productionOutputReportId, destination.reportId);
+    assert.equal(returned[0].quantity, '2');
+    assert.equal(returned[0].actorId, manager.id);
+    const returnEvidence = await getProductionLotReversalEvidence(db, controller, source);
+    assert.ok(returnEvidence.movements.some(row => row.action === 'production_input_return' && row.quantity === '2' && row.count === '1'));
+    assert.deepEqual((await exportProductionReportDossier(db, planner, destination.orderId, destination.reportId)).inputLots, destination.inputLots);
   });
 });

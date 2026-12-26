@@ -10,6 +10,8 @@ Para uma futura integração, consulte os manuais e notas técnicas vigentes do 
 
 `GET /api/fiscal/transport/previews` aceita `status=DRAFT|APPROVED|RETURNED`, `transportId`, `model=CTE|MDFE` e `revision=LATEST|SUPERSEDED`. A consulta aplica os filtros antes do limite de 100 registros e calcula a versão mais recente do modelo considerando todo o histórico do transporte. O painel permite combinar situação, modelo e versão.
 
+O filtro `previewId` localiza uma versão pelo UUID completo. Quando houver mais resultados, use `nextCursor` em `cursor` com os mesmos filtros para consultar a página seguinte. A posição usa o instante de criação e o UUID, ambos em ordem decrescente. O painel permite avançar ou voltar ao início e baixa a página exibida.
+
 `GET /api/fiscal/transport/previews/export` baixa um JSON versionado com os mesmos campos, filtros e permissões da lista. O arquivo indica quando o recorte ultrapassa 100 versões. O download no painel usa os filtros da última consulta concluída. O dossiê individual em `GET /api/fiscal/transport/previews/:id/export` inclui a captura da versão selecionada e seu histórico de preparação e revisão, com autoria, datas e justificativas.
 
 `GET /api/fiscal/transport/previews/:id/comparison` compara a captura da versão com o transporte atual da filial. O relatório indica correspondência, campos alterados ou origem indisponível. A alteração da situação também aparece quando o despacho ou a entrega ocorre depois da captura. O painel mostra os valores capturado e atual de cada campo alterado e baixa o mesmo relatório com `download=1`. A comparação é uma consulta interna e preserva a captura e a decisão registradas.

@@ -75,7 +75,7 @@ import { createFreightEstimate, exportFreightEstimates, listFreightEstimates, re
 import { actOnFreightContract, createFreightContract, exportFreightContracts, listFreightContracts } from '../transport/freight-contracts.mjs';
 import { buildTransportFiscalLoadPacket, listTransportFiscalLoads } from '../transport-fiscal/load-packets.mjs';
 import { compareTransportFiscalPreview, createTransportFiscalPreview, exportTransportFiscalPreviewDossier, exportTransportFiscalPreviews, getTransportFiscalPreview,
-  listTransportFiscalPreviews, listTransportFiscalSources, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
+  listTransportFiscalSources, readTransportFiscalPreviews, reviewTransportFiscalPreview } from '../transport-fiscal/index.mjs';
 import { idempotentMutation, transaction } from './store.mjs';
 
 export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObject, idempotencyKey, calculateMaterialPlan, purchases, sales }) {
@@ -1550,9 +1550,10 @@ export function registerMigrationPilotRoutes(app, pool, { requireActor, bodyObje
   });
 
   app.get('/api/fiscal/transport/sources', async request => ({ sources: await listTransportFiscalSources(pool, requireActor(request)) }));
-  app.get('/api/fiscal/transport/previews', async request => ({
-    previews: await listTransportFiscalPreviews(pool, requireActor(request), request.query),
-  }));
+  app.get('/api/fiscal/transport/previews', async request => {
+    const { previews, truncated, nextCursor } = await readTransportFiscalPreviews(pool, requireActor(request), request.query);
+    return { previews, truncated, ...(nextCursor ? { nextCursor } : {}) };
+  });
   app.get('/api/fiscal/transport/previews/export', async (request, reply) => {
     const report = await exportTransportFiscalPreviews(pool, requireActor(request), request.query);
     return reply.header('Content-Disposition', 'attachment; filename="previas-fiscais-transporte.json"')

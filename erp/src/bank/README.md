@@ -30,6 +30,8 @@ A consulta `GET /api/bank/statements` aceita os filtros opcionais `accountCode`,
 
 O campo `summary` contabiliza todas as linhas do recorte antes da paginação, separadas por moeda, direção e situação. Quantidade de linhas e total em unidades monetárias mínimas são enviados como texto decimal exato. `GET /api/bank/statements/export` baixa a mesma página, totais, cursor seguinte e indicação de truncamento em JSON, com os filtros efetivos e `schemaVersion: 1`.
 
+O campo `netByCurrency` mostra a movimentação líquida por moeda no mesmo recorte completo. O valor `netMinor` corresponde à soma dos créditos menos a soma dos débitos em unidades monetárias mínimas, em texto decimal com sinal quando negativo. A movimentação parte das linhas importadas e representa a variação do recorte selecionado.
+
 Para consultar conciliações vigentes, use o UUID completo da compra ou venda em `matchedOrderId` e o tipo em `matchedDocumentType` (`PURCHASE_PAYMENT`, `SALE_RECEIPT` ou `SALE_REFUND`). Os filtros combinam com os demais e afetam as linhas e os totais antes da paginação. Conciliações desfeitas continuam disponíveis no histórico individual do lançamento.
 
 Tesouraria e controle podem consultar o dossiê de um lançamento da filial em `GET /api/bank/statements/:id`. O JSON contém o lançamento, a conciliação vigente e até 100 recibos recentes com evidência registrada do lançamento. Cada recibo identifica todas as posições correspondentes no arquivo, inclusive repetições. `importReceiptsTruncated` sinaliza quando há mais recibos documentados. O painel baixa o mesmo dossiê em `GET /api/bank/statements/:id/export`.

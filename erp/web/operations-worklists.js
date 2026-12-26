@@ -998,6 +998,7 @@ export function renderProductionLotStock({ actor, api, element, field, button, m
   const labels = { initialize: "Registrar contagem inicial", issue: "Registrar baixa do lote", release: "Retirar quantidade do controle por lote",
     sale_reserve: "Reserva para venda", sale_ship: "Expedição de venda", sale_release: "Liberação de reserva de venda",
     sale_return: "Devolução de venda", transfer_out: "Transferência de lote", production_consume: "Consumo em produção",
+    production_input_return: "Devolução de insumo por estorno de produção",
     production_output_reversal: "Estorno da produção do lote" };
   form.addEventListener("submit", async event => {
     event.preventDefault();

@@ -90,11 +90,13 @@ export function renderBank(container, context) {
     params.set("cursor", cursor);
     void loadPage(params, currentCandidate);
   });
-  function show({ entries, summary, truncated, nextCursor }, params = new URLSearchParams(), targetDocument) {
+  function show({ entries, summary, netByCurrency, truncated, nextCursor }, params = new URLSearchParams(), targetDocument) {
     output.replaceChildren();
     if (summary.length) output.append(makeTable(["Moeda", "Direção", "Conciliação", "Linhas no recorte", "Valor no recorte"],
       summary.map(row => [row.currency, row.direction === "DEBIT" ? "Saída" : "Entrada",
         row.status === "MATCHED" ? "Conciliado" : "A conciliar", row.count, accountingMoney(row.amountMinor, row.currency)])));
+    if (netByCurrency.length) output.append(makeTable(["Moeda", "Movimentação líquida do recorte"],
+      netByCurrency.map(row => [row.currency, accountingMoney(row.netMinor, row.currency)])));
     output.append(entries.length
       ? makeTable(["Conta", "Data", "Referência", "Direção", "Valor", "Conciliação", "Dossiê"], entries.map(entry => entryRow(entry, targetDocument)))
       : element("p", "Nenhuma linha de extrato neste recorte.", "empty"));

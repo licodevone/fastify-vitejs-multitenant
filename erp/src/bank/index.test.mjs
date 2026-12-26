@@ -354,6 +354,10 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
     { currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '100', amountMinor: String(BigInt(base.amountMinor) * 100n) },
     { currency: 'EUR', direction: 'CREDIT', status: 'UNMATCHED', count: '1', amountMinor: '30' },
   ]);
+  assert.deepEqual(registry.netByCurrency, [
+    { currency: 'BRL', netMinor: String(-101n * BigInt(base.amountMinor)) },
+    { currency: 'EUR', netMinor: '30' },
+  ]);
   const exact = { accountCode: 'B01', currency: 'EUR', direction: 'CREDIT', amountMinor: '30', status: 'UNMATCHED', limit: 1 };
   const exactRegistry = await readBankStatementRegistry(db, controller, exact);
   assert.deepEqual(exactRegistry.entries.map(row => row.reference), ['C-EUR']);
@@ -374,6 +378,7 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   assert.equal(oldest.nextCursor, null);
   assert.equal(oldest.truncated, false);
   assert.deepEqual(oldest.summary, registry.summary);
+  assert.deepEqual(oldest.netByCurrency, registry.netByCurrency);
 
   const filters = { ...query, status: 'MATCHED' };
   const matched = await readBankStatementRegistry(db, treasury, filters);
@@ -392,7 +397,8 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   assert.deepEqual((await readBankStatementRegistry(db, remote, matchedFilters)).entries, []);
   await assert.rejects(readBankStatementRegistry(null, controller, { matchedOrderId: 'invalid' }), { code: 'INVALID_BANK_STATEMENT_MATCH_FILTER' });
   for (const isolated of [remote, external]) {
-    assert.deepEqual(await readBankStatementRegistry(db, isolated, filters), { entries: [], summary: [], truncated: false, nextCursor: null });
+    assert.deepEqual(await readBankStatementRegistry(db, isolated, filters),
+      { entries: [], summary: [], netByCurrency: [], truncated: false, nextCursor: null });
   }
   const datedFilters = { ...filters, from: '2026-12-19', to: '2026-12-19' };
   assert.deepEqual(await readBankStatementRegistry(db, treasury, datedFilters), matched);
@@ -421,7 +427,11 @@ test('busca o trecho literal da referência do extrato antes do limite e no esco
   });
   const [tail] = second.entries;
   const exhausted = await readBankStatementRegistry(db, controller, { ...pageFilters, cursor: `${tail.postedOn}:${tail.id}` });
-  assert.deepEqual(exhausted, { entries: [], summary: until.summary, truncated: false, nextCursor: null });
+  assert.deepEqual(exhausted,
+    { entries: [], summary: until.summary, netByCurrency: until.netByCurrency, truncated: false, nextCursor: null });
+  await add(treasury, 'B01', [{ ...base, direction: 'CREDIT', reference: 'Crédito compensado' }]);
+  const balanced = await readBankStatementRegistry(db, controller, { accountCode: 'B01', to: base.postedOn, currency: 'BRL' });
+  assert.deepEqual(balanced.netByCurrency, [{ currency: 'BRL', netMinor: '0' }]);
   for (const cursor of [null, '', expected.id, `2026-02-30:${expected.id}`, `2026-12-19:${expected.id.slice(1)}\n`]) {
     await assert.rejects(readBankStatementRegistry(null, controller, { cursor }), { code: 'INVALID_BANK_STATEMENT_CURSOR' });
   }

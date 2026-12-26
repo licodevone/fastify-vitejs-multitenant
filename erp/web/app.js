@@ -414,12 +414,12 @@ async function loadView() {
     if (version !== state.selectionVersion) return;
     state.migrationPilotData = data;
   } else if (view === "fiscal-transporte") {
-    const [{ previews }, { sources }, loads] = await Promise.all([api("/api/fiscal/transport/previews"),
+    const [previewRegistry, { sources }, loads] = await Promise.all([api("/api/fiscal/transport/previews"),
       state.actor.role === "transport_fiscal_preparer" ? api("/api/fiscal/transport/sources") : { sources: [] },
       api("/api/fiscal/transport/loads"),
     ]);
     if (version !== state.selectionVersion) return;
-    state.migrationPilotData = { previews, sources, loads };
+    state.migrationPilotData = { ...previewRegistry, sources, loads };
   } else if (view === "estoque") {
     const [stock, inventory] = await Promise.all([api("/api/stock"),
       canReadInventoryCounts() ? api("/api/inventory/counts") : { counts: [] }]);
@@ -1221,7 +1221,7 @@ function renderProductionOrders() {
             && ["RELEASED", "COMPLETED"].includes(order.status)) {
             reversal = button("Estornar produção", () => openOperationalForm("Estornar produção do lote", `${base}/${encodeURIComponent(order.id)}/actions/reverse-output`,
               [{ name: "reason", label: "Justificativa", options: { maxLength: 400 } }],
-              "O ERP confere o saldo do lote e a possibilidade de reverter os movimentos de insumos.", { reportId: report.id }));
+              "Após conferir o saldo do produto acabado, o ERP restitui os insumos, inclusive às origens identificadas por lote.", { reportId: report.id }));
           }
           const dossier = element("a", "Baixar dossiê do apontamento em JSON", "secondary");
           dossier.href = `${base}/${encodeURIComponent(order.id)}/reports/${encodeURIComponent(report.id)}/export`;
@@ -1686,6 +1686,7 @@ function renderProjects(container) {
       renderProjectBudgetRevisions(project, { actor: state.actor, api, element, field, button, makeTable, openOperationalForm, accountingMoney, activityDate }),
       renderProjectStaffing(project), renderProjectLaborCosts(project), renderProjectIndirectCosts(project, {
         actor: state.actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth,
+        renderPostingPreview: renderProjectPostingPreview,
       }), renderProjectContract(project),
     );
     return section;
@@ -1885,7 +1886,7 @@ function renderProjectBilling(project) {
           const download = element("a", "Baixar dossiê em JSON", "secondary");
           download.href = `${readinessPath}/export`;
           controls.append(consult, download, diagnostic);
-          if (actor.role === "controller") controls.append(renderProjectBillingPostingPreview(`${draftPath}/posting-preview`));
+          if (actor.role === "controller") controls.append(renderProjectPostingPreview(`${draftPath}/posting-preview`));
         }
         if (actor.role === "controller" && row.status === "PENDING" && row.createdBy !== actor.id) {
           for (const [decision, label] of [["approve", "Aprovar"], ["reject", "Rejeitar"]]) controls.append(button(label,
@@ -1988,16 +1989,20 @@ function renderBillingFiscalReferenceHistory(path, statuses) {
   return details;
 }
 
-function renderProjectBillingPostingPreview(path) {
+function renderProjectPostingPreview(path, {
+  fixedPeriod, debitLabel = "Conta de recebíveis", creditLabel = "Conta de receita",
+  filename = "previa-contabil-cobranca-projeto.json",
+} = {}) {
   const details = element("details");
   const form = element("form", undefined, "filter");
   const output = element("div");
   output.setAttribute("aria-live", "polite");
   const submit = element("button", "Calcular prévia contábil", "secondary");
   submit.type = "submit";
-  form.append(field("period", "Competência aberta", { type: "month", value: currentAccountingMonth() }),
-    field("debitAccount", "Conta de recebíveis", { maxLength: 40 }),
-    field("creditAccount", "Conta de receita", { maxLength: 40 }), submit);
+  form.append(fixedPeriod ? element("p", `Competência ${fixedPeriod}`)
+    : field("period", "Competência aberta", { type: "month", value: currentAccountingMonth() }),
+    field("debitAccount", debitLabel, { maxLength: 40 }),
+    field("creditAccount", creditLabel, { maxLength: 40 }), submit);
   details.append(element("summary", "Simular partidas contábeis"), form, output);
   form.addEventListener("submit", async event => {
     event.preventDefault();
@@ -2011,7 +2016,10 @@ function renderProjectBillingPostingPreview(path) {
         makeTable(["Conta", "Débito", "Crédito"], report.lines.map(line => [
           line.account, accountingMoney(line.debitMinor, report.currency), accountingMoney(line.creditMinor, report.currency),
         ])),
-        button("Baixar prévia contábil em JSON", () => downloadJson(element, report, "previa-contabil-cobranca-projeto.json")));
+        button("Baixar prévia contábil em JSON", () => downloadJson(element, report, filename)));
+      if (report.blockers?.includes("LEDGER_AMOUNT_OUT_OF_RANGE")) {
+        output.prepend(element("p", "O valor ultrapassa o limite por partida do razão."));
+      }
     } catch (error) { output.textContent = error.message; }
     finally { submit.disabled = false; }
   });

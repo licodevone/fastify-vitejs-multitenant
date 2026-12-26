@@ -404,12 +404,12 @@ async function reverseOutput(client, actor, order, reportId, reason) {
   for (const sku of [...expected.keys()].sort((a, b) => a.localeCompare(b))) await stockPosition(client, actor, sku);
   const { rows: [lot] } = await client.query(`SELECT quantity, reserved,
       EXISTS (SELECT 1 FROM erp_production_lot_stock_event WHERE report_id = $4 AND action <> 'initialize') AS destination,
-      EXISTS (SELECT 1 FROM erp_production_input_lot WHERE input_report_id = $4 OR output_report_id = $4) AS traced_use,
+      EXISTS (SELECT 1 FROM erp_production_input_lot WHERE input_report_id = $4) AS traced_use,
       EXISTS (SELECT 1 FROM erp_production_lot_active_quality_hold WHERE report_id = $4) AS held
     FROM erp_production_lot_stock WHERE company_id = $1 AND branch_id = $2 AND sku = $3 AND report_id = $4 FOR UPDATE`,
   [scope[0], scope[1], order.sku, reportId]);
   if (lot?.quantity !== report.quantity || lot.reserved !== '0' || lot.destination || lot.traced_use || lot.held) {
-    fail(409, 'O lote precisa ter saldo integral conferido, sem reserva, bloqueio, insumo identificado ou movimentação de destino.', 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE');
+    fail(409, 'O lote precisa ter saldo integral conferido, sem reserva, bloqueio ou movimentação de destino.', 'PRODUCTION_OUTPUT_LOT_NOT_REVERSIBLE');
   }
 
   const reversalId = randomUUID();
@@ -420,6 +420,12 @@ async function reverseOutput(client, actor, order, reportId, reason) {
     VALUES ($1,$2,'production_output_reversal',$3,$4,$5)`, [reversalId, reportId, report.quantity, actor.id, reason]);
   const changes = new Map(original.rows.map(row => [row.sku, { onHand: -Number(row.on_hand_delta), reserved: 0 }]));
   await moveStock(client, actor, 'production_output_reversal', reversalId, changes);
+  // The original input allocations remain immutable and identify the lots restored by this reversal.
+  await client.query(`UPDATE erp_production_lot_stock source SET quantity = source.quantity + input.quantity
+    FROM erp_production_input_lot input
+    WHERE input.output_report_id = $3 AND (input.company_id, input.branch_id) = ($1, $2)
+      AND (source.company_id, source.branch_id, source.sku, source.report_id) =
+        (input.company_id, input.branch_id, input.input_sku, input.input_report_id)`, [scope[0], scope[1], reportId]);
   await client.query(`UPDATE erp_production_order SET produced_quantity = produced_quantity - $4, status = 'RELEASED',
     completed_by = NULL, completed_at = NULL, completion_reason = NULL WHERE company_id = $1 AND branch_id = $2 AND id = $3`,
   [...scope, report.quantity]);

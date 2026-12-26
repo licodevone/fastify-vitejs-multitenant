@@ -81,7 +81,7 @@ export async function listTransportFiscalSources(db, actor) {
     carrierName: row.carrier_name, status: row.status, originJurisdiction: row.jurisdiction }));
 }
 
-async function readTransportFiscalPreviews(db, actor, { transportId, status, model, revision } = {}) {
+export async function readTransportFiscalPreviews(db, actor, { transportId, status, model, revision, previewId, cursor } = {}) {
   authorize(actor);
   if (status !== undefined && !previewStatuses.has(status)) {
     fail(400, 'Informe uma situação válida para a pré-conferência.', 'INVALID_TRANSPORT_FISCAL_STATUS');
@@ -92,20 +92,36 @@ async function readTransportFiscalPreviews(db, actor, { transportId, status, mod
   }
   const selectedTransport = transportId === undefined ? null : identifier(transportId, 'um transporte').toLowerCase();
   const selectedLatest = revision === undefined ? null : revision === 'LATEST';
+  const selectedPreview = previewId === undefined ? null : identifier(previewId, 'uma prévia').toLowerCase();
+  const selectedCursor = cursor === undefined ? null : identifier(cursor, 'um cursor').toLowerCase();
   const { rows } = await db.query(
-    `SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
-     WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
-       AND ($4::text IS NULL OR p.status = $4)
-       AND ($6::text IS NULL OR p.model = $6)
-       AND ($7::boolean IS NULL OR (${latest}) = $7)
-     ORDER BY p.created_at DESC, p.id DESC LIMIT $5`,
-    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest],
+    `WITH anchor AS (
+       SELECT id, created_at FROM erp_transport_fiscal_preview WHERE company_id = $1 AND branch_id = $2 AND id = $9
+     ), page AS (
+       SELECT p.*, ${latest} AS is_latest FROM erp_transport_fiscal_preview p
+       WHERE p.company_id = $1 AND p.branch_id = $2 AND ($3::uuid IS NULL OR p.transport_id = $3)
+         AND ($4::text IS NULL OR p.status = $4)
+         AND ($6::text IS NULL OR p.model = $6)
+         AND ($7::boolean IS NULL OR (${latest}) = $7)
+         AND ($8::uuid IS NULL OR p.id = $8)
+         AND ($9::uuid IS NULL OR (p.created_at, p.id) < (SELECT created_at, id FROM anchor))
+       ORDER BY p.created_at DESC, p.id DESC LIMIT $5
+     )
+     SELECT page.*, validation.cursor_found FROM (
+       SELECT $9::uuid IS NULL OR EXISTS (SELECT 1 FROM anchor) AS cursor_found
+     ) validation LEFT JOIN page ON true ORDER BY page.created_at DESC, page.id DESC`,
+    [...scope(actor), selectedTransport, status ?? null, previewLimit + 1, model ?? null, selectedLatest, selectedPreview, selectedCursor],
   );
+  if (!rows[0].cursor_found) fail(400, 'Informe um cursor de prévia desta filial.', 'INVALID_TRANSPORT_FISCAL_CURSOR');
+  const previews = rows[0].id ? rows.slice(0, previewLimit).map(serialize) : [];
+  const truncated = rows.length > previewLimit;
   return {
     filters: { transportId: selectedTransport, status: status ?? null,
-      ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }) },
-    previews: rows.slice(0, previewLimit).map(serialize),
-    truncated: rows.length > previewLimit,
+      ...(model === undefined ? {} : { model }), ...(revision === undefined ? {} : { revision }),
+      ...(selectedPreview ? { previewId: selectedPreview } : {}), ...(selectedCursor ? { cursor: selectedCursor } : {}) },
+    previews,
+    truncated,
+    ...(truncated ? { nextCursor: previews.at(-1).id } : {}),
   };
 }
 

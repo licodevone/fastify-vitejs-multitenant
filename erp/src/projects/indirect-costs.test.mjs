@@ -5,7 +5,8 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { transaction } from '../platform/store.mjs';
 import { createProject } from './index.mjs';
-import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './indirect-costs.mjs';
+import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, previewProjectIndirectCostPosting,
+  reviewProjectIndirectCost } from './indirect-costs.mjs';
 
 const url = process.env.ERP_TEST_DATABASE_URL;
 
@@ -19,11 +20,15 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
     await admin.end();
   });
   await admin.query(`CREATE SCHEMA ${schema}`);
-  for (const file of ['../platform/001-initial.sql', './014-projects.sql', './113-project-indirect-costs.sql']) {
+  for (const file of ['../platform/001-initial.sql', '../platform/002-stock-and-sales.sql', './014-projects.sql',
+    './113-project-indirect-costs.sql']) {
     await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
   }
   await db.query(`INSERT INTO erp_company VALUES ('co','Empresa');
     INSERT INTO erp_branch VALUES ('co','main','Matriz','BR-SP'), ('co','other','Outra filial','BR-MG');`);
+  for (const file of ['../accounting/004-accounting.sql', '../accounting/009-chart-of-accounts.sql']) {
+    await db.query(await readFile(new URL(file, import.meta.url), 'utf8'));
+  }
   const manager = { companyId: 'co', branchId: 'main', id: 'manager', role: 'project_manager' };
   const reviewer = { ...manager, id: 'reviewer', role: 'controller' };
   const project = await transaction(db, client => createProject(client, manager,
@@ -51,6 +56,38 @@ test('custo indireto preserva evidência, segregação e somas exatas por moeda 
   assert.equal(reviews.find(attempt => attempt.status === 'rejected').reason.code, 'PROJECT_INDIRECT_COST_ALREADY_REVIEWED');
 
   const pending = await submit({ evidenceReference: 'DOC-001:2', amountMinor: 2 });
+  await t.test('simula a apropriação do custo aprovado no cenário contábil sem gravar partidas', async () => {
+    const accounts = { debitAccount: 'PURCHASE_PRICE_VARIANCE', creditAccount: 'ACCOUNTS_PAYABLE' };
+    const preview = (cost, actor = reviewer, input = accounts) => transaction(db, client =>
+      previewProjectIndirectCostPosting(client, actor, project.id, cost.id, input), { consistentSnapshot: true });
+    await assert.rejects(preview(replacement, manager), { code: 'PROJECT_INDIRECT_COST_ACCESS_DENIED' });
+    await assert.rejects(preview(replacement, { ...reviewer, branchId: 'other' }), { code: 'PROJECT_INDIRECT_COST_NOT_FOUND' });
+    await assert.rejects(preview(pending), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
+    await assert.rejects(preview(initial), { code: 'PROJECT_INDIRECT_COST_NOT_APPROVED' });
+    await assert.rejects(preview(replacement), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
+    await db.query("INSERT INTO erp_accounting_period (company_id, period, status) VALUES ('co', $1, 'CLOSED')", [`${period}-01`]);
+    await assert.rejects(preview(replacement), { code: 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN' });
+    await db.query("UPDATE erp_accounting_period SET status = 'OPEN' WHERE company_id = 'co'");
+    await assert.rejects(preview(replacement, reviewer, { ...accounts, debitAccount: '5' }),
+      { code: 'PROJECT_INDIRECT_COST_POSTING_ACCOUNTS_UNAVAILABLE' });
+    await assert.rejects(preview(replacement, reviewer, { ...accounts, creditAccount: 'SALES' }),
+      { code: 'PROJECT_INDIRECT_COST_POSTING_ACCOUNTS_UNAVAILABLE' });
+    await assert.rejects(preview(replacement, reviewer, { ...accounts, creditAccount: accounts.debitAccount }),
+      { code: 'PROJECT_INDIRECT_COST_INVALID_POSTING_ACCOUNTS' });
+    const report = await preview(replacement);
+    assert.equal(report.period, period);
+    assert.equal(report.mode, 'SCENARIO');
+    assert.equal(report.status, 'BLOCKED');
+    assert.equal(report.currency, 'BRL');
+    assert.equal(report.cost.evidenceReference, input.evidenceReference);
+    assert.equal(report.cost.reviewedBy, reviewer.id);
+    assert.deepEqual(report.blockers, ['ACCOUNTING_SOURCE_NOT_INTEGRATED', 'LEDGER_AMOUNT_OUT_OF_RANGE']);
+    assert.deepEqual(report.lines, [
+      { account: accounts.debitAccount, debitMinor: largeAmount, creditMinor: '0' },
+      { account: accounts.creditAccount, debitMinor: '0', creditMinor: largeAmount },
+    ]);
+    assert.equal((await db.query('SELECT id FROM erp_ledger_entry')).rowCount, 0);
+  });
   await review(await submit({ evidenceReference: 'DOC-001:3', amountMinor: largeAmount }), 'approve');
   await review(await submit({ evidenceReference: 'DOC-002', currency: 'EUR', amountMinor: 35 }), 'approve');
   await review(await submit({ evidenceReference: 'DOC-003', period: '2027-06', amountMinor: 1 }), 'approve');

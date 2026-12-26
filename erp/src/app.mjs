@@ -57,7 +57,8 @@ import { createInventoryAdjustmentValuationReconciliation, exportInventoryAdjust
 import { createProjectBilling, createProjectBillingFiscalReference, exportProjectBilling, exportProjectBillingFiscalQueue,
   exportProjectBillingFiscalReferences, getProjectBillingReadiness, listProjectBilling, listProjectBillingFiscalQueue,
   listProjectBillingFiscalReferences, previewProjectBillingPosting, reviewProjectBilling, reviewProjectBillingFiscalReference } from './projects/billing.mjs';
-import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
+import { createProjectIndirectCost, exportProjectIndirectCosts, listProjectIndirectCosts, previewProjectIndirectCostPosting,
+  reviewProjectIndirectCost } from './projects/indirect-costs.mjs';
 import { exportProjectMilestoneDeadlines, listProjectMilestoneDeadlines, searchMilestoneDeadlineProjects } from './projects/milestone-deadlines.mjs';
 import { exportProjectFinancialOverview, projectFinancialOverview } from './projects/financial-overview.mjs';
 import { createProjectBudgetRevision, exportProjectBudgetRevisions, listProjectBudgetRevisions, reviewProjectBudgetRevision } from './projects/budget-revisions.mjs';
@@ -534,6 +535,14 @@ export function buildApp({ pool, logger = false, operationalMetricsRetentionDays
   });
   const indirectCostPath = '/api/projects/:id/indirect-costs';
   app.get(indirectCostPath, async request => listProjectIndirectCosts(pool, requireActor(request), request.params.id, request.query));
+  app.post(`${indirectCostPath}/:costId/posting-preview`, async (request, reply) => {
+    const actor = requireActor(request);
+    const { id, costId } = request.params;
+    const input = bodyObject(request);
+    const report = await transaction(pool, client => previewProjectIndirectCostPosting(client, actor, id, costId, input),
+      { consistentSnapshot: true });
+    return reply.header('Cache-Control', 'private, no-store').send(report);
+  });
   app.get(`${indirectCostPath}/export`, async (request, reply) => {
     const actor = requireActor(request);
     const { period, toPeriod, status } = request.query;

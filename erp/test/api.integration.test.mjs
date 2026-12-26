@@ -2157,6 +2157,13 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
     evidenceReference: 'DOC-INDIRETO-01', reason: 'Rateio documentado da infraestrutura' });
   assert.equal(indirectCost.statusCode, 201, indirectCost.payload);
   assert.equal(indirectCost.json().cost.status, 'PENDING');
+  const indirectPreviewPath = `${indirectCostPath}/${indirectCost.json().cost.id}/posting-preview`;
+  const indirectPostingAccounts = { debitAccount: 'PURCHASE_PRICE_VARIANCE', creditAccount: 'ACCOUNTS_PAYABLE' };
+  const managerIndirectPreview = await post(projectManager, indirectPreviewPath, indirectPostingAccounts);
+  assert.equal(managerIndirectPreview.statusCode, 403, managerIndirectPreview.payload);
+  const pendingIndirectPreview = await post(controller, indirectPreviewPath, indirectPostingAccounts);
+  assert.equal(pendingIndirectPreview.statusCode, 409, pendingIndirectPreview.payload);
+  assert.equal(pendingIndirectPreview.json().code, 'PROJECT_INDIRECT_COST_NOT_APPROVED');
   assert.deepEqual((await get(indirectCostPath, controller)).approvedTotals, []);
   assert.deepEqual((await get(`${indirectCostPath}?period=2026-12&status=PENDING`, controller)).costs.map(row => row.id), [indirectCost.json().cost.id]);
   const approvedIndirectCost = await post(controller, `${indirectCostPath}/${indirectCost.json().cost.id}/review`, {
@@ -3444,6 +3451,7 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   const matchingBankEntries = await get(`${bankUrl}?accountCode=TES-01&reference=p-extrato`, controller);
   assert.deepEqual(matchingBankEntries.entries.map(row => row.id), [correctEntry.id]);
   assert.deepEqual(matchingBankEntries.summary, [{ currency: 'BRL', direction: 'DEBIT', status: 'UNMATCHED', count: '1', amountMinor: '2000' }]);
+  assert.deepEqual(matchingBankEntries.netByCurrency, [{ currency: 'BRL', netMinor: '-2000' }]);
   const exactBankFilters = 'currency=BRL&direction=DEBIT&amountMinor=2000&status=UNMATCHED';
   const byExactBankAmount = await get(`${bankUrl}?${exactBankFilters}`, controller);
   assert.ok(byExactBankAmount.entries.some(row => row.id === correctEntry.id));
@@ -3507,6 +3515,10 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.equal(bankSecondPage.entries.length, 1);
   assert.notEqual(bankFirstPage.entries[0].id, bankSecondPage.entries[0].id);
   assert.deepEqual(bankSecondPage.summary, bankFirstPage.summary);
+  assert.deepEqual(bankSecondPage.netByCurrency, bankFirstPage.netByCurrency);
+  const expectedBankNet = submittedStatement.entries.reduce((net, entry) =>
+    net + BigInt(entry.amountMinor) * (entry.direction === 'CREDIT' ? 1n : -1n), 0n);
+  assert.deepEqual(bankFirstPage.netByCurrency, [{ currency: 'BRL', netMinor: String(expectedBankNet) }]);
   assert.deepEqual(await get(`${bankUrl}/export${bankPageTwoQuery}`, controller), { schemaVersion: 1,
     filters: { accountCode: 'TES-01', reference: null, status: null, from: '2026-12-20', to: '2026-12-20', cursor: bankFirstPage.nextCursor, limit: 1 },
     ...bankSecondPage });
@@ -4632,6 +4644,15 @@ test('compra corporativa persistida, da requisição à conciliação e ao estor
   assert.deepEqual(currentFiscalPreviews.previews.map(row => row.id), [approvedTransport.id]);
   assert.deepEqual(await get(`${fiscalPreviewsPath}/export?${fiscalPreviewQuery}`, transportFiscalReviewer), {
     schemaVersion: 1, filters: fiscalPreviewSelection, ...currentFiscalPreviews, truncated: false,
+  });
+  const exactFiscalPreviewQuery = new URLSearchParams({ ...fiscalPreviewSelection, previewId: approvedTransport.id.toUpperCase() });
+  assert.deepEqual(await get(`${fiscalPreviewsPath}?${exactFiscalPreviewQuery}`, transportFiscalReviewer), currentFiscalPreviews);
+  exactFiscalPreviewQuery.set('cursor', approvedTransport.id);
+  const emptyFiscalPreviewPage = await get(`${fiscalPreviewsPath}?${exactFiscalPreviewQuery}`, transportFiscalReviewer);
+  assert.deepEqual(emptyFiscalPreviewPage, { previews: [], truncated: false });
+  assert.deepEqual(await get(`${fiscalPreviewsPath}/export?${exactFiscalPreviewQuery}`, transportFiscalReviewer), {
+    schemaVersion: 1, filters: { ...fiscalPreviewSelection, previewId: approvedTransport.id, cursor: approvedTransport.id },
+    ...emptyFiscalPreviewPage,
   });
   const fiscalPreviewDossier = await app.inject({ url: `${transportPreview}/export`, headers: { cookie: transportFiscalReviewer } });
   assert.equal(fiscalPreviewDossier.statusCode, 200, fiscalPreviewDossier.payload);

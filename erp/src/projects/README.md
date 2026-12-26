@@ -71,6 +71,8 @@ A gestão registra a competência, a moeda declarada, o valor inteiro em unidade
 
 `GET /api/projects/:id/indirect-costs/export` baixa o relatório JSON versionado para os filtros da última consulta. O arquivo inclui o identificador do projeto, os filtros de competência e situação, o limite e o indicador de truncamento. O campo `filters.toPeriod` aparece quando a competência final é informada. A exportação consulta os dados vigentes e preserva os totais aprovados por moeda no período, inclusive quando a lista filtra outra situação.
 
+A controladoria pode simular a apropriação de um custo indireto aprovado no painel ou em `POST /api/projects/:id/indirect-costs/:costId/posting-preview`, informando `debitAccount` (despesa) e `creditAccount` (passivo). Ambas precisam estar ativas e permitir lançamentos, e a competência original do custo precisa estar aberta. O JSON preserva moeda, valores exatos, evidência e revisão. A simulação identifica valores acima do limite por partida e a integração contábil pendente. O painel permite baixar a prévia.
+
 ## Prazos dos marcos do portfólio
 
 `GET /api/projects` aceita o filtro opcional `q` com até 120 caracteres. A consulta encontra um trecho literal do nome sem distinguir maiúsculas e minúsculas ou localiza um projeto pelo UUID completo. O filtro é aplicado na filial antes da seleção dos 100 projetos mais recentes. Os membros continuam a ver apenas seus próprios apontamentos.

@@ -93,7 +93,7 @@ async function statementRegistry(db, actor, {
   }
   const cursorDate = cursor?.slice(0, 10) ?? null;
   const cursorId = cursor?.slice(11).toLowerCase() ?? null;
-  const { rows: [{ entries, summary }] } = await db.query(
+  const { rows: [{ entries, summary, netByCurrency }] } = await db.query(
     `WITH selected AS (
        ${records} WHERE entry.company_id = $1 AND entry.branch_id = $2 AND ($3::text IS NULL OR account.code = $3)
          AND ($4::text IS NULL OR strpos(lower(entry.reference), lower($4)) > 0)
@@ -111,14 +111,19 @@ async function statementRegistry(db, actor, {
      ), filtered AS (
        SELECT * FROM classified WHERE $5::text IS NULL OR status = $5
      ), totals AS (
-       SELECT currency, direction, status, count(*)::text AS count, sum(amount_minor)::text AS "amountMinor"
+       SELECT currency, direction, status, count(*) AS count, sum(amount_minor) AS amount_minor
        FROM filtered GROUP BY currency, direction, status
+     ), net AS (
+       SELECT currency, sum(CASE WHEN direction = 'CREDIT' THEN amount_minor ELSE -amount_minor END)::text AS "netMinor"
+       FROM totals GROUP BY currency
      ), page AS (
        SELECT * FROM filtered WHERE $9::date IS NULL OR (posted_on, id) < ($9::date, $10::uuid)
        ORDER BY posted_on DESC, id DESC LIMIT $8
      )
      SELECT coalesce((SELECT jsonb_agg(to_jsonb(page) ORDER BY posted_on DESC, id DESC) FROM page), '[]') AS entries,
-       coalesce((SELECT jsonb_agg(to_jsonb(totals) ORDER BY currency, direction, status) FROM totals), '[]') AS summary`,
+       coalesce((SELECT jsonb_agg(jsonb_build_object('currency', currency, 'direction', direction, 'status', status,
+         'count', count::text, 'amountMinor', amount_minor::text) ORDER BY currency, direction, status) FROM totals), '[]') AS summary,
+       coalesce((SELECT jsonb_agg(to_jsonb(net) ORDER BY currency) FROM net), '[]') AS "netByCurrency"`,
     [actor.companyId, actor.branchId, accountCode ?? null, term, status ?? null, from ?? null, to ?? null,
       pageSize + 1, cursorDate, cursorId, currency ?? null, direction ?? null, amountMinor ?? null, matchedOrderId ?? null, matchedDocumentType ?? null],
   );
@@ -139,6 +144,7 @@ async function statementRegistry(db, actor, {
         return { ...row, importedAt: new Date(row.importedAt), matchedAt: row.matchedAt === null ? null : new Date(row.matchedAt) };
       }),
       summary,
+      netByCurrency,
       truncated,
       nextCursor: truncated ? `${last.posted_text}:${last.id}` : null,
     },

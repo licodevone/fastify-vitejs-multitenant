@@ -3,6 +3,7 @@ import { fail } from '../platform/errors.mjs';
 
 const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const month = /^(?!0000)\d{4}-(0[1-9]|1[0-2])$/;
+const accountCode = /^[A-Z0-9][A-Z0-9._-]{0,39}$/;
 const pageSize = 100;
 const statuses = ['PENDING', 'APPROVED', 'REJECTED'];
 const columns = `id, project_id AS "projectId", to_char(period, 'YYYY-MM') AS period, currency,
@@ -72,6 +73,43 @@ export async function exportProjectIndirectCosts(db, actor, projectId, { period,
   if (toPeriod !== undefined) filters.toPeriod = toPeriod;
   return { schemaVersion: 1, projectId: projectId.toLowerCase(), ...report,
     filters };
+}
+
+export async function previewProjectIndirectCostPosting(db, actor, projectId, costId, { debitAccount, creditAccount } = {}) {
+  const keys = scope(actor, projectId, ['controller']);
+  if (typeof costId !== 'string' || !uuid.test(costId)) {
+    fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
+  }
+  if (typeof debitAccount !== 'string' || typeof creditAccount !== 'string' || debitAccount === creditAccount
+    || debitAccount !== debitAccount.trim() || creditAccount !== creditAccount.trim()
+    || !accountCode.test(debitAccount) || !accountCode.test(creditAccount)) {
+    fail(400, 'Informe códigos distintos para as contas de débito e crédito.', 'PROJECT_INDIRECT_COST_INVALID_POSTING_ACCOUNTS');
+  }
+  const { rows: [cost] } = await db.query(`SELECT ${columns} FROM erp_project_indirect_cost
+    WHERE ${projectScope} AND id = $4`, [...keys, costId]);
+  if (!cost) fail(404, 'Custo indireto não encontrado neste projeto.', 'PROJECT_INDIRECT_COST_NOT_FOUND');
+  if (cost.status !== 'APPROVED') {
+    fail(409, 'A prévia contábil exige um custo indireto aprovado.', 'PROJECT_INDIRECT_COST_NOT_APPROVED');
+  }
+  const { rows: [accountingPeriod] } = await db.query(`SELECT status FROM erp_accounting_period
+    WHERE company_id = $1 AND period = $2`, [keys[0], `${cost.period}-01`]);
+  if (accountingPeriod?.status !== 'OPEN') {
+    fail(409, 'A competência do custo deve existir e estar aberta.', 'PROJECT_INDIRECT_COST_PERIOD_NOT_OPEN');
+  }
+  const { rows: accounts } = await db.query(`SELECT code, type FROM erp_chart_account
+    WHERE company_id = $1 AND code = ANY($2::text[]) AND active AND postable`, [keys[0], [debitAccount, creditAccount]]);
+  const types = new Map(accounts.map(({ code, type }) => [code, type]));
+  if (types.get(debitAccount) !== 'EXPENSE' || types.get(creditAccount) !== 'LIABILITY') {
+    fail(409, 'Use uma conta de despesa para o débito e uma conta de passivo para o crédito, ambas ativas e postáveis.',
+      'PROJECT_INDIRECT_COST_POSTING_ACCOUNTS_UNAVAILABLE');
+  }
+  const blockers = ['ACCOUNTING_SOURCE_NOT_INTEGRATED'];
+  if (BigInt(cost.amountMinor) > BigInt(Number.MAX_SAFE_INTEGER)) blockers.push('LEDGER_AMOUNT_OUT_OF_RANGE');
+  return { schemaVersion: 1, mode: 'SCENARIO', status: 'BLOCKED', cost, period: cost.period, currency: cost.currency,
+    amountMinor: cost.amountMinor, blockers, lines: [
+      { account: debitAccount, debitMinor: cost.amountMinor, creditMinor: '0' },
+      { account: creditAccount, debitMinor: '0', creditMinor: cost.amountMinor },
+    ] };
 }
 
 export async function createProjectIndirectCost(client, actor, projectId, { period, currency, amountMinor, evidenceReference, reason } = {}) {

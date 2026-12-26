@@ -56,6 +56,12 @@ async function snapshot(db, actor, sku, lotCode) {
                   NULL, NULL, NULL, destination.id
                 FROM erp_production_input_lot input JOIN erp_production_report destination ON destination.id = input.output_report_id
                 WHERE input.input_report_id = report.id
+                UNION ALL
+                SELECT reversal.id, 'production_input_return', input.quantity, reversal.reversed_by, reversal.reason, reversal.reversed_at,
+                  NULL, NULL, NULL, input.output_report_id
+                FROM erp_production_input_lot input
+                JOIN erp_production_output_reversal reversal ON reversal.report_id = input.output_report_id
+                WHERE input.input_report_id = report.id
               ) event
               ORDER BY event.occurred_at DESC, event.id DESC LIMIT $5) AS events
        FROM erp_production_report report
@@ -93,6 +99,10 @@ export async function getProductionLotReversalEvidence(db, actor, filter = {}) {
   const { rows: [evidence] } = await db.query(`WITH movements AS (
       SELECT action, sum(quantity)::text AS quantity, count(*)::text AS count
       FROM erp_production_lot_stock_event WHERE report_id = $1 GROUP BY action
+      UNION ALL
+      SELECT 'production_input_return', sum(input.quantity)::text, count(*)::text
+      FROM erp_production_input_lot input JOIN erp_production_output_reversal reversal ON reversal.report_id = input.output_report_id
+      WHERE input.input_report_id = $1 HAVING count(*) > 0
     ) SELECT (SELECT jsonb_build_object('quantity', coalesce(sum(quantity), 0)::text, 'reportCount', count(*)::text)
       FROM erp_production_input_lot WHERE input_report_id = $1) AS "productionConsumption",
       coalesce((SELECT jsonb_agg(to_jsonb(movements) ORDER BY action) FROM movements), '[]') AS movements`, [lot.reportId]);

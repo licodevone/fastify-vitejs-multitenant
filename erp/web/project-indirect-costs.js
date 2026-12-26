@@ -1,4 +1,6 @@
-export function renderProjectIndirectCosts(project, { actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth }) {
+export function renderProjectIndirectCosts(project, {
+  actor, api, element, field, button, makeTable, openOperationalForm, currentAccountingMonth, renderPostingPreview,
+}) {
   const path = `/api/projects/${encodeURIComponent(project.id)}/indirect-costs`;
   const details = element('details', undefined, 'accounting-section');
   const form = element('form', undefined, 'filter');
@@ -27,6 +29,14 @@ export function renderProjectIndirectCosts(project, { actor, api, element, field
         if (actor.role === 'controller' && cost.status === 'PENDING' && cost.createdBy !== actor.id) {
           for (const [decision, label] of [['approve', 'Aprovar'], ['reject', 'Rejeitar']]) actions.append(button(label,
             () => openOperationalForm(`${label} custo indireto`, `${path}/${encodeURIComponent(cost.id)}/review`, [reason], '', { decision })));
+        }
+        if (actor.role === 'controller' && cost.status === 'APPROVED') {
+          actions.append(renderPostingPreview(`${path}/${encodeURIComponent(cost.id)}/posting-preview`, {
+            fixedPeriod: cost.period,
+            debitLabel: 'Conta de despesa',
+            creditLabel: 'Conta de passivo',
+            filename: 'previa-contabil-custo-indireto-projeto.json',
+          }));
         }
         return [cost.period, cost.evidenceReference, cost.currency, quantity(cost.amountMinor), statuses[cost.status],
           cost.reviewReason ?? cost.reason, actions];

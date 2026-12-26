@@ -116,7 +116,7 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     await db.query(`INSERT INTO erp_transport_fiscal_preview (id, company_id, branch_id, transport_id, model, version,
         status, origin_jurisdiction, snapshot, created_by, created_at)
       SELECT gen_random_uuid(), 'co', 'main', $1, 'CTE', version,
-        'DRAFT', 'BR-SP', '{}'::jsonb, 'preparer', clock_timestamp() + interval '1 second'
+        'DRAFT', 'BR-SP', '{}'::jsonb, 'preparer', statement_timestamp() + interval '1 second'
       FROM generate_series(4, 104) AS version`, [actual.id]);
     const unfiltered = await listTransportFiscalPreviews(db, preparer, { transportId: actual.id });
     assert.equal(unfiltered.length, 100);
@@ -142,7 +142,23 @@ test('prévia fiscal preserva o transporte real, versões e revisão independent
     });
     assert.deepEqual(await exportTransportFiscalPreviews(db, preparer, { transportId: actual.id }), {
       schemaVersion: 1, filters: { transportId: actual.id, status: null }, previews: unfiltered, truncated: true,
+      nextCursor: unfiltered.at(-1).id,
     });
+    const firstPage = await exportTransportFiscalPreviews(db, reviewer, { transportId: actual.id, model: 'CTE' });
+    const nextPage = await exportTransportFiscalPreviews(db, reviewer, {
+      transportId: actual.id, model: 'CTE', cursor: firstPage.nextCursor.toUpperCase(),
+    });
+    assert.deepEqual(nextPage.filters, { transportId: actual.id, status: null, model: 'CTE', cursor: firstPage.nextCursor });
+    assert.equal(nextPage.truncated, false);
+    assert.equal(nextPage.previews.length, 4);
+    assert.ok(nextPage.previews.every(preview => !unfiltered.some(first => first.id === preview.id)));
+    const uuidSearch = { previewId: revised.id.toUpperCase(), status: 'APPROVED', model: 'CTE', revision: 'SUPERSEDED' };
+    assert.deepEqual(await exportTransportFiscalPreviews(db, reviewer, uuidSearch), {
+      schemaVersion: 1, filters: { ...uuidSearch, transportId: null, previewId: revised.id }, previews: approvedPreviews, truncated: false,
+    });
+    assert.deepEqual(await listTransportFiscalPreviews(db, other, uuidSearch), []);
+    await assert.rejects(listTransportFiscalPreviews(db, other, { cursor: firstPage.nextCursor }),
+      { code: 'INVALID_TRANSPORT_FISCAL_CURSOR' });
     assert.deepEqual((await exportTransportFiscalPreviews(db, other, { status: 'APPROVED' })).previews, []);
     await assert.rejects(exportTransportFiscalPreviews(db, { ...reviewer, role: 'warehouse' }),
       { code: 'TRANSPORT_FISCAL_ACCESS_DENIED' });
